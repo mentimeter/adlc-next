@@ -8,7 +8,7 @@ pub(crate) fn now() -> String {
     format_utc(seconds)
 }
 
-fn format_utc(seconds: u64) -> String {
+pub(crate) fn format_utc(seconds: u64) -> String {
     // Civil date from days since the Unix epoch, using Gregorian 400-year eras.
     let z = (seconds / 86400) as i64 + 719468;
     let era = z / 146097;

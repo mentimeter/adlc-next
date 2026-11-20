@@ -49,6 +49,7 @@ adlc-next doctor
 ```
 
 Doctor installs or updates the user-level OpenCode plugin. Run it again: a healthy unchanged install ends in `OK`.
+It also installs the `adlc-next-user-config` skill to view or change personal settings.
 Prerequisite checks say `ok` or `missing`. Missing pieces name fixes; they do not prevent the install.
 Read those lines even when the exit code is zero. Curl and config-folder checks may also print warnings.
 

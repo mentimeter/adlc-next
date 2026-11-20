@@ -118,6 +118,11 @@ impl RunLookup for StoreLookup<'_> {
             .collect()
     }
 
+    fn pull_request_number(&self, run: &str) -> Option<u64> {
+        let dir = state::run_dir(&self.repo.common_dir, run);
+        crate::team_review::stored(&dir)?.pull_request_number()
+    }
+
     fn listed_commands(&self, run: &str) -> Vec<Listed> {
         let open = self
             .governing_runs()

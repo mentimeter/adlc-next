@@ -229,27 +229,61 @@ fn opencode_shim_registers_tool_and_command() {
     };
     assert_eq!(
         r[0],
-        json!({"tools":["adlc_next"],"commands":["adlc-next","adlc-next-settings"]})
+        json!({"tools":["adlc_next"],"commands":["adlc-next"]})
     );
 }
 #[test]
-fn settings_command_prompts_core_questions() {
+fn settings_command_points_to_the_skill_without_starting_a_run() {
     let repo = scratch_repo("shim-settings");
     let Some(replies) = drive(
         "settings",
         Path::new(BIN),
         &repo,
-        &[json!({"kind":"command","name":"adlc-next-settings"})],
+        &[
+            json!({"kind":"command","text":"settings"}),
+            json!({"args":{"action":"next"}}),
+        ],
     ) else {
         return;
     };
     let text = replies[0][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("\"questions\"") && text.contains("worktree.mode"),
-        "{text}"
-    );
-    assert!(!text.contains("not built yet"));
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("adlc-next-user-config"), "{text}");
+    assert!(!text.contains("\"questions\""), "{text}");
+    assert_eq!(replies[1]["result"]["refusal"]["code"], "no-run");
 }
+#[test]
+fn opencode_sets_only_the_session_title_from_start() {
+    let repo = scratch_repo("shim-session-title");
+    let settings = repo.join(".git/settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"session":{"titleRule":"Change: {request}"}}"#,
+    )
+    .unwrap();
+    let Some(replies) = drive(
+        "session-title",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"session":"title-session","args":{"action":"start","request":"Export rows"},
+            "harness":{"coreEnv":{"ADLC_NEXT_SETTINGS":settings}}}),
+            json!({"session":"title-session","args":{"action":"next"}}),
+            json!({"kind":"session-updates"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[0]["result"]["sessionTitle"], "Change: Export rows");
+    assert!(replies[1]["result"].get("sessionTitle").is_none());
+    assert_eq!(
+        replies[2],
+        json!([{"sessionID":"title-session","title":"Change: Export rows"}])
+    );
+    assert_eq!(replies[3], json!([]));
+}
+
 #[test]
 fn opencode_invalid_provider_option_names_the_config_repair() {
     for action in ["start", "next"] {

@@ -23,7 +23,8 @@ Verbs:
                           show a run table; --ascii uses plain state symbols and bars
   why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
-  approve [--run ID]      approve the covered plan in a person's terminal
+  approve [--run ID] [--without-team-review]
+                          approve the covered plan in a person's terminal
   stop [--run ID]         stop an open run in a person's terminal
   report [--run ID]       print a scrubbed diagnostic bundle
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
@@ -251,10 +252,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 );
                 return Ok(1);
             }
-            match rest.as_slice() {
-                [] => {}
-                [flag, id] if flag == "--run" => run_id = Some(id.clone()),
-                _ => return Err(usage("approve takes only --run ID.")),
+            let mut skip = false;
+            let mut options = rest.iter();
+            while let Some(flag) = options.next() {
+                match flag.as_str() {
+                    "--run" => {
+                        run_id = Some(
+                            options
+                                .next()
+                                .ok_or_else(|| usage("approve --run needs an ID."))?
+                                .clone(),
+                        )
+                    }
+                    "--without-team-review" if !skip => skip = true,
+                    _ => {
+                        return Err(usage(
+                            "Use approve [--run ID] [--without-team-review], or approve --chat.",
+                        ));
+                    }
+                }
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
             let result = (|| {
@@ -276,7 +292,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         .run
                     }
                 };
-                crate::approve::approve(&repo, &run, &mut TerminalConfirm)
+                if skip {
+                    crate::approve::approve_without_team_review(&repo, &run, &mut TerminalConfirm)
+                } else {
+                    crate::approve::approve(&repo, &run, &mut TerminalConfirm)
+                }
             })();
             return Ok(match result {
                 Ok(commit) => {
@@ -284,7 +304,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     0
                 }
                 Err(e) => {
-                    eprintln!("{} {}", e.message, e.next);
+                    if e.code == "team-review-pending" {
+                        eprintln!("{}: {} {}", e.code, e.message, e.next);
+                    } else {
+                        eprintln!("{} {}", e.message, e.next);
+                    }
                     1
                 }
             });
@@ -499,8 +523,7 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 "Eval evidence is not a person's certificate. Use --allow-eval only in an eval harness; never in a repository gate workflow.",
             ));
         }
-        let signed = adlc_evidence::read_chain(&repo.top, chain)
-            .map_err(|e| usage(&e.to_string()))?
+        let signed = entries
             .iter()
             .try_fold(false, |found, (sha, _)| {
                 adlc_evidence::has_signature(&repo.top, sha).map(|signed| found || signed)
@@ -514,8 +537,8 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
         } else {
             Verify::Unsigned
         };
-        let report = adlc_evidence::check_chain(&repo.top, chain, &verify)
-            .map_err(|e| usage(&e.to_string()))?;
+        let report = crate::signing::chain_report(&repo, chain, &verify)
+            .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         if report.eval {
             use crate::planning::ApprovalCoverage;
             match crate::planning::approval_coverage(&repo.top, chain, eval_mode, None)

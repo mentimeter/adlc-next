@@ -1,8 +1,8 @@
-//! A read-only loopback host whose pull request can appear during a run.
+//! A loopback host whose pull request can appear during a run.
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
@@ -13,16 +13,22 @@ use std::{
 pub struct Server {
     pub url: String,
     pub requests: Arc<Mutex<Vec<String>>>,
+    #[allow(dead_code)]
+    pub bodies: Arc<Mutex<Vec<Value>>>,
     pulls: Arc<Mutex<Value>>,
-    routes: Arc<Mutex<BTreeMap<String, (u16, Value)>>>,
+    routes: Arc<Mutex<Routes>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
+type Routes = BTreeMap<String, (u16, Value)>;
+
 impl Server {
     pub fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let posted = bodies.clone();
         let pulls = Arc::new(Mutex::new(json!([])));
         let stop = Arc::new(AtomicBool::new(false));
         let routes = Arc::new(Mutex::new(BTreeMap::<String, (u16, Value)>::new()));
@@ -41,18 +47,37 @@ impl Server {
                 let mut first = String::new();
                 reader.read_line(&mut first).unwrap();
                 recorded.lock().unwrap().push(first.trim().into());
+                let mut length = 0;
                 loop {
                     let mut line = String::new();
                     reader.read_line(&mut line).unwrap();
                     if line == "\r\n" || line.is_empty() {
                         break;
                     }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                if length > 0 {
+                    posted
+                        .lock()
+                        .unwrap()
+                        .push(serde_json::from_slice(&bytes).unwrap());
                 }
                 let path = first.split_whitespace().nth(1).unwrap_or("");
-                let (status, body) = scripted
-                    .lock()
-                    .unwrap()
-                    .get(path)
+                let routes = scripted.lock().unwrap();
+                let operation = first
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let (status, body) = routes
+                    .get(&operation)
+                    .or_else(|| routes.get(path))
                     .cloned()
                     .unwrap_or_else(|| (200, response.lock().unwrap().clone()));
                 let body = body.to_string();
@@ -62,12 +87,14 @@ impl Server {
         Self {
             url: format!("http://{address}"),
             requests,
+            bodies,
             pulls,
             routes,
             stop,
             thread: Some(thread),
         }
     }
+    #[allow(dead_code)]
     pub fn open(&self, sha: &str) {
         self.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Synthetic fixture change"}]));
     }

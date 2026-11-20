@@ -51,22 +51,18 @@ fn command_reply_preserves_only_run_start_arguments() {
 }
 
 #[test]
-fn settings_command_embeds_core_questions() {
+fn settings_command_names_the_settings_skill() {
     let (_, e) = engine();
     for arguments in ["settings", "/adlc-next settings"] {
         let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
         assert_eq!(reply["ok"], true, "{reply}");
         let text = reply["text"].as_str().unwrap();
-        for fragment in [
-            "\"select\"",
-            "\"ask\"",
-            "worktree.mode",
-            "settings set",
-            "apply",
-            "word for word",
-        ] {
-            assert!(text.contains(fragment), "{text}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(text.contains("adlc-next-user-config"), "{text}");
+        for fragment in ["\"select\"", "\"ask\"", "worktree.mode", "settings set"] {
+            assert!(!text.contains(fragment), "{text}");
         }
+        assert!(reply["request"].is_null(), "{reply}");
     }
 }
 
@@ -487,9 +483,7 @@ fn command_text_with_arguments_starts_a_run() {
         let text = reply["text"].as_str().unwrap();
         assert!(
             if command == "settings" {
-                text.contains("\"select\"")
-                    && text.contains("\"ask\"")
-                    && text.contains("worktree.mode")
+                text.contains("adlc-next-user-config") && !text.contains("\"select\"")
             } else {
                 text.contains("not built yet")
             },

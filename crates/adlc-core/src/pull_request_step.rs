@@ -9,6 +9,27 @@ use adlc_evidence::{GitHub, Secret};
 use serde_json::{Value, json};
 use std::path::Path;
 mod planning_host;
+mod team_host;
+pub(crate) use team_host::{PlanPull, team_host_error};
+
+pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+    let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.draft) else {
+        return if draft {
+            fallback.replacen("`gh pr create ", "`gh pr create --draft ", 1)
+        } else {
+            fallback
+        };
+    };
+    let ready = if draft {
+        ". Leave it as a draft".into()
+    } else {
+        format!(", then run `gh pr ready {}`", pull.number)
+    };
+    format!(
+        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        pull.number, pull.url, pull.number,
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct PullRequest {
@@ -43,17 +64,25 @@ fn host_error(message: impl Into<String>) -> Refusal {
 }
 impl GitHubPullRequests {
     pub fn from_env(top: &Path) -> Result<Self, Refusal> {
+        Self::connect(top, host_error, "A GitHub read token is missing.")
+    }
+
+    fn connect(
+        top: &Path,
+        error: impl Fn(String) -> Refusal,
+        missing_token: &str,
+    ) -> Result<Self, Refusal> {
         let token = std::env::var("GH_TOKEN")
             .ok()
             .filter(|t| !t.is_empty())
             .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty()))
-            .ok_or_else(|| host_error("A GitHub read token is missing."))?;
+            .ok_or_else(|| error(missing_token.into()))?;
         let repository = read_git(top, &["remote", "get-url", "origin"])
             .ok()
             .and_then(|url| repository_from_origin(&url))
             .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
             .ok_or_else(|| {
-                host_error("Cannot find the GitHub repository; set origin or GITHUB_REPOSITORY.")
+                error("Cannot find the GitHub repository; set origin or GITHUB_REPOSITORY.".into())
             })?;
         GitHub::new(
             std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
@@ -61,7 +90,7 @@ impl GitHubPullRequests {
             Secret::new(token),
         )
         .map(Self)
-        .map_err(|_| host_error("Cannot configure the GitHub pull-request check."))
+        .map_err(|_| error("Cannot configure the GitHub pull-request check.".into()))
     }
 }
 impl PullRequests for GitHubPullRequests {
@@ -206,7 +235,7 @@ pub fn check(ctx: &CheckCtx) -> Outcome {
             "Call done to check the pull request.",
         );
     }
-    let settings = match Settings::load() {
+    let settings = match Settings::load_for_run(ctx.eval.is_some()) {
         Ok(settings) => settings,
         Err(error) => return not_ready(error.message, error.next),
     };

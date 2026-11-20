@@ -9,20 +9,27 @@ use std::path::{Component, Path};
 
 pub struct BasePolicy {
     pub allow_eval: bool,
+    pub allow_express: bool,
     pub mode: Mode,
     pub signing: Settings,
     pub rules: RepoRules,
 }
-fn allow_eval(value: &Value) -> Result<Option<bool>, Error> {
+fn gate_boolean(value: &Value, key: &str) -> Result<Option<bool>, Error> {
     value
         .get("gate")
-        .and_then(|g| g.get("allowEval"))
+        .and_then(|g| g.get(key))
         .map(|v| {
             v.as_bool().ok_or_else(|| {
-                error("Set gate.allowEval to a boolean in the trusted base config or policy.")
+                error(format!(
+                    "Set gate.{key} to a boolean in the trusted base config or policy."
+                ))
             })
         })
         .transpose()
+}
+
+pub fn allow_express(value: &Value) -> Result<Option<bool>, Error> {
+    gate_boolean(value, "allowExpress")
 }
 fn parse(bytes: &[u8]) -> Result<Value, Error> {
     let value: Value = serde_json::from_slice(bytes)
@@ -54,12 +61,14 @@ impl BasePolicy {
     pub fn read(top: &Path, base: &str, requested: Option<Mode>) -> Result<Self, Error> {
         let bytes = git::file(top, base, ".adlc/config.json")?.unwrap_or_else(|| b"{}".to_vec());
         let config = parse(&bytes)?;
+        adlc_paths::config::PlanReview::from_config(&config).map_err(|e| error(e.message))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| error("Base config must be UTF-8."))?;
         let mut signing = signing_settings(text)?;
         let mut rules = RepoRules::from_config_json(Some(text))
             .map_err(|_| error("Fix signal rules in the trusted base config."))?;
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
-        let mut eval = allow_eval(&config)?.unwrap_or(false);
+        let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
+        let mut express = allow_express(&config)?.unwrap_or(false);
         if let Some(policy) = config.get("policy") {
             let path = policy.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 error("Set policy to a repository-relative data path in the trusted base config.")
@@ -77,7 +86,8 @@ impl BasePolicy {
                 .ok_or_else(|| error("The trusted base policy is missing; restore it."))?;
             let org = parse(&bytes)?;
             selected = mode(&org)?.unwrap_or(selected);
-            eval = allow_eval(&org)?.unwrap_or(eval);
+            eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
+            express = allow_express(&org)?.unwrap_or(express);
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
             }
@@ -88,6 +98,7 @@ impl BasePolicy {
         }
         Ok(Self {
             allow_eval: eval,
+            allow_express: express,
             mode: selected,
             signing,
             rules,

@@ -44,6 +44,67 @@ fn start_refuses_when_run_documents_are_ignored() {
 }
 
 #[test]
+fn personal_session_title_is_start_only_scrubbed_and_bounded() {
+    let settings = ".git/personal/settings.json";
+    let mut plain = Model::new("session-title-default").with_personal_settings();
+    plain.replay(vec![Call::write(
+        settings,
+        r#"{"session":{"titleRule":""}}"#,
+    )]);
+    let packet = plain.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert!(packet.get("sessionTitle").is_none(), "{packet}");
+
+    let mut model = Model::new("session-title-rule").with_personal_settings();
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"session":{"titleRule":"{request} · {run} · {repo}"}}"#,
+    )]);
+    let secret = ["Bearer", &"a".repeat(32)].join(" ");
+    let request = format!("`Export` {secret}\nDo not include this line");
+    let packet = model.one(Call::send_with("start", json!({"request":request})));
+    let title = packet["sessionTitle"].as_str().unwrap();
+    assert!(
+        title.starts_with(&format!(
+            "Export Bearer [redacted] · {} · session-title-rule-",
+            packet["run"].as_str().unwrap()
+        )),
+        "{title}"
+    );
+    assert_eq!(title.chars().count(), 80);
+    assert!(title.ends_with('…'), "{title}");
+    assert!(model.one(Call::send("next")).get("sessionTitle").is_none());
+}
+
+#[test]
+fn personal_title_rule_reaches_the_builder_dispatch() {
+    let mut model = Model::new("builder-title-rule")
+        .with_personal_settings()
+        .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
+    let packet = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    let settings = ".git/personal/settings.json";
+    let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
+    let baseline = next(&mut model);
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"pullRequest":{"titleRule":""}}"#,
+    )]);
+    assert_eq!(next(&mut model), baseline);
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"pullRequest":{"titleRule":"Start with a verb"}}"#,
+    )]);
+    let revised = next(&mut model);
+    assert_eq!(
+        revised["dispatch"]["brief"].as_str().unwrap(),
+        format!(
+            "{}\nTitle rule: Start with a verb",
+            baseline["dispatch"]["brief"].as_str().unwrap()
+        )
+    );
+}
+
+#[test]
 fn every_logged_request_has_ms() {
     let mut model = Model::new("timing-every-request");
     let run = start(&mut model);
@@ -185,6 +246,93 @@ fn finish(model: &mut Model, run: &str, step: &str) -> Value {
         Call::send("done"),
     ]);
     replies.remove(0)
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_finish_is_sent_once_after_state_is_saved() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-finish").with_personal_settings();
+    let stub = Stub::new(
+        &model.repo,
+        true,
+        "grep -q '\"status\": \"finished\"' .git/adlc-next/runs/*/state.json",
+    );
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let run = start(&mut model);
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        assert_eq!(finish(&mut model, &run, step)["ok"], true);
+    }
+    model.one(Call::send("status"));
+    model.one(Call::send("done"));
+    stub.expect(&model.repo, &["Keep line breaks finished"]);
+    assert_eq!(events(model.log(&run)), vec![("finished".into(), true)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_handover_is_scrubbed_and_stop_is_silent() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-handover").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let secret = format!("Bearer {}", "a".repeat(32));
+    let started = model.one(Call::send_with("start", json!({
+        "request": format!("Export\trows {secret} ``private_example()`` src/private.rs\nfn private_example() {{}}")
+    })));
+    let run = started["run"].as_str().unwrap();
+    assert_refusal(&model.one(Call::send("done")), "not-ready");
+    model.one(Call::send("turn-ended"));
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("handover-stub-one")
+    );
+    let text = "Export rows Bearer [redacted] waits for a handover";
+    stub.expect(&model.repo, &[text]);
+    model.one(Call::send("next"));
+    let stopped = model.one(Call::send_with(
+        "answer",
+        json!({"question":"handover-stub-one","text":"stop"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    stub.expect(&model.repo, &[text]);
+    assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_failed_program_does_not_fail_finish() {
+    notification_unsuccessful_program("exit 7", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_hanging_program_does_not_fail_finish() {
+    notification_unsuccessful_program("exec sleep 30", true);
+}
+
+#[cfg(unix)]
+fn notification_unsuccessful_program(action: &str, hangs: bool) {
+    use std::time::{Duration, Instant};
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-failure").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, action);
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let run = start(&mut model);
+    for step in ["stub-one", "stub-two"] {
+        assert_eq!(finish(&mut model, &run, step)["ok"], true);
+    }
+    let now = Instant::now();
+    assert_eq!(finish(&mut model, &run, "stub-three")["ok"], true);
+    assert!(now.elapsed() < Duration::from_secs(7));
+    if hangs {
+        assert!(now.elapsed() >= Duration::from_secs(5));
+    }
+    stub.expect(&model.repo, &["Keep line breaks finished"]);
+    assert_eq!(events(model.log(&run)), vec![("finished".into(), false)]);
 }
 
 #[test]

@@ -23,12 +23,16 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    assert_eq!(reply["settings"].as_array().unwrap().len(), 3);
+    assert_eq!(reply["settings"].as_array().unwrap().len(), 11);
     assert_eq!(reply["settings"][1]["key"], "worktree.mode");
     assert_eq!(reply["settings"][1]["current"], "reuse");
     assert_eq!(reply["settings"][1]["source"], "default");
     assert_eq!(reply["settings"][2]["key"], "owner.away");
     assert_eq!(reply["settings"][2]["current"], "off");
+    assert_eq!(reply["settings"][3]["key"], "planReview.team");
+    assert_eq!(reply["settings"][3]["current"], false);
+    assert_eq!(reply["settings"][4]["key"], "approval.express");
+    assert_eq!(reply["settings"][4]["current"], false);
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -56,6 +60,14 @@ fn personal_settings_questions_and_round_trip() {
     assert_eq!(run(&["settings"])["settings"][1]["source"], "personal");
     assert_eq!(run(&["settings", "set", "owner.away", "10m"])["to"], "10m");
     assert_eq!(run(&["settings"])["settings"][2]["source"], "personal");
+    assert_eq!(
+        run(&["settings", "set", "planReview.team", "true"])["to"],
+        true
+    );
+    assert_eq!(
+        run(&["settings", "set", "approval.express", "true"])["to"],
+        true
+    );
     assert_eq!(
         run(&["settings", "set", "worktree.mode", "new"])["unchanged"],
         true
@@ -111,12 +123,17 @@ fn settings_refusal_codes_and_locked_questions() {
     let reply = run(&["settings"], false);
     assert!(reply["settings"][1]["lockedBy"].is_object());
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
+    let options = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
     assert_eq!(
-        reply["questions"]["select"]["questions"][0]["options"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2
+        options.len(),
+        reply["settings"].as_array().unwrap().len() - 1
+    );
+    assert!(
+        options
+            .iter()
+            .all(|option| option["label"] != reply["settings"][1]["title"])
     );
 }
 
@@ -131,8 +148,18 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     };
     let repo = fixture::Repo::new();
     let file = repo.0.join(".git/settings.json");
+    #[cfg(unix)]
+    let pinned = {
+        let folder = repo.0.join(".git/installed core");
+        std::fs::create_dir(&folder).unwrap();
+        let pinned = folder.join("adlc-next");
+        std::os::unix::fs::symlink(std::fs::canonicalize(&bin).unwrap(), &pinned).unwrap();
+        pinned
+    };
+    #[cfg(not(unix))]
+    let pinned = bin.clone();
     let mut serve = core::Serve::start_with_env(
-        &bin,
+        &pinned,
         &repo.0,
         &[("ADLC_NEXT_SETTINGS", file.to_str().unwrap())],
     )
@@ -145,10 +172,14 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             .ask(&request.to_string(), Duration::from_secs(10))
             .unwrap()
     };
-    let reply = ask(json!({"session":"owner","op":"command","arguments":"settings"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    let (_, settings) = reply["text"].as_str().unwrap().split_once("\n\n").unwrap();
-    let settings: Value = serde_json::from_str(settings).unwrap();
+    let listing = core::isolated_command(&pinned)
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", &file)
+        .arg("settings")
+        .output()
+        .unwrap();
+    assert!(listing.status.success(), "{listing:?}");
+    let settings: Value = serde_json::from_slice(&listing.stdout).unwrap();
     let options = settings["settings"]
         .as_array()
         .unwrap()
@@ -182,6 +213,10 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
+    let pinned = format!("'{}'", pinned.to_str().unwrap().replace('\'', "'\\''"));
+    let listing = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
+        "args":{"command":format!("{pinned} settings")}}));
+    assert_eq!(listing["decision"], "allow", "{listing}");
     for option in options {
         let command = option["apply"]["command"].as_str().unwrap();
         let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
@@ -201,6 +236,35 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
         ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
         ("owner", None, exe, "pullRequest.hold true", "deny"),
+        (
+            "owner",
+            None,
+            exe,
+            "pullRequest.titleRule 'Use short titles'",
+            "deny",
+        ),
+        (
+            "free",
+            None,
+            exe,
+            "branch.nameRule 'a $word; `name`; owner.away'",
+            "allow",
+        ),
+        (
+            "free",
+            None,
+            exe,
+            "session.titleRule 'It'\\''s {repo}'",
+            "allow",
+        ),
+        ("child", Some("free"), exe, "branch.nameRule ''", "deny"),
+        (
+            "owner",
+            None,
+            exe,
+            "branch.nameRule 'short'; touch src/lib.rs; 'rest'",
+            "deny",
+        ),
         ("free", None, exe, "owner.away 10m", "deny"),
         ("free", None, exe, "owner.away off", "allow"),
         (

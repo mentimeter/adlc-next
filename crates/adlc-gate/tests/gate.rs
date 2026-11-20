@@ -575,12 +575,13 @@ impl Fixture {
         });
     }
     fn chain_steps(&self, steps: &[&str], signed: bool, edit: impl Fn(usize, &mut Statement)) {
-        reuse_object_reads(|| self.chain_steps_scoped(steps, signed, edit));
+        reuse_object_reads(|| self.chain_steps_scoped(steps, signed, false, edit));
     }
     fn chain_steps_scoped(
         &self,
         steps: &[&str],
         signed: bool,
+        express: bool,
         edit: impl Fn(usize, &mut Statement),
     ) {
         // Appending statements changes the certificate ref, not these commit objects.
@@ -620,7 +621,9 @@ impl Fixture {
                 },
             };
             edit(index, &mut st);
-            let commit = if *step == "plan-approval" {
+            let commit = if *step == "plan-approval" && express {
+                append_express(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
             } else {
                 append(&self.repo.0, ID, st, &Signer::Unsigned)
@@ -1326,6 +1329,97 @@ fn plan_approval_on_base_passes() {
     });
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+fn express_report(config: &str, policy: Option<&str>) -> Report {
+    let mut f = Fixture::new(config);
+    if let Some(policy) = policy {
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        let base = f.repo.commit(".adlc/policy.json", policy);
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = base;
+    }
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_scoped(&steps, true, true, |_, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = vec![EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                }];
+            }
+        })
+    });
+    std::fs::write(
+        f.repo.0.join(".adlc/config.json"),
+        r#"{"gate":{"allowExpress":true}}"#,
+    )
+    .unwrap();
+    let report = f.report(Mode::Enforce);
+    if report.verdict != Verdict::Refused {
+        assert!(
+            f.comments
+                .entries
+                .borrow()
+                .iter()
+                .any(|comment| comment.body == report.text)
+        );
+    }
+    report
+}
+
+#[test]
+fn express_approval_requires_permission_from_the_trusted_base() {
+    let report = express_report(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+        None,
+    );
+    assert_eq!(report.verdict, Verdict::Fail);
+    assert!(report.text.contains("Plan approval by the express lane is not accepted here (gate.allowExpress); a person must approve the plan in a new run."), "{}", report.text);
+}
+
+#[test]
+fn permitted_express_approval_is_certified_and_disclosed() {
+    for (config, policy) in [
+        (
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowExpress":true}}"#,
+            None,
+        ),
+        (
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowExpress":false},"policy":".adlc/policy.json"}"#,
+            Some(r#"{"gate":{"allowExpress":true}}"#),
+        ),
+    ] {
+        let report = express_report(config, policy);
+        assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+        assert!(
+            report
+                .text
+                .contains("\nPlan approved by the express lane; no person approved the plan.\n"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn non_boolean_allow_express_refuses() {
+    let report = express_report(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowExpress":"yes"}}"#,
+        None,
+    );
+    assert_eq!(report.verdict, Verdict::Refused);
+    assert!(report.text.contains("gate.allowExpress"), "{}", report.text);
 }
 
 #[test]

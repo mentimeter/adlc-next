@@ -68,6 +68,115 @@ fn passes_open_pr_at_certified_head() {
     assert_eq!(scenario(|_, _| {}).1, Outcome::Pass);
 }
 #[test]
+fn personal_draft_and_title_rule_change_publication_instructions() {
+    use adlc_core::{engine::Engine, git::discover, state, steps};
+    use serde_json::json;
+    const CHILD: &str = "TEST_PUBLICATION_SETTINGS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let repo = Repo::new();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "personal_draft_and_title_rule_change_publication_instructions",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("ADLC_NEXT_SETTINGS", repo.0.join(".git/settings.json"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let top = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    let path = top.join(".git/settings.json");
+    let repo = discover(&top).unwrap();
+    let pull = adlc_core::pull_request_step::step();
+    let ordinary = pull.instruction.to_owned();
+    let builtin = steps::builtin();
+    let minimal = builtin
+        .steps()
+        .iter()
+        .find(|step| step.id == "minimal")
+        .unwrap();
+    let minimal = steps::Step { ..*minimal };
+    let table = steps::StepTable::new(vec![pull, minimal]).unwrap();
+    let engine = Engine::new(top, table);
+    let start =
+        engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap();
+    let mut st = state::load(&repo.common_dir, run).unwrap();
+    let packet = |st: &state::RunState| {
+        engine.packet(st, &repo).unwrap()["instruction"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for settings in [
+        r#"{"pullRequest":{"draft":false}}"#,
+        r#"{"pullRequest":{"titleRule":""}}"#,
+    ] {
+        std::fs::write(&path, settings).unwrap();
+        assert_eq!(packet(&st), ordinary);
+    }
+    let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb"}}"#;
+    std::fs::write(&path, preferences).unwrap();
+    assert_eq!(
+        packet(&st),
+        format!(
+            "{}\nTitle rule: Start with a verb",
+            ordinary.replace("gh pr create ", "gh pr create --draft ")
+        )
+    );
+    let nudge = engine.handle(&json!({"session":"publication","op":"turn-ended"}));
+    let nudge = nudge["nudge"].as_str().unwrap();
+    assert!(nudge.contains("gh pr create --draft"), "{nudge}");
+    assert!(
+        nudge.ends_with("\nTitle rule: Start with a verb"),
+        "{nudge}"
+    );
+    std::fs::write(
+        state::run_dir(&repo.common_dir, run).join("plan-review.json"),
+        json!({
+            "schema":"adlc.plan-review/1","digest":"unused","reviewers":[],"state":"approved",
+            "draft":{"number":7,"url":"https://example.test/pull/7","author":"owner"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let kept = packet(&st);
+    assert!(
+        kept.contains("gh pr edit 7") && kept.contains("Leave it as a draft"),
+        "{kept}"
+    );
+    assert!(!kept.contains("gh pr ready"), "{kept}");
+    assert!(kept.ends_with("\nTitle rule: Start with a verb"), "{kept}");
+    std::fs::remove_file(&path).unwrap();
+    let before = packet(&st);
+    assert!(before.contains("gh pr ready 7"), "{before}");
+    std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
+    assert_eq!(packet(&st), before);
+    st.open = 1;
+    let before = packet(&st);
+    std::fs::write(&path, r#"{"pullRequest":{"titleRule":""}}"#).unwrap();
+    assert_eq!(packet(&st), before);
+    std::fs::write(&path, preferences).unwrap();
+    assert_eq!(
+        packet(&st),
+        format!("{before}\nTitle rule: Start with a verb")
+    );
+    st.open = 0;
+    st.eval = true;
+    assert_eq!(packet(&st), ordinary);
+    st.open = 1;
+    assert_eq!(packet(&st), before);
+}
+
+#[test]
 fn no_pr_names_gh_pr_create() {
     next(
         scenario(|_, p| p.head_ref = "other".into()).1,

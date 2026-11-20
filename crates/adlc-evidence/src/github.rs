@@ -59,8 +59,16 @@ impl GitHub {
         if !["GET", "POST", "PATCH"].contains(&method)
             || !path.starts_with('/')
             || !path
+                .split('?')
+                .next()
+                .unwrap_or_default()
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"/-_.?=&".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
+            || path.split_once('?').is_some_and(|(_, query)| {
+                !query
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.=&%".contains(&b))
+            })
         {
             return Err(invalid("Invalid GitHub API operation."));
         }

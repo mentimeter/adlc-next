@@ -1,5 +1,6 @@
 //! Personal choices and advisory working-tree defaults. Worktree behaviour lives elsewhere.
 use crate::refusal::Refusal;
+pub use adlc_paths::config::PlanReview;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -19,11 +20,28 @@ pub enum WorktreeMode {
     Off,
 }
 
+#[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum QuestionsLevel {
+    #[default]
+    Default,
+    CloseCalls,
+    EveryChoice,
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub pull_request_hold: bool,
     pub worktree_mode: WorktreeMode,
     pub owner_away: String,
+    pub plan_review_team: bool,
+    pub approval_express: bool,
+    pub pull_request_draft: bool,
+    pub pull_request_title_rule: String,
+    pub branch_name_rule: String,
+    pub session_title_rule: String,
+    pub questions_level: QuestionsLevel,
+    pub notify_waiting: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -31,6 +49,14 @@ impl Default for Settings {
             pull_request_hold: false,
             worktree_mode: WorktreeMode::default(),
             owner_away: "off".into(),
+            plan_review_team: false,
+            approval_express: false,
+            pull_request_draft: false,
+            pull_request_title_rule: String::new(),
+            branch_name_rule: String::new(),
+            session_title_rule: String::new(),
+            questions_level: QuestionsLevel::default(),
+            notify_waiting: false,
         }
     }
 }
@@ -49,11 +75,23 @@ struct Definition {
     options: Vec<OptionValue>,
     default: Value,
 }
+impl Definition {
+    fn is_text(&self) -> bool {
+        self.options.is_empty()
+    }
+}
 fn definitions() -> Vec<Definition> {
     let option = |value, label, description| OptionValue {
         value,
         label,
         description,
+    };
+    let text = |key, title, meaning| Definition {
+        key,
+        title,
+        meaning,
+        default: json!(""),
+        options: vec![],
     };
     vec![
         Definition {
@@ -127,20 +165,168 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "planReview.team",
+            title: "Plan review",
+            meaning: "Open the plan for team review before approval.",
+            default: json!(false),
+            options: vec![
+                option(
+                    json!(false),
+                    "Off",
+                    "Do not request team review unless the repository enables it.",
+                ),
+                option(
+                    json!(true),
+                    "Team review",
+                    "Open the plan for team review when approval is required.",
+                ),
+            ],
+        },
+        Definition {
+            key: "approval.express",
+            title: "Express approval",
+            meaning: "Let the core approve eligible plans without a person.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Do not use the express lane."),
+                option(
+                    json!(true),
+                    "Express",
+                    "Use the express lane for plans that meet its risk checks.",
+                ),
+            ],
+        },
+        Definition {
+            key: "pullRequest.draft",
+            title: "Draft pull request",
+            meaning: "Leave the pull request as a draft after certification.",
+            default: json!(false),
+            options: vec![
+                option(
+                    json!(false),
+                    "Ready",
+                    "Leave the pull request ready for review.",
+                ),
+                option(json!(true), "Draft", "Leave the pull request as a draft."),
+            ],
+        },
+        text(
+            "pullRequest.titleRule",
+            "Pull request title rule",
+            "Type a rule for commit subjects and pull request titles. An empty answer clears it.",
+        ),
+        text(
+            "branch.nameRule",
+            "Branch name rule",
+            "Type a rule for branch names. It is saved but does not name branches yet. An empty answer clears it.",
+        ),
+        text(
+            "session.titleRule",
+            "Session title rule",
+            "Type a title template using {request}, {repo} or {run}. An empty answer keeps the harness title.",
+        ),
+        Definition {
+            key: "questions.level",
+            title: "Planning questions",
+            meaning: "Choose which choices the planner asks about.",
+            default: json!("default"),
+            options: vec![
+                option(
+                    json!("default"),
+                    "Default",
+                    "Use the usual planning questions.",
+                ),
+                option(
+                    json!("close-calls"),
+                    "Close calls",
+                    "Ask only when there is no clear recommended answer.",
+                ),
+                option(
+                    json!("every-choice"),
+                    "Every choice",
+                    "Ask about each choice the spec makes.",
+                ),
+            ],
+        },
+        Definition {
+            key: "notify.waiting",
+            title: "Waiting notifications",
+            meaning: "Get one notification when the run starts waiting for you and one when it finishes.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Do not send waiting notifications."),
+                option(
+                    json!(true),
+                    "On",
+                    "Send one notification when the run starts waiting for you and one when it finishes.",
+                ),
+            ],
+        },
     ]
 }
+fn known_keys() -> String {
+    definitions()
+        .iter()
+        .map(|d| d.key)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn valid_text(key: &str, text: &str) -> bool {
+    if text.chars().count() > 200
+        || text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        return false;
+    }
+    key != "session.titleRule" || fill_session_rule(text, "", "", "").is_some()
+}
+
+fn fill_session_rule(mut rule: &str, request: &str, repo: &str, run: &str) -> Option<String> {
+    let mut title = String::new();
+    while let Some(index) = rule.find(['{', '}']) {
+        title.push_str(&rule[..index]);
+        let (placeholder, rest) = rule[index..].split_once('}')?;
+        title.push_str(match placeholder {
+            "{request" => request,
+            "{repo" => repo,
+            "{run" => run,
+            _ => return None,
+        });
+        rule = rest;
+    }
+    title.push_str(rule);
+    Some(title)
+}
+
 fn invalid(path: &Path, key: &str) -> Refusal {
     Refusal::new(
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use a boolean for pullRequest.hold, reuse, new, ask or off for worktree.mode, and off, 5m, 10m, 30m or 1h for owner.away. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, and default, close-calls or every-choice for questions.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
 }
 fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
-    read_sections(path, optional, &["pullRequest", "worktree", "owner"])
+    read_sections(
+        path,
+        optional,
+        &[
+            "pullRequest",
+            "worktree",
+            "owner",
+            "planReview",
+            "approval",
+            "branch",
+            "session",
+            "questions",
+            "notify",
+        ],
+    )
 }
 fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value, Refusal> {
     let text = match fs::read_to_string(path) {
@@ -148,24 +334,19 @@ fn read_sections(path: &Path, optional: bool, sections: &[&str]) -> Result<Value
         Err(error) if optional && error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(json!({}));
         }
-        Err(_) => return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away")),
+        Err(_) => return Err(invalid(path, &known_keys())),
     };
-    let object: Ordered = serde_json::from_str(&text).map_err(|error| {
-        invalid(
-            path,
-            &format!("pullRequest.hold, worktree.mode, owner.away: {error}"),
-        )
-    })?;
+    let object: Ordered = serde_json::from_str(&text)
+        .map_err(|error| invalid(path, &format!("{}: {error}", known_keys())))?;
     for (key, raw) in &object.0 {
         if sections.contains(&key.as_str()) {
             let _: Ordered = serde_json::from_str(raw.get())
                 .map_err(|error| invalid(path, &format!("{key}: {error}")))?;
         }
     }
-    let value: Value = serde_json::from_str(&text)
-        .map_err(|_| invalid(path, "pullRequest.hold, worktree.mode, owner.away"))?;
+    let value: Value = serde_json::from_str(&text).map_err(|_| invalid(path, &known_keys()))?;
     if !value.is_object() {
-        return Err(invalid(path, "pullRequest.hold, worktree.mode, owner.away"));
+        return Err(invalid(path, &known_keys()));
     }
     Ok(value)
 }
@@ -186,11 +367,17 @@ fn selected(value: &Value, definition: &Definition, path: &Path) -> Result<Optio
         .transpose()
 }
 fn validate(value: &Value, definition: &Definition, path: &Path) -> Result<Value, Refusal> {
-    if definition
-        .options
-        .iter()
-        .any(|option| option.value == *value)
-    {
+    let valid = if definition.is_text() {
+        value
+            .as_str()
+            .is_some_and(|text| valid_text(definition.key, text))
+    } else {
+        definition
+            .options
+            .iter()
+            .any(|option| option.value == *value)
+    };
+    if valid {
         Ok(value.clone())
     } else {
         Err(invalid(path, definition.key))
@@ -203,15 +390,57 @@ fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Opt
         None => home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json")),
     }
 }
-fn configured_path() -> Option<PathBuf> {
+pub(crate) fn configured_path() -> Option<PathBuf> {
     personal_path(
         std::env::var_os("ADLC_NEXT_SETTINGS"),
         std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
     )
 }
+pub(crate) fn first_title_line(text: &str) -> &str {
+    text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default()
+}
+
+pub(crate) fn scrub_title(text: &str) -> String {
+    let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .collect();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    adlc_evidence::scrub(text, &known)
+}
+
+pub(crate) fn title_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| *c != '`').map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            c
+        }
+    })
+}
+
+pub(crate) fn short_title(text: &str) -> String {
+    let mut chars = title_chars(text);
+    let mut short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        short.pop();
+        short.push('…');
+    }
+    short
+}
+
 impl Settings {
     pub fn load() -> Result<Self, Refusal> {
-        configured_path().map_or(Ok(Self::default()), |path| Self::read(&path))
+        Self::load_for_run(false)
+    }
+    /// Choices that already controlled run steps before packet preferences.
+    pub(crate) fn load_legacy() -> Result<Self, Refusal> {
+        Self::load_for_run(true)
+    }
+    pub(crate) fn load_for_run(eval: bool) -> Result<Self, Refusal> {
+        configured_path().map_or(Ok(Self::default()), |path| Self::read_for_run(&path, eval))
     }
     pub fn from_paths(
         override_path: Option<OsString>,
@@ -220,24 +449,90 @@ impl Settings {
         personal_path(override_path, home).map_or(Ok(Self::default()), |path| Self::read(&path))
     }
     pub fn read(path: &Path) -> Result<Self, Refusal> {
-        let value = read_object(path, true)?;
+        Self::read_for_run(path, false)
+    }
+
+    pub(crate) fn session_title(&self, request: &str, repo: &Path, run: &str) -> Option<String> {
+        if self.session_title_rule.is_empty() {
+            return None;
+        }
+        let repo = repo
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let request = scrub_title(first_title_line(request));
+        let title = fill_session_rule(&self.session_title_rule, &request, &repo, run)?;
+        Some(short_title(&title))
+    }
+    fn read_for_run(path: &Path, legacy_only: bool) -> Result<Self, Refusal> {
+        let value = if legacy_only {
+            read_sections(path, true, &["pullRequest", "worktree", "owner"])?
+        } else {
+            read_object(path, true)?
+        };
         let definitions = definitions();
+        let get = |key| -> Result<Value, Refusal> {
+            let definition = definitions
+                .iter()
+                .find(|d| d.key == key)
+                .expect("known setting");
+            Ok(selected(&value, definition, path)?.unwrap_or_else(|| definition.default.clone()))
+        };
+        let boolean =
+            |key| -> Result<bool, Refusal> { Ok(get(key)?.as_bool().expect("validated boolean")) };
+        let text = |key| -> Result<String, Refusal> {
+            Ok(get(key)?.as_str().expect("validated text").to_owned())
+        };
         Ok(Self {
-            pull_request_hold: selected(&value, &definitions[0], path)?
-                .unwrap_or(json!(false))
-                .as_bool()
-                .expect("validated boolean"),
-            worktree_mode: serde_json::from_value(
-                selected(&value, &definitions[1], path)?.unwrap_or(json!("reuse")),
-            )
-            .expect("validated mode"),
-            owner_away: selected(&value, &definitions[2], path)?
-                .unwrap_or(json!("off"))
-                .as_str()
-                .expect("validated away setting")
-                .into(),
+            pull_request_hold: boolean("pullRequest.hold")?,
+            worktree_mode: serde_json::from_value(get("worktree.mode")?).expect("validated mode"),
+            owner_away: text("owner.away")?,
+            ..if legacy_only {
+                Self::default()
+            } else {
+                Self {
+                    plan_review_team: boolean("planReview.team")?,
+                    approval_express: boolean("approval.express")?,
+                    pull_request_draft: boolean("pullRequest.draft")?,
+                    pull_request_title_rule: text("pullRequest.titleRule")?,
+                    branch_name_rule: text("branch.nameRule")?,
+                    session_title_rule: text("session.titleRule")?,
+                    questions_level: serde_json::from_value(get("questions.level")?)
+                        .expect("validated questions level"),
+                    notify_waiting: boolean("notify.waiting")?,
+                    ..Self::default()
+                }
+            }
         })
     }
+
+    /// Resolve team review against the run's base, never the working tree.
+    pub fn team_review(
+        &self,
+        repo: &crate::git::Repo,
+        st: &crate::state::RunState,
+    ) -> Result<PlanReview, Refusal> {
+        if st.eval {
+            return Ok(PlanReview::default());
+        }
+        let mut review = crate::signals::run_base_config(repo, st)?
+            .as_ref()
+            .map(repository_plan_review)
+            .transpose()?
+            .unwrap_or_default();
+        review.team |= self.plan_review_team;
+        Ok(review)
+    }
+}
+
+pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusal> {
+    PlanReview::from_config(value).map_err(|error| {
+        Refusal::new(
+            "config",
+            error.message,
+            "Fix .adlc/config.json, then retry.",
+        )
+    })
 }
 
 struct Resolved {
@@ -262,9 +557,10 @@ impl Context {
         let config_path = repo.as_ref().map(|repo| repo.top.join(".adlc/config.json"));
         let config = config_path
             .as_deref()
-            .map(|path| read_object(path, true))
+            .map(|path| read_sections(path, true, &["pullRequest", "worktree", "owner"]))
             .transpose()?
             .unwrap_or(json!({}));
+        let review = repository_plan_review(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
         let policy_path = config
@@ -324,20 +620,25 @@ impl Context {
                 current = value;
                 source = "repository";
             }
+            if definition.key == "planReview.team" && review.team {
+                current = json!(true);
+                source = "repository";
+            }
             if let Some(path) = &file
                 && let Some(value) = selected(&personal, &definition, path)?
             {
                 current = value;
                 source = "personal";
             }
-            let locked_by =
-                if let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key)) {
-                    current = validate(value, &definition, policy_path.as_deref().unwrap())?;
-                    source = "organisation";
-                    policy_path.clone()
-                } else {
-                    None
-                };
+            let locked_by = if !matches!(definition.key, "planReview.team" | "approval.express")
+                && let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key))
+            {
+                current = validate(value, &definition, policy_path.as_deref().unwrap())?;
+                source = "organisation";
+                policy_path.clone()
+            } else {
+                None
+            };
             values.push(Resolved {
                 definition,
                 current,
@@ -368,16 +669,10 @@ impl Context {
                     .zip(&resolved.definition.options)
                 {
                     let answer = option_text(option);
-                    let args = ["settings", "set", resolved.definition.key, answer.as_str()];
-                    let command = format!(
-                        "{} {}",
-                        shell_quote(exe),
-                        args.iter()
-                            .map(|arg| shell_quote(arg))
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    );
-                    printed["apply"] = json!({"args":args,"command":command});
+                    printed["apply"] = apply(exe, resolved.definition.key, &answer);
+                }
+                if resolved.definition.is_text() {
+                    value["apply"] = apply(exe, resolved.definition.key, "<text>");
                 }
                 value
             })
@@ -389,6 +684,19 @@ impl Context {
                 continue;
             }
             let definition = &resolved.definition;
+            if definition.is_text() {
+                let current = resolved.current.as_str().expect("validated text");
+                let label = if current.is_empty() {
+                    "(empty)"
+                } else {
+                    current
+                };
+                options
+                    .push(json!({"label":definition.title,"description":format!("Now: {label}")}));
+                // The harness adds a free-form answer. No choices makes it the only answer.
+                ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":[]}]}));
+                continue;
+            }
             let label = definition
                 .options
                 .iter()
@@ -403,6 +711,15 @@ impl Context {
         json!({"ok":true,"file":self.file,"settings":settings,"questions":{
             "select":{"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]},"ask":ask}})
     }
+}
+fn apply(exe: &str, key: &str, answer: &str) -> Value {
+    let args = ["settings", "set", key, answer];
+    let command = format!(
+        "{} settings set {key} {}",
+        shell_quote(exe),
+        shell_quote(answer)
+    );
+    json!({"args":args,"command":command})
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
     let exe = current_core().ok_or_else(|| {
@@ -423,14 +740,33 @@ fn current_core() -> Option<String> {
         .ok()
 }
 
+pub(crate) enum LiteralCommand {
+    List,
+    Set(&'static str, Value),
+}
+
 /// Only literal settings calls bypass the open step's repository-write scope.
 /// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static str, Value)> {
+pub(crate) fn literal_command(tool: &str, args: &Value) -> Option<LiteralCommand> {
     if !matches!(tool, "bash" | "shell") {
         return None;
     }
     let command = args.get("command")?.as_str()?.trim();
     let exe = current_core()?;
+    if let Some(words) = adlc_paths::shell::literal_words(command)
+        && let [program, sub, action, key, answer] = words.as_slice()
+        && program == &exe
+        && sub == "settings"
+        && action == "set"
+        && matches!(
+            key.as_str(),
+            "owner.away" | "approval.express" | "planReview.team"
+        )
+    {
+        let definition = definitions().into_iter().find(|def| def.key == key)?;
+        return match_answer(&definition, answer)
+            .map(|value| LiteralCommand::Set(definition.key, value));
+    }
     let mut prefixes = vec![
         shell_quote(&exe),
         format!("'{}'", exe.replace('\'', "'\\''")),
@@ -441,8 +777,33 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
     }
     let rest = prefixes
         .iter()
-        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings set ")))?;
+        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")));
+    let Some(rest) = rest else {
+        // Doctor may pin the absolute symlink used to start this process,
+        // even when the OS reports its resolved path as current_exe.
+        let pin = command.strip_suffix(" settings")?;
+        let invoked = std::env::args_os().next()?.into_string().ok()?;
+        return (Path::new(&invoked).is_absolute()
+            && pin == single_quote(&invoked)
+            && fs::canonicalize(&invoked).ok()? == fs::canonicalize(&exe).ok()?)
+        .then_some(LiteralCommand::List);
+    };
+    if rest.is_empty() {
+        return Some(LiteralCommand::List);
+    }
+    let rest = rest.strip_prefix(" set ")?;
     let (key, token) = rest.split_once(' ')?;
+    let definition = definitions()
+        .into_iter()
+        .find(|definition| definition.key == key)?;
+    if definition.is_text() {
+        let text = token
+            .strip_prefix('\'')?
+            .strip_suffix('\'')?
+            .replace("'\\''", "'");
+        return (single_quote(&text) == token)
+            .then(|| LiteralCommand::Set(definition.key, json!(text)));
+    }
     let answer = if (token.starts_with('\'') && token.ends_with('\''))
         || (token.starts_with('"') && token.ends_with('"'))
     {
@@ -453,15 +814,7 @@ pub(crate) fn literal_set_command(tool: &str, args: &Value) -> Option<(&'static 
         }
         token
     };
-    definitions()
-        .into_iter()
-        .find(|definition| definition.key == key && match_answer(definition, answer).is_some())
-        .map(|definition| {
-            (
-                definition.key,
-                match_answer(&definition, answer).expect("matched value"),
-            )
-        })
+    match_answer(&definition, answer).map(|value| LiteralCommand::Set(definition.key, value))
 }
 
 fn shell_quote(text: &str) -> String {
@@ -475,7 +828,7 @@ fn shell_quote(text: &str) -> String {
         single_quote(text)
     }
 }
-fn single_quote(text: &str) -> String {
+pub(crate) fn single_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
@@ -491,6 +844,9 @@ fn option_text(option: &OptionValue) -> String {
         .map_or_else(|| option.value.to_string(), str::to_string)
 }
 fn match_answer(definition: &Definition, answer: &str) -> Option<Value> {
+    if definition.is_text() {
+        return valid_text(definition.key, answer).then(|| json!(answer));
+    }
     definition
         .options
         .iter()
@@ -509,10 +865,22 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
             Refusal::new(
                 "setting-unknown",
                 format!("Unknown setting: {key}."),
-                "Use pullRequest.hold, worktree.mode or owner.away, then retry.",
+                format!("Use one of {}, then retry.", known_keys()),
             )
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {
+        if definition.is_text() {
+            let placeholders = if key == "session.titleRule" {
+                " Use only {request}, {repo} and {run} as placeholders."
+            } else {
+                ""
+            };
+            return Refusal::new(
+                "setting-value",
+                format!("Invalid text for {key}."),
+                format!("Use one line of at most 200 characters with no control characters, or an empty value to clear it.{placeholders}"),
+            );
+        }
         Refusal::new(
             "setting-value",
             format!("Invalid value for {key}: {answer}."),

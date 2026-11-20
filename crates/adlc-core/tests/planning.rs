@@ -7,6 +7,71 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+#[cfg(unix)]
+#[test]
+fn notification_planning_wait_uses_ticket_title_and_does_not_repeat() {
+    notification_planning_wait(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_harness_gets_payload_without_running_notifier() {
+    notification_planning_wait(true);
+}
+
+#[cfg(unix)]
+fn notification_planning_wait(harness: bool) {
+    use support::notifier::{Stub, events};
+    let mut model = Model::builtin("notify-planning").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({
+            "request":"Please add an export",
+            "capabilities":{"notifications":harness},
+        }),
+    ));
+    let run = started["run"].as_str().unwrap();
+    valid_files(&mut model, run);
+    write(
+        &mut model,
+        run,
+        "questions.json",
+        r#"[{"id":"D1","text":"Which `private_example()` output?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+    );
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let text = "Export rows waits for your answer to a planning question";
+    assert_eq!(
+        run_state(&model, run)["lastNotifiedMoment"],
+        "planning-question"
+    );
+    if harness {
+        assert_eq!(
+            reply["notification"],
+            json!({"title":Stub::title(&model.repo),"text":text})
+        );
+    } else {
+        assert!(reply.get("notification").is_none(), "{reply}");
+    }
+    model.replay(vec![Call::Restart {
+        session: "s-1".into(),
+    }]);
+    for op in ["next", "status", "done"] {
+        assert!(model.one(Call::send(op)).get("notification").is_none());
+    }
+    if harness {
+        stub.expect(&model.repo, &[]);
+    } else {
+        stub.expect(&model.repo, &[text]);
+    }
+    assert_eq!(
+        events(model.log(run)),
+        vec![("planning-question".into(), true)]
+    );
+}
+
 #[path = "support/run_documents.rs"]
 mod run_documents_fixture;
 
@@ -1737,6 +1802,61 @@ fn start_dispatches_the_planner() {
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.contains(&run) && brief.contains("Export rows as text"));
     assert!(brief.split_whitespace().count() <= 300);
+}
+
+#[test]
+fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
+    let mut model = Model::builtin("personal-planning").with_personal_settings();
+    let request = "Export rows. ".repeat(220);
+    let started = model.one(Call::send_with("start", json!({"request":request})));
+    let run = started["run"].as_str().unwrap();
+    let settings = ".git/personal/settings.json";
+    let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
+    for step in ["plan", "questions"] {
+        model.replay(vec![Call::write(settings, "{}")]);
+        if step == "questions" {
+            questions(&mut model, run);
+        }
+        let baseline = next(&mut model);
+        assert_eq!(baseline["step"], step, "{baseline}");
+        for defaults in [
+            r#"{"questions":{"level":"default"}}"#,
+            r#"{"pullRequest":{"titleRule":""}}"#,
+            r#"{"branch":{"nameRule":""}}"#,
+            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
+            r#"{"notify":{"waiting":false}}"#,
+        ] {
+            model.replay(vec![Call::write(settings, defaults)]);
+            assert_eq!(next(&mut model), baseline, "{defaults}");
+        }
+        for (level, expected) in [
+            ("close-calls", "no clear recommended answer"),
+            ("every-choice", "each choice the spec makes"),
+        ] {
+            model.replay(vec![Call::write(
+                settings,
+                json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}}).to_string(),
+            )]);
+            let mut packet = next(&mut model);
+            let brief = packet["dispatch"]["brief"].as_str().unwrap();
+            assert!(brief.contains(expected), "{brief}");
+            assert!(
+                brief.ends_with("\nTitle rule: Use imperative verbs"),
+                "{brief}"
+            );
+            assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+            packet["dispatch"]["brief"] = baseline["dispatch"]["brief"].clone();
+            assert_eq!(packet, baseline);
+        }
+        model.replay(vec![Call::write(
+            settings,
+            json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}}).to_string(),
+        )]);
+        let packet = next(&mut model);
+        let brief = packet["dispatch"]["brief"].as_str().unwrap();
+        assert!(brief.contains("\nTitle rule: "), "{brief}");
+        assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+    }
 }
 
 #[test]

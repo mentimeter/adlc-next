@@ -22,9 +22,7 @@ A change with no signals takes the minimal path. See [the step contract](docs/co
 The [pull-request tail](docs/decisions/015-pull-request-step.md) checks the open pull request after certification;
 personal `pullRequest.hold` stops before that tail, leaving the pull request to you.
 
-Use `/adlc-next-settings` (or `/adlc-next settings`) to pick personal settings in OpenCode.
-`adlc-next settings` lists choices and their sources; `adlc-next settings set pullRequest.hold true` changes one.
-Available keys are `pullRequest.hold`, `worktree.mode` and `owner.away`. The core reads the worktree choice; its behaviour is pending #325.
+Use the `adlc-next-user-config` skill to view or change personal settings.
 
 Eval policies are not settings. A harness sets `ADLC_NEXT_EVAL` before starting the core, pointing to
 an external `adlc.eval/1` config. Its `questions` section can use

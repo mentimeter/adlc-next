@@ -25,6 +25,82 @@ fn generate_key(path: &Path) {
 }
 
 #[test]
+fn eval_start_ignores_personal_titles_and_planning_preferences() {
+    let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let stub = support::notifier::Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![
+        ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
+        (stub.env().0, stub.env().1.into()),
+    ]);
+    let file = ".git/personal/settings.json";
+    model.replay(vec![support::model::Call::write(
+        file,
+        r#"{
+        "pullRequest":{"draft":true,"titleRule":"Start with a verb"},
+        "branch":{"nameRule":"topic"},"session":{"titleRule":"{request}"},
+        "questions":{"level":"every-choice"},"notify":{"waiting":true}
+    }"#,
+    )]);
+    let started = model.one(support::model::Call::send_with(
+        "start",
+        json!({"request":"Export rows"}),
+    ));
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started.get("sessionTitle").is_none(), "{started}");
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
+        "{brief}"
+    );
+    let next = |model: &mut support::model::Model| {
+        model.one(support::model::Call::send_with(
+            "next",
+            json!({"id":"preferences"}),
+        ))
+    };
+    let configured = next(&mut model);
+    model.replay(vec![support::model::Call::write(file, "{}")]);
+    assert_eq!(next(&mut model), configured);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
+    use support::{
+        model::{Call, Model, note_path},
+        notifier::{Stub, events},
+    };
+    let mut model = Model::new("notify-eval").with_personal_settings();
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![
+        ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
+        (stub.env().0, stub.env().1.into()),
+    ]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows","capabilities":{"notifications":true}}),
+    ));
+    assert_eq!(started["eval"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    let mut last = Value::Null;
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        last = model
+            .replay(vec![
+                Call::write(note_path(run, step), "finished\n"),
+                Call::send("done"),
+            ])
+            .remove(0);
+        assert_eq!(last["ok"], true, "{last}");
+        assert!(last.get("notification").is_none(), "{last}");
+    }
+    assert!(last["step"].is_null(), "{last}");
+    stub.expect(&model.repo, &[]);
+    assert!(events(model.log(run)).is_empty());
+}
+
+#[test]
 fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     let repo = support::scratch_repo("eval-auth");
     git_text(

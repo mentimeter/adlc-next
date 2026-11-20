@@ -63,9 +63,12 @@ impl Engine {
         match op {
             "command" => Some(match obj.get("arguments") {
                 None => Ok(json!({"ok":true,"text":command_text("")})),
-                Some(Value::String(args)) if matches!(args.trim(), "settings" | "/adlc-next settings") => {
-                    crate::settings::list(&self.cwd).map(|settings| json!({"ok":true,"text":format!(
-                        "Use the core settings JSON below, not remembered settings. Call the harness question tool once with questions.select exactly as printed. If none are picked, say nothing changed and stop. Call the question tool once more with the questions from the questions.ask entries of the picked settings, in picked order, exactly as printed. For owner.away, only off may be run by the agent: for any other value, show the printed apply.command and ask the person to run it in their terminal; never run it yourself or claim it changed. For other answers, run the matching option's printed apply.command word for word in the shell. It uses the absolute path of this running core for settings set; do not substitute a binary from PATH. This records the personal choice even when it equals current. End with one line per setting asked: '<title>: <old> -> <new>', '<title>: unchanged', or '<title>: waiting for terminal command'. On a refusal, show its message and next word for word and stop.\n\n{settings}" )}))
+                Some(Value::String(args))
+                    if matches!(args.trim(), "settings" | "/adlc-next settings") =>
+                {
+                    Ok(
+                        json!({"ok":true,"text":"Personal settings live in the adlc-next-user-config skill."}),
+                    )
                 }
                 Some(Value::String(args)) => {
                     let mut reply = json!({"ok":true,"text":command_text(args)});
@@ -107,6 +110,8 @@ impl Engine {
         if st.status != RunStatus::Open {
             return Ok(silent);
         }
+        let notifications =
+            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let before = st.clone();
         let away = (|| {
@@ -130,7 +135,14 @@ impl Engine {
             if let Some(wake) = wake {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+            notifications.persist(
+                &repo,
+                &dir,
+                &mut st,
+                &Value::Object(obj.clone()),
+                &mut reply,
+                None,
+            )?;
             return Ok(reply);
         }
         if scheduled || st.waiting_for != WaitingFor::Agent {
@@ -153,10 +165,17 @@ impl Engine {
             } else if current.is_some() {
                 let failure = st.counted_refusal.take().expect("matched refusal");
                 if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
-                    let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
+                    let mut reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
-                    persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                    notifications.persist(
+                        &repo,
+                        &dir,
+                        &mut st,
+                        &Value::Object(obj.clone()),
+                        &mut reply,
+                        None,
+                    )?;
                     return Ok(reply);
                 }
             }
@@ -169,7 +188,24 @@ impl Engine {
             return Ok(silent);
         }
         *count += 1;
-        let reply = json!({"ok":true,"nudge":format!("The open step is `{}`. {} Call adlc_next with action done when its work is ready, or next to see the packet again.",step.id,step.instruction_for(&st.run))});
+        let mut instruction = step.instruction_for(&st.run);
+        let settings =
+            matches!(step.id, "minimal" | "pull-request").then(|| Self::packet_settings(&st));
+        if step.id == "pull-request" && !st.eval {
+            instruction = crate::pull_request_step::instruction(
+                &dir,
+                instruction,
+                settings.as_ref().is_some_and(|s| s.pull_request_draft),
+            );
+        }
+        let mut nudge = format!(
+            "The open step is `{}`. {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
+            step.id
+        );
+        if let Some(settings) = &settings {
+            crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
+        }
+        let reply = json!({"ok":true,"nudge":nudge});
         persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }

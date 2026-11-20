@@ -141,13 +141,18 @@ impl Line {
 
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    targets_for_step(command, workdir, false)
+    targets_for_step(command, workdir, None)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PullRequest {
+    pub number: Option<u64>,
 }
 
 pub(crate) fn targets_for_step(
     command: &str,
     workdir: Option<&str>,
-    pull_request: bool,
+    pull_request: Option<PullRequest>,
 ) -> ShellTargets {
     match read_for_step(command, workdir, pull_request) {
         Ok(line) => ShellTargets::Known(line.targets()),
@@ -159,6 +164,32 @@ pub(crate) fn targets_for_step(
 /// every step. Only an unreadable command falls back to reserved text markers.
 pub fn reserved_signing(command: &str) -> bool {
     signing_denial(command).is_some()
+}
+
+/// The words of a single literal command, without shell quoting or operators.
+pub fn literal_words(command: &str) -> Option<Vec<String>> {
+    simple_runner(command).map(|runner| runner.words)
+}
+
+/// Find a setting as an unquoted shell word, including in literal wrapper scripts.
+pub fn mentions_setting(command: &str, key: &str) -> bool {
+    fn mentions(command: &str, key: &str, depth: usize) -> bool {
+        if command.to_ascii_lowercase().contains(key) {
+            return true;
+        }
+        depth < 4
+            && tokenise(command).is_ok_and(|tokens| {
+                tokens.into_iter().any(|token| match token {
+                    Token::Word(word) => {
+                        word.text.eq_ignore_ascii_case(key)
+                            || (word.text.contains(char::is_whitespace)
+                                && mentions(&word.text, key, depth + 1))
+                    }
+                    _ => false,
+                })
+            })
+    }
+    mentions(command, key, 0)
 }
 
 pub(crate) enum SigningDenial {
@@ -2640,10 +2671,14 @@ mod escape_fallback_tests {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
-    read_for_step(command, workdir, false)
+    read_for_step(command, workdir, None)
 }
 
-fn read_for_step(command: &str, workdir: Option<&str>, pull_request: bool) -> Result<Line, String> {
+fn read_for_step(
+    command: &str,
+    workdir: Option<&str>,
+    pull_request: Option<PullRequest>,
+) -> Result<Line, String> {
     read_checked_for_step(command, workdir, None, pull_request).map_err(|error| match error {
         ReadError::Unknown(why)
         | ReadError::Link(why)
@@ -2661,14 +2696,29 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
-    read_checked_for_step(command, workdir, root, false)
+    read_checked_for_step(command, workdir, root, None)
 }
 
 pub(crate) fn read_checked_for_step(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
-    pull_request: bool,
+    pull_request: Option<PullRequest>,
+) -> Result<Line, ReadError> {
+    read_checked_inner(command, workdir, root, pull_request, false)
+}
+
+/// Read the known writes even if the line also runs an unknown program.
+pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
+    read_checked_inner(command, workdir, Some(root), None, true).ok()
+}
+
+fn read_checked_inner(
+    command: &str,
+    workdir: Option<&str>,
+    root: Option<&str>,
+    pull_request: Option<PullRequest>,
+    keep_known: bool,
 ) -> Result<Line, ReadError> {
     if crate::broad::has_glob_markers(command) {
         return Err(
@@ -2729,7 +2779,11 @@ pub(crate) fn read_checked_for_step(
         let mut restored = Vec::new();
         let mut removal = Removal::default();
         for (kind, file) in &cmd.redirects {
-            let text = file.literal()?;
+            let text = match file.literal() {
+                Ok(text) => text,
+                Err(_) if keep_known => continue,
+                Err(why) => return Err(why.into()),
+            };
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
             let writes = match kind {
                 Redirect::Write => true,
@@ -2741,6 +2795,9 @@ pub(crate) fn read_checked_for_step(
             }
         }
 
+        let redirect_targets = before
+            .iter()
+            .flat_map(|cwd| raws.iter().map(move |raw| target(raw, cwd)));
         let redirect_raws = raws.clone();
         let words = skip_assignments(&cmd.words);
         let earlier_destination_command = destination_may_have_changed;
@@ -2753,6 +2810,10 @@ pub(crate) fn read_checked_for_step(
                 Ok(name) => name,
                 Err(why) => {
                     unknown.get_or_insert(why);
+                    if keep_known {
+                        found.targets.extend(redirect_targets);
+                        line.commands.push(found);
+                    }
                     continue;
                 }
             };
@@ -2776,6 +2837,10 @@ pub(crate) fn read_checked_for_step(
             } else if !is_link_command(words)? {
                 if name == "gh" && cmd.words.len() != words.len() {
                     unknown.get_or_insert("gh after an environment assignment".into());
+                    if keep_known {
+                        found.targets.extend(redirect_targets);
+                        line.commands.push(found);
+                    }
                     continue;
                 }
                 let paths = match program_targets(words, pull_request) {
@@ -2784,6 +2849,10 @@ pub(crate) fn read_checked_for_step(
                         // Keep checking later directory changes even when an
                         // earlier program's writes are unknown.
                         unknown.get_or_insert(why);
+                        if keep_known {
+                            found.targets.extend(redirect_targets);
+                            line.commands.push(found);
+                        }
                         continue;
                     }
                 };
@@ -3006,7 +3075,7 @@ pub(crate) fn read_checked_for_step(
         }
         line.commands.push(found);
     }
-    if let Some(why) = unknown {
+    if !keep_known && let Some(why) = unknown {
         return Err(ReadError::Unknown(why));
     }
     Ok(line)
@@ -4574,7 +4643,7 @@ mod carry_tests {
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;
-        transfer_operands(words, &program_targets(words, false).unwrap())
+        transfer_operands(words, &program_targets(words, None).unwrap())
             .unwrap()
             .unwrap()
     }
@@ -5714,7 +5783,10 @@ mod gh_tests {
 }
 
 /// What the program of a simple command writes, by its arguments.
-fn program_targets(words: &[Word], pull_request: bool) -> Result<Vec<String>, String> {
+fn program_targets(
+    words: &[Word],
+    pull_request: Option<PullRequest>,
+) -> Result<Vec<String>, String> {
     let program = program_name(&words[0])?;
     let args = &words[1..];
     match program {
@@ -5786,7 +5858,7 @@ fn program_targets(words: &[Word], pull_request: bool) -> Result<Vec<String>, St
     }
 }
 
-fn gh_targets(args: &[Word], pull_request: bool) -> Result<Vec<String>, String> {
+fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<String>, String> {
     let unknown = || "gh with a command that is not a read or open of a pull request".to_string();
     if args.iter().any(|arg| {
         let option = arg.text.split('=').next().unwrap_or_default();
@@ -5803,10 +5875,24 @@ fn gh_targets(args: &[Word], pull_request: bool) -> Result<Vec<String>, String> 
     if group.text != "pr" {
         return Err(unknown());
     }
+    let is_run_number = |arg: &Word| {
+        pull_request.and_then(|pr| pr.number).is_some_and(|number| {
+            arg.literal().is_ok_and(|text| {
+                text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>() == Ok(number)
+            })
+        })
+    };
     match command.text.as_str() {
         "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
-        "create" | "reopen" if pull_request => Ok(Vec::new()),
-        "edit" if pull_request => {
+        "create" | "reopen" if pull_request.is_some() => Ok(Vec::new()),
+        "ready"
+            if pull_request.is_some()
+                && (rest.is_empty() || matches!(rest, [number] if is_run_number(number))) =>
+        {
+            Ok(Vec::new())
+        }
+        // Without a team review draft, keep the pull-request step's edit rule.
+        "edit" if pull_request.is_some_and(|pr| pr.number.is_none()) => {
             let mut args = rest.iter();
             while let Some(arg) = args.next() {
                 if !arg.text.starts_with('-') {
@@ -5818,6 +5904,29 @@ fn gh_targets(args: &[Word], pull_request: bool) -> Result<Vec<String>, String> 
                     .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
                 if !matches!(option, "--title" | "--body" | "--body-file")
                     || (!inline && args.next().is_none())
+                {
+                    return Err(unknown());
+                }
+            }
+            Ok(Vec::new())
+        }
+        "edit" if pull_request.is_some() => {
+            let mut args = rest.iter();
+            let mut has_number = false;
+            while let Some(arg) = args.next() {
+                let text = arg.literal().map_err(|_| unknown())?;
+                if !text.starts_with('-') {
+                    if has_number || !is_run_number(arg) {
+                        return Err(unknown());
+                    }
+                    has_number = true;
+                    continue;
+                }
+                let (option, inline) = text
+                    .split_once('=')
+                    .map_or((text, false), |(key, _)| (key, true));
+                if !matches!(option, "--title" | "--body" | "--body-file")
+                    || (!inline && args.next().is_none_or(|value| value.literal().is_err()))
                 {
                     return Err(unknown());
                 }

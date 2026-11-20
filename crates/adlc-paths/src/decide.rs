@@ -67,6 +67,77 @@ fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
 }
 
+/// Match visible writes to a protected file, even outside the repository.
+pub fn writes_protected_file(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> bool {
+    let (Some(volume), Some(file)) = (
+        protected
+            .ancestors()
+            .last()
+            .and_then(std::path::Path::to_str),
+        protected.to_str(),
+    ) else {
+        return false;
+    };
+    let Ok(file) = resolve(volume, None, file) else {
+        return false;
+    };
+    let matches = |target: &Target, subtree: bool| {
+        let path = root
+            .join(target.cwd.as_deref().unwrap_or(""))
+            .join(&target.raw);
+        path.to_str()
+            .and_then(|path| resolve(volume, None, path).ok())
+            .is_some_and(|path| {
+                path.text.iter().chain(&path.written).any(|written| {
+                    file.text.iter().chain(&file.written).any(|file| {
+                        written.eq_ignore_ascii_case(file)
+                            || (subtree && at_or_below(file, written))
+                    })
+                })
+            })
+    };
+    if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
+        let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
+            return false;
+        };
+        return shell::known_writes(command, args["workdir"].as_str(), root).is_some_and(|line| {
+            line.commands.iter().any(|cmd| {
+                cmd.targets.iter().any(|target| matches(target, false))
+                    || cmd.links.iter().any(|link| {
+                        link.places.iter().any(|place| {
+                            matches(&place.path, false)
+                                || (!link.symbolic && matches(&place.target, false))
+                        })
+                    })
+                    || cmd
+                        .subtrees
+                        .iter()
+                        .chain(&cmd.bsd_subtrees)
+                        .chain(&cmd.removed)
+                        .chain(&cmd.restored_below)
+                        .chain(&cmd.hard_link_sources)
+                        .any(|target| matches(target, true))
+                    || cmd.restored.iter().any(|target| matches(target, false))
+                    || (cmd.restores_worktree
+                        && matches(
+                            &Target {
+                                raw: ".".into(),
+                                cwd: None,
+                            },
+                            true,
+                        ))
+            })
+        });
+    }
+    matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)
+        if targets.iter().any(|target| matches(target, false)))
+}
+
 /// True when no `mayWrite` pattern matches every path.
 pub fn is_narrow(may_write: &[String]) -> bool {
     !may_write.iter().any(|p| glob::matches_every_path(p))
@@ -79,6 +150,16 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 /// Decides one tool call, with the commands listed for this run.
 pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
+    decide_with_pull_request(ctx, listed, tool, args, None)
+}
+
+fn decide_with_pull_request(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -165,8 +246,8 @@ pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Valu
     {
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
-    let access =
-        crate::tools::classify_for_step(&ctx.harness, tool, args, ctx.step == "pull-request");
+    let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
+    let access = crate::tools::classify_for_step(&ctx.harness, tool, args, pull_request);
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && windows_root(&ctx.root)
         && args["command"]
@@ -192,7 +273,7 @@ pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Valu
                     command,
                     args["workdir"].as_str(),
                     Some(&ctx.root),
-                    ctx.step == "pull-request",
+                    pull_request,
                 )
             {
                 match error {
@@ -222,7 +303,7 @@ pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Valu
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),
                     Some(&ctx.root),
-                    ctx.step == "pull-request",
+                    pull_request,
                 ) {
                     // Known runners can write through their own code even
                     // when the parser finds no explicit write targets.
@@ -1263,6 +1344,11 @@ pub trait RunLookup {
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
     }
+
+    /// The pull request recorded by team review, when there is one.
+    fn pull_request_number(&self, _run: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// Reads a caller's whole chain once. Loops and chains deeper than 32 deny.
@@ -1306,7 +1392,12 @@ pub fn decide_for_session(
     let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
     for (run, ctx) in steps {
         let decision = if shell {
-            decide_with(&ctx, &runs.listed_commands(&run), tool, args)
+            let number = if ctx.step == "pull-request" {
+                runs.pull_request_number(&run)
+            } else {
+                None
+            };
+            decide_with_pull_request(&ctx, &runs.listed_commands(&run), tool, args, number)
         } else {
             decide(&ctx, tool, args)
         };

@@ -8,6 +8,7 @@ use crate::git::{self, Repo};
 use crate::ids;
 use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
+use crate::settings::Settings;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
+mod notifier;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
@@ -228,6 +230,8 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
+        let notifications =
+            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
@@ -278,6 +282,7 @@ impl Engine {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;
             self.probe(&mut st, &repo);
+            self.refresh_team_review(&st, &repo, announce)?;
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
@@ -294,8 +299,25 @@ impl Engine {
                 ));
                 self.packet(&st, &repo)
             }
-            "done" if refresh_approval && !st.questions.is_empty() => self.packet(&st, &repo),
-            "done" => self.done(&mut st, &repo, obj, announce),
+            "done" if refresh_approval && !st.questions.is_empty() => {
+                if st.questions.iter().any(|question| {
+                    !original
+                        .questions
+                        .iter()
+                        .any(|previous| previous.id == question.id)
+                }) {
+                    self.settle_express(&mut st, &repo).and_then(|settled| {
+                        if settled {
+                            self.done(&mut st, &repo, &Map::new(), announce, false)
+                        } else {
+                            self.packet(&st, &repo)
+                        }
+                    })
+                } else {
+                    self.packet(&st, &repo)
+                }
+            }
+            "done" => self.done(&mut st, &repo, obj, announce, true),
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
@@ -362,7 +384,7 @@ impl Engine {
             }
             crate::eval::update_reply(&mut reply, &st);
         }
-        persist(&dir, &st, req, &reply, adopted)?;
+        notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         Ok(reply)
     }
 
@@ -461,36 +483,97 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        let setting = crate::settings::literal_set_command(tool, args);
-        let away_command = (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            || !adlc_paths::tools::known_tool(tool))
-            && adlc_paths::tools::command_texts(args)
-                .unwrap_or_default()
-                .iter()
-                .any(|command| command.to_ascii_lowercase().contains("owner.away"));
+        if crate::settings::configured_path()
+            .and_then(|path| std::path::absolute(path).ok())
+            .is_some_and(|path| {
+                adlc_paths::decide::writes_protected_file(&repo.top, &path, tool, args)
+            })
+        {
+            return Ok(
+                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the settings skill or ask the owner to change the setting in a terminal."}),
+            );
+        }
+        let setting = match crate::settings::literal_command(tool, args) {
+            Some(crate::settings::LiteralCommand::List) => {
+                return Ok(json!({"ok":true,"decision":"allow"}));
+            }
+            Some(crate::settings::LiteralCommand::Set(key, value)) => Some((key, value)),
+            None => None,
+        };
+        let guarded_setting = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            || !adlc_paths::tools::known_tool(tool)
+        {
+            let commands = adlc_paths::tools::command_texts(args).unwrap_or_default();
+            [
+                (
+                    "owner.away",
+                    "owner.away",
+                    json!("off"),
+                    "turn owner.away on",
+                ),
+                (
+                    "approval.express",
+                    "approval.express",
+                    json!(false),
+                    "turn approval.express on",
+                ),
+                (
+                    "planReview.team",
+                    "planreview.team",
+                    json!(true),
+                    "turn planReview.team off",
+                ),
+            ]
+            .into_iter()
+            .find(|(key, spelling, _, _)| {
+                setting.as_ref().map_or_else(
+                    || {
+                        commands
+                            .iter()
+                            .any(|command| adlc_paths::shell::mentions_setting(command, spelling))
+                    },
+                    |(setting, _)| setting == key,
+                )
+            })
+        } else {
+            None
+        };
         let terminal_command = || {
             setting.as_ref().map_or_else(
-                || "adlc-next settings set owner.away <value>".into(),
+                || {
+                    let key = guarded_setting.as_ref().expect("guarded command").0;
+                    format!("adlc-next settings set {key} <value>")
+                },
                 |(key, value)| crate::settings::terminal_set_command(key, value),
             )
         };
-        let mut reply = if (setting.is_some() || away_command)
+        let mut reply = if (setting.is_some() || guarded_setting.is_some())
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();
             json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
-        } else if away_command
+        } else if let Some((guarded, _, safe, action)) = &guarded_setting
             && setting
                 .as_ref()
-                .is_none_or(|(key, value)| *key != "owner.away" || value != "off")
+                .is_none_or(|(key, value)| key != guarded || value != safe)
         {
             let command = terminal_command();
-            json!({"decision":"deny", "reason":"Only the person in a terminal can turn owner.away on.", "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set owner.away to off.")})
+            let safe = safe
+                .as_str()
+                .map_or_else(|| safe.to_string(), str::to_owned);
+            json!({"decision":"deny", "reason":format!("Only the person in a terminal can {action}."), "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
                 Ok(open)
-                    if matches!(key, "pullRequest.hold" | "owner.away") && !open.is_empty() =>
+                    if matches!(
+                        key,
+                        "pullRequest.hold"
+                            | "owner.away"
+                            | "pullRequest.titleRule"
+                            | "branch.nameRule"
+                            | "session.titleRule"
+                    ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
                     json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `{command}` in their terminal, or retry when no run is open.")})
@@ -631,6 +714,11 @@ impl Engine {
                 existing_work.as_ref().unwrap()["commitCount"]
             )
         });
+        let settings = if self.eval.is_some() {
+            Settings::default()
+        } else {
+            Settings::load().unwrap_or_default()
+        };
         let (run, dir) = new_run_dir(&repo.common_dir)?;
         let mut result: Result<_, Refusal> = (|| {
             let recorded = if let Some(work) = &existing_work {
@@ -644,6 +732,7 @@ impl Engine {
                 eval: self.eval.is_some(),
                 interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
+                last_notified_moment: None,
                 existing_work,
                 named_issue: None,
                 run,
@@ -714,15 +803,20 @@ impl Engine {
                 },
             )?;
             self.probe(&mut st, repo);
+            self.refresh_team_review(&st, repo, announce)?;
             if let Some(mode) = &self.eval {
                 self.settle_eval(repo, &mut st, mode, None);
             }
-            let mut reply = self.packet(&st, repo)?;
+            let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
+            if let Some(title) = settings.session_title(&st.request, &repo.top, &st.run) {
+                reply["sessionTitle"] = json!(title);
+            }
             let request = Value::Object(obj.clone());
-            persist(&dir, &st, &request, &reply, None)?;
+            notifier::Transition::start(settings.notify_waiting)
+                .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {
@@ -767,6 +861,7 @@ impl Engine {
         repo: &Repo,
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
+        may_settle_express: bool,
     ) -> Result<Value, Refusal> {
         // Only a waiting check carries the previous wait count forward.
         let waits = std::mem::take(&mut st.waits);
@@ -874,7 +969,7 @@ impl Engine {
             None
         };
         if self.table.signal_driven() {
-            crate::settings::Settings::load()?;
+            crate::settings::Settings::load_for_run(st.eval)?;
         }
         if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
             && let Some(head) = checked_head.as_deref()
@@ -1055,6 +1150,10 @@ impl Engine {
                     publish(st)?;
                 }
                 self.apply_questions(st, questions);
+                self.refresh_team_review(st, repo, announce)?;
+                if may_settle_express && self.settle_express(st, repo)? {
+                    return self.done(st, repo, &Map::new(), announce, false);
+                }
                 let mut packet = self.packet(st, repo)?;
                 if let Some(notice) = review_notice {
                     packet["notice"] = json!(notice);
@@ -1225,9 +1324,50 @@ impl Engine {
                 }
                 st.open += 1;
                 self.probe(st, repo);
+                self.refresh_team_review(st, repo, announce)?;
+                if may_settle_express && self.settle_express(st, repo)? {
+                    return self.done(st, repo, &Map::new(), announce, false);
+                }
                 packet(st)
             }
         }
+    }
+
+    fn settle_express(&self, st: &mut RunState, repo: &Repo) -> Result<bool, Refusal> {
+        if self
+            .open_step(st, repo)
+            .is_none_or(|step| step.id != "plan-approval")
+        {
+            return Ok(false);
+        }
+        let settled = crate::approve::approve_express(repo, st, &self.table);
+        if settled.is_err() {
+            // No request was shown; let a later done retry opening it.
+            st.questions.clear();
+            st.waiting_for = WaitingFor::Agent;
+        }
+        settled
+    }
+
+    fn refresh_team_review(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Result<(), Refusal> {
+        if st.eval
+            || self
+                .open_step(st, repo)
+                .is_none_or(|s| s.id != "plan-approval")
+            || !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+        {
+            return Ok(());
+        }
+        let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+        crate::team_review::refresh(repo, st, &covered, false, || {
+            announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+        })?;
+        Ok(())
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run
@@ -1544,6 +1684,15 @@ impl Engine {
         if let Some(stop) = &st.stopped {
             reply["stopped"] = stop.clone();
         }
+        if let Some(approval) = crate::approve::express_status(repo, st) {
+            reply["planApproval"] = approval;
+        }
+        if !st.eval
+            && let Some(review) =
+                crate::team_review::stored(&state::run_dir(&repo.common_dir, &st.run))
+        {
+            reply["planReview"] = json!(review);
+        }
         reply
     }
 
@@ -1571,10 +1720,28 @@ impl Engine {
 
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        timing::phase("packet", || self.packet_inner(st, repo))
+        timing::phase("packet", || {
+            // Packet guidance must not stop the owner's answer if the settings
+            // file has become invalid.
+            let settings = Self::packet_settings(st);
+            self.packet_inner(st, repo, &settings)
+        })
     }
 
-    fn packet_inner(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
+    fn packet_settings(st: &RunState) -> Settings {
+        if st.eval || st.status != RunStatus::Open {
+            Settings::default()
+        } else {
+            Settings::load().unwrap_or_default()
+        }
+    }
+
+    fn packet_inner(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        settings: &Settings,
+    ) -> Result<Value, Refusal> {
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -1593,6 +1760,14 @@ impl Engine {
                 Vec::new(),
             ),
         };
+        let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        if step == "pull-request" && !st.eval {
+            instruction = crate::pull_request_step::instruction(
+                &state_dir,
+                instruction,
+                settings.pull_request_draft,
+            );
+        }
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -1609,7 +1784,6 @@ impl Engine {
                     .collect::<Vec<_>>()
             )
         };
-        let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -1757,17 +1931,41 @@ impl Engine {
                 } else {
                     String::new()
                 };
+                let template =
+                    if d.role == "planner" && matches!(step.as_str(), Some("plan" | "questions")) {
+                        crate::planning::personal_brief(d.brief, settings.questions_level)
+                    } else {
+                        d.brief.into()
+                    };
+                let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
+                    settings.pull_request_title_rule.as_str()
+                } else {
+                    ""
+                };
                 let brief = if step.as_str() == Some("plan")
                     && d.role == "planner"
                     && st.named_issue.is_some()
                 {
-                    crate::planning::issue_brief(d, &st.run, &st.request, &state_dir, &shape)
+                    crate::planning::issue_brief(
+                        d,
+                        &st.run,
+                        &st.request,
+                        &state_dir,
+                        &shape,
+                        &template,
+                        title_rule,
+                    )
                 } else {
-                    d.brief_for_with_ticket_shape(
+                    d.brief_with_context(
                         &st.run,
                         &st.request,
                         &state_dir.join("request.txt"),
                         &shape,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: "",
+                            title_rule,
+                        },
                     )
                 };
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
@@ -1823,6 +2021,9 @@ impl Engine {
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
         }
+        if matches!(step.as_str(), Some("minimal" | "pull-request")) {
+            crate::steps::add_title_rule(&mut instruction, &settings.pull_request_title_rule);
+        }
         let mut packet = json!({
             "ok": true,
             "run": st.run,
@@ -1849,7 +2050,20 @@ impl Engine {
                 ));
             }
         }
-        if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+        let review = (step == "plan-approval" && !st.eval)
+            .then(|| crate::team_review::stored(&state_dir))
+            .flatten()
+            .filter(|review| review.open_for(st));
+        if let Some(review) = &review {
+            packet["planReview"] = review.packet();
+        }
+        if let Some(review) = review.filter(|review| review.blocks_approval()) {
+            let refusal = review.refusal();
+            packet["instruction"] = json!(format!(
+                "Tell the owner: {} Then follow this instruction: {}",
+                refusal.message, refusal.next
+            ));
+        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
         Ok(packet)

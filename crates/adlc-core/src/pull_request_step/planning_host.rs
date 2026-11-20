@@ -81,7 +81,9 @@ impl GitHubPullRequests {
                 ),
                 None,
             )
-            .map_err(|_| host_error("GitHub review lookup failed."))?;
+            .map_err(|error| {
+                host_error(format!("GitHub review lookup failed. {}", error.message))
+            })?;
         value.as_array().filter(|a| a.len() <= 100).ok_or_else(|| host_error("Invalid review list."))?.iter().map(|value| {
             let parse = || Some(json!({
                 "id":value["id"].as_u64().filter(|n| *n > 0)?,

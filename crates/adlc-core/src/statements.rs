@@ -777,8 +777,7 @@ pub(crate) fn record(
                 .iter()
                 .any(|s| s.name == "change" && s.digest == digest)
         {
-            adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
-                .map_err(failure)?;
+            crate::signing::chain_report(repo, &st.run, &adlc_evidence::Verify::Unsigned)?;
             return Ok(Recorded {
                 notice,
                 review_pending,
@@ -825,8 +824,7 @@ pub(crate) fn record(
 /// A local certificate lets a retry skip recording the step again and reach
 /// close_run's existing-certificate path to publish the refs.
 pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
-    adlc_evidence::check_chain(&repo.top, &st.run, &adlc_evidence::Verify::Unsigned)
-        .map_err(failure)?;
+    crate::signing::chain_report(repo, &st.run, &adlc_evidence::Verify::Unsigned)?;
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     let Some((_, bytes)) = entries.last() else {
         return Ok(false);

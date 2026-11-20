@@ -310,6 +310,50 @@ fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
+fn install_settings_skill(target: &Path, pin: &Path) -> io::Result<PluginState> {
+    if !safe_config(target) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
+    // The plugin install has already encoded the pinned path.
+    let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
+    let content = format!(
+        r#"---
+name: adlc-next-user-config
+description: Change your adlc-next personal settings and see which choices are active.
+---
+
+1. Run this pinned core command:
+
+       {core} settings
+
+2. Use the harness question tool with `questions.select` from the JSON exactly as printed.
+   For the picked settings, ask with their `questions.ask` entries in picked order.
+3. For each answer, run the chosen option's printed `apply.command` word for word.
+   For a text setting, use its own `apply.command`: replace the entire `'<text>'` argument
+   with the person's answer as one shell-quoted word. Use single quotes, escape each
+   apostrophe as `'\''`, and use `''` to clear it.
+4. Relay any refusal's message and next action word for word. If it asks the person
+   to run a terminal command, do not try to run it yourself.
+5. Give one summary line per setting asked, saying what changed or why it did not.
+"#
+    );
+    let previous = std::fs::read(target);
+    if previous
+        .as_ref()
+        .is_ok_and(|bytes| *bytes == content.as_bytes())
+    {
+        return Ok(PluginState::UpToDate);
+    }
+    let state = if target.exists() {
+        PluginState::Updated
+    } else {
+        PluginState::Installed
+    };
+    std::fs::create_dir_all(target.parent().expect("skill folder"))?;
+    write_plugin_file(target, &content, &temp_name(target))?;
+    Ok(state)
+}
+
 fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
     // Never follow or truncate a file planted at the temporary path.
     let mut file = std::fs::OpenOptions::new()
@@ -371,6 +415,19 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ))
     })?;
     writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
+    let settings_skill = config.join("skills/adlc-next-user-config/SKILL.md");
+    let settings_state = install_settings_skill(&settings_skill, pin).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the settings skill at {}: {e}. Check that its folder is writable",
+            settings_skill.display()
+        ))
+    })?;
+    writeln!(
+        out,
+        "settings-skill: {} ({})",
+        settings_state.label(),
+        settings_skill.display()
+    )?;
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -439,7 +496,10 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
-    if state == PluginState::UpToDate && skill_state == PluginState::UpToDate {
+    if [state, skill_state, settings_state]
+        .iter()
+        .all(|state| *state == PluginState::UpToDate)
+    {
         writeln!(out, "OK")?;
     }
     Ok(())
@@ -736,6 +796,21 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         assert!(!root.join("nested").exists());
+        assert!(!root.join("skills").exists());
+        assert!(!Path::new("relative-config").exists());
+    }
+
+    #[test]
+    fn settings_skill_install_rejects_relative_and_parent_components_before_writing() {
+        let root = crate::testutil::temp_dir("doctor-invalid-settings-skill");
+        for path in [
+            PathBuf::from("relative-config/skills/adlc-next-user-config/SKILL.md"),
+            root.join("nested/../skills/adlc-next-user-config/SKILL.md"),
+        ] {
+            let error = install_settings_skill(&path, Path::new("/bin/adlc-next"))
+                .expect_err("unsafe settings skill path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
         assert!(!root.join("skills").exists());
         assert!(!Path::new("relative-config").exists());
     }

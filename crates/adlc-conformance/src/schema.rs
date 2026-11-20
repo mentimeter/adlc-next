@@ -349,6 +349,7 @@ pub const SPECS: &[Spec] = &[
             req("verification", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("actor", Ty::Str),
+            opt("allowExpress", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[

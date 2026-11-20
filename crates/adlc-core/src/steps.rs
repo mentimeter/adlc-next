@@ -20,6 +20,13 @@ pub struct Dispatch {
     pub input: Option<DispatchInput>,
 }
 
+/// The brief's template, a context line before it, and the owner's title rule.
+pub(crate) struct BriefText<'a> {
+    pub template: &'a str,
+    pub context: &'a str,
+    pub title_rule: &'a str,
+}
+
 impl Dispatch {
     /// Preserve the request's whitespace; a bounded excerpt always names its source.
     pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
@@ -33,7 +40,12 @@ impl Dispatch {
         request_file: &Path,
         ticket_shape: &str,
     ) -> String {
-        self.brief_with_context(run, request, request_file, ticket_shape, self.brief, "")
+        let text = BriefText {
+            template: self.brief,
+            context: "",
+            title_rule: "",
+        };
+        self.brief_with_context(run, request, request_file, ticket_shape, text)
     }
 
     pub(crate) fn brief_with_context(
@@ -42,9 +54,13 @@ impl Dispatch {
         request: &str,
         request_file: &Path,
         ticket_shape: &str,
-        template: &str,
-        context: &str,
+        text: BriefText,
     ) -> String {
+        let BriefText {
+            template,
+            context,
+            title_rule,
+        } = text;
         let (label, request, request_file) = self
             .input
             .as_ref()
@@ -64,31 +80,27 @@ impl Dispatch {
         };
         let full = render(request);
         let limit = MAX_BRIEF_WORDS;
-        if word_count(&full) <= limit {
-            return full;
+        let full_suffix = title_rule_suffix(title_rule, limit);
+        if word_count(&full) + word_count(&full_suffix) <= limit {
+            return full + &full_suffix;
         }
 
-        let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
+        if !template.contains("{request}") {
+            let suffix = title_rule_suffix(title_rule, limit.saturating_sub(word_count(&full)));
+            return full + &suffix;
+        }
+        let marker = |count| {
+            if title_rule.is_empty() {
+                format!("({label} cut at {count} words; full text in `{path}`)")
+            } else {
+                format!("(Full {label}: `{path}`)")
+            }
+        };
         let reserved = word_count(&render("")) + word_count(&marker(0));
-        let budget = limit.saturating_sub(reserved);
-        let mut count = 0;
-        let mut in_word = false;
-        let end = request
-            .char_indices()
-            .find_map(|(i, c)| {
-                if c.is_whitespace() {
-                    in_word = false;
-                } else if !in_word {
-                    if count == budget {
-                        return Some(i);
-                    }
-                    count += 1;
-                    in_word = true;
-                }
-                None
-            })
-            .unwrap_or(request.len());
-        render(&format!("{}\n{}", &request[..end], marker(count)))
+        let suffix = title_rule_suffix(title_rule, limit.saturating_sub(reserved));
+        let budget = limit.saturating_sub(reserved + word_count(&suffix));
+        let (request, count) = word_prefix(request, budget);
+        render(&format!("{request}\n{}", marker(count))) + &suffix
     }
 }
 
@@ -402,6 +414,46 @@ fn stub_check(ctx: &CheckCtx, step: &str) -> Outcome {
 /// Words, split on white space.
 pub fn word_count(text: &str) -> usize {
     text.split_whitespace().count()
+}
+
+fn word_prefix(text: &str, budget: usize) -> (&str, usize) {
+    let mut count = 0;
+    let mut in_word = false;
+    let end = text
+        .char_indices()
+        .find_map(|(index, c)| {
+            if c.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                if count == budget {
+                    return Some(index);
+                }
+                count += 1;
+                in_word = true;
+            }
+            None
+        })
+        .unwrap_or(text.len());
+    (&text[..end], count)
+}
+
+fn title_rule_suffix(rule: &str, words: usize) -> String {
+    if rule.is_empty() || words < 3 {
+        return String::new();
+    }
+    let (prefix, _) = word_prefix(rule, words - 2);
+    if prefix.len() < rule.len() {
+        format!("\nTitle rule: {}…", prefix.trim_end())
+    } else {
+        format!("\nTitle rule: {rule}")
+    }
+}
+
+pub(crate) fn add_title_rule(instruction: &mut String, rule: &str) {
+    if !rule.is_empty() {
+        let words = MAX_INSTRUCTION_WORDS.saturating_sub(word_count(instruction));
+        instruction.push_str(&title_rule_suffix(rule, words));
+    }
 }
 
 #[cfg(test)]

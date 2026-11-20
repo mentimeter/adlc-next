@@ -103,7 +103,14 @@ fn verify_scoped(
     let refused_eval = checked
         .as_ref()
         .is_err_and(|e| e.message == "Eval evidence is not a person's certificate.");
-    let (findings, summary) = checked.unwrap_or_else(|e| (vec![e.to_string()], None));
+    let checks::Checked {
+        findings,
+        existing_work: summary,
+        express_approved,
+    } = checked.unwrap_or_else(|e| checks::Checked {
+        findings: vec![e.to_string()],
+        ..checks::Checked::default()
+    });
     // Never render the recorded claim as a success summary alongside findings.
     let existing_work = (findings.is_empty() && !eval_seen)
         .then_some(summary)
@@ -132,6 +139,9 @@ fn verify_scoped(
     }
     for finding in findings {
         text.push_str(&format!("- {finding}\n"));
+    }
+    if express_approved {
+        text.push_str("Plan approved by the express lane; no person approved the plan.\n");
     }
     if let Some(summary) = &existing_work {
         text.push_str(&summary.text());

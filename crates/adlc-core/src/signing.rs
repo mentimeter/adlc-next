@@ -1,7 +1,7 @@
 //! Repository signing settings. Missing config uses normal git signing.
-use crate::refusal::Refusal;
+use crate::{git::Repo, refusal::Refusal, state};
 pub use adlc_evidence::Settings;
-use adlc_evidence::Signer;
+use adlc_evidence::{ChainReport, Signer, Statement, Verify};
 use std::path::Path;
 
 pub fn load(top: &Path) -> Result<Settings, Refusal> {
@@ -51,4 +51,35 @@ fn load_config(top: &Path, allow_unparsable: bool) -> Result<Settings, Refusal> 
 }
 pub(crate) fn evidence_error(e: adlc_evidence::Error) -> Refusal {
     Refusal::new("signing", e.message, e.next)
+}
+
+/// A chain without a local run record has no trusted base that can allow express.
+pub fn chain_report(repo: &Repo, run: &str, verify: &Verify<'_>) -> Result<ChainReport, Refusal> {
+    adlc_evidence::reuse_object_reads(|| {
+        let failure = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
+        let entries = adlc_evidence::read_chain(&repo.top, run).map_err(failure)?;
+        let mut allow_express = false;
+        for (commit, bytes) in &entries {
+            if serde_json::from_slice::<Statement>(bytes)
+                .is_ok_and(|s| !s.predicate.eval && s.predicate.step == "plan-approval")
+                && adlc_evidence::actor(&repo.top, commit).map_err(failure)? == "express"
+            {
+                match state::load(&repo.common_dir, run) {
+                    Ok(st) => {
+                        if let Some(base) = crate::signals::trusted_run_base(repo, &st)? {
+                            allow_express =
+                                adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
+                                    .map_err(|e| Refusal::new("config", e.message, e.next))?
+                                    .allow_express;
+                        }
+                    }
+                    Err(e) if e.code == "unknown-run" => {}
+                    Err(e) => return Err(e),
+                }
+                break;
+            }
+        }
+        adlc_evidence::check_chain_with_express(&repo.top, run, verify, allow_express)
+            .map_err(failure)
+    })
 }
