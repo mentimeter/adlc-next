@@ -116,8 +116,10 @@ The override wins if both are set. A script is only as safe as the files it read
 2. In OpenCode or OpenChamber, type `/adlc-next <request>`. Say what to change and how you will know it is done.
    Mention any repository rule the agent must follow, such as a pull request title format.
 3. Answer questions in the prompt the chat shows. A plain chat message is not an answer.
-4. When a **Plan approval** prompt appears, read the plan. Pick **Approve** to sign it with your git key, or **Change**
-   to ask for edits. You can also run `adlc-next approve` in a terminal.
+4. When a **Plan approval** prompt appears, read the plan. Pick **Approve**, or type `approve` or `approved` inside
+   the prompt, to sign it with your git key. Pick **Change** to ask for edits. If you approve in other words, the
+   tool asks a model whether your answer is a clear yes. Typing `approve` in regular chat does not sign the plan.
+   You can also run `adlc-next approve` in a terminal.
 5. The run writes tests, builds, checks and reviews, then opens a pull request. Review it and merge it yourself.
 6. If the chat stops or you closed the app, type `/adlc-next` on the same branch to resume.
 7. `adlc-next dashboard` in a terminal lists your runs and shows which ones wait for you.
