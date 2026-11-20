@@ -106,6 +106,12 @@ pub struct RunState {
     pub interventions: Option<BTreeMap<String, BTreeMap<String, u64>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<Value>,
+    #[serde(
+        default,
+        rename = "lastNotifiedMoment",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_notified_moment: Option<String>,
     /// Core-owned snapshot. Absent on normal runs and older states.
     #[serde(
         default,
@@ -516,6 +522,7 @@ mod tests {
 
     fn sample() -> RunState {
         RunState {
+            last_notified_moment: None,
             eval: false,
             interventions: None,
             stopped: None,

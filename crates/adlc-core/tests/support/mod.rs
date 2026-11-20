@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod model;
+pub mod notifier;
 pub mod planning;
 pub mod signing;
 

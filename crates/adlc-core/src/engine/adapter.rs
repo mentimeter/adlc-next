@@ -110,6 +110,8 @@ impl Engine {
         if st.status != RunStatus::Open {
             return Ok(silent);
         }
+        let notifications =
+            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let before = st.clone();
         let away = (|| {
@@ -133,7 +135,14 @@ impl Engine {
             if let Some(wake) = wake {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+            notifications.persist(
+                &repo,
+                &dir,
+                &mut st,
+                &Value::Object(obj.clone()),
+                &mut reply,
+                None,
+            )?;
             return Ok(reply);
         }
         if scheduled || st.waiting_for != WaitingFor::Agent {
@@ -156,10 +165,17 @@ impl Engine {
             } else if current.is_some() {
                 let failure = st.counted_refusal.take().expect("matched refusal");
                 if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
-                    let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
+                    let mut reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
-                    persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                    notifications.persist(
+                        &repo,
+                        &dir,
+                        &mut st,
+                        &Value::Object(obj.clone()),
+                        &mut reply,
+                        None,
+                    )?;
                     return Ok(reply);
                 }
             }

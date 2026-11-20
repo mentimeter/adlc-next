@@ -28,7 +28,11 @@ fn generate_key(path: &Path) {
 fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
     let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
-    model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
+    let stub = support::notifier::Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![
+        ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
+        (stub.env().0, stub.env().1.into()),
+    ]);
     let file = ".git/personal/settings.json";
     model.replay(vec![support::model::Call::write(
         file,
@@ -58,6 +62,42 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let configured = next(&mut model);
     model.replay(vec![support::model::Call::write(file, "{}")]);
     assert_eq!(next(&mut model), configured);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
+    use support::{
+        model::{Call, Model, note_path},
+        notifier::{Stub, events},
+    };
+    let mut model = Model::new("notify-eval").with_personal_settings();
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![
+        ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
+        (stub.env().0, stub.env().1.into()),
+    ]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows","capabilities":{"notifications":true}}),
+    ));
+    assert_eq!(started["eval"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    let mut last = Value::Null;
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        last = model
+            .replay(vec![
+                Call::write(note_path(run, step), "finished\n"),
+                Call::send("done"),
+            ])
+            .remove(0);
+        assert_eq!(last["ok"], true, "{last}");
+        assert!(last.get("notification").is_none(), "{last}");
+    }
+    assert!(last["step"].is_null(), "{last}");
+    stub.expect(&model.repo, &[]);
+    assert!(events(model.log(run)).is_empty());
 }
 
 #[test]

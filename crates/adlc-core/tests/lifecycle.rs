@@ -248,6 +248,93 @@ fn finish(model: &mut Model, run: &str, step: &str) -> Value {
     replies.remove(0)
 }
 
+#[cfg(unix)]
+#[test]
+fn notification_finish_is_sent_once_after_state_is_saved() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-finish").with_personal_settings();
+    let stub = Stub::new(
+        &model.repo,
+        true,
+        "grep -q '\"status\": \"finished\"' .git/adlc-next/runs/*/state.json",
+    );
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let run = start(&mut model);
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        assert_eq!(finish(&mut model, &run, step)["ok"], true);
+    }
+    model.one(Call::send("status"));
+    model.one(Call::send("done"));
+    stub.expect(&model.repo, &["Keep line breaks finished"]);
+    assert_eq!(events(model.log(&run)), vec![("finished".into(), true)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_handover_is_scrubbed_and_stop_is_silent() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-handover").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let secret = format!("Bearer {}", "a".repeat(32));
+    let started = model.one(Call::send_with("start", json!({
+        "request": format!("Export\trows {secret} ``private_example()`` src/private.rs\nfn private_example() {{}}")
+    })));
+    let run = started["run"].as_str().unwrap();
+    assert_refusal(&model.one(Call::send("done")), "not-ready");
+    model.one(Call::send("turn-ended"));
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("handover-stub-one")
+    );
+    let text = "Export rows Bearer [redacted] waits for a handover";
+    stub.expect(&model.repo, &[text]);
+    model.one(Call::send("next"));
+    let stopped = model.one(Call::send_with(
+        "answer",
+        json!({"question":"handover-stub-one","text":"stop"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    stub.expect(&model.repo, &[text]);
+    assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_failed_program_does_not_fail_finish() {
+    notification_unsuccessful_program("exit 7", false);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_hanging_program_does_not_fail_finish() {
+    notification_unsuccessful_program("exec sleep 30", true);
+}
+
+#[cfg(unix)]
+fn notification_unsuccessful_program(action: &str, hangs: bool) {
+    use std::time::{Duration, Instant};
+    use support::notifier::{Stub, events};
+    let mut model = Model::new("notify-failure").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, action);
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let run = start(&mut model);
+    for step in ["stub-one", "stub-two"] {
+        assert_eq!(finish(&mut model, &run, step)["ok"], true);
+    }
+    let now = Instant::now();
+    assert_eq!(finish(&mut model, &run, "stub-three")["ok"], true);
+    assert!(now.elapsed() < Duration::from_secs(7));
+    if hangs {
+        assert!(now.elapsed() >= Duration::from_secs(5));
+    }
+    stub.expect(&model.repo, &["Keep line breaks finished"]);
+    assert_eq!(events(model.log(&run)), vec![("finished".into(), false)]);
+}
+
 #[test]
 fn start_then_three_stub_steps_in_order() {
     let mut model = Model::new("lifecycle-order");

@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
+mod notifier;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
@@ -229,6 +230,8 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
+        let notifications =
+            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
@@ -381,7 +384,7 @@ impl Engine {
             }
             crate::eval::update_reply(&mut reply, &st);
         }
-        persist(&dir, &st, req, &reply, adopted)?;
+        notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         Ok(reply)
     }
 
@@ -719,6 +722,7 @@ impl Engine {
                 eval: self.eval.is_some(),
                 interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
+                last_notified_moment: None,
                 existing_work,
                 named_issue: None,
                 run,
@@ -801,7 +805,8 @@ impl Engine {
                 reply["sessionTitle"] = json!(title);
             }
             let request = Value::Object(obj.clone());
-            persist(&dir, &st, &request, &reply, None)?;
+            notifier::Transition::start(settings.notify_waiting)
+                .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {

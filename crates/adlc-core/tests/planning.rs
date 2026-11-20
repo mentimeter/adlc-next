@@ -7,6 +7,71 @@ use support::model::{Call, Model, assert_packet, assert_refusal};
 const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+#[cfg(unix)]
+#[test]
+fn notification_planning_wait_uses_ticket_title_and_does_not_repeat() {
+    notification_planning_wait(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_harness_gets_payload_without_running_notifier() {
+    notification_planning_wait(true);
+}
+
+#[cfg(unix)]
+fn notification_planning_wait(harness: bool) {
+    use support::notifier::{Stub, events};
+    let mut model = Model::builtin("notify-planning").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let started = model.one(Call::send_with(
+        "start",
+        json!({
+            "request":"Please add an export",
+            "capabilities":{"notifications":harness},
+        }),
+    ));
+    let run = started["run"].as_str().unwrap();
+    valid_files(&mut model, run);
+    write(
+        &mut model,
+        run,
+        "questions.json",
+        r#"[{"id":"D1","text":"Which `private_example()` output?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+    );
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let text = "Export rows waits for your answer to a planning question";
+    assert_eq!(
+        run_state(&model, run)["lastNotifiedMoment"],
+        "planning-question"
+    );
+    if harness {
+        assert_eq!(
+            reply["notification"],
+            json!({"title":Stub::title(&model.repo),"text":text})
+        );
+    } else {
+        assert!(reply.get("notification").is_none(), "{reply}");
+    }
+    model.replay(vec![Call::Restart {
+        session: "s-1".into(),
+    }]);
+    for op in ["next", "status", "done"] {
+        assert!(model.one(Call::send(op)).get("notification").is_none());
+    }
+    if harness {
+        stub.expect(&model.repo, &[]);
+    } else {
+        stub.expect(&model.repo, &[text]);
+    }
+    assert_eq!(
+        events(model.log(run)),
+        vec![("planning-question".into(), true)]
+    );
+}
+
 #[path = "support/run_documents.rs"]
 mod run_documents_fixture;
 

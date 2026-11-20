@@ -447,6 +447,40 @@ fn no_intent_asks_one_question_and_records_d1() {
     assert_eq!(f.state(&run)["answers"][0]["text"], answer);
 }
 
+#[cfg(unix)]
+#[test]
+fn notification_intent_wait_does_not_include_the_question() {
+    use support::notifier::Stub;
+    let mut f = Fixture::new("notify-intent", "wip");
+    let stub = Stub::new(&f.repo, true, "");
+    let settings = f.repo.join(support::notifier::SETTINGS);
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[
+            stub.env(),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let run = f.start();
+    assert_eq!(f.ask("done", json!({}))["questions"][0]["id"], "D1");
+    f.ask("next", json!({}));
+    stub.expect(
+        &f.repo,
+        &["Check the 1 commits on this branch that no run has checked. waits for your answ…"],
+    );
+    let log = std::fs::read_to_string(f.dir(&run).join("log.jsonl")).unwrap();
+    assert_eq!(
+        support::notifier::events(
+            log.lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        ),
+        vec![("intent-question".into(), true)]
+    );
+}
+
 #[test]
 fn answer_stop_stops_the_run() {
     let mut f = Fixture::new("existing-stop", "wip");

@@ -396,6 +396,41 @@ fn configured_path() -> Option<PathBuf> {
         std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
     )
 }
+pub(crate) fn first_title_line(text: &str) -> &str {
+    text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap_or_default()
+}
+
+pub(crate) fn scrub_title(text: &str) -> String {
+    let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .collect();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    adlc_evidence::scrub(text, &known)
+}
+
+pub(crate) fn title_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| *c != '`').map(|c| {
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            ' '
+        } else {
+            c
+        }
+    })
+}
+
+pub(crate) fn short_title(text: &str) -> String {
+    let mut chars = title_chars(text);
+    let mut short: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        short.pop();
+        short.push('…');
+    }
+    short
+}
+
 impl Settings {
     pub fn load() -> Result<Self, Refusal> {
         Self::load_for_run(false)
@@ -421,30 +456,9 @@ impl Settings {
             .file_name()
             .map(|name| name.to_string_lossy())
             .unwrap_or_default();
-        let line = request
-            .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .next()
-            .unwrap_or_default();
-        let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
-            .into_iter()
-            .filter_map(|name| std::env::var(name).ok())
-            .collect();
-        let known: Vec<_> = known.iter().map(String::as_str).collect();
-        let request = adlc_evidence::scrub(line, &known);
+        let request = scrub_title(first_title_line(request));
         let title = fill_session_rule(&self.session_title_rule, &request, &repo, run)?;
-        let mut chars = title.chars().filter(|c| *c != '`').map(|c| {
-            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-                ' '
-            } else {
-                c
-            }
-        });
-        let mut short: String = chars.by_ref().take(80).collect();
-        if chars.next().is_some() {
-            short.pop();
-            short.push('…');
-        }
-        Some(short)
+        Some(short_title(&title))
     }
     fn read_for_run(path: &Path, eval: bool) -> Result<Self, Refusal> {
         let value = if eval {

@@ -582,6 +582,84 @@ fn approval_packet(model: &mut Model) -> Value {
     open_approval(model, false)
 }
 
+#[cfg(unix)]
+#[test]
+fn notification_plan_approval_without_team_review() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::builtin("notify-approval").with_personal_settings();
+    let stub = Stub::new(&model.repo, true, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let packet = approval_packet(&mut model);
+    assert!(packet["approvalPrompt"].is_object());
+    let run = packet["run"].as_str().unwrap();
+    model.one(Call::send("next"));
+    stub.expect(&model.repo, &["Export rows waits for plan approval"]);
+    assert_eq!(events(model.log(run)), vec![("plan-approval".into(), true)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_team_review_then_owner_approval() {
+    use support::notifier::{Stub, events};
+    let host = pull_server::Server::new();
+    let (model, _) = setup(true, &host);
+    let stub = Stub::new(&model.repo, true, "");
+    let mut env = host_env(&host);
+    env.push((stub.env().0, stub.env().1.into()));
+    let mut model = model.with_personal_settings().with_env(env);
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "waiting");
+    let run = packet["run"].as_str().unwrap();
+    stub.expect(&model.repo, &["Export rows waits for team review"]);
+    waiting(&model.one(Call::send("next")), "waiting");
+    let commit = git(&model.repo, &["rev-parse", "HEAD"]);
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(1, "reader", "APPROVED", &commit)]),
+    );
+    assert!(model.one(Call::send("next"))["approvalPrompt"].is_object());
+    model.one(Call::send("next"));
+    stub.expect(
+        &model.repo,
+        &[
+            "Export rows waits for team review",
+            "Export rows waits for plan approval",
+        ],
+    );
+    assert_eq!(
+        events(model.log(run)),
+        vec![("team-review".into(), true), ("plan-approval".into(), true)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn notification_off_leaves_approval_state_and_log_without_notification_fields() {
+    use support::notifier::{Stub, events};
+    let mut model = Model::builtin("notify-off").with_personal_settings();
+    let stub = Stub::new(&model.repo, false, "");
+    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+    let packet = approval_packet(&mut model);
+    assert!(packet["approvalPrompt"].is_object());
+    assert!(packet.get("notification").is_none(), "{packet}");
+    let run = packet["run"].as_str().unwrap();
+    let saved = std::fs::read_to_string(
+        model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/state.json")),
+    )
+    .unwrap();
+    assert!(!saved.to_lowercase().contains("notif"), "{saved}");
+    let log = model.log(run);
+    assert!(
+        log.iter()
+            .all(|entry| entry["reply"].get("notification").is_none())
+    );
+    assert!(events(log).is_empty());
+    stub.expect(&model.repo, &[]);
+}
+
 fn open_approval(model: &mut Model, committed: bool) -> Value {
     let started = model.one(Call::send_with(
         "start",
