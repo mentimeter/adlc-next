@@ -706,14 +706,18 @@ last-modified time is the real current time, not the future time used to invalid
   Git-visible file except pack test files and the run's `mutation.json`, with the run base and file modes, is the
   same, so the mutated file is unchanged too; every test file in the saved snapshot still exists with the same bytes
   (new test files may be added); at least one test file was added; and no test file is a symbolic link or resolves
-  outside the repository. Each added file must be named like a test (a TypeScript name with `.test.` or `.spec.`
-  before its extension; any Rust file the pack's `testFiles` match), must not sit under a `__mocks__` folder, and
+  outside the repository. Each added file must be named like a test (for a pack with `mutation.addedTestNames`, a
+  name those globs match, such as the TypeScript pack's `*.test.*` and `*.spec.*`; otherwise any file the pack's
+  `testFiles` match), must not sit under a `__mocks__` folder, and
   must not share its path without the extension, ignoring ASCII case, with another file, because a runner may load
   it in that file's place. Text appended to an earlier test file can disable the test that made the kill, so any
   edit to one runs every mutant. A carried mutant keeps its saved outcome,
   command and time and records `carried: true`. Survivors, `pending`, `invalid`, `unviable` and `timeout` mutants
   run again. When any condition fails, every mutant runs, as before. The baseline always runs again for a new key.
   The saved result is run state under the path rules, not a signed record.
+  Packs are data: the TypeScript forms live in the pack's `pack.json` under `mutation.related`, each with the command
+  words it must end in, the words that replace or follow them (with `{file}` for the mutated file) and whether the
+  related baseline must report a test. The Rust form needs `cargo metadata`, so it is the core's only built-in form.
 - **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
   pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
   match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
