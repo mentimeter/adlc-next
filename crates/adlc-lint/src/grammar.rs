@@ -1,5 +1,6 @@
 use crate::{Grammar, LintError};
 use std::{
+    ops::ControlFlow,
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -62,7 +63,13 @@ impl Loaded {
             return None;
         }
         let start = Instant::now();
-        let mut progress = |_: &tree_sitter::ParseState| start.elapsed() >= budget;
+        let mut progress = |_: &tree_sitter::ParseState| {
+            if start.elapsed() >= budget {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
         // A cancelled parse must not resume a previous file's state.
         self.parser.reset();
         let tree = self.parser.parse_with_options(
