@@ -66,10 +66,11 @@ pub fn chain_report(repo: &Repo, run: &str, verify: &Verify<'_>) -> Result<Chain
             {
                 match state::load(&repo.common_dir, run) {
                     Ok(st) => {
-                        if let Some(config) = crate::signals::run_base_config(repo, &st)? {
-                            allow_express = adlc_gate::policy::allow_express(&config)
-                                .map_err(|e| Refusal::new("config", e.message, e.next))?
-                                .unwrap_or(false);
+                        if let Some(base) = crate::signals::trusted_run_base(repo, &st)? {
+                            allow_express =
+                                adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
+                                    .map_err(|e| Refusal::new("config", e.message, e.next))?
+                                    .allow_express;
                         }
                     }
                     Err(e) if e.code == "unknown-run" => {}

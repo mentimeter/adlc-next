@@ -773,7 +773,14 @@ fn repository_rules(text: Option<&str>, eval: bool) -> Result<RepoRules, Refusal
 }
 
 pub(crate) fn run_base_config(repo: &Repo, st: &RunState) -> Result<Option<Value>, Refusal> {
-    let base = match &st.signal_base {
+    let base = trusted_run_base(repo, st)?;
+    base_config(&repo.top, base.as_deref())?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(config_error))
+        .transpose()
+}
+
+pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
+    Ok(match &st.signal_base {
         Some(recorded) => recorded.base.clone(),
         None => {
             let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -783,10 +790,7 @@ pub(crate) fn run_base_config(repo: &Repo, st: &RunState) -> Result<Option<Value
                 .map_err(|e| Refusal::new("config", e.message, e.next))?;
             (id != empty).then_some(id)
         }
-    };
-    base_config(&repo.top, base.as_deref())?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(config_error))
-        .transpose()
+    })
 }
 
 fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u8>>, Refusal> {
