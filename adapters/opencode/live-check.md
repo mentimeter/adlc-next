@@ -344,7 +344,7 @@ not-ready: A GitHub read token is missing.
 next: Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body "<description>".
 ```
 
-After the third refusal the core handed the step to the owner (`handover-pull-request`) and `status` reported `waitingFor: owner`. The run did not finish and no `pull-request.json` was written. The real pull request is the job of #15.
+After the third refusal the core handed the step to the owner (`handover-pull-request`) and `status` reported `waitingFor: owner`. The run did not finish and no `pull-request.json` was written. This is the historical result of that check, not a claim about later credential lookup. The missing-token experience is tracked in #511. The real pull request is the job of #15.
 
 ## Verbs and adapter paths
 
@@ -382,7 +382,7 @@ After the third refusal the core handed the step to the owner (`handover-pull-re
 | The plan brief does not show the ticket or spec shape | #173, fixed in #176 (merged as `e7c4742`) |
 | Plan files are never committed, so `test-first` cannot be recorded, and the guard refuses `git add` of them | #174: planning now requires scoped agent commits; see the scripted check below |
 | The dispatch packet names a model and role that OpenCode rejects | #175: harness-ready mapping has scripted coverage; pending a live re-run |
-| The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | not filed separately |
+| The `pull-request` refusal tells the agent to set `GH_TOKEN`, which only the owner can do, and the flail limit hands over after three identical refusals | #511 tracks the missing-token experience |
 
 ## Cost
 

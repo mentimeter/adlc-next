@@ -12,6 +12,7 @@ pub mod doctor;
 pub mod engine;
 pub mod existing_work;
 pub mod git;
+mod github_token;
 pub mod ids;
 mod ignore_baseline;
 pub mod init;
