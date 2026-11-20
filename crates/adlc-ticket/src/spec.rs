@@ -539,6 +539,7 @@ fn absence_script(script: &str) -> bool {
     let script = script.strip_suffix(';').unwrap_or(script).trim_end();
     let search_or_test =
         |words: &[&str]| search_args(words).is_some() || matches!(words, ["test" | "[", ..]);
+    // `program::words` rejects bare `&&` and `;`, so this branch sees only one command.
     if let Ok(words) = program::words(script) {
         let words = command_words(&words);
         return direct_absence(&words)
