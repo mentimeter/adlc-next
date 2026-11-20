@@ -18,7 +18,10 @@ export function fakeContext(directory, options = {}) {
     },
     command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
     session: {
-      get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel }),
+      get: async ({ sessionID }) => {
+        if (options.unreadableSessions?.includes(sessionID)) throw new Error("session unavailable");
+        return { id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel };
+      },
       update: async input => { updates.push(input); },
       prompt: async input => { prompts.push({ kind: "prompt", ...input }); onPrompt?.(); },
       synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); onPrompt?.(); },

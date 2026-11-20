@@ -275,6 +275,7 @@ fn approve_person(
             .map_err(signing::evidence_error)?;
     crate::publication::remember(repo, &mut st)?;
     st.answers.push(Answer {
+        reply: None,
         question: id.clone(),
         text: "approve".into(),
         by: state::AnswerBy::Owner,
@@ -744,6 +745,7 @@ pub(crate) fn approve_eval(
     let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
         .map_err(signing::evidence_error)?;
     st.answers.push(Answer {
+        reply: None,
         question: id.clone(),
         text: "approve".into(),
         by: state::AnswerBy::Eval,
@@ -853,6 +855,7 @@ pub(crate) fn approve_express(
         .map_err(signing::evidence_error)?;
     let at = crate::engine::now_millis();
     st.answers.push(Answer {
+        reply: None,
         question: id,
         text: "approve".into(),
         by: state::AnswerBy::Express,

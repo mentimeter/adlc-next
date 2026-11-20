@@ -282,7 +282,8 @@ impl Engine {
         let question = st.planning_questions.get(id).cloned().ok_or_else(|| {
             io("the original planning question is missing; restore the run state")
         })?;
-        Self::check_answer_options(&question, text)?;
+        let chosen = Self::check_answer_options(&question, text)?;
+        let text = chosen.text.as_str();
         adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         self.packet(st, repo)?;
@@ -299,6 +300,7 @@ impl Engine {
             adlc_ticket::approval::record_change(&dir, &covered, &request).map_err(io)?;
             for (question, text) in [(approval, "change".into()), (change, request)] {
                 st.answers.push(Answer {
+                    reply: None,
                     question,
                     text,
                     by: AnswerBy::Owner,
@@ -313,6 +315,7 @@ impl Engine {
             .find(|a| a.question == id && a.by == AnswerBy::Away)
             .unwrap();
         answer.text = text.into();
+        answer.reply = chosen.reply.clone();
         answer.by = AnswerBy::Owner;
         answer.at = now_millis();
         if st.questions.is_empty() {

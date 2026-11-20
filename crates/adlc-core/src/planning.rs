@@ -14,17 +14,24 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk) naming file and behavior plainly, with 2-3 alternatives (keep existing behavior, follow the request as written, a smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written; exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer."
+        "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk) naming file and behavior plainly; 2-3 alternatives—keep existing behavior, follow the request as written, a smaller change; recommend existing behavior unless the request explicitly changes it, never an unsafe request as written; exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer."
     };
 }
 pub(crate) use standard_questions;
+
+macro_rules! predict_test_edits {
+    () => {
+        " Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>."
+    };
+}
+pub(crate) use predict_test_edits;
 
 macro_rules! request_check_plan {
     () => {
         concat!(
             "Check each requirement against existing code and tests/docs; ",
             $crate::planning::standard_questions!(),
-            " If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests before ---: - `<test file>`: <why its expected behavior changes>."
+            $crate::planning::predict_test_edits!()
         )
     };
 }
@@ -57,12 +64,12 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     let brief = brief
         .replacen(
             request_check_plan!(),
-            &format!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {threshold} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text. List changed/removed test expectations under ## Changed tests: - `<test file>`: <why>."),
+            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text.", predict_test_edits!()), threshold),
             1,
         )
         .replacen(
-            "Above ---, write for a product manager: plain words. Paths/code/commands below.",
-            "Use plain words above ---; paths/code/commands below.",
+            "Above ---, write for a product manager: plain words.",
+            "Use plain words above ---.",
             1,
         )
         .replacen(
@@ -79,7 +86,7 @@ const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
 Return without committing or calling done.
-Fill <placeholders>; keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
+Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
@@ -94,12 +101,13 @@ spec.md:
 ## Behavior choices
 - <visible-to-users/APIs/teams/CI>
 ## Out of scope
-<excluded work>
+<exclusions>
 
 ---
 
 ## Appendix
 ### Changes
+<paths/code/commands>
 ### Implementation choices
 ### Test plan
 <CI-installed tools; filters reject `--`>
@@ -109,7 +117,7 @@ End of spec.md."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. The owner's change: {request}
+    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
@@ -120,7 +128,7 @@ Return the files without committing or calling done; the coordinator commits the
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Owner's change: {request}
+    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
 Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
@@ -164,7 +172,7 @@ pub(crate) fn issue_brief(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        "Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer. List changed/removed test expectations under ## Changed tests before ---: - `<test file>`: <why>.",
+        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
         1,
     );
     render(&template)
@@ -189,7 +197,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
-        Step { id: "questions", instruction: "Relay the core's questions, recommended answer and reason. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
+        Step { id: "questions", instruction: "Relay the core's questions, recommended answer and reason. Submit each owner's answer word for word with answer, without choosing for them. Dispatch the planner to link each answer to a changed specSection or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
         Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. If the owner stops that prompt or types approve, nothing is signed: tell them, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal. If there is no approvalPrompt, or if the owner prefers, ask the owner to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
@@ -714,6 +722,104 @@ pub(crate) mod tests {
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
+    pub(crate) fn assert_predicts_changed_tests(brief: &str) {
+        assert!(
+            brief.contains("Read tests beside changed files."),
+            "{brief}"
+        );
+    }
+
+    #[test]
+    fn planning_and_revision_briefs_predict_changed_tests() {
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert_predicts_changed_tests(brief);
+        }
+    }
+
+    #[test]
+    fn planner_variants_list_behavior_preserving_test_edits() {
+        let expected = "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>.";
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert!(brief.contains(expected), "{brief}");
+            for level in [
+                QuestionsLevel::Default,
+                QuestionsLevel::CloseCalls,
+                QuestionsLevel::EveryChoice,
+            ] {
+                assert!(personal_brief(brief, level).contains(expected));
+                assert!(outside_states_brief(brief, level).contains(expected));
+            }
+        }
+        let dispatch = Dispatch {
+            role: "planner".into(),
+            model: None,
+            effort: None,
+            brief: BRIEF,
+            input: None,
+        };
+        let issue = issue_brief(
+            &dispatch,
+            RUN,
+            &"word ".repeat(500),
+            std::path::Path::new("state"),
+            "",
+            BRIEF,
+            "",
+        );
+        assert!(issue.contains(expected), "{issue}");
+        let fallback = (1..150)
+            .find_map(|words| {
+                let shape = "shape ".repeat(words);
+                let rendered = issue_brief(
+                    &dispatch,
+                    RUN,
+                    &"word ".repeat(500),
+                    std::path::Path::new("state"),
+                    &shape,
+                    BRIEF,
+                    "",
+                );
+                (rendered.contains("Check requirements against code and tests/docs.")
+                    && word_count(&rendered) <= MAX_BRIEF_WORDS)
+                    .then_some(rendered)
+            })
+            .expect("a bounded issue brief must use the short fallback");
+        assert!(fallback.contains(expected), "{fallback}");
+    }
+
+    pub(crate) fn assert_keeps_test_guidance(brief: &str) {
+        assert!(
+            brief.contains("Absence-only? Test retained behavior."),
+            "{brief}"
+        );
+        assert!(
+            brief.contains("Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"),
+            "{brief}"
+        );
+    }
+
+    #[test]
+    fn planning_and_revision_briefs_keep_test_guidance() {
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert_keeps_test_guidance(brief);
+        }
+    }
+
+    #[test]
+    fn normal_brief_keeps_appendix_headings() {
+        assert!(BRIEF.contains("\n### Changes\n"));
+        assert!(BRIEF.contains("\n### Implementation choices\n"));
+    }
+
+    #[test]
+    fn planner_briefs_keep_exact_answer_and_revision_wording() {
+        assert!(BRIEF.contains("Preserve answers exactly."));
+        assert!(CHANGE_BRIEF.contains("Read the full owner's change verbatim"));
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert!(brief.contains("with options:[] suggest a free-text answer"));
+        }
+    }
+
     pub(crate) fn assert_request_concern_brief(brief: &'static str, min_request_words: usize) {
         let dispatch = Dispatch {
             role: "planner".into(),
@@ -805,8 +911,8 @@ pub(crate) mod tests {
             "recommend existing behavior",
             "unless the request explicitly changes it",
             "## Changed tests",
-            "If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests",
-            "- `<test file>`: <why its expected behavior changes>",
+            "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests",
+            "- `<test file>`: <reason>",
             "CI-installed tools",
             "filters reject `--`",
             "write for a product manager: plain words",
@@ -840,7 +946,7 @@ pub(crate) mod tests {
                 input: None,
             }
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("If the plan changes or removes an existing test's expected behavior, list it under ## Changed tests"), "{brief}");
+            assert!(brief.contains("List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"), "{brief}");
             assert!(brief.contains(required), "{brief}");
             assert!(brief.contains("installs each outside tool"), "{brief}");
             assert!(brief.contains("bare `--`"), "{brief}");
@@ -947,6 +1053,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let answers = [crate::state::Answer {
+            reply: None,
             question: "D1".into(),
             text: "CSV".into(),
             by: crate::state::AnswerBy::Owner,

@@ -79,6 +79,197 @@ fn commit(repo: &Repo) {
         ],
     );
 }
+
+fn changed_tests_review_packet(case: &str) -> Value {
+    let repo = Repo::default();
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = ask(&engine, "start");
+    assert_eq!(started["step"], "review", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    review_signals(&repo, run, &["review"]);
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    repo.write(
+        &format!(".adlc/changes/{run}/ticket.json"),
+        &ticket.to_string(),
+    );
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    let spec_path = format!(".adlc/changes/{run}/spec.md");
+    let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    repo.write(&spec_path, spec);
+    commit(&repo);
+    let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
+    let approval = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
+    adlc_evidence::append_person(&repo.top, run, approval, &adlc_evidence::Signer::Unsigned)
+        .unwrap();
+    assert!(adlc_core::planning::has_approval(&repo.top, run).unwrap());
+    match case {
+        "approved" => {}
+        "changed" => {
+            repo.write(
+                &spec_path,
+                &spec.replace("Rename the check.", "Rename the test."),
+            );
+            assert!(!adlc_core::planning::has_approval(&repo.top, run).unwrap());
+        }
+        "broken-plan" => {
+            repo.write(&spec_path, "The spec no longer parses.\n");
+            assert!(adlc_core::planning::covered_plan(&repo.top, run).is_err());
+        }
+        "broken-approval" => {
+            support::git(
+                &repo.top,
+                &["update-ref", &format!("refs/adlc/cert/{run}"), "HEAD"],
+            );
+            assert!(adlc_core::planning::has_approval(&repo.top, run).is_err());
+        }
+        _ => unreachable!(),
+    }
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    if case == "broken-approval" {
+        // Isolate the optional review lookup from the engine's mandatory chain checks.
+        let outcome = adlc_core::review_step::check_with_provider(
+            &CheckCtx {
+                eval: None,
+                top: &repo.top,
+                run,
+                state_dir: &dir,
+                answers: &[],
+                on_done: true,
+            },
+            None,
+        );
+        assert!(matches!(outcome, Outcome::Continue), "{outcome:?}");
+    } else {
+        let reviewing = ask(&engine, "done");
+        assert_eq!(reviewing["ok"], true, "{reviewing}");
+        assert_eq!(reviewing["step"], "review", "{reviewing}");
+    }
+    let packet = std::fs::read_to_string(dir.join("review-packet-tests.txt")).unwrap();
+    let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    serde_json::from_str(data).unwrap()
+}
+
+#[test]
+fn review_changed_tests_needs_the_current_approval_digest() {
+    assert_eq!(
+        changed_tests_review_packet("approved")["changedTests"],
+        json!([
+            {"path":"tests/z.rs","reason":"Rename the check."},
+            {"path":"tests/a.rs","reason":"Update the default."}
+        ])
+    );
+    assert!(
+        changed_tests_review_packet("changed")
+            .get("changedTests")
+            .is_none()
+    );
+}
+
+#[test]
+fn review_changed_tests_ignores_a_broken_approval_record() {
+    assert!(
+        changed_tests_review_packet("broken-approval")
+            .get("changedTests")
+            .is_none()
+    );
+}
+
+#[test]
+fn review_changed_tests_ignores_an_unreadable_plan() {
+    assert!(
+        changed_tests_review_packet("broken-plan")
+            .get("changedTests")
+            .is_none()
+    );
+}
+
+#[test]
+fn why_and_review_select_tests_for_an_approved_fixture_edit() {
+    let mut repo = Repo::default();
+    repo.write("__tests__/cases.txt", "before\n");
+    commit(&repo);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    review_signals(&repo, run, &["review"]);
+    let mut signals: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
+    signals["signals"] =
+        json!([{"id":"sensitive-code","from":"request","reason":"Synthetic risk"}]);
+    signals["reviewers"] = json!(["security"]);
+    std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    repo.write(
+        &format!(".adlc/changes/{run}/ticket.json"),
+        &ticket.to_string(),
+    );
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
+    commit(&repo);
+    let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
+    let statement = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
+    adlc_evidence::append_person(&repo.top, run, statement, &adlc_evidence::Signer::Unsigned)
+        .unwrap();
+    repo.write("__tests__/cases.txt", "before\nafter\n");
+    commit(&repo);
+    let head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let diff = adlc_signals::diff_between(&repo.top, &repo.base, &head).unwrap();
+    let result = adlc_signals::diff_rules(&diff, &adlc_signals::RepoRules::default());
+    assert!(
+        !result
+            .raised
+            .iter()
+            .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange)
+    );
+    assert!(
+        !result
+            .undecided
+            .iter()
+            .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange)
+    );
+    let why =
+        || engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.tests"}));
+    let before = why();
+    assert_eq!(before["state"], "would-run", "{before}");
+    assert_eq!(before["reasons"], json!([{"by":"approved-test"}]));
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let after = why();
+    assert_eq!(after["state"], "chosen", "{after}");
+    assert_eq!(after["reasons"], before["reasons"]);
+    let packet = std::fs::read_to_string(dir.join("review-packet-tests.txt")).unwrap();
+    assert!(packet.contains("Add a case."));
+}
+
 #[test]
 fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let repo = Repo::default();

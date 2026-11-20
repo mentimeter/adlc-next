@@ -1026,6 +1026,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         &[
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
+            opt("testConfigRepair", Ty::Bool),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),

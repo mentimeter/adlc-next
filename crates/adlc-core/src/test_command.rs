@@ -211,6 +211,7 @@ pub(crate) fn recover(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
         }
     }
     st.answers.push(Answer {
+        reply: None,
         question: QUESTION.into(),
         text,
         by: AnswerBy::Owner,

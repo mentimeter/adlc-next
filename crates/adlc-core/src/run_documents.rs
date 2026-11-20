@@ -229,13 +229,15 @@ pub(crate) fn repair_for_start(
 ) -> Result<Option<String>, Refusal> {
     let marker = repair_marker(repo)?;
     if pending_repair(&marker)? {
-        crate::statements::require_clean(repo, "start", clean_next).map_err(|mut refusal| {
-            refusal.message = format!(
-                "A previous .gitignore repair is not yet cleared. {}",
-                refusal.message
-            );
-            refusal
-        })?;
+        crate::statements::require_clean_for_start_repair(repo, clean_next).map_err(
+            |mut refusal| {
+                refusal.message = format!(
+                    "A previous .gitignore repair is not yet cleared. {}",
+                    refusal.message
+                );
+                refusal
+            },
+        )?;
         clear_repair(&marker)?;
     }
     if !is_ignored(&probe(&repo.top, None, false, PROBES)?)? {
@@ -301,7 +303,7 @@ pub(crate) fn repair_for_start(
         }
     }
     // A repair commit must never absorb pre-existing work, even for stub tables.
-    crate::statements::require_clean(repo, "start", clean_next)?;
+    crate::statements::require_clean_for_start_repair(repo, clean_next)?;
     if !crate::existing_work::local::output(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?
         .status
         .success()

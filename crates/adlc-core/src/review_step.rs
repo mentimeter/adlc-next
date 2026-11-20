@@ -52,7 +52,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let may_write = vec!["**".into()];
         let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
         crate::second_opinion_step::apply_grant(ctx, "review")?;
-        step::advance(&Context {
+        let review = Context {
             top: ctx.top,
             run_dir: ctx.state_dir,
             run: ctx.run,
@@ -63,7 +63,12 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             signals: signal_ids,
             config: &config,
             provider,
-        })
+        };
+        if let Some(plan) = approved_plan(ctx.top, ctx.run, ctx.eval) {
+            step::advance_with_approved_plan(&review, &plan)
+        } else {
+            step::advance(&review)
+        }
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,
@@ -80,6 +85,17 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Err(message) => not_ready(message),
     }
 }
+fn approved_plan(
+    top: &std::path::Path,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Option<adlc_ticket::approval::Covered> {
+    let plan = crate::planning::covered_plan(top, run).ok()?;
+    (plan.changed_tests.is_some()
+        && crate::planning::has_approval_for_digest(top, run, mode, &plan.hash()).ok()?)
+    .then_some(plan)
+}
+
 fn not_ready(message: String) -> Outcome {
     Outcome::NotReady {
         message,
@@ -108,6 +124,8 @@ pub(crate) fn why(
     top: &std::path::Path,
     dir: &std::path::Path,
     id: &str,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
 ) -> Result<serde_json::Value, crate::refusal::Refusal> {
     use crate::refusal::Refusal;
     use adlc_review::choose::{Choice, Reason};
@@ -180,10 +198,21 @@ pub(crate) fn why(
             // Preview builds Git objects with a temporary index so it uses the
             // same snapshot as review. The worktree and real index stay unchanged.
             let tree = adlc_review::snapshot::tree(top).map_err(failure)?;
-            (
-                adlc_review::choose::choose(top, &base, &tree, &listed, &ids).map_err(failure)?,
-                "would-run",
-            )
+            let mut choices =
+                adlc_review::choose::choose(top, &base, &tree, &listed, &ids).map_err(&failure)?;
+            if let Some(plan) = approved_plan(top, run, mode) {
+                let paths = adlc_review::snapshot::paths(top, &base, &tree).map_err(&failure)?;
+                adlc_review::choose::include_approved_tests(
+                    top,
+                    &base,
+                    &tree,
+                    &mut choices,
+                    &paths,
+                    &plan,
+                )
+                .map_err(failure)?;
+            }
+            (choices, "would-run")
         }
     };
     let choice = choices.iter().find(|c| c.reviewer == id);

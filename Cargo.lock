@@ -126,6 +126,7 @@ dependencies = [
  "adlc-packs",
  "adlc-paths",
  "adlc-signals",
+ "adlc-ticket",
  "serde",
  "serde_json",
  "sha2",

@@ -178,6 +178,34 @@ fn start_does_not_repair_or_commit_dirty_work() {
 }
 
 #[test]
+fn start_does_not_commit_an_untracked_self_ignoring_root_ignore_file() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-untracked-self-ignoring-root");
+    repo.git(&["rm", ".gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Remove ignore"]);
+    let ignore = ".adlc/*\n.gitignore\n";
+    std::fs::write(repo.0.join(".gitignore"), ignore).unwrap();
+    std::fs::create_dir_all(repo.0.join(".opencode")).unwrap();
+    std::fs::write(repo.0.join(".opencode/.gitignore"), ".gitignore\n").unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("signals-fixture");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "uncommitted-changes");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".gitignore"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
+        ignore
+    );
+}
+
+#[test]
 fn start_does_not_repair_with_an_alternate_index() {
     use run_documents_fixture::{Repo, ask};
     let repo = Repo::new("start-repair-alternate-index");

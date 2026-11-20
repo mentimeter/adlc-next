@@ -303,6 +303,7 @@ pub(crate) fn trusted_program(name: &str, repo: &Path) -> Result<TrustedProgram,
         repo,
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
         false,
+        None,
     )
 }
 
@@ -311,6 +312,7 @@ fn trusted_program_on_path(
     repo: &Path,
     paths: impl IntoIterator<Item = PathBuf>,
     keep_tools: bool,
+    explicit: Option<&Path>,
 ) -> Result<TrustedProgram, Error> {
     let repo_next = "Use the clone, or a directory inside it, as the repository, then retry.";
     let repo = repo
@@ -406,6 +408,19 @@ fn trusted_program_on_path(
             }
         })
         .collect();
+    let path = std::env::join_paths(&paths).map_err(|_| {
+        Error::new(
+            "Cannot read PATH.",
+            format!("Put {name} on an absolute PATH entry outside the repository, then retry."),
+        )
+    });
+    if let Some(explicit) = explicit {
+        return Ok(TrustedProgram {
+            executable: explicit.to_path_buf(),
+            path: path?,
+            top,
+        });
+    }
     let program = paths
         .iter()
         .filter_map(|folder| {
@@ -438,15 +453,9 @@ fn trusted_program_on_path(
                 format!("Install {name} or put it on an absolute PATH outside the repository. Make the named file and folders owned by you or root, remove group and other write permission, and retry. Writable parent folders must be sticky and owned by you or root. A PATH folder inside the clone, an enclosing clone or the main worktree never counts."),
             )
         })?;
-    let path = std::env::join_paths(paths).map_err(|_| {
-        Error::new(
-            "Cannot read PATH.",
-            format!("Put {name} on an absolute PATH entry outside the repository, then retry."),
-        )
-    })?;
     Ok(TrustedProgram {
         executable: program,
-        path,
+        path: path?,
         top,
     })
 }
@@ -468,11 +477,15 @@ pub(crate) fn bundled_ssh_keygen(repo: &Path, git: &Path) -> Option<TrustedProgr
     } else if !name.eq_ignore_ascii_case("cmd") {
         return None;
     }
-    trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")], false).ok()
+    trusted_program_on_path("ssh-keygen", repo, [root.join("usr/bin")], false, None).ok()
 }
 
 // Common restrictions for object reads and filter-safe working-tree readers.
 fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
+    base_read_command_with(repo, trusted, true)
+}
+
+fn base_read_command_with(repo: &Path, trusted: &TrustedProgram, literal: bool) -> Command {
     let TrustedProgram {
         executable: git,
         path,
@@ -496,30 +509,32 @@ fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
         )
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "--literal-pathspecs",
-            "-c",
-            &format!("safe.directory={}", top.display()),
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "diff.external=",
-            "-c",
-            "log.showSignature=false",
-            "-c",
-            "advice.graftFileDeprecated=false",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "protocol.allow=never",
-        ]);
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if literal {
+        command.arg("--literal-pathspecs");
+    }
+    command.args([
+        "-c",
+        &format!("safe.directory={}", top.display()),
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.external=",
+        "-c",
+        "log.showSignature=false",
+        "-c",
+        "advice.graftFileDeprecated=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "protocol.allow=never",
+    ]);
     if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
         command.env("GIT_TRACE2_EVENT", trace);
     }
@@ -676,6 +691,15 @@ impl GitReader {
         append_config(&mut command, &self.filters);
         command
     }
+
+    /// Like [`Self::command`], but without `--literal-pathspecs`, which
+    /// `git check-ignore` refuses. That command also refuses every other pathspec
+    /// magic, so a path still cannot act as a pattern.
+    pub fn check_ignore_command(&self) -> Command {
+        let mut command = base_read_command_with(&self.repo, &self.trusted, false);
+        append_config(&mut command, &self.filters);
+        command
+    }
 }
 
 fn filter_error(stderr: &str) -> Error {
@@ -750,6 +774,33 @@ pub fn gh_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(command)
 }
 
+/// Build a gh authentication command with trusted helper directories on PATH.
+/// An explicit absolute executable is used as selected, without a PATH lookup.
+pub fn gh_auth_command(repo: &Path, explicit: Option<&Path>) -> Result<Command, Error> {
+    if explicit.is_some_and(|path| !path.is_absolute()) {
+        return Err(Error::new(
+            "The gh override is not an absolute path.",
+            "Set ADLC_NEXT_GH to an absolute path, then retry.",
+        ));
+    }
+    let trusted = trusted_program_on_path(
+        "gh",
+        repo,
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+        true,
+        explicit,
+    )?;
+    let mut command = Command::new(&trusted.executable);
+    // An empty Unix PATH searches the current directory, so use a non-directory instead.
+    let path = if trusted.path.is_empty() {
+        if cfg!(windows) { "NUL" } else { "/dev/null" }.into()
+    } else {
+        trusted.path
+    };
+    command.current_dir(repo).env("PATH", path);
+    Ok(command)
+}
+
 fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
     let mut command = Command::new(&trusted.executable);
     command
@@ -775,8 +826,8 @@ fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
     (command, trusted.executable.clone())
 }
 
-// Match git's url_is_local_not_ssh, including drive paths understood by its sh.
-pub(crate) fn local_url(url: &str) -> bool {
+/// Match Git's local URL and path rules, including drive paths understood by its shell.
+pub fn local_url(url: &str) -> bool {
     if url.starts_with("file://") {
         return true;
     }
@@ -993,6 +1044,7 @@ impl Publisher {
             repo,
             std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
             true,
+            None,
         )?;
         let keys = publication_keys(repo, &trusted)?;
         let mut hooks = std::collections::BTreeSet::new();

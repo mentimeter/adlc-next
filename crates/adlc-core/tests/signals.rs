@@ -423,6 +423,96 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
 }
 
 #[test]
+fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_files() {
+    if signing_fixture::isolated(
+        "signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_files",
+    ) {
+        return;
+    }
+    // A harness wrote a self-ignoring ignore file before the run (#509).
+    let r = Run::new("signals-ignore-baseline");
+    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+    r.commit_all();
+    std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
+    std::fs::write(
+        r.repo.join(".opencode/.gitignore"),
+        "package.json\n.gitignore\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["run"].as_str().unwrap();
+    let baseline = r
+        .repo
+        .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json"));
+    assert!(baseline.is_file(), "{started}");
+    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+    r.commit_all();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{\"edited\":true}\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    let message = done["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(".opencode/package.json"), "{done}");
+    assert!(!message.contains(".opencode/.gitignore"), "{done}");
+    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_ne!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+}
+
+#[test]
+fn signal_start_saves_ignore_baseline_after_repair() {
+    if signing_fixture::isolated("signal_start_saves_ignore_baseline_after_repair") {
+        return;
+    }
+    let r = Run::new("signals-repair-ignore-baseline");
+    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+    std::fs::write(r.repo.join(".gitignore"), ".adlc/*\n").unwrap();
+    r.commit_all();
+    std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
+    std::fs::write(
+        r.repo.join(".opencode/.gitignore"),
+        "package.json\n.gitignore\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(
+        started["notice"]
+            .as_str()
+            .unwrap()
+            .contains("repaired and committed .gitignore"),
+        "{started}"
+    );
+    let id = started["run"].as_str().unwrap();
+    assert!(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json"))
+            .is_file()
+    );
+    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+    r.commit_all();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{\"edited\":true}\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".opencode/package.json"),
+        "{done}"
+    );
+    assert!(
+        !done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".opencode/.gitignore"),
+        "{done}"
+    );
+}
+
+#[test]
 fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
     if signing_fixture::isolated("signal_start_refuses_hidden_index_changes_before_creating_a_run")
     {

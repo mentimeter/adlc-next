@@ -1,7 +1,9 @@
 //! A run seen through its sessions: a subagent is governed by the step of
 //! the session that holds the run.
 
-use adlc_paths::decide::{Decision, RunLookup, StepContext, decide_for_session};
+use adlc_paths::decide::{
+    Decision, GuardedStep, RunLookup, StepContext, TestConfigRepair, decide_for_session,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -132,6 +134,50 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
             );
         }
         Decision::Allow => panic!("the plan step may not write src/lib.rs"),
+    }
+}
+
+#[test]
+fn repair_status_still_requires_every_governing_run_to_allow_it() {
+    struct Runs(bool, TestConfigRepair);
+    impl RunLookup for Runs {
+        fn runs_for_session(&self, _: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+            unreachable!("the guard uses the per-run repair context")
+        }
+
+        fn guarded_runs_for_session(
+            &self,
+            _: &str,
+        ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+            let mut runs = vec![(
+                "repair".into(),
+                GuardedStep {
+                    context: step("test-first", &["**/*.test.js"], &[]),
+                    test_config_repair: self.1,
+                },
+            )];
+            if self.0 {
+                runs.push((
+                    "approval".into(),
+                    GuardedStep {
+                        context: step("plan-approval", &[], &[]),
+                        test_config_repair: TestConfigRepair::Inactive,
+                    },
+                ));
+            }
+            Ok(runs)
+        }
+    }
+    let args = json!({"command":"git -C . status --short"});
+    for repair in [TestConfigRepair::Writable, TestConfigRepair::Blocked] {
+        assert_eq!(
+            decide_for_session(&Runs(false, repair), "child", "bash", &args),
+            Decision::Allow
+        );
+        assert!(matches!(
+            decide_for_session(&Runs(true, repair), "child", "bash", &args),
+            Decision::Deny { reason, .. } if reason.contains("approval")
+        ));
     }
 }
 

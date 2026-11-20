@@ -22,7 +22,20 @@ impl BuilderRun {
         base_test: bool,
         changed_tests: &str,
     ) -> (Self, Value) {
-        let (mut fixture, started) = Self::start(second_signal, test_first, base_test);
+        Self::plan(
+            Self::start(second_signal, test_first, base_test),
+            second_signal,
+            test_first,
+            changed_tests,
+        )
+    }
+
+    fn plan(
+        (mut fixture, started): (Self, Value),
+        second_signal: bool,
+        test_first: bool,
+        changed_tests: &str,
+    ) -> (Self, Value) {
         assert_eq!(started["step"], "plan", "{started}");
         support::planning::write_plan(&fixture.top, &fixture.run);
         if !test_first {
@@ -58,6 +71,19 @@ impl BuilderRun {
     }
 
     fn start(second_signal: bool, test_first: bool, base_test: bool) -> (Self, Value) {
+        let base_tests: &[(&str, &str)] = if base_test {
+            &[("tests/ready.rs", BASE_TEST)]
+        } else {
+            &[]
+        };
+        Self::start_with_base_tests(second_signal, test_first, base_tests)
+    }
+
+    fn start_with_base_tests(
+        second_signal: bool,
+        test_first: bool,
+        base_tests: &[(&str, &str)],
+    ) -> (Self, Value) {
         let top = support::scratch_repo("one-builder");
         std::fs::create_dir_all(top.join("src")).unwrap();
         std::fs::create_dir_all(top.join("tests")).unwrap();
@@ -73,8 +99,8 @@ impl BuilderRun {
         )
         .unwrap();
         std::fs::write(top.join(".gitignore"), "/target/\n").unwrap();
-        if base_test {
-            std::fs::write(top.join("tests/ready.rs"), BASE_TEST).unwrap();
+        for (path, test) in base_tests {
+            std::fs::write(top.join(path), test).unwrap();
         }
         std::fs::write(
             top.join(".adlc/config.json"),
@@ -203,13 +229,15 @@ const NEW_TEST: &str =
 const CHANGED_TESTS: &str = "## Changed tests\n- `tests/ready.rs`: Ready now defaults to true.\n\n";
 
 fn existing_test_signal(f: &BuilderRun) -> bool {
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(f.dir().join("signals.json")).unwrap()).unwrap();
-    saved["signals"]
+    saved_signals(f)["signals"]
         .as_array()
         .unwrap()
         .iter()
         .any(|signal| signal["id"] == "existing-test-change" && signal["from"] == "diff")
+}
+
+fn saved_signals(f: &BuilderRun) -> Value {
+    serde_json::from_slice(&std::fs::read(f.dir().join("signals.json")).unwrap()).unwrap()
 }
 
 fn assert_test_change_refused(reply: &Value) {
@@ -221,6 +249,88 @@ fn assert_test_change_refused(reply: &Value) {
             .contains("tests/ready.rs"),
         "{reply}"
     );
+}
+
+#[test]
+fn build_uses_the_approved_changed_test_reason() {
+    check_changed_test_at_build(CHANGED_TESTS);
+}
+
+#[test]
+fn build_refuses_an_unlisted_changed_test() {
+    check_changed_test_at_build("");
+}
+
+#[test]
+fn build_refuses_only_the_unlisted_changed_test_when_both_are_edited() {
+    let other = "tests/other.rs";
+    let started = BuilderRun::start_with_base_tests(
+        false,
+        true,
+        &[
+            ("tests/ready.rs", BASE_TEST),
+            (other, "#[test]\nfn other() {}\n"),
+        ],
+    );
+    let (mut f, _) = BuilderRun::plan(started, false, true, CHANGED_TESTS);
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    commit(&f.top);
+    let building = f.ask("s", "done", json!({}));
+    assert_eq!(building["step"], "build", "{building}");
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        BASE_TEST.replace("assert!(!", "assert!("),
+    )
+    .unwrap();
+    std::fs::write(f.top.join(other), "#[test]\nfn renamed() {}\n").unwrap();
+    let refused = f.green("s");
+    assert_eq!(
+        refused["refusal"]["code"], "existing-test-change",
+        "{refused}"
+    );
+    for field in ["message", "next"] {
+        let text = refused["refusal"][field].as_str().unwrap();
+        assert!(text.contains(other), "{refused}");
+        assert!(!text.contains("tests/ready.rs"), "{refused}");
+    }
+}
+
+fn check_changed_test_at_build(changed_tests: &str) {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, changed_tests);
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    commit(&f.top);
+    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
+
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        BASE_TEST
+            .replace("not_ready", "ready_by_default")
+            .replace("assert!(!", "assert!("),
+    )
+    .unwrap();
+    let checked = f.green("s");
+    if changed_tests.is_empty() {
+        assert_test_change_refused(&checked);
+    } else {
+        assert_eq!(checked["step"], "static-checks", "{checked}");
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert!(
+            checked["questions"].is_null() || checked["questions"] == json!([]),
+            "{checked}"
+        );
+        let saved = saved_signals(&f);
+        assert_eq!(
+            saved["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|step| *step == "plan-approval")
+                .count(),
+            1,
+            "{saved}"
+        );
+    }
+    assert!(existing_test_signal(&f));
 }
 
 #[test]
