@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path, process::Command};
 
+pub(crate) mod outside_states;
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSignals {
@@ -1466,8 +1468,7 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode)?;
-    // A planner can request approval of an expectation change, but the
-    // actual signal still comes only from committed test edits.
+    // These sections need approval even without a signal that schedules it.
     if matches!(step, "plan" | "questions")
         && !derived.steps.iter().any(|id| id == "plan-approval")
         && let Some(at) = derived
@@ -1476,7 +1477,7 @@ pub(crate) fn after_with_eval(
             .position(|id| id == "test-first" || id == "build")
         && table.index_of("plan-approval").is_some()
         && crate::planning::covered_plan(&repo.top, &st.run)
-            .is_ok_and(|plan| plan.changed_tests.is_some())
+            .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some())
     {
         derived.steps.insert(at, "plan-approval".into());
     }

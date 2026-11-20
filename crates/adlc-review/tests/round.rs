@@ -52,6 +52,7 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
     ] {
         assert!(prompt.contains(required), "missing {required}: {prompt}");
     }
+    assert!(prompt.contains("Read `## Outside states` against the diff. Flag each state with no test and no reason, and flag a missing section if the diff touches an outside dependency."));
 }
 
 use adlc_models::ModelsConfig;

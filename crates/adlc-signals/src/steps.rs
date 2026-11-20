@@ -72,6 +72,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::UnclearRequest => &["questions", "plan-approval"],
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
         SignalId::ExistingTestChange => &["plan-approval", "review"],
+        SignalId::OutsideDependency => &[],
     }
 }
 /// Explains recorded requirements without replacing the run's decisions with current defaults.
@@ -82,6 +83,9 @@ pub fn explain(
     not_run: &[NotRun],
     available: &[&str],
 ) -> Vec<serde_json::Value> {
+    if added_by(id).is_empty() {
+        return vec![];
+    }
     ORDER
         .iter()
         .filter(|step| {

@@ -139,7 +139,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 
 - **Above the line:** what the change does, for anyone who uses it. A product manager or a designer reads this part,
   approves it and trusts the rest. Plain words; no paths, code or commands, except test paths in `Changed tests`
-  (**Proposed #420**).
+  (**Proposed #420**) and `Outside states` (**Proposed #479**).
 - **Below the line:** the Appendix, for engineers: how the change is built and how it is checked.
 
 | Heading | Content | Covered by the approval |
@@ -151,6 +151,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 | `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
 | `## Known gaps` (**Proposed #324**) | Required only for existing work. What intent asks for but the commits lack and nobody will build in this run; `None.` is valid | **Yes** |
 | `## Changed tests` (**Proposed #420**) | Optional. One ``- `<test file>`: <why its expected behavior changes>`` line per changed or removed existing test file | **Yes** |
+| `## Outside states` (**Proposed #479**) | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
@@ -212,6 +213,13 @@ not covered; #214 decides whether they freeze at approval.
 ask a question and recommend keeping existing behavior unless the request explicitly changes it. If the plan changes
 an existing test's expected behavior, list the test file and why under `## Changed tests`, above `---`. This section
 requires plan approval, even if no other rule asks for it. Approval covers each named test file, not other test files.
+
+**Proposed (#479).** When `outside-dependency` is raised, the planner brief asks for the states the changed code can
+reach and what it must do in each. Put `## Outside states` after `## Changed tests` if present, before `---`. Use
+``- <dependency> — <state>: <behavior>. Test: `<test file>` ``
+or `- <dependency> — <state>: <behavior>. Cannot happen: <reason>`. A hyphen can replace the dash between the
+dependency and state. Omit the section when no outside dependency applies. A present section requires plan
+approval. Specs without it keep their approval digest.
 
 **Proposed (#440).** The planner checks the code, tests and docs the request touches. It asks a question for each
 concern: a conflict with them or with another requirement, a change to behavior other code relies on, an unsafe
@@ -281,6 +289,7 @@ Identifiers of the starting list (**decided**):
 | `outside-write` | `consent`, where the consent guard is on |
 | `existing-work` (**Proposed #324**) | `plan-approval`, `base-proof`, `review` with `spec-diff`; drops `test-first` |
 | `existing-test-change` (**Proposed #420**) | `plan-approval`, `review` with reviewer `tests` |
+| `outside-dependency` (**Proposed #479**) | Reviewer `tests` when review runs; no steps |
 
 Rules (**decided**):
 
@@ -302,6 +311,12 @@ Rules (**decided**):
   blank lines in the old file. Appended lines count as a change if they contain a focus or skip marker from a pack
   whose `testFiles` match that path. The rule still trusts other appended code, such as hoisted mocks or top-level
   hooks. Normal runs treat the starting tests as passing; `base-proof` checks the base when required for existing work.
+- **Proposed (#479).** Request rules match whole words, ignoring case and skipping paths and text in backticks.
+  `connection`, `socket`, `websocket`, `realtime`, `offline`, `token`, `session`, `login`, `database`, `storage`,
+  `cache`, `upload`, `API`, `endpoint`, `service` and `queue` raise `outside-dependency`. If none match, `list`,
+  `lookup`, `fetch`, `sync` and `record` join the same request judgment. If that judgment is unavailable, add the
+  signal. Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and
+  `redis` at identifier boundaries, not in paths or removed lines.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -392,6 +407,9 @@ other reviewers' packets and their recorded packet hash never carry it. When the
 a second `review-packet` evidence entry for the tests reviewer's packet, marked `"reviewer": "tests"`. A reviewer reads names only, not the
 neighbors' contents; a neighbor name that the secret scrubber would change is left out.
 
+**Proposed (#479).** The `tests` reviewer reads `## Outside states` against the diff. It flags each state with no
+test and no reason, and flags a missing section if the diff touches an outside dependency.
+
 **Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
 at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits
 only the answer paths, then calls `done`. The core validates the answers before the normal verifier and fixer loop.
@@ -468,8 +486,9 @@ packet byte for byte.
   the `done` that would open the approval request, and moves on without a `plan-approval` packet. It does so only when
   the ticket's `size` is `standard`; the run has none of `sensitive-code`, `trust-root-change`, `unclear-request`,
   `existing-work`, `existing-test-change` (or `hard-to-undo`, once it exists); the covered spec has no
-  `## Changed tests` section; and the plan and decision checks that a person's approval runs all pass. Otherwise the
-  request opens for a person as usual. Every reason that schedules `plan-approval` in a real run today is one of these
+  `## Changed tests` or `## Outside states` section (**Proposed #479**); and the plan and decision checks that a
+  person's approval runs all pass. Otherwise the request opens for a person as usual. Every reason that schedules
+  `plan-approval` in a real run today is one of these
   conditions, so express does not fire in today's real runs; it applies when a later rule schedules approval for a
   run without risk. The statement is the person approval's statement, signed by the run's signer with
   `Adlc-Actor: express` (§9.3). The answer, the `plan-approved` event (`source: "express"`) and `status` record
@@ -552,6 +571,11 @@ tests and Appendix checks must still pass on the final tree. Other `test-first` 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
 instead. It does not record base-proof evidence.
 An allowed test skip freezes without running either proof or recording proof evidence.
+
+**Proposed (#479).** Before `test-first` can pass, each state in `## Outside states` must name a test file changed
+in the committed diff, or give a reason it cannot happen. A test file must match a pack's `testFiles` globs. The
+refusal lists uncovered states. Write the tests, or give a reason in the plan and get it approved. This check
+matches files; the `tests` reviewer checks the tests against the listed states.
 
 Before freezing, `test-first` runs each `"kind": "format"` static check of a pack whose `testFiles` match a changed test
 file. It selects each command by the pack's static check resolution rule (§11.1).

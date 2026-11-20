@@ -47,6 +47,34 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     format!("{brief}\n{guidance}").into()
 }
 
+pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String {
+    // Make room in the signal-specific brief without changing the default one.
+    let threshold = match level {
+        QuestionsLevel::Default => "Ask about each concern.",
+        QuestionsLevel::CloseCalls => "Ask only about close calls; record other choices.",
+        QuestionsLevel::EveryChoice => "Ask about each choice.",
+    };
+    let brief = brief
+        .replacen(
+            request_check_plan!(),
+            &format!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {threshold} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text. List changed/removed test expectations under ## Changed tests: - `<test file>`: <why>."),
+            1,
+        )
+        .replacen(
+            "Above ---, write for a product manager: plain words. Paths/code/commands below.",
+            "Use plain words above ---; paths/code/commands below.",
+            1,
+        )
+        .replacen(
+            "The core runs the test command itself; checks must not repeat it or part of it.",
+            "Checks must not repeat any part of the test command.",
+            1,
+        );
+    format!(
+        "{brief}\nUnder ## Outside states above ---, list each outside dependency's reachable states, one per line with behavior and a Test: file or Cannot happen: reason."
+    )
+}
+
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.

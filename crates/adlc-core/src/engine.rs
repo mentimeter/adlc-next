@@ -992,6 +992,21 @@ impl Engine {
                 refusal.next,
             ));
         }
+        if open.id == "test-first"
+            && self.table.signal_driven()
+            && let Some(head) = checked_head.as_deref()
+            && let Err(refusal) =
+                crate::signals::outside_states::check(repo, st, head, self.eval.as_ref())
+        {
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
+        }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -1659,7 +1674,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -1958,12 +1973,24 @@ impl Engine {
                 } else {
                     String::new()
                 };
-                let template =
-                    if d.role == "planner" && matches!(step.as_str(), Some("plan" | "questions")) {
-                        crate::planning::personal_brief(d.brief, settings.questions_level)
+                let template = if d.role == "planner" {
+                    let plans_or_questions = matches!(step.as_str(), Some("plan" | "questions"));
+                    let level = if plans_or_questions {
+                        settings.questions_level
                     } else {
-                        d.brief.into()
+                        crate::settings::QuestionsLevel::Default
                     };
+                    if crate::signals::load(&state_dir)?.is_some_and(|run| {
+                        run.signals
+                            .contains(adlc_signals::SignalId::OutsideDependency)
+                    }) {
+                        crate::planning::outside_states_brief(d.brief, level).into()
+                    } else {
+                        crate::planning::personal_brief(d.brief, level)
+                    }
+                } else {
+                    d.brief.into()
+                };
                 let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
                     settings.pull_request_title_rule.as_str()
                 } else {

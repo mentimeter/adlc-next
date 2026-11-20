@@ -790,6 +790,7 @@ fn express_eligible(
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     if covered.changed_tests.is_some()
+        || covered.outside_states.is_some()
         || covered.existing_work.is_some()
         || settings.team_review(repo, st)?.team
     {
