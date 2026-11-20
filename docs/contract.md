@@ -1837,6 +1837,18 @@ rules still apply to writes and redirects. `approve` works only while `plan-appr
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
 The read tools include `question`, which shows the chat approval prompt, and `task` (`subagent` in OpenCode 2).
 
+**Proposed (#503).** One more call is allowed in these steps: read-only session discovery. The direct form is the
+tool `openchamber` (any letter case) with arguments that hold only `action` and, if present, a `parameters` object.
+The Code Mode form is `execute` with only a `code` string. After trimming, that code must be an optional `return`, an
+optional `await`, then `tools.openchamber(` or `tools["openchamber"](`, one strict JSON object, `)`, and an optional
+`;`. Nothing else may follow: no comment, no second statement, no second argument. The JSON object must pass the same
+check as the direct form. The read-only actions are `session.list`, `session.status`, `session.messages` and
+`projects.list`. Such a call still passes the signing scan of its text. Generic `execute` code stays denied, because
+it can call `fetch` against the harness server and answer the approval prompt, or run work that no tool hook sees.
+Any other action in either form, such as `session.create` or `session.send`, is denied with its own reason. A new
+top-level session has no parent, so this run's guard does not cover it, and the plan is not approved yet. The next
+action tells the agent to report what `session.list` found; the owner can start a new session themselves.
+
 **Neither the terminal check nor the chat prompt is a security boundary.** A process the agent started earlier, in a
 build step, in the background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens.
 It can also run `adlc-next approve --chat`, which has no terminal check, or answer the harness's prompt. Only a signing key

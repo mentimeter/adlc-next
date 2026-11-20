@@ -65,6 +65,9 @@ plugin uses the `question` tool. While the prompt is open, the client shows the 
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
+At `questions` and `plan-approval` the core denies Code Mode `execute`, except one literal
+`tools.openchamber({...})` call with a read-only session action such as `session.list`
+([contract §8](../../docs/contract.md#8-the-adapter)). It checks the outer `execute` call and the nested `openchamber` call.
 `adlc_next` is a direct tool, outside Code Mode. `done` waits for other calls from the same session and message,
 up to 120 seconds. It does not wait for the outer Code Mode `execute` wrapper. Only entries whose before-hook
 has not allowed the call expire after 10 seconds. Admitted calls stay tracked until they finish or the 120-second
