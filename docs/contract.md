@@ -3130,6 +3130,18 @@ only; no repository or policy key turns it on. An invalid personal settings file
 they are read, and keeps the refusals that `start` and `settings` already had; without recorded team review state,
 an unreadable base config does not block a person's approval.
 
+**Proposed (#477).** An organisation policy `lock` on these two keys counts only in the direction that keeps a
+check. A lock of `approval.express` to `false` or of `planReview.team` to `true` works as other locks do: `lockedBy`
+names the policy, `current` is the locked value with source `organisation`, the key leaves `questions.select` and
+`questions.ask`, and `settings set` refuses `setting-locked` for the other value. Unlike other keys, `settings set`
+accepts the locked value itself. When the value a run reads (the personal file, and for team review also the working
+tree's `.adlc/config.json`) disagrees with the lock, the setting carries a `note` naming those sources and the policy
+file, and the questions offer only the locked value. A lock of `approval.express` to `true` or of `planReview.team`
+to `false` is ignored: no `lockedBy`, no change to `current` or the questions, and a `note` saying the policy can lock
+the key only the other way. A lock value that is not a boolean refuses `settings-invalid`, naming the policy file and
+the key. No lock turns `approval.express` on. Locks stay advisory: runs never read them, and the gate's
+`gate.allowExpress` (§10) and the `by: express` record remain the controls.
+
 **Proposed (#468, #469).** More personal keys, each listed in the settings JSON after those above, each with a
 default that keeps today's behaviour, and each ignored by eval runs, which use their own policies (§7.5):
 

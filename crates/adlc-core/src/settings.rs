@@ -535,11 +535,21 @@ pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusa
     })
 }
 
+fn approval_lock_value(key: &str) -> Option<bool> {
+    match key {
+        "approval.express" => Some(false),
+        "planReview.team" => Some(true),
+        _ => None,
+    }
+}
+
 struct Resolved {
     definition: Definition,
     current: Value,
     source: &'static str,
     locked_by: Option<PathBuf>,
+    lock_conflict: bool,
+    note: Option<String>,
 }
 struct Context {
     file: Option<PathBuf>,
@@ -630,12 +640,48 @@ impl Context {
                 current = value;
                 source = "personal";
             }
-            let locked_by = if !matches!(definition.key, "planReview.team" | "approval.express")
-                && let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key))
-            {
-                current = validate(value, &definition, policy_path.as_deref().unwrap())?;
-                source = "organisation";
-                policy_path.clone()
+            let mut note = None;
+            let mut lock_conflict = false;
+            let key = definition.key;
+            let locked_by = if let Some(value) = policy.get("lock").and_then(|lock| lock.get(key)) {
+                let path = policy_path.as_ref().expect("lock belongs to policy");
+                let value = validate(value, &definition, path)?;
+                if let Some(allowed) = approval_lock_value(key)
+                    && value != allowed
+                {
+                    note = Some(format!(
+                        "Organisation policy at {} locks {key} to {value}, which is ignored because a policy can lock this setting only to {allowed}.",
+                        path.display()
+                    ));
+                    None
+                } else {
+                    // Unlike the listing's precedence, either team setting can enable it for a run.
+                    lock_conflict = match key {
+                        "approval.express" => current == true,
+                        "planReview.team" => current == false && !review.team,
+                        _ => false,
+                    };
+                    if lock_conflict {
+                        let personal = file.as_ref().map_or_else(
+                            || "your personal settings".into(),
+                            |file| format!("your personal settings at {}", file.display()),
+                        );
+                        note = Some(if key == "approval.express" {
+                            format!(
+                                "Runs read approval.express from {personal}, which say true; set it to false to match the organisation policy at {}.",
+                                path.display()
+                            )
+                        } else {
+                            format!(
+                                "Runs read planReview.team from {personal} and from .adlc/config.json, which leave it off; set it to true to match the organisation policy at {}.",
+                                path.display()
+                            )
+                        });
+                    }
+                    current = value;
+                    source = "organisation";
+                    Some(path.clone())
+                }
             } else {
                 None
             };
@@ -644,6 +690,8 @@ impl Context {
                 current,
                 source,
                 locked_by,
+                lock_conflict,
+                note,
             });
         }
         Ok(Self { file, values })
@@ -662,6 +710,9 @@ impl Context {
                     .as_ref()
                     .map(|file| json!({"level":"organisation", "file":file}))
                     .unwrap_or(Value::Null);
+                if let Some(note) = &resolved.note {
+                    value["note"] = json!(note);
+                }
                 for (printed, option) in value["options"]
                     .as_array_mut()
                     .expect("options")
@@ -680,7 +731,7 @@ impl Context {
         let mut ask = serde_json::Map::new();
         let mut options = Vec::new();
         for resolved in &self.values {
-            if resolved.locked_by.is_some() {
+            if resolved.locked_by.is_some() && !resolved.lock_conflict {
                 continue;
             }
             let definition = &resolved.definition;
@@ -697,15 +748,27 @@ impl Context {
                 ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":[]}]}));
                 continue;
             }
+            let run_current = if resolved.lock_conflict {
+                json!(
+                    !resolved
+                        .current
+                        .as_bool()
+                        .expect("approval lock is boolean")
+                )
+            } else {
+                resolved.current.clone()
+            };
             let label = definition
                 .options
                 .iter()
-                .find(|option| option.value == resolved.current)
+                .find(|option| option.value == run_current)
                 .expect("validated value")
                 .label;
             options.push(json!({"label":definition.title,"description":format!("Now: {label}")}));
-            let choices: Vec<_> = definition.options.iter().map(|option| json!({"label":option.label,
-                "description":format!("{}{}", option.description, if option.value == resolved.current { " (current)" } else { "" })})).collect();
+            let choices: Vec<_> = definition.options.iter()
+                .filter(|option| !resolved.lock_conflict || option.value == resolved.current)
+                .map(|option| json!({"label":option.label,
+                    "description":format!("{}{}", option.description, if option.value == run_current { " (current)" } else { "" })})).collect();
             ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":choices}]}));
         }
         json!({"ok":true,"file":self.file,"settings":settings,"questions":{
@@ -904,7 +967,9 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
         .iter()
         .find(|resolved| resolved.definition.key == key)
         .expect("known setting");
-    if let Some(file) = &resolved.locked_by {
+    if let Some(file) = &resolved.locked_by
+        && !approval_lock_value(key).is_some_and(|allowed| value == allowed)
+    {
         return Err(Refusal::new(
             "setting-locked",
             format!(

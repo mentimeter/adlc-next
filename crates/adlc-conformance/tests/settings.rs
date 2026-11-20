@@ -138,6 +138,76 @@ fn settings_refusal_codes_and_locked_questions() {
 }
 
 #[test]
+fn approval_policy_locks_are_visible_through_the_cli() {
+    let Some(bin) = core::bin_or_skip("approval_policy_locks_are_visible_through_the_cli") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/settings.json");
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"policy":".adlc/policy.json"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/policy.json"),
+        r#"{"lock":{"approval.express":false,"planReview.team":false}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = core::isolated_command(&bin)
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_SETTINGS", &path)
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let reply = run(&["settings"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let find = |key: &str| {
+        reply["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == key)
+            .unwrap()
+    };
+    let express = find("approval.express");
+    assert_eq!(express["current"], false);
+    assert_eq!(express["lockedBy"]["level"], "organisation");
+    assert!(
+        std::path::Path::new(express["lockedBy"]["file"].as_str().unwrap())
+            .ends_with(std::path::Path::new(".adlc/policy.json"))
+    );
+    let team = find("planReview.team");
+    assert!(team["lockedBy"].is_null());
+    assert!(team["note"].as_str().unwrap().contains("ignored"));
+    let options = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
+    assert!(
+        options
+            .iter()
+            .all(|option| option["label"] != express["title"])
+    );
+    assert!(
+        options
+            .iter()
+            .any(|option| option["label"] == team["title"])
+    );
+    assert!(reply["questions"]["ask"].get("approval.express").is_none());
+    assert!(reply["questions"]["ask"].get("planReview.team").is_some());
+    let refused = run(&["settings", "set", "approval.express", "true"]);
+    assert!(core::is_refusal(&refused), "{refused}");
+    assert_eq!(refused["refusal"]["code"], "setting-locked");
+    let accepted = run(&["settings", "set", "approval.express", "false"]);
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(accepted["to"], false);
+}
+
+#[test]
 fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     use serde_json::json;
     use std::time::Duration;
