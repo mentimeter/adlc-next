@@ -14,9 +14,7 @@ pub fn check(bytes: &[u8]) -> Result<(), Problem> {
             file: "ticket.json",
             line: Some(error.line()),
             message: format!("Duplicate `{key}` key in ticket.json."),
-            next: format!(
-                "Remove the duplicate `{key}` key from ticket.json, commit, then call done."
-            ),
+            next: format!("Remove the duplicate `{key}` key from ticket.json, then call done."),
         },
         None => Problem {
             file: "ticket.json",

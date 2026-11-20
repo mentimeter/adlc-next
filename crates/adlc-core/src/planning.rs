@@ -78,13 +78,13 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
-`git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
+Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -110,24 +110,24 @@ End of spec.md."#
 
 const CHANGE_BRIEF: &str = concat!(
     r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. The owner's change: {request}
-Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit and commit only spec.md.
+Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
-Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for approval of the revised covered plan. On uncommitted-changes, repeat both commands and done; the core updates run fields first."#
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
+Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
     r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Owner's change: {request}
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit and commit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
-Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
+Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
 pub(crate) fn issue_brief(
@@ -176,11 +176,21 @@ pub(crate) fn commit_next(run: &str) -> String {
     )
 }
 
+pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> String {
+    if !state_dir.join("ticket-lock.json").exists() {
+        return commit_next(run);
+    }
+    let spec = format!(".adlc/changes/{run}/spec.md");
+    format!(
+        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"Plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
+    )
+}
+
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: "Dispatch the planner. Write .adlc/changes/{run}/ticket.json and spec.md. Give every Done-when outcome a runnable check under ### Checks. Run `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
-        Step { id: "questions", instruction: "Relay the core's questions, recommended answer and reason. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. Call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. If the owner stops that prompt or types approve, nothing is signed: tell them, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal. If there is no approvalPrompt, or if the owner prefers, ask the owner to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet, then call done for a new approval request. Commit .adlc/changes/{run}/ with `git add -- .adlc/changes/{run}` then `git commit -m \"Plan files\" -- .adlc/changes/{run}`. After the owner approves, call done. If it reports uncommitted-changes, repeat both commands and done; the core updates run fields first.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "questions", instruction: "Relay the core's questions, recommended answer and reason. Submit each owner's answer word for word with answer. Dispatch the planner to link each answer to a changed specSection or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPrompt, call its tool with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. If the owner stops that prompt or types approve, nothing is signed: tell them, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal. If there is no approvalPrompt, or if the owner prefers, ask the owner to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -801,7 +811,7 @@ pub(crate) mod tests {
             "filters reject `--`",
             "write for a product manager: plain words",
             "Read the full request verbatim in",
-            "repeat both commands and done; the core updates run fields first",
+            "Return without committing or calling done",
             "Only Intent, Done when, Out of scope and Checks are required",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");

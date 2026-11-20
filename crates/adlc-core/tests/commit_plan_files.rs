@@ -86,9 +86,10 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
         "{reply}"
     );
     assert!(
-        reply["refusal"]["next"].as_str().unwrap().contains(
-            "Remove the duplicate `signals` key from ticket.json, commit, then call done."
-        ),
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Remove the duplicate `signals` key from ticket.json, then call done."),
         "{reply}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -142,6 +143,60 @@ fn draft_from_brief_shape_passes_plan_on_first_done() {
     );
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     assert!(!log.contains("run-fields-updated"), "{log}");
+}
+
+#[test]
+fn coordinator_checks_before_the_single_plan_commit() {
+    let (repo, mut serve, started) = start_shape_plan("single-plan-commit", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let instruction = started["instruction"].as_str().unwrap();
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        instruction.contains("Call done before committing"),
+        "{instruction}"
+    );
+    assert!(
+        brief.contains("without committing or calling done"),
+        "{brief}"
+    );
+    assert!(instruction.contains("Fix other refusals without committing"));
+    let spec = repo.join(&folder).join("spec.md");
+    std::fs::write(&spec, "# Incomplete\n").unwrap();
+    let invalid = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
+    assert!(
+        !invalid["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("commit"),
+        "{invalid}"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    std::fs::write(spec, support::planning::SPEC).unwrap();
+
+    let first = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    agent_commit(
+        &mut serve,
+        &repo,
+        first["refusal"]["next"].as_str().unwrap(),
+        &folder,
+    );
+    let retry = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(retry["ok"], true, "{retry}");
+    assert_ne!(retry["step"], "plan", "{retry}");
+    assert_eq!(
+        git(
+            &repo,
+            &["rev-list", "--count", &format!("{}..HEAD", base.trim())]
+        )
+        .trim(),
+        "1"
+    );
+    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
 }
 
 #[test]

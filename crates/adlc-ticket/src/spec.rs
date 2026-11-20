@@ -382,7 +382,7 @@ impl Spec {
                 (!is_test(path)).then(|| problem(
                     Some(self.starts[&section] + offset),
                     format!("## Outside states test file `{path}` does not match any pack's testFiles globs."),
-                    "Name a test file that matches a pack's testFiles globs, then commit the plan and call done.".into(),
+                    "Name a test file that matches a pack's testFiles globs, then call done.".into(),
                 ))
             })
             .collect()
@@ -403,7 +403,7 @@ impl Spec {
         vec![problem(
             self.starts.get(&Section::KnownGaps).map(|line| line - 1),
             message.into(),
-            "Update spec.md, commit the plan files, then call done.".into(),
+            "Update spec.md, then call done.".into(),
         )]
     }
     pub fn done_when(&self) -> Vec<DoneLine> {
@@ -515,7 +515,7 @@ impl Spec {
         checks.into_iter().map(|check| problem(
             Some(check.line),
             format!("Check {} only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a check that runs it.", check.number),
-            "Update spec.md, commit the plan files, then call done.".into(),
+            "Update spec.md, then call done.".into(),
         )).collect()
     }
 }

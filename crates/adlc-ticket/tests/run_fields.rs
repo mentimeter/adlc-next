@@ -66,7 +66,7 @@ fn duplicate_keys_are_refused_without_rewriting() {
         .unwrap_err();
         assert!(
             error.to_string().contains(&format!(
-                "Remove the duplicate `{key}` key from ticket.json, commit, then call done."
+                "Remove the duplicate `{key}` key from ticket.json, then call done."
             )),
             "{error}"
         );

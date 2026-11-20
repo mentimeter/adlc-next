@@ -13,6 +13,9 @@ mod run_documents_fixture;
 fn start_refuses_when_run_documents_are_ignored() {
     use run_documents_fixture::{Repo, ask};
     let repo = Repo::new("start-ignored-documents");
+    std::fs::write(repo.0.join(".adlc/.gitignore"), "*\n").unwrap();
+    repo.git(&["add", "-f", ".adlc/.gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Ignore nested documents"]);
     let mut serve = repo.serve("stubs");
     let reply = ask(&mut serve, "start");
     assert_refusal(&reply, "run-documents-ignored");
@@ -20,17 +23,20 @@ fn start_refuses_when_run_documents_are_ignored() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains(".gitignore:1:.adlc/*")
+            .contains(".adlc/.gitignore:1:*")
     );
     assert!(
         reply["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains("`!/.adlc/changes/`")
+            .contains("Commit .adlc/.gitignore")
     );
     let runs = repo.0.join(".git/adlc-next/runs");
     assert!(!runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none());
     assert!(!repo.0.join(".adlc/changes").exists());
+    std::fs::write(repo.0.join(".adlc/.gitignore"), "# allow documents\n").unwrap();
+    repo.git(&["add", "-f", ".adlc/.gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Allow nested documents"]);
     repo.init();
     repo.git(&["add", ".gitignore", ".adlc/config.json"]);
     repo.git(&[
@@ -41,6 +47,481 @@ fn start_refuses_when_run_documents_are_ignored() {
     ]);
     assert_packet(&ask(&mut serve, "start"), "stub-one", [1, 3]);
     drop(serve);
+}
+
+#[test]
+fn start_repairs_and_commits_only_gitignore_once() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair");
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    let mut packet = reply.clone();
+    packet.as_object_mut().unwrap().remove("notice");
+    assert_packet(&packet, "stub-one", [1, 3]);
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("repaired and committed .gitignore"),
+        "{reply}"
+    );
+    assert_eq!(
+        repo.git(&["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]),
+        ".gitignore\n"
+    );
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), before);
+    let repaired = std::fs::read_to_string(repo.0.join(".gitignore")).unwrap();
+    assert_eq!(repaired, ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let run = reply["run"].as_str().unwrap();
+    let folder = repo.0.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&folder).unwrap();
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        std::fs::write(folder.join(format!("{step}.md")), "note\n").unwrap();
+        ask(&mut serve, "done");
+    }
+    let second = ask(&mut serve, "start");
+    assert_packet(&second, "stub-one", [1, 3]);
+    assert!(second.get("notice").is_none(), "{second}");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
+        repaired
+    );
+}
+
+#[test]
+fn signal_driven_start_records_the_repair_commit_as_its_base() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-signal-base");
+    let mut serve = repo.serve("signals-fixture");
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("repaired and committed"),
+        "{reply}"
+    );
+    let run = reply["run"].as_str().unwrap();
+    let base =
+        std::fs::read_to_string(repo.0.join(format!(".git/adlc-next/runs/{run}/base"))).unwrap();
+    assert_eq!(base, repo.git(&["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn normal_ignore_repair_on_a_topic_branch_is_not_existing_work() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-setup-only");
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["switch", "-c", "feature"]);
+    let mut serve = repo.serve("signals-fixture");
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let run = reply["run"].as_str().unwrap();
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(state.get("existingWork").is_none(), "{state}");
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(format!(".git/adlc-next/runs/{run}/base"))).unwrap(),
+        repo.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+fn start_does_not_repair_or_commit_dirty_work() {
+    use run_documents_fixture::{Repo, ask};
+    for table in ["stubs", "signals-fixture"] {
+        for dirty in [
+            "staged",
+            "unstaged",
+            "ignore",
+            "ignore-staged",
+            "ignore-untracked",
+        ] {
+            let repo = Repo::new("start-repair-dirty");
+            if dirty == "ignore-untracked" {
+                repo.git(&["rm", ".gitignore"]);
+                repo.git(&["commit", "--no-gpg-sign", "-m", "Remove ignore"]);
+            }
+            if dirty.starts_with("ignore") {
+                std::fs::write(repo.0.join(".gitignore"), ".adlc/*\n# user change\n").unwrap();
+                if dirty == "ignore-staged" {
+                    repo.git(&["add", ".gitignore"]);
+                }
+            } else {
+                std::fs::write(repo.0.join("other.txt"), "user work\n").unwrap();
+                if dirty == "staged" {
+                    repo.git(&["add", "other.txt"]);
+                }
+            }
+            let head = repo.git(&["rev-parse", "HEAD"]);
+            let status = repo.git(&["status", "--porcelain"]);
+            let ignore = std::fs::read(repo.0.join(".gitignore")).unwrap();
+            let mut serve = repo.serve(table);
+            let reply = ask(&mut serve, "start");
+            assert_refusal(&reply, "uncommitted-changes");
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+            assert_eq!(repo.git(&["status", "--porcelain"]), status);
+            assert_eq!(std::fs::read(repo.0.join(".gitignore")).unwrap(), ignore);
+        }
+    }
+}
+
+#[test]
+fn start_does_not_repair_with_an_alternate_index() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-alternate-index");
+    let alternate = repo.0.join(".git/alternate-index");
+    std::fs::copy(repo.0.join(".git/index"), &alternate).unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let before = std::fs::read(&alternate).unwrap();
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        std::path::Path::new(support::BIN),
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "stubs"),
+            ("GIT_INDEX_FILE", alternate.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("GIT_INDEX_FILE"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(std::fs::read(&alternate).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
+        ".adlc/*\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn start_refuses_symlinked_ignore_without_touching_target() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-symlink");
+    std::fs::write(repo.0.join("target"), "do not change\n").unwrap();
+    std::fs::remove_file(repo.0.join(".gitignore")).unwrap();
+    std::os::unix::fs::symlink("target", repo.0.join(".gitignore")).unwrap();
+    repo.git(&["add", ".gitignore", "target"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Set link"]);
+    std::fs::write(repo.0.join(".git/info/exclude"), ".adlc/*\n").unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("symlink"),
+        "{reply}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("target")).unwrap(),
+        "do not change\n"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[cfg(unix)]
+#[test]
+fn start_refuses_an_unreadable_gitignore_without_mutating_it() {
+    use run_documents_fixture::{Repo, ask};
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("start-repair-unreadable");
+    let path = repo.0.join(".gitignore");
+    std::fs::write(repo.0.join(".git/info/exclude"), ".adlc/*\n").unwrap();
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cannot read .gitignore"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), ".adlc/*\n");
+}
+
+#[test]
+fn start_reports_a_failed_repair_commit_and_keeps_its_change() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-signing-fails");
+    repo.git(&["config", "commit.gpgsign", "true"]);
+    repo.git(&["config", "gpg.program", "/nonexistent/signing-program"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-write");
+    assert!(
+        reply["refusal"]["next"].as_str().unwrap().contains("index"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert!(
+        std::fs::read_to_string(repo.0.join(".gitignore"))
+            .unwrap()
+            .contains("!/.adlc/changes/")
+    );
+    let status = repo.git(&["status", "--porcelain"]);
+    drop(serve);
+    let mut serve = repo.serve("stubs");
+    assert_refusal(&ask(&mut serve, "start"), "uncommitted-changes");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["status", "--porcelain"]), status);
+    repo.git(&[
+        "commit",
+        "--no-gpg-sign",
+        "-m",
+        "Complete repair",
+        "--",
+        ".gitignore",
+    ]);
+    assert_eq!(ask(&mut serve, "start")["step"], "stub-one");
+}
+
+#[test]
+fn restored_failed_repair_can_be_retried_automatically() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-restore-and-retry");
+    repo.git(&["config", "commit.gpgsign", "true"]);
+    repo.git(&["config", "gpg.program", "/nonexistent/signing-program"]);
+    let mut serve = repo.serve("stubs");
+    assert_refusal(&ask(&mut serve, "start"), "run-documents-write");
+    repo.git(&[
+        "restore",
+        "--source=HEAD",
+        "--staged",
+        "--worktree",
+        ".gitignore",
+    ]);
+    repo.git(&["config", "commit.gpgsign", "false"]);
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["step"], "stub-one", "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("repaired and committed"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn start_creates_a_gitignore_to_override_local_excludes() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-local-excludes");
+    repo.git(&["rm", ".gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Remove ignore"]);
+    std::fs::write(repo.0.join(".git/info/exclude"), ".adlc/\n").unwrap();
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["step"], "stub-one", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
+        "!/.adlc/\n/.adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n"
+    );
+    assert_eq!(
+        repo.git(&["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]),
+        ".gitignore\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn start_refuses_symlinked_nested_ignore_parent() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-nested-link");
+    repo.git(&["rm", "-r", "--", ".adlc"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Remove config"]);
+    std::fs::create_dir(repo.0.join("target-dir")).unwrap();
+    std::os::unix::fs::symlink("target-dir", repo.0.join(".adlc")).unwrap();
+    repo.git(&["add", "-f", ".adlc"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Link nested parent"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert!(!repo.0.join("target-dir/.gitignore").exists());
+}
+
+#[test]
+fn start_refuses_a_filter_without_running_it_or_repairing() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-filter");
+    std::fs::write(repo.0.join(".gitattributes"), ".gitignore filter=fixture\n").unwrap();
+    repo.git(&["add", ".gitattributes"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Set attribute"]);
+    repo.git(&["config", "filter.fixture.clean", "touch filter-ran; cat"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("filter"),
+        "{reply}"
+    );
+    assert!(!repo.0.join("filter-ran").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
+        ".adlc/*\n"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[cfg(unix)]
+#[test]
+fn repair_commit_skips_hook_files() {
+    use run_documents_fixture::{Repo, ask};
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("start-repair-hooks");
+    let hook = repo.0.join(".git/hooks/prepare-commit-msg");
+    std::fs::write(&hook, "#!/bin/sh\ntouch hook-ran\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["step"], "stub-one", "{reply}");
+    assert!(!repo.0.join("hook-ran").exists());
+}
+
+#[test]
+fn start_reports_the_repair_when_it_exposes_dirty_run_files() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-reveals-work");
+    let folder = repo.0.join(".adlc/changes/old");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("spec.md"), "existing work\n").unwrap();
+    let old = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "uncommitted-changes");
+    assert_eq!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .matches("repaired and committed .gitignore")
+            .count(),
+        1,
+        "{reply}"
+    );
+    assert_ne!(repo.git(&["rev-parse", "HEAD"]), old);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("spec.md")).unwrap(),
+        "existing work\n"
+    );
+    let repaired_head = repo.git(&["rev-parse", "HEAD"]);
+    drop(serve);
+    let mut serve = repo.serve("stubs");
+    assert_refusal(&ask(&mut serve, "start"), "uncommitted-changes");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), repaired_head);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(ask(&mut serve, "start")["step"], "stub-one");
+}
+
+#[test]
+fn fixed_table_still_allows_unrelated_dirty_work_without_a_pending_repair() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("fixed-table-unrelated-dirty");
+    std::fs::write(repo.0.join(".gitignore"), "# no ignored documents\n").unwrap();
+    repo.git(&["add", ".gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Allow documents"]);
+    std::fs::write(repo.0.join("unrelated.txt"), "uncommitted\n").unwrap();
+    repo.git(&["add", "unrelated.txt"]);
+    let status = repo.git(&["status", "--porcelain"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("stubs");
+    assert_eq!(ask(&mut serve, "start")["step"], "stub-one");
+    assert_eq!(repo.git(&["status", "--porcelain"]), status);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+}
+
+#[cfg(unix)]
+#[test]
+fn start_refuses_automatic_repair_for_executable_gitignore() {
+    use run_documents_fixture::{Repo, ask};
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("start-repair-executable");
+    let path = repo.0.join(".gitignore");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.git(&["add", ".gitignore"]);
+    repo.git(&["commit", "--no-gpg-sign", "-m", "Make ignore executable"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+    ]);
+    repo.git(&["switch", "-c", "feature"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let mut serve = repo.serve("signals-fixture");
+    let reply = ask(&mut serve, "start");
+    assert_refusal(&reply, "run-documents-check");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("executable"),
+        "{reply}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), ".adlc/*\n");
+}
+
+#[test]
+fn repair_does_not_create_an_unborn_branch_commit() {
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-repair-unborn");
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    repo.git(&["rm", "-rf", "--", "."]);
+    std::fs::write(repo.0.join(".git/info/exclude"), ".adlc/*\n").unwrap();
+    let mut serve = repo.serve("stubs");
+    let reply = ask(&mut serve, "start");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(!repo.0.join(".gitignore").exists());
+    let output = repo
+        .command("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
 }
 
 #[test]

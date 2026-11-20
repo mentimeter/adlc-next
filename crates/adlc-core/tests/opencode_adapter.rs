@@ -122,6 +122,7 @@ fn opencode_resume_clears_only_its_sessions_pending_request() {
 #[test]
 fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
     let repo = scratch_repo("shim-command-retry");
+    std::fs::create_dir_all(repo.join(".adlc/.gitignore")).unwrap();
     let exclude = repo.join(".git/info/exclude");
     std::fs::write(&exclude, ".adlc/changes/\n").unwrap();
     let request = "  Export rows.\nKeep every column.\n";
@@ -138,7 +139,7 @@ fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
     ) else {
         return;
     };
-    support::model::assert_refusal(&replies[1]["result"], "run-documents-ignored");
+    support::model::assert_refusal(&replies[1]["result"], "run-documents-check");
     assert_saved_request(&repo, &replies[3]["result"], request);
 }
 
