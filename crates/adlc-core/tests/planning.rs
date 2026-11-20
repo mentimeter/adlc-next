@@ -850,6 +850,25 @@ fn away_is_off_by_default() {
 }
 
 #[test]
+fn questions_session_discovery_keeps_the_engine_guards() {
+    let (mut model, _, packet) = support::planning::waiting_away("session-discovery-guards", "5m");
+    assert_eq!(packet["step"], "questions");
+    let denied = model.one(Call::send_with(
+        "tool-before",
+        json!({"tool":"execute","args":{"code":"fetch('/x')"}}),
+    ));
+    let next = denied["next"].as_str().unwrap();
+    assert!(next.contains("chat"), "{denied}");
+    assert!(!next.contains("question tool"), "{denied}");
+    support::session_discovery::check(|session, parent, tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        ))
+    });
+}
+
+#[test]
 fn away_takes_the_recommended_option_after_the_set_time() {
     for op in ["next", "done", "status", "answer"] {
         let (mut model, run) = away_model(&format!("away-due-{op}"), "5m");

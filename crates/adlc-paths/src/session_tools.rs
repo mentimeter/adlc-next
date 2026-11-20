@@ -1,9 +1,9 @@
 //! Session tool calls that the planning steps may make (contract section 8, #503).
 //!
 //! At `questions` and `plan-approval` the guard denies tools outside the known
-//! map, because Code Mode code can reach the harness server with `fetch`. One
-//! shape is safe to allow: a single literal call to the OpenChamber session tool
-//! with a read-only action. This module recognizes that shape and nothing else.
+//! map, because Code Mode code can reach the harness server with `fetch`. The
+//! guard allows a literal read-only session call or a literal catalog lookup.
+//! This module recognizes those shapes and nothing else.
 
 use serde_json::Value;
 
@@ -15,18 +15,19 @@ pub const READ_ONLY_ACTIONS: &[&str] = &[
     "projects.list",
 ];
 
-/// A recognized call to the OpenChamber session tool.
+/// A recognized session call or catalog lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionCall {
     /// A read-only action, such as `session.list`.
     ReadOnly,
+    /// A lookup of the OpenChamber tool in the Code Mode catalog.
+    Discovery,
     /// Any other action: it may start, message or change other sessions.
     Other,
 }
 
-/// Recognizes a direct `openchamber` call, or a Code Mode `execute` call whose
-/// whole code is one literal `tools.openchamber(<JSON object>)` call.
-/// Anything else is `None`.
+/// Recognizes a direct `openchamber` call, or Code Mode `execute` with one
+/// literal session call or OpenChamber catalog search. Anything else is `None`.
 pub fn session_call(tool: &str, args: &Value) -> Option<SessionCall> {
     if tool.eq_ignore_ascii_case("openchamber") {
         return inner_call(args);
@@ -39,7 +40,15 @@ pub fn session_call(tool: &str, args: &Value) -> Option<SessionCall> {
         return None;
     }
     let code = object.get("code")?.as_str()?;
-    inner_call(&literal_argument(code)?)
+    if let Some(value) = literal_argument(code, &["search("]) {
+        let object = value.as_object()?;
+        return (object.len() == 1 && object.get("namespace")?.as_str()? == "openchamber")
+            .then_some(SessionCall::Discovery);
+    }
+    inner_call(&literal_argument(
+        code,
+        &["tools.openchamber(", "tools[\"openchamber\"]("],
+    )?)
 }
 
 /// The arguments of the session tool: `action` and, optionally, `parameters`.
@@ -70,12 +79,12 @@ fn keyword<'a>(text: &'a str, word: &str) -> &'a str {
     }
 }
 
-/// The JSON object in `[return] [await] tools.openchamber(<object>)[;]`.
-fn literal_argument(code: &str) -> Option<Value> {
+/// The JSON object in one literal call with optional `return`, `await` and `;`.
+fn literal_argument(code: &str, prefixes: &[&str]) -> Option<Value> {
     let code = keyword(keyword(code.trim(), "return"), "await");
-    let rest = code
-        .strip_prefix("tools.openchamber(")
-        .or_else(|| code.strip_prefix("tools[\"openchamber\"]("))?;
+    let rest = prefixes
+        .iter()
+        .find_map(|prefix| code.strip_prefix(prefix))?;
     // Parse one JSON value and read where it ends; never search for `)`.
     let mut values = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
     let value = values.next()?.ok()?;
@@ -193,6 +202,32 @@ mod tests {
             );
             let text = format!(r#"return await tools.openchamber({{"action": "{action}"}})"#);
             assert_eq!(code(&text), Some(SessionCall::Other), "{text}");
+        }
+    }
+
+    #[test]
+    fn discovers_only_the_openchamber_catalog() {
+        for text in [
+            r#"search({"namespace":"openchamber"})"#,
+            r#"return search({"namespace":"openchamber"});"#,
+            r#"return await search({"namespace":"openchamber"})"#,
+        ] {
+            assert_eq!(code(text), Some(SessionCall::Discovery), "{text}");
+        }
+        for text in [
+            r#"search({})"#,
+            r#"search({"namespace":"other"})"#,
+            r#"search({"namespace":"openchamber","query":"session"})"#,
+            r#"search({"namespace":"openchamber","namespace":"other"})"#,
+            r#"search({namespace:"openchamber"})"#,
+            r#"search({"namespace":"openchamber"}, 1)"#,
+            r#"search({"namespace":"openchamber"}); fetch("/x")"#,
+            r#"search({"namespace":"openchamber"}); tools.openchamber({"action":"session.list"})"#,
+            r#"search({"namespace":"openchamber"}).items"#,
+            r#"search({"namespace":"openchamber"}) // note"#,
+            r#"search({"namespace":name})"#,
+        ] {
+            assert_eq!(code(text), None, "{text}");
         }
     }
 

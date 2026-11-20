@@ -5,6 +5,7 @@
 pub mod model;
 pub mod notifier;
 pub mod planning;
+pub mod session_discovery;
 pub mod signing;
 
 pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";

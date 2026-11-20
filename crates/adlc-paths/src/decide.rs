@@ -80,7 +80,16 @@ impl Decision {
     }
 }
 
-const PLANNING_TOOLS_NEXT: &str = "Use read, glob or grep to inspect files, or call adlc_next. To ask the owner, use the question tool. To look for sessions, send execute code that is one literal call with a read-only action, such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`.";
+fn planning_tools_next(step: &str) -> String {
+    let owner = if step == "questions" {
+        "Follow the packet when asking the owner; relay open planning questions in chat and end your turn."
+    } else {
+        "For approval, use the question tool with the packet's approvalPrompt arguments when present; otherwise ask the owner to approve in a terminal."
+    };
+    format!(
+        "Use read, glob or grep to inspect files, or call adlc_next. {owner} To discover the session tool, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
+    )
+}
 
 fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
@@ -211,7 +220,7 @@ fn decide_guarded(
                             "Step `{}` allows only the read, write, shell and adlc_next tools.",
                             ctx.step
                         ),
-                        PLANNING_TOOLS_NEXT.into(),
+                        planning_tools_next(&ctx.step),
                     );
                 }
             }

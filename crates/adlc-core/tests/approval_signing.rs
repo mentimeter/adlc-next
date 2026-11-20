@@ -928,6 +928,24 @@ fn rendered_page_approval_does_not_govern_an_unrelated_session() {
 }
 
 #[test]
+fn approval_session_discovery_keeps_the_engine_guards() {
+    let (engine, _, _, _) = setup_chat();
+    support::session_discovery::check(|session, parent, tool, args| {
+        let session = if session == "s-1" {
+            "synthetic"
+        } else {
+            session
+        };
+        let parent = parent.map(|name| if name == "s-1" { "synthetic" } else { name });
+        ask(
+            &engine,
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        )
+    });
+}
+
+#[test]
 fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages() {
     let (engine, _, _, _) = setup_chat();
     for args in [
@@ -945,7 +963,7 @@ fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages(
                 "ok":true,
                 "decision":"deny",
                 "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
-                "next":"Use read, glob or grep to inspect files, or call adlc_next. To ask the owner, use the question tool. To look for sessions, send execute code that is one literal call with a read-only action, such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
+                "next":"Use read, glob or grep to inspect files, or call adlc_next. For approval, use the question tool with the packet's approvalPrompt arguments when present; otherwise ask the owner to approve in a terminal. To discover the session tool, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
             })
         );
     }

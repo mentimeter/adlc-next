@@ -850,9 +850,11 @@ run. `pullRequest.hold` and `owner.away off` are allowed only when neither the s
 The guard denies an agent's `settings set owner.away` to any value but `off`, including without an open run; the denial
 names the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
 trust boundary: an away answer is marked `by: away` and is listed in the approval request, which a person still signs.
-The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
-parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
-in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
+The same check covers shell wrappers and command-like arguments of unmapped tools. At `questions` and `plan-approval`,
+a recognized read-only session call (§8) can name a setting in its search data without being a settings change.
+The call still passes all other checks. A session with a parent cannot change any personal setting, including when no
+run is open. These denials tell the person to run the command in a terminal, or retry without an open run. Bare binary
+names, assignments, wrappers and chained commands keep the usual guard.
 
 **Proposed (#464, #465, #468, #469).** One entry point holds the settings flow: the skill `adlc-next-user-config`,
 which `adlc-next doctor` installs next to the plugin, as `skills/adlc-next-user-config/SKILL.md` under the same
@@ -1843,8 +1845,12 @@ The Code Mode form is `execute` with only a `code` string. After trimming, that 
 optional `await`, then `tools.openchamber(` or `tools["openchamber"](`, one strict JSON object, `)`, and an optional
 `;`. Nothing else may follow: no comment, no second statement, no second argument. No object in the JSON may repeat a
 key, at any depth. The JSON object must pass the same check as the direct form. The read-only actions are
-`session.list`, `session.status`, `session.messages` and `projects.list`. Such a call still passes the signing scan
-of its text. Generic `execute` code stays denied, because it can call `fetch` against the harness server and answer
+`session.list`, `session.status`, `session.messages` and `projects.list`. To discover the tool's signature, Code Mode
+also allows one literal `search({"namespace":"openchamber"})` call with optional `return`, `await` and `;`. Its JSON
+object must have exactly that one field, without repeated keys. Neither call may be combined with another statement.
+Both calls still pass the signing scan of their text. At `questions`, a refusal tells the agent to follow the packet and
+relay open questions in chat; at `plan-approval`, it names the packet's approval prompt. Generic `execute` code stays
+denied, because it can call `fetch` against the harness server and answer
 the approval prompt, or run work that no tool hook sees. Any other action in either form, such as `session.create`,
 `session.send` or `pr.watch`, is denied with its own reason: starting, messaging or changing sessions waits until the
 plan is approved. A new top-level session has no parent, so this run's guard does not cover it. The next action tells
