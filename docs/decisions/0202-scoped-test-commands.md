@@ -31,3 +31,14 @@ Static-checks records the scope for its final checked tree, including a build re
 - Overlapping entries that both cover the whole change fall back to the full command.
 - A new test outside the entry during mutation falls back to the full command, with a new baseline and cache key.
 - A falling-back change may not fit the budget. Split the change rather than raise the budget.
+
+## Amended by #480
+
+Review tests only the fix's diff before re-review, including changed tests and deleted paths but not run data under
+§5. Run each covering scope command once in config order. If any path is uncovered or `.adlc/config.json` changed,
+run the full `test.command` once instead. A failure names the command and counts as a try without leaving the fixer.
+These quick checks are not statement evidence. `status` reports the latest choice from the run log.
+
+After a code-changing fix passes review, reopen build with the full command, then rerun the scheduled static checks
+and mutation. If the code changes again, review only that new diff before closing. The single-scope rule still
+applies outside review reruns and the post-review full build.
