@@ -76,17 +76,12 @@ impl GitHubPullRequests {
         error: impl Fn(String) -> Refusal,
         missing_token: &str,
     ) -> Result<Self, Refusal> {
-        let origin = read_git(top, &["remote", "get-url", "origin"])
-            .ok()
-            .and_then(|url| origin_parts(&url));
+        let origin_url = read_git(top, &["remote", "get-url", "origin"]).ok();
+        let origin = origin_url.as_deref().and_then(origin_parts);
         let api = std::env::var("GITHUB_API_URL").ok();
-        if origin
-            .as_ref()
-            .is_some_and(|(host, _)| host != "github.com")
-            && api.is_none()
-        {
+        if needs_api_url(origin_url.as_deref(), origin.as_ref(), api.as_deref()) {
             return Err(error(
-                "Set GITHUB_API_URL for the GitHub Enterprise origin before retrying.".into(),
+                "Check the origin and set GITHUB_API_URL for a non-GitHub.com host before retrying.".into(),
             ));
         }
         let host = token_host(
@@ -189,15 +184,35 @@ pub fn repository_from_origin(url: &str) -> Option<String> {
     (host == "github.com").then_some(repository)
 }
 
-// A non-GitHub.com origin needs an explicit API URL before its token is used.
+// Never send a credential to GitHub.com when a network origin is unknown or points elsewhere.
+fn needs_api_url(
+    origin_url: Option<&str>,
+    origin: Option<&(String, String)>,
+    api: Option<&str>,
+) -> bool {
+    api.is_none()
+        && match origin {
+            Some((host, _)) => host != "github.com",
+            None => origin_url.is_some_and(|url| url.contains("://") || url.contains('@')),
+        }
+}
+
 fn origin_parts(url: &str) -> Option<(String, String)> {
-    let (authority, path) = if let Some(rest) = url.strip_prefix("git@") {
-        rest.split_once(':')?
-    } else {
-        let rest = url
-            .strip_prefix("https://")
-            .or_else(|| url.strip_prefix("ssh://git@"))?;
+    let (authority, path) = if let Some(rest) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("ssh://"))
+    {
         rest.split_once('/')?
+    } else {
+        let (user, rest) = url.split_once('@')?;
+        valid_origin_user(user).then_some(())?;
+        rest.split_once(':')?
+    };
+    let authority = if let Some((user, host)) = authority.split_once('@') {
+        valid_origin_user(user).then_some(())?;
+        host
+    } else {
+        authority
     };
     let host = hostname(authority)?;
     let path = path.strip_suffix(".git").unwrap_or(path);
@@ -211,6 +226,13 @@ fn origin_parts(url: &str) -> Option<(String, String)> {
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         }))
     .then(|| (host, path.into()))
+}
+
+fn valid_origin_user(user: &str) -> bool {
+    !user.is_empty()
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
 fn hostname(authority: &str) -> Option<String> {
@@ -538,6 +560,7 @@ mod tests {
         for origin in [
             "git@enterprise.example:sample/project.git",
             "https://enterprise.example/sample/project.git",
+            "https://person@enterprise.example/sample/project.git",
             "ssh://git@enterprise.example/sample/project.git",
         ] {
             let (host, repository) = origin_parts(origin).unwrap();
@@ -561,6 +584,17 @@ mod tests {
             Some("github.com")
         );
         assert!(token_host(None, Some("https://user@example.com/api/v3")).is_none());
+        assert!(needs_api_url(
+            Some("http://enterprise.example/sample/project"),
+            None,
+            None
+        ));
+        assert!(!needs_api_url(Some("/local/project"), None, None));
+        assert!(!needs_api_url(
+            Some("http://enterprise.example/sample/project"),
+            None,
+            Some("https://enterprise.example/api/v3")
+        ));
     }
 
     fn host(server: &host_fixture::Server) -> GitHubPullRequests {

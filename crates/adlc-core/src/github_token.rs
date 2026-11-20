@@ -3,7 +3,7 @@ use adlc_evidence::Secret;
 use std::{
     io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -25,18 +25,15 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
     }
 
     let deadline = Instant::now() + timeout;
-    let mut command = match std::env::var_os("ADLC_NEXT_GH").filter(|value| !value.is_empty()) {
-        Some(program) => {
-            if !Path::new(&program).is_absolute() {
-                return Err("ADLC_NEXT_GH must be an absolute path; set it and retry");
-            }
-            let mut command = Command::new(program);
-            command.current_dir(repo);
-            command
-        }
-        None => adlc_evidence::gh_read_command(repo)
-            .map_err(|_| "gh is not installed; install gh or set a GitHub token")?,
-    };
+    let explicit = std::env::var_os("ADLC_NEXT_GH").filter(|value| !value.is_empty());
+    if explicit
+        .as_ref()
+        .is_some_and(|program| !Path::new(program).is_absolute())
+    {
+        return Err("ADLC_NEXT_GH must be an absolute path; set it and retry");
+    }
+    let mut command = adlc_evidence::gh_auth_command(repo, explicit.as_deref().map(Path::new))
+        .map_err(|_| "gh is not installed; install gh or set a GitHub token")?;
     let mut child = command
         .args(["auth", "token", "--hostname", host])
         .env("GH_PROMPT_DISABLED", "1")
@@ -149,6 +146,7 @@ fi
 if IFS= read -r ignored; then exit 12; fi
 case "$FIXTURE_MODE" in
   success) printf ' \n%s\t\n' "$FIXTURE_VALUE" ;;
+  helper) dbus-launch ;;
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
   slow) exec /bin/sleep 10 ;;
@@ -299,6 +297,69 @@ esac
             (
                 "LOOKUP_TEST_ERROR",
                 "gh is not installed; install gh or set a GitHub token",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn gh_auth_uses_trusted_helper_directories_for_default_and_override() {
+        let fixture = Fixture::new();
+        let checkout = fixture.0.join("repo");
+        let untrusted = fixture.0.join("untrusted");
+        let helpers = fixture.0.join("helpers");
+        fs::create_dir(&untrusted).unwrap();
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::create_dir(&helpers).unwrap();
+        for folder in [&checkout, &untrusted] {
+            write_executable(
+                &folder.join("dbus-launch"),
+                "#!/bin/sh\nprintf '%s' unsafe-helper\n",
+                0o700,
+            );
+        }
+        write_executable(
+            &helpers.join("dbus-launch"),
+            "#!/bin/sh\nprintf '%s' \"$FIXTURE_VALUE\"\n",
+            0o700,
+        );
+        let gh = fixture.0.join("bin/gh");
+        let value = ["synthetic", "helper"].join("-");
+        let override_path = std::env::join_paths([&checkout, &untrusted, &helpers]).unwrap();
+        fixture.run(&[
+            ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+            ("PATH", override_path.to_str().unwrap()),
+            ("FIXTURE_MODE", "helper"),
+            ("FIXTURE_VALUE", &value),
+            ("LOOKUP_TEST_EXPECT", &value),
+        ]);
+        let default_path =
+            std::env::join_paths([&checkout, &untrusted, &fixture.0.join("bin"), &helpers])
+                .unwrap();
+        fixture.run(&[
+            ("PATH", default_path.to_str().unwrap()),
+            ("FIXTURE_MODE", "helper"),
+            ("FIXTURE_VALUE", &value),
+            ("LOOKUP_TEST_EXPECT", &value),
+        ]);
+
+        let excluded_path = std::env::join_paths([&checkout, &untrusted]).unwrap();
+        fixture.run(&[
+            ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+            ("PATH", excluded_path.to_str().unwrap()),
+            ("FIXTURE_MODE", "helper"),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh auth token failed; check gh authentication",
+            ),
+        ]);
+        let default_path =
+            std::env::join_paths([&checkout, &untrusted, &fixture.0.join("bin")]).unwrap();
+        fixture.run(&[
+            ("PATH", default_path.to_str().unwrap()),
+            ("FIXTURE_MODE", "helper"),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh auth token failed; check gh authentication",
             ),
         ]);
     }

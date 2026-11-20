@@ -3,15 +3,11 @@ use super::*;
 
 impl GitHubPullRequests {
     pub fn for_existing_work(top: &Path) -> Result<Self, &'static str> {
-        let origin = crate::existing_work::local::read(top, &["remote", "get-url", "origin"])
-            .ok()
-            .and_then(|url| origin_parts(&url));
+        let origin_url =
+            crate::existing_work::local::read(top, &["remote", "get-url", "origin"]).ok();
+        let origin = origin_url.as_deref().and_then(origin_parts);
         let api = std::env::var("GITHUB_API_URL").ok();
-        if origin
-            .as_ref()
-            .is_some_and(|(host, _)| host != "github.com")
-            && api.is_none()
-        {
+        if needs_api_url(origin_url.as_deref(), origin.as_ref(), api.as_deref()) {
             return Err("no-github-origin");
         }
         let host = token_host(
