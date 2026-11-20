@@ -758,6 +758,9 @@ pub(crate) fn record(
         }
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
+    let mutation = (step == "mutation")
+        .then(|| adlc_packs::mutation::totals(&state::run_dir(&repo.common_dir, &st.run)))
+        .flatten();
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     if let Some((_, bytes)) = entries.last() {
         let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
@@ -770,7 +773,11 @@ pub(crate) fn record(
         if last.predicate.step == step
             && last.predicate.result == result
             && last.predicate.reviewers == reviewers
-            && last.predicate.evidence == evidence
+            && (last.predicate.evidence == evidence
+                // A retry after writing this statement can reuse the mutation
+                // result. Keep the totals for the call that wrote the pass.
+                || (mutation.is_some()
+                    && matches!(last.predicate.evidence.as_slice(), [entry] if entry.name == "mutation")))
             && last.predicate.missing_capabilities == missing_capabilities
             && last
                 .subject
@@ -783,6 +790,14 @@ pub(crate) fn record(
                 review_pending,
             });
         }
+    }
+    if let Some(mutation) = mutation {
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            "mutation",
+            mutation.to_string().as_bytes(),
+        )?);
     }
     let statement = Statement {
         _type: STATEMENT_TYPE.into(),

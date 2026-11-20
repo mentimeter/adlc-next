@@ -374,6 +374,34 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
         .into_iter()
         .map(|(_, b)| serde_json::from_slice(&b).unwrap())
         .collect();
+    let mutation = chain
+        .iter()
+        .find(|s| s.predicate.step == "mutation")
+        .unwrap();
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .expect("passing mutation records totals");
+    let evidence: Value = serde_json::from_str(&git(
+        &repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{run}:sha256/{}",
+                adlc_evidence::shard(run),
+                entry.digest.strip_prefix("sha256:").unwrap(),
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(evidence, ask(&mut serve, "status")["mutation"]);
+    assert!(evidence["selected"].as_u64().unwrap() > 0);
+    assert_eq!(evidence["run"], evidence["selected"]);
+    assert_eq!(evidence["carriedOver"], 0);
+    assert_eq!(evidence["skipped"]["test file"], 1);
+    assert!(evidence["ms"].is_u64());
     let mut expected_chain = vec![
         "test-first",
         "build",

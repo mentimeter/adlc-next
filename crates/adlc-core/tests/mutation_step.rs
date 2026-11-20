@@ -266,6 +266,71 @@ fn implementation_edit_is_refused() {
 }
 
 #[test]
+fn mutation_reports_status_totals_and_carries_only_kills() {
+    let mut s = prepared("mutation-totals");
+    assert_refusal(&s.done(), "not-ready");
+    let path = s.state().join("mutation/result.json");
+    let mut before: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mutants = before["mutants"].as_array_mut().unwrap();
+    assert!(mutants.iter().any(|m| m["outcome"] == "survived"));
+    // Leave a survivor in the cache and model a separate mutant cut by the
+    // deadline, so both must run again on the new key.
+    mutants
+        .iter_mut()
+        .find(|m| m["outcome"] == "killed")
+        .unwrap()["outcome"] = json!("pending");
+    let killed = before["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "killed")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!killed.is_empty());
+    assert!(killed.iter().all(
+        |mutant| mutant["command"] == "cargo test --offline -p shipping"
+            && mutant["tests"] == "related"
+    ));
+    before["ms"] = json!(100_000);
+    std::fs::write(&path, before.to_string()).unwrap();
+    std::fs::write(s.top.join("tests/free_exact.rs"), "use shipping::shipping_fee;\n#[test]\nfn exact() { assert_eq!(shipping_fee(0, false), 0); }\n").unwrap();
+    assert!(s.done()["step"].is_null());
+    let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let status = s.ask("status", json!({}));
+    let totals = &status["mutation"];
+    let mutants = after["mutants"].as_array().unwrap();
+    assert_eq!(totals["selected"], mutants.len(), "{status}");
+    assert_eq!(totals["carriedOver"], killed.len());
+    assert_eq!(totals["run"], mutants.len() - killed.len());
+    assert_eq!(totals["skipped"]["test file"], 2);
+    assert!(totals["ms"].as_u64().unwrap() >= 100_000);
+    assert_eq!(totals["ms"], after["ms"]);
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed");
+        if let Some(old) = killed.iter().find(|m| m["id"] == mutant["id"]) {
+            assert_eq!(mutant["carried"], true);
+            assert_eq!(mutant["ms"], old["ms"]);
+            assert_eq!(mutant["command"], old["command"]);
+        } else {
+            assert_ne!(mutant["carried"], true);
+            assert!(mutant["command"].is_string());
+        }
+    }
+    assert!(after["skipped"].as_array().unwrap().contains(&json!({
+        "file":"tests/free_exact.rs","reason":"test file"
+    })));
+    let summary: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
+            .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .contains("carried over")
+    );
+}
+
+#[test]
 fn existing_unfrozen_test_cannot_be_edited_during_mutation() {
     let mut s = prepared("mutation-existing-test");
     let file = s.top.join("tests/passing.rs");

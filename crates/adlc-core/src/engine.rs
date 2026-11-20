@@ -1729,6 +1729,11 @@ impl Engine {
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
+        if let Some(mutation) =
+            adlc_packs::mutation::totals(&state::run_dir(&repo.common_dir, &st.run))
+        {
+            reply["mutation"] = mutation;
+        }
         if !st.eval
             && let Some(review) =
                 crate::team_review::stored(&state::run_dir(&repo.common_dir, &st.run))
