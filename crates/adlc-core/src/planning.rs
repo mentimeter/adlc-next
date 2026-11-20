@@ -48,15 +48,15 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
 }
 
 const BRIEF: &str = concat!(
-    r#"Read the full request verbatim in `{requestFile}`. Request: {request}
-Write .adlc/changes/{run}/{ticket.json,spec.md}. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions above --- or noChange true with specSection null.
+    r#"Read the full request verbatim in `{requestFile}`. {request}
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
 `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
-Fill <placeholders>; keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
+Keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Other paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only checks need a retained-behavior outcome check. Checks may quote an argument; scripts for pipes/redirects/`;`/`&&`/`$`. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -64,7 +64,7 @@ spec.md:
 ## Done when
 1. <observable outcome>
 ## Behavior choices
-- <visible-to-users/APIs/teams/CI>
+- <visible to users/APIs/teams/CI>
 ## Out of scope
 <excluded work>
 
@@ -86,8 +86,8 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
 "#,
     request_check_plan!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool. If the tool is missing, skip outside CI and fail in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only checks need a retained-behavior outcome check. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
+Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for approval of the revised covered plan. On uncommitted-changes, repeat both commands and done; the core updates run fields first."#
 );
 
@@ -97,8 +97,8 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
 "#,
     request_check_plan!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool. If the tool is missing, skip outside CI and fail in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only checks need a retained-behavior outcome check. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
+Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
 Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done for new approval. If core fields change, commit again and call done."#
 );
 
@@ -696,6 +696,10 @@ pub(crate) mod tests {
             "line runnable here",
             "omit empty optional sections",
             "IDs D1/D2/….",
+            "Write .adlc/changes/{run}/ticket.json and spec.md.",
+            "Link decisions to sections above ---,",
+            "no pipes/redirects/`;`/`&&`/`$`; use scripts",
+            "<visible to users/APIs/teams/CI>",
         ] {
             assert!(BRIEF.contains(text), "{text}");
         }
