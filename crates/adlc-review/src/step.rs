@@ -271,7 +271,13 @@ pub fn advance_with_approved_plan(
     ctx: &Context,
     approved_plan: &adlc_ticket::approval::Covered,
 ) -> Result<Action> {
-    advance_inner(&StepContext { inputs: ctx, kind: Kind::Review }, Some(approved_plan))
+    advance_inner(
+        &StepContext {
+            inputs: ctx,
+            kind: Kind::Review,
+        },
+        Some(approved_plan),
+    )
 }
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
     advance_inner(&StepContext { inputs: ctx, kind }, None)
@@ -469,6 +475,7 @@ fn review(
         None
     };
     if state.round > 1 {
+        // Tests-only rules must not shrink the common packet's earlier context.
         packet.add_earlier(
             ctx.top,
             ctx.base,

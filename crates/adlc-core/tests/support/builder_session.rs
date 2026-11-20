@@ -243,7 +243,9 @@ fn check_changed_test_at_build(changed_tests: &str) {
 
     std::fs::write(
         f.top.join("tests/ready.rs"),
-        BASE_TEST.replace("not_ready", "ready_by_default").replace("assert!(!", "assert!("),
+        BASE_TEST
+            .replace("not_ready", "ready_by_default")
+            .replace("assert!(!", "assert!("),
     )
     .unwrap();
     let checked = f.green("s");

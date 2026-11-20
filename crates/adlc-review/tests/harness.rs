@@ -30,7 +30,10 @@ const CHANGED_TESTS: &str = "## Changed tests\n- `tests/z.rs`: Rename `ready` to
 
 fn existing_test_edit(changed_tests: &str) -> (Repo, adlc_ticket::approval::Covered) {
     let mut repo = Repo::default();
-    repo.write("tests/z.rs", "#[test]\nfn ready() {\n    assert!(true);\n}\n");
+    repo.write(
+        "tests/z.rs",
+        "#[test]\nfn ready() {\n    assert!(true);\n}\n",
+    );
     repo.write("tests/a.rs", "#[test]\nfn default_value() {}\n");
     support::git(&repo.top, &["add", "--", "tests"]);
     support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base tests"]);
@@ -77,7 +80,12 @@ fn changed_tests_use_covered_order_and_reasons_in_the_tests_packet_only() {
         let mut manifests = state.evidence.iter().filter(|e| e.name == "review-packet");
         assert_eq!(
             manifests.next().unwrap().digest,
-            baseline.evidence.iter().find(|e| e.name == "review-packet").unwrap().digest
+            baseline
+                .evidence
+                .iter()
+                .find(|e| e.name == "review-packet")
+                .unwrap()
+                .digest
         );
         let tests = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
         let data = data(&tests);
@@ -122,7 +130,10 @@ fn changed_test_finding_on_a_removed_assertion_reaches_verification() {
     support::confirm(&repo, "confirmed");
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    assert!(packet.contains("Compare each `changedTests` file's diff with its reason"), "{packet}");
+    assert!(
+        packet.contains("Compare each `changedTests` file's diff with its reason"),
+        "{packet}"
+    );
 }
 
 #[test]

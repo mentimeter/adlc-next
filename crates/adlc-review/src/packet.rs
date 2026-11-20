@@ -49,7 +49,11 @@ pub struct Packet {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     test_neighbors: BTreeMap<String, Vec<String>>,
-    #[serde(default, rename = "changedTests", skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        rename = "changedTests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     changed_tests: Vec<ChangedTest>,
     pub spec: String,
     pub ticket: String,

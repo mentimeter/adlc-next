@@ -711,11 +711,11 @@ pub(crate) mod tests {
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
     pub(crate) fn assert_predicts_changed_tests(brief: &str) {
-        assert!(brief.contains("Read existing tests beside changed files"), "{brief}");
         assert!(
-            brief.contains("list predicted edits likewise"),
+            brief.contains("Read existing tests beside changed files"),
             "{brief}"
         );
+        assert!(brief.contains("list predicted edits likewise"), "{brief}");
     }
 
     #[test]
