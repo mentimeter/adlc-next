@@ -690,11 +690,8 @@ last-modified time is the real current time, not the future time used to invalid
 - **Related tests.** A mutant runs only the tests that cover its file when the pack can name them, and stops at the
   first failure the runner reports. The TypeScript pack does this when the selected test command's words end in
   exactly `vitest run` (it runs `vitest related <file> --run --bail=1` with the same words before `vitest`) or in
-  exactly `jest` (it appends `--findRelatedTests <file> --bail`). The Rust pack does this when the selected command
-  is `cargo test` with only `--offline`, `--locked`, `--frozen`, `--workspace`, `--all-targets` or `-q`: it runs
-  the same command without `--workspace`, with `-p <package>` for the package that `cargo metadata` names for the
-  file among the members the selected command tests. Cargo stops after the first failing test binary; libtest still
-  runs the rest of that binary's tests. Before any
+  exactly `jest` (it appends `--findRelatedTests <file> --bail`). Other packs, including Rust, have no related form
+  yet, so their mutants run the selected command. Before any
   mutant uses a related command, that command runs once on the unmutated tree under the same deadline; it must pass
   and, for TypeScript, find a test. Otherwise, and for every other command, the mutant runs the selected test
   command. The related baselines are saved with `baselineMs` under the cache key. A related run is a subset of the
@@ -717,7 +714,7 @@ last-modified time is the real current time, not the future time used to invalid
   The saved result is run state under the path rules, not a signed record.
   Packs are data: the TypeScript forms live in the pack's `pack.json` under `mutation.related`, each with the command
   words it must end in, the words that replace or follow them (with `{file}` for the mutated file) and whether the
-  related baseline must report a test. The Rust form needs `cargo metadata`, so it is the core's only built-in form.
+  related baseline must report a test. The mutation code holds no language-specific form.
 - **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
   pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
   match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
@@ -733,9 +730,7 @@ are unchanged; a carried mutant counts as finished before the call, not as progr
 config picks up by name or a shared mock in a runner without test isolation, can keep a kill that would not happen
 now. Runner config and setup files that are not pack test files are code: changing them runs every mutant. Inputs
 Git does not see, such as ignored files, installed dependencies, build output, the toolchain and environment
-variables, are not in the comparison, as for the cache key. `cargo test -p` can build a package with fewer features
-than the selected command's workspace build, so its tests can differ; the passing related baseline only guards a
-failure the mutant did not cause.
+variables, are not in the comparison, as for the cache key.
 
 **Known limit (#328):** a hanging mutant whose full limit exceeds one step budget cannot be classified. It stays
 pending across calls until the run reaches the owner through the normal try limit.
