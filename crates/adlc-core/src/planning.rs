@@ -122,9 +122,11 @@ pub(crate) fn issue_brief(
             request,
             &request_file,
             ticket_shape,
-            template,
-            &context,
-            title_rule,
+            crate::steps::BriefText {
+                template,
+                context: &context,
+                title_rule,
+            },
         )
     };
     let full = render(template);

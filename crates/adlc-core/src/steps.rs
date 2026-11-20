@@ -20,6 +20,13 @@ pub struct Dispatch {
     pub input: Option<DispatchInput>,
 }
 
+/// The brief's template, a context line before it, and the owner's title rule.
+pub(crate) struct BriefText<'a> {
+    pub template: &'a str,
+    pub context: &'a str,
+    pub title_rule: &'a str,
+}
+
 impl Dispatch {
     /// Preserve the request's whitespace; a bounded excerpt always names its source.
     pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
@@ -33,7 +40,12 @@ impl Dispatch {
         request_file: &Path,
         ticket_shape: &str,
     ) -> String {
-        self.brief_with_context(run, request, request_file, ticket_shape, self.brief, "", "")
+        let text = BriefText {
+            template: self.brief,
+            context: "",
+            title_rule: "",
+        };
+        self.brief_with_context(run, request, request_file, ticket_shape, text)
     }
 
     pub(crate) fn brief_with_context(
@@ -42,10 +54,13 @@ impl Dispatch {
         request: &str,
         request_file: &Path,
         ticket_shape: &str,
-        template: &str,
-        context: &str,
-        title_rule: &str,
+        text: BriefText,
     ) -> String {
+        let BriefText {
+            template,
+            context,
+            title_rule,
+        } = text;
         let (label, request, request_file) = self
             .input
             .as_ref()

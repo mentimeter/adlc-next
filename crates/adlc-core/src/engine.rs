@@ -1961,9 +1961,11 @@ impl Engine {
                         &st.request,
                         &state_dir.join("request.txt"),
                         &shape,
-                        &template,
-                        "",
-                        title_rule,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: "",
+                            title_rule,
+                        },
                     )
                 };
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
