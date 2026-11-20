@@ -35,7 +35,7 @@ adlc-packs = { path = "../adlc-packs" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Authenticate exact signal-state bytes with the same SHA-256 used for evidence.
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }

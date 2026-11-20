@@ -10,11 +10,11 @@ publish.workspace = true
 
 [dependencies]
 adlc-paths = { path = "../adlc-paths" }
-tree-sitter = { version = "=0.25.10", features = ["wasm"] }
+tree-sitter = { version = "=0.27.2", features = ["wasm"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 adlc-conformance = { path = "../adlc-conformance" }
