@@ -27,7 +27,7 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
         format!(", then run `gh pr ready {}`", pull.number)
     };
     format!(
-        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }
@@ -199,7 +199,7 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. If the pull request already has a title or description, keep them; ask the owner before changing either.",
+        instruction: "Explain the change and its checks in an inline description. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. Keep any existing title or description unless it has a marker; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -233,7 +233,17 @@ fn configured_skip_tokens(ctx: &CheckCtx, state: &Value) -> Result<Vec<String>, 
     use crate::signals;
     let saved = serde_json::from_value::<Option<state::SignalBase>>(state["signal_base"].clone())
         .map_err(|_| host_error("Restore the run's base in state.json, then call done."))?;
-    let base = signals::recorded_run_base(ctx.top, ctx.state_dir, saved.as_ref())?;
+    let base = if saved.is_none()
+        && !ctx
+            .state_dir
+            .join("base")
+            .try_exists()
+            .map_err(config_refusal)?
+    {
+        None
+    } else {
+        signals::recorded_run_base(ctx.top, ctx.state_dir, saved.as_ref())?
+    };
     let base = signals::base_config(ctx.top, base.as_deref())?;
     let working = signals::config(ctx.top)
         .map_err(|e| config_refusal(format!("Cannot read .adlc/config.json: {e}.")))?;
@@ -403,11 +413,20 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             ));
         }
         let tokens = configured_skip_tokens(ctx, &state)?;
-        if has_skip_marker(&pr.title, &tokens) || has_skip_marker(&pr.body, &tokens) {
+        let fields = match (
+            has_skip_marker(&pr.title, &tokens),
+            has_skip_marker(&pr.body, &tokens),
+        ) {
+            (true, false) => Some(("title contains", "--title …")),
+            (false, true) => Some(("description contains", "--body …")),
+            (true, true) => Some(("title and description contain", "--title … --body …")),
+            (false, false) => None,
+        };
+        if let Some((fields, flags)) = fields {
             return Ok(not_ready(
-                "The pull request title or description contains a skip-CI marker.",
+                format!("The pull request {fields} a skip-CI marker."),
                 format!(
-                    "Remove the marker and describe it in words instead. Run `gh pr edit {} --title … --body …` with both values inline, then call done.",
+                    "Ask the owner first if the owner wrote the affected text. Remove the marker and describe it in words instead. Run `gh pr edit {} {flags}` with the edited text inline, then call done.",
                     pr.number
                 ),
             ));
@@ -528,16 +547,31 @@ mod tests {
     }
 
     fn with_pull(base_config: &str, working_config: &str, title: &str, body: &str) -> Outcome {
+        with_pull_base(Some(base_config), working_config, title, body)
+    }
+
+    fn with_pull_base(
+        base_config: Option<&str>,
+        working_config: &str,
+        title: &str,
+        body: &str,
+    ) -> Outcome {
         let repo = crate::testutil::temp_repo("pr-text");
         git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         let config_path = repo.join(".adlc/config.json");
-        std::fs::write(&config_path, base_config).unwrap();
+        std::fs::write(
+            &config_path,
+            base_config.unwrap_or(r#"{"pullRequest":{"skipTokens":["[base marker]"]}}"#),
+        )
+        .unwrap();
         git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
         git(&repo, &["commit", "--no-gpg-sign", "-m", "Synthetic base"]).unwrap();
         let dir = repo.join(".git/run");
         std::fs::create_dir_all(&dir).unwrap();
-        adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        if base_config.is_some() {
+            adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        }
         std::fs::write(&config_path, working_config).unwrap();
         std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
         let sha = read_git(&repo, &["rev-parse", "HEAD"]).unwrap();
@@ -565,13 +599,28 @@ mod tests {
         )
     }
 
-    fn refuses_without_echoing(outcome: Outcome, marker: &str) {
+    fn refuses_without_echoing(outcome: Outcome, marker: &str, title: bool, body: bool) {
         let Outcome::NotReady { message, next } = outcome else {
             panic!("expected a refusal for {marker}, got {outcome:?}");
         };
         assert!(message.contains("skip-CI marker"), "{message}");
         assert!(next.contains("describe it in words"), "{next}");
-        assert!(next.contains("gh pr edit 7 --title … --body …"), "{next}");
+        assert!(
+            next.contains("Ask the owner first") && next.contains("if the owner wrote"),
+            "{next}"
+        );
+        let options = match (title, body) {
+            (true, false) => "--title …",
+            (false, true) => "--body …",
+            (true, true) => "--title … --body …",
+            _ => unreachable!(),
+        };
+        assert_eq!(message.contains("title"), title, "{message}");
+        assert_eq!(message.contains("description"), body, "{message}");
+        assert!(
+            next.contains(&format!("`gh pr edit 7 {options}`")),
+            "{next}"
+        );
         for text in [message, next] {
             assert!(!text.to_ascii_lowercase().contains(marker), "{text}");
         }
@@ -598,8 +647,19 @@ mod tests {
             ("Update", "Notes\nskip-checks:true", "skip-checks:true"),
             ("Update", "[skip\n  ci]", "[skip ci]"),
         ] {
-            refuses_without_echoing(with_pull("{}", "{}", title, body), marker);
+            refuses_without_echoing(
+                with_pull("{}", "{}", title, body),
+                marker,
+                title != "Update",
+                title == "Update",
+            );
         }
+        refuses_without_echoing(
+            with_pull("{}", "{}", "[skip ci]", "[skip ci]"),
+            "[skip ci]",
+            true,
+            true,
+        );
         assert_eq!(
             with_pull(
                 "{}",
@@ -619,6 +679,8 @@ mod tests {
             refuses_without_echoing(
                 with_pull(base, working, "Update", &marker.to_ascii_uppercase()),
                 marker,
+                false,
+                true,
             );
         }
     }
@@ -629,6 +691,8 @@ mod tests {
             (json!({"skipToken":[]}), "pullRequest.skipToken"),
             (json!({"skipTokens":true}), "pullRequest.skipTokens"),
             (json!({"skipTokens":["ab"]}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":["   "]}), "pullRequest.skipTokens"),
+            (json!({"skipTokens":[" x "]}), "pullRequest.skipTokens"),
             (
                 json!({"skipTokens":["x".repeat(65)]}),
                 "pullRequest.skipTokens",
@@ -657,5 +721,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn no_recorded_base_checks_working_tree_only() {
+        let working = r#"{"pullRequest":{"skipTokens":["[work marker]"]}}"#;
+        assert_eq!(
+            with_pull_base(None, working, "Update", "[base marker]"),
+            Outcome::Pass
+        );
+        refuses_without_echoing(
+            with_pull_base(None, working, "Update", "[work marker]"),
+            "[work marker]",
+            false,
+            true,
+        );
+    }
+
+    #[test]
+    fn trims_skip_tokens_before_matching_and_measuring() {
+        let config = r#"{"pullRequest":{"skipTokens":["[x] "]}}"#;
+        refuses_without_echoing(
+            with_pull("{}", config, "[x]", "Normal text"),
+            "[x]",
+            true,
+            false,
+        );
+        let padded =
+            json!({"pullRequest":{"skipTokens":[format!("[x]{}", " ".repeat(64))]}}).to_string();
+        assert_eq!(
+            with_pull("{}", &padded, "Update", "Normal text"),
+            Outcome::Pass
+        );
+    }
+
+    #[test]
+    fn instruction_asks_before_editing_owner_text_with_a_marker() {
+        assert!(step().instruction.contains("If the owner wrote"));
     }
 }

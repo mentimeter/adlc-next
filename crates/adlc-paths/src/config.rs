@@ -58,7 +58,7 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
         }
         let invalid = || {
             error(format!(
-                "{FILE}: set pullRequest.skipTokens to a list of at most 20 distinct tokens, each 3 to 64 characters on one line without control characters, or remove it."
+                "{FILE}: set pullRequest.skipTokens to a list of at most 20 distinct tokens, each 3 to 64 characters after trimming spaces, on one line without control characters, or remove it."
             ))
         };
         for token in value
@@ -69,11 +69,11 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
             let token = token
                 .as_str()
                 .filter(|s| {
-                    (3..=64).contains(&s.chars().count())
-                        && !s
-                            .chars()
-                            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+                    !s.chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
                 })
+                .map(str::trim)
+                .filter(|s| (3..=64).contains(&s.chars().count()))
                 .ok_or_else(invalid)?;
             let token = normalize_skip_text(token);
             if tokens.contains(&token) {
