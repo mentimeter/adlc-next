@@ -108,15 +108,30 @@ fn changed_tests_review_packet(case: &str) -> Value {
     adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     let spec_path = format!(".adlc/changes/{run}/spec.md");
     let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
-    repo.write(&spec_path, spec);
+    let spec = if case == "long-approved" {
+        spec.replace(
+            "Rename a check.\n\n## Done when",
+            &format!("{}.\n\n## Done when", vec!["word"; 26].join(" ")),
+        )
+    } else {
+        spec.to_string()
+    };
+    repo.write(&spec_path, &spec);
     commit(&repo);
     let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
+    if case == "long-approved" {
+        let parsed = adlc_ticket::spec::parse(&spec).unwrap();
+        assert_eq!(
+            covered.hash(),
+            adlc_ticket::approval::covered_ticket(&parsed, &ticket).hash()
+        );
+    }
     let approval = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
     adlc_evidence::append_person(&repo.top, run, approval, &adlc_evidence::Signer::Unsigned)
         .unwrap();
     assert!(adlc_core::planning::has_approval(&repo.top, run).unwrap());
     match case {
-        "approved" => {}
+        "approved" | "long-approved" => {}
         "changed" => {
             repo.write(
                 &spec_path,
@@ -161,6 +176,17 @@ fn changed_tests_review_packet(case: &str) -> Value {
     let packet = std::fs::read_to_string(dir.join("review-packet-tests.txt")).unwrap();
     let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
     serde_json::from_str(data).unwrap()
+}
+
+#[test]
+fn review_accepts_an_approved_long_spec_without_changing_its_digest() {
+    assert_eq!(
+        changed_tests_review_packet("long-approved")["changedTests"],
+        json!([
+            {"path":"tests/z.rs","reason":"Rename the check."},
+            {"path":"tests/a.rs","reason":"Update the default."}
+        ])
+    );
 }
 
 #[test]

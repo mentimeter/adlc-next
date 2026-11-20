@@ -350,6 +350,12 @@ pub fn check_step(
     ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Result<Progress, CheckError> {
     let mut plan = check_plan(top, run, lookup)?;
+    let problems = plan
+        .spec
+        .check_readability(plan.ticket.get("existingWork").is_some());
+    if !problems.is_empty() {
+        return Err(problems.into());
+    }
     if matches!(stage, Stage::Questions) {
         let questions = questions(&plan)?;
         sync_answers(&plan, state_dir, &questions, answers, ticket_written)?;

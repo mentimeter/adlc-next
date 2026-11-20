@@ -271,6 +271,67 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
 }
 
 #[test]
+fn spec_readability_vectors_run_at_planning_stages() {
+    use adlc_ticket::{
+        plan::{self, CheckError, Stage},
+        program::Lookup,
+    };
+    let mut failures = Vec::new();
+    for case in cases("planning/spec-readability.jsonl") {
+        let repo = Repo::new();
+        let run = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+        support::planning::write_plan(&repo.0, run);
+        let dir = repo.0.join(".adlc/changes").join(run);
+        fs::write(dir.join("questions.json"), "[]").unwrap();
+        let mut spec =
+            support::planning::SPEC.replace("Keep exported rows readable.", case.str("intent"));
+        if case.get("existingWork") == true {
+            let path = dir.join("ticket.json");
+            let mut ticket: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            ticket["existingWork"] = json!({
+                "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
+                "head":"b".repeat(40), "patchId":"c".repeat(40), "commitCount":1,
+                "commits":[], "owner":{"kind":"runner", "reason":"no-token",
+                    "head":"b".repeat(40), "readAt":"2026-11-16T10:00:00Z"},
+                "intent":{"source":"commits"}
+            });
+            fs::write(path, ticket.to_string()).unwrap();
+            spec = spec.replace("\n---", "\n## Known gaps\nNone.\n\n---");
+        }
+        fs::write(dir.join("spec.md"), spec).unwrap();
+        for (name, stage) in [
+            ("plan", Stage::Plan),
+            ("questions", Stage::Questions),
+            ("plan-approval", Stage::Approval),
+        ] {
+            let result = plan::check_step(
+                &repo.0,
+                run,
+                &dir,
+                &[],
+                &Lookup::from_env(&repo.0),
+                stage,
+                &mut |_| Ok(None),
+            );
+            match (case.str("expect"), result) {
+                ("accept", Ok(_)) => {}
+                (expected, Err(CheckError::Problems(problems)))
+                    if expected != "accept"
+                        && problems.iter().any(|problem| {
+                            problem.line.is_some()
+                                && problem.message.contains("## Intent")
+                                && problem.next.to_lowercase().contains(expected)
+                        }) => {}
+                (expected, _) => {
+                    failures.push(format!("{} {name}: expected {expected}", case.at()))
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn start_ignore_vectors_execute_through_serve() {
     for case in cases("planning/start-ignore.jsonl") {
         if case.str("kind") == "symlink" && !cfg!(unix) {

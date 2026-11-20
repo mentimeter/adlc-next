@@ -91,7 +91,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use tracked tests/scripts/files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -107,7 +107,6 @@ spec.md:
 
 ## Appendix
 ### Changes
-<paths/code/commands>
 ### Implementation choices
 ### Test plan
 <CI-installed tools; filters reject `--`>
@@ -172,7 +171,7 @@ pub(crate) fn issue_brief(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
+        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one verbatim recommendation and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
         1,
     );
     render(&template)
@@ -853,6 +852,14 @@ pub(crate) mod tests {
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
+    }
+
+    #[test]
+    fn planner_brief_requests_scannable_outcomes() {
+        assert!(BRIEF.contains(
+            "Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line."
+        ));
+        assert!(BRIEF.contains("Each Done-when outcome's first line reads alone."));
     }
 
     #[test]

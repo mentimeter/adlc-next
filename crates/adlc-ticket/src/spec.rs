@@ -2,6 +2,7 @@ use crate::{Problem, program};
 use std::collections::BTreeMap;
 
 mod outside;
+mod readability;
 
 /// The `##` sections of a spec, in their required order. Every section before
 /// [`Section::Appendix`] is the human part, above the `---` line.
