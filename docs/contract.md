@@ -1101,8 +1101,9 @@ the core takes due recommendations through the same answer path as the owner, wi
 An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
 run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
-While questions are open, the packet tells the agent to show them in chat and end its turn, not call a blocking
-question tool. That turn end arms the wake. Irrelevant questions do not load settings; a broken settings file never
+While questions are open and away answers are on, the packet tells the agent to show them in chat and end its turn,
+not call a blocking question tool. That turn end arms the wake. **Proposed (#502).** Otherwise it may offer the
+harness form described under `questionPrompt` below. Irrelevant questions do not load settings; a broken settings file never
 blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
 
@@ -1335,6 +1336,17 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   person, it has `dispatch: null` and tells the builder to return to the main agent.
 - (#407) When another session receives a builder dispatch for a step the named builder still serves or continues into,
   the instruction first says to wait if that builder is still running; the dispatch stays available if it ended without finishing.
+- `questionPrompt` (**proposed**, #502) is present only in `questions`, while planner questions are open, when the
+  adapter reported `questions` at `start`, outside eval mode, and when personal settings load with away answers off.
+  An open handover or approval question leaves it out. It is
+  `{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple": false}]}}`, one entry per
+  open question in packet order. The header is the question id, never `Plan approval`. Each option's label is the
+  option text, byte for byte, and its description is `Option <n>`, with `, recommended: <reason>` on the recommended
+  one. A free-text question offers its recommendation as the one option; the harness adds a typed answer. The
+  instruction tells the agent to call it exactly, submit each form answer for the question in its header, and fall
+  back to chat when the owner dismisses the form or replies there. The form notifies the owner because the client
+  shows the session as waiting. `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
+  Without `questionPrompt`, the instruction keeps the chat path.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
   current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
   `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The header is `Plan approval`;
@@ -2224,7 +2236,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   the adapter uses the built-in `question` tool. The client shows the session as waiting for that form.
 
 At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
-`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs. The certificate lists
+`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs.
+**Proposed (#502).** `questions` means the harness has a `question` form that only the person's client answers;
+the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
 **Proposed (#468, #469).** When a `start` reply carries `sessionTitle`, the adapter sets the session's title to it and

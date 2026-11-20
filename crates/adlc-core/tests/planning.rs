@@ -695,6 +695,136 @@ fn packet_tells_the_agent_to_number_options_and_never_choose() {
     assert_eq!(reply["questions"][0]["options"], json!(["CSV", "TSV"]));
 }
 
+fn form_model(label: &str, capabilities: Value, away: Option<&str>) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    if let Some(away) = away {
+        model.replay(vec![Call::write(
+            ".git/personal/settings.json",
+            json!({"owner":{"away":away}}).to_string(),
+        )]);
+    }
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":capabilities}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    (model, run)
+}
+
+#[test]
+fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
+    let (mut model, run) = form_model(
+        "questions-form",
+        json!({"questions":true,"approvalPrompt":true}),
+        None,
+    );
+    let reply = model.one(Call::send("next"));
+    let prompt = &reply["questionPrompt"];
+    assert_eq!(prompt["tool"], "question", "{reply}");
+    let asked = prompt["args"]["questions"].as_array().unwrap();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["header"], "D1");
+    assert_eq!(asked[0]["question"], "Which format?");
+    assert_eq!(asked[0]["multiple"], false);
+    assert_eq!(
+        asked[0]["options"],
+        json!([
+            {"label":"CSV","description":"Option 1, recommended: Keeps rows portable."},
+            {"label":"TSV","description":"Option 2"}
+        ])
+    );
+    assert_eq!(asked[1]["header"], "D2");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("questionPrompt with its args exactly"),
+        "{instruction}"
+    );
+    assert!(
+        instruction.contains("dismisses the form or replies in chat"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("Do not use a blocking question tool"),
+        "{instruction}"
+    );
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+
+    // The adapter gives every completed form to approve --chat. This one is not
+    // the approval prompt, so the core leaves its result alone and signs nothing.
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let answers = json!([["TSV"], ["Add a header row"]]);
+    for input in [
+        prompt["args"].clone(),
+        json!({"questions":[asked[0].clone()]}),
+    ] {
+        let chat = adlc_core::approve::chat(
+            &repo,
+            &json!({"session":"s-1","input":input,"answers":answers}),
+        );
+        assert_eq!(chat, json!({"ok":true,"text":null}));
+    }
+    for (id, label) in [("D1", "TSV"), ("D2", "Add a header row")] {
+        assert_eq!(answer(&mut model, id, label)["ok"], true);
+    }
+    let state = run_state(&model, &run);
+    assert!(
+        !state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    assert_eq!(
+        reply["approvalPrompt"]["args"]["questions"][0]["header"],
+        "Plan approval"
+    );
+}
+
+#[test]
+fn questions_stay_in_chat_without_a_form_or_with_away_on() {
+    for (label, capabilities, away) in [
+        ("questions-form-none", json!({}), None),
+        ("questions-form-off", json!({"questions":false}), None),
+        ("questions-form-away", json!({"questions":true}), Some("5m")),
+    ] {
+        let (mut model, _) = form_model(label, capabilities, away);
+        let reply = model.one(Call::send("next"));
+        assert!(reply.get("questionPrompt").is_none(), "{label}: {reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.contains("Do not use a blocking question tool"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("numbered from 1"),
+            "{label}: {instruction}"
+        );
+    }
+}
+
+#[test]
+fn a_broken_settings_file_keeps_questions_in_chat() {
+    let (mut model, _) = form_model(
+        "questions-form-bad-settings",
+        json!({"questions":true}),
+        None,
+    );
+    model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
+}
+
 #[test]
 fn a_numbered_answer_records_the_option_and_keeps_the_owner_words() {
     let (mut model, run) = start("planning-numbered-answer");
