@@ -10,6 +10,7 @@
     "files": { "$ref": "#/$defs/globs" },
     "testFiles": { "$ref": "#/$defs/globs" },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "relatedTests": { "enum": ["vitest-or-jest", "cargo-package"] },
     "test": {
       "type": "object",
       "additionalProperties": false,

@@ -34,12 +34,18 @@ pub struct Setup {
     pub missing: Vec<String>,
     pub fix: String,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RelatedTests {
+    VitestOrJest,
+    CargoPackage,
+}
 #[derive(Debug, Clone)]
 pub struct Pack {
     pub id: String,
     pub files: Vec<String>,
     pub test_files: Vec<String>,
     pub test_focus_skip_markers: Vec<String>,
+    pub(crate) related_tests: Option<RelatedTests>,
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
     pub syntax_check: Option<String>,
@@ -230,6 +236,11 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .get("testFocusSkipMarkers")
             .map(strings)
             .unwrap_or_default(),
+        related_tests: match value["relatedTests"].as_str() {
+            Some("vitest-or-jest") => Some(RelatedTests::VitestOrJest),
+            Some("cargo-package") => Some(RelatedTests::CargoPackage),
+            _ => None,
+        },
         test: TestSpec {
             command: None,
             results: value["test"]["results"].as_str().map(String::from),

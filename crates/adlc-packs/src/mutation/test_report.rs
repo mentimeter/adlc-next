@@ -1,5 +1,23 @@
 //! Conservative evidence from this command's output, never saved result files.
 
+pub(super) fn reports_passing_test(output: &str) -> bool {
+    output.lines().map(strip_csi).any(|line| {
+        let line = line.trim();
+        line.strip_prefix("Tests ")
+            .or_else(|| line.strip_prefix("Tests:"))
+            .is_some_and(|summary| {
+                let mut words = summary.split_whitespace();
+                words
+                    .next()
+                    .and_then(|count| count.parse::<u64>().ok())
+                    .is_some_and(|count| count > 0)
+                    && words
+                        .next()
+                        .is_some_and(|status| matches!(status, "passed" | "passed,"))
+            })
+    })
+}
+
 pub(crate) fn reports_failed_test(output: &str) -> bool {
     let lines = output.lines().collect::<Vec<_>>();
     // libtest reports assertion failures separately from compiler diagnostics.

@@ -104,6 +104,9 @@ impl Mutator {
                     outcome: "pending".into(),
                     ms: 0,
                     timeout_ms: 0,
+                    tests: None,
+                    command: None,
+                    carried: false,
                     start,
                     end,
                 };

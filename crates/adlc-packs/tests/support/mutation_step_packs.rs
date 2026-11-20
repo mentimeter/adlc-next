@@ -407,6 +407,71 @@ fn main() {
     }
 }
 
+#[test]
+fn carry_requires_unchanged_inputs_and_only_safe_appends_to_earlier_tests() {
+    for change in [
+        "code", "edit", "delete", "skip", "command", "version", "assets", "append",
+    ] {
+        let fixture = DeadlineScenario::new();
+        let top = &fixture.scenario.scratch.path;
+        fs::remove_file(top.join(".git/mutant-wait")).unwrap();
+        let path = fixture.scenario.state.join("mutation/result.json");
+        let mut cached = fixture.scenario.report();
+        cached["mutants"][0]["outcome"] = json!("killed");
+        cached["mutants"][0]["ms"] = json!(543_210);
+        let earlier_path = top.join("tests/passing.rs");
+        let earlier = fs::read_to_string(&earlier_path).unwrap();
+        match change {
+            "code" => fs::write(top.join("setup.txt"), "new setup").unwrap(),
+            "edit" => fs::write(earlier_path, format!("// edit\n{earlier}")).unwrap(),
+            "delete" => fs::remove_file(earlier_path).unwrap(),
+            "skip" => fs::write(earlier_path, format!("{earlier}\n#[ignore]\n")).unwrap(),
+            "command" => cached["testCommand"] = json!("another-command"),
+            "version" => cached["binaryVersion"] = json!("another-version"),
+            "assets" => cached["packAssets"] = json!("different-assets"),
+            "append" => fs::write(
+                earlier_path,
+                format!("{}\n\n// a safe append\n", earlier.trim_end_matches('\n')),
+            )
+            .unwrap(),
+            _ => unreachable!(),
+        }
+        fs::write(top.join("tests/added.rs"), "// freshly added\n").unwrap();
+        // Model a new checked build, so mutation's separate frozen-input and
+        // build-snapshot checks need not accept edits during mutation.
+        changes::save_built(
+            &fixture.scenario.state,
+            &changes::snapshot(top, &fixture.scenario.state).unwrap(),
+        )
+        .unwrap();
+        fs::write(&path, cached.to_string()).unwrap();
+        assert_eq!(
+            fixture.check(crate::steps::STEP_BUDGET),
+            Verdict::Pass,
+            "{change}"
+        );
+        let result = fixture.scenario.report();
+        assert_ne!(result["key"], cached["key"], "{change}");
+        assert_eq!(
+            fs::read_to_string(top.join(".git/baselines")).unwrap(),
+            "baseline\n",
+            "{change}"
+        );
+        let mutant = &result["mutants"][0];
+        assert_eq!(mutant["outcome"], "killed", "{change}");
+        assert_eq!(
+            mutant["carried"] == true,
+            change == "append",
+            "{change}: {mutant}"
+        );
+        assert_eq!(
+            mutant["ms"] == 543_210,
+            change == "append",
+            "{change}: {mutant}"
+        );
+    }
+}
+
 // Use the full minimum per-mutant limit, not the two-second setup window above.
 // Only the selected mutant waits; all setup and earlier mutants finish normally.
 fn check_progress_through_real_path(reuse: bool) -> (Verdict, Value) {

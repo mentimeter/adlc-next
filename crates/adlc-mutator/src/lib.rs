@@ -50,6 +50,12 @@ pub struct Mutant {
     pub ms: u128,
     #[serde(default, rename = "timeoutMs")]
     pub timeout_ms: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<TestSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carried: bool,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -92,9 +98,22 @@ pub enum RunResult {
     TimedOut,
     Unviable,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TestSelection {
+    Related,
+    Selected,
+}
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
-    fn run_mutant(&mut self, _file: &str, timeout: Duration) -> Result<RunResult, MutatorError> {
+    fn test_command(&self, _file: &str) -> Option<(&str, TestSelection)> {
+        None
+    }
+    fn run_mutant(
+        &mut self,
+        _mutant: &Mutant,
+        timeout: Duration,
+    ) -> Result<RunResult, MutatorError> {
         self.run(timeout)
     }
 }
