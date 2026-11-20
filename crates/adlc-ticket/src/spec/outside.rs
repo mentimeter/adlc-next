@@ -1,10 +1,18 @@
 pub(super) struct State<'a> {
     label: &'a str,
-    test: Option<&'a str>,
+    pub(super) test: Option<&'a str>,
 }
 
 fn plain(text: &str) -> bool {
     !text.trim().is_empty() && !text.contains('`')
+}
+
+fn unquote_path(test: &str) -> Option<&str> {
+    test.strip_prefix('`')?.strip_suffix('`')
+}
+
+pub(super) fn test_path(line: &str) -> Option<&str> {
+    unquote_path(line.trim_end().rsplit_once(". Test: ")?.1)
 }
 
 pub(super) fn state(line: &str) -> Option<State<'_>> {
@@ -16,7 +24,7 @@ pub(super) fn state(line: &str) -> Option<State<'_>> {
         return None;
     }
     if let Some((behavior, test)) = remainder.rsplit_once(". Test: ") {
-        let path = test.strip_prefix('`')?.strip_suffix('`')?;
+        let path = unquote_path(test)?;
         return (plain(behavior)
             && path.trim() == path
             && !path.chars().any(char::is_control)

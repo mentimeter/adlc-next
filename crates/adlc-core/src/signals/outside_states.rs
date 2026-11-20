@@ -52,6 +52,6 @@ pub(crate) fn check(
             "No test file changed for these outside states: {}.",
             uncovered.join(", ")
         ),
-        "Write the named tests, commit them, then call done. If a state cannot happen, give a reason in the plan and get it approved in a new run.",
+        "Write the named tests in files that match a pack's testFiles globs, commit them, then call done. If a state cannot happen, give a reason in the plan and get it approved in a new run.",
     ))
 }

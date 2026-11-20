@@ -26,14 +26,16 @@ pub(super) fn request(mut text: &str) -> RequestMatch {
                 }
                 for word in piece.split('-') {
                     match word.to_ascii_lowercase().as_str() {
-                        "connection" | "socket" | "websocket" | "realtime" | "offline"
-                        | "token" | "session" | "login" | "database" | "storage" | "cache"
-                        | "upload" | "api" | "endpoint" | "service" | "queue" => {
+                        "connection" | "connections" | "socket" | "sockets" | "websocket"
+                        | "websockets" | "realtime" | "offline" | "token" | "tokens"
+                        | "session" | "sessions" | "login" | "database" | "databases"
+                        | "storage" | "cache" | "caches" | "upload" | "uploads" | "api"
+                        | "apis" | "endpoint" | "endpoints" | "service" | "services" | "queue"
+                        | "queues" => {
                             return RequestMatch::Strong;
                         }
-                        "list" | "lookup" | "fetch" | "sync" | "record" => {
-                            result = RequestMatch::Weak
-                        }
+                        "list" | "lists" | "lookup" | "lookups" | "fetch" | "sync" | "record"
+                        | "records" => result = RequestMatch::Weak,
                         _ => {}
                     }
                 }

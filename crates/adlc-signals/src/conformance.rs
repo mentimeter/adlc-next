@@ -145,7 +145,15 @@ pub fn reply(v: &Value) -> Value {
             serde_json::from_value(v["notRun"].clone()).unwrap_or_default();
         let available = strings(&v["available"]);
         let available: Vec<_> = available.iter().map(String::as_str).collect();
-        json!({"id":v["id"],"steps":steps::explain(id,v["present"]==true,&strings(&v["steps"]),&not_run,&available)})
+        let mut explanation = json!(steps::explain(
+            id,
+            v["present"] == true,
+            &strings(&v["steps"]),
+            &not_run,
+            &available
+        ));
+        explanation["id"] = v["id"].clone();
+        explanation
     } else if v.get("phase").is_some() {
         rules_reply(v)
     } else {

@@ -75,6 +75,13 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::OutsideDependency => &[],
     }
 }
+#[derive(Serialize)]
+pub struct Explanation {
+    pub steps: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reviewers: Vec<String>,
+}
+
 /// Explains recorded requirements without replacing the run's decisions with current defaults.
 pub fn explain(
     id: SignalId,
@@ -82,11 +89,19 @@ pub fn explain(
     recorded: &[String],
     not_run: &[NotRun],
     available: &[&str],
-) -> Vec<serde_json::Value> {
+) -> Explanation {
     if added_by(id).is_empty() {
-        return vec![];
+        let reviewers = crate::reviewers::all()
+            .iter()
+            .filter(|spec| spec.signals.iter().any(|signal| signal == id.as_str()))
+            .map(|spec| spec.id.clone())
+            .collect();
+        return Explanation {
+            steps: vec![],
+            reviewers,
+        };
     }
-    ORDER
+    let steps = ORDER
         .iter()
         .filter(|step| {
             ["plan", "build"].contains(step)
@@ -106,7 +121,11 @@ pub fn explain(
                 .any(|s| s == *step)
                 .then(|| serde_json::json!({"step":step,"state":"in-run"}))
         })
-        .collect()
+        .collect();
+    Explanation {
+        steps,
+        reviewers: vec![],
+    }
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];

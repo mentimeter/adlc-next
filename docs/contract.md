@@ -218,8 +218,9 @@ requires plan approval, even if no other rule asks for it. Approval covers each 
 reach and what it must do in each. Put `## Outside states` after `## Changed tests` if present, before `---`. Use
 ``- <dependency> — <state>: <behavior>. Test: `<test file>` ``
 or `- <dependency> — <state>: <behavior>. Cannot happen: <reason>`. A hyphen can replace the dash between the
-dependency and state. Omit the section when no outside dependency applies. A present section requires plan
-approval. Specs without it keep their approval digest.
+dependency and state. Omit the section when the changed code reaches no outside dependency, even if the signal
+was raised. At plan, each `Test:` path must match a language pack's `testFiles` globs and use `/` separators.
+A present section requires plan approval. Specs without it keep their approval digest.
 
 **Proposed (#440).** The planner checks the code, tests and docs the request touches. It asks a question for each
 concern: a conflict with them or with another requirement, a change to behavior other code relies on, an unsafe
@@ -313,8 +314,10 @@ Rules (**decided**):
   hooks. Normal runs treat the starting tests as passing; `base-proof` checks the base when required for existing work.
 - **Proposed (#479).** Request rules match whole words, ignoring case and skipping paths and text in backticks.
   `connection`, `socket`, `websocket`, `realtime`, `offline`, `token`, `session`, `login`, `database`, `storage`,
-  `cache`, `upload`, `API`, `endpoint`, `service` and `queue` raise `outside-dependency`. If none match, `list`,
-  `lookup`, `fetch`, `sync` and `record` join the same request judgment. If that judgment is unavailable, add the
+  `cache`, `upload`, `API`, `endpoint`, `service` and `queue` raise `outside-dependency`. So do `connections`,
+  `sockets`, `websockets`, `tokens`, `sessions`, `databases`, `caches`, `uploads`, `APIs`, `endpoints`, `services`
+  and `queues`. If none match, `list`, `lookup`, `fetch`, `sync`, `record`, `lists`, `lookups` and `records` join
+  the same request judgment. If that judgment is unavailable, add the
   signal. Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and
   `redis` at identifier boundaries, not in paths or removed lines.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,

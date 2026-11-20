@@ -2281,7 +2281,10 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     let run = started["run"].as_str().unwrap();
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.contains("## Outside states"), "{brief}");
+    assert!(brief.contains("otherwise omit the section"), "{brief}");
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    let why = r.call(&["why", "outside-dependency"]);
+    assert_eq!(why["reviewers"], json!(["tests"]), "{why}");
     assert!(
         r.saved(run)["signals"]
             .as_array()
@@ -2291,11 +2294,21 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     );
     support::planning::write_plan(&r.repo, run);
     let path = r.repo.join(format!(".adlc/changes/{run}/spec.md"));
-    std::fs::write(
-        path,
-        "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nThe retry is visible while the connection is down.\n\n## Out of scope\n\n## Outside states\n- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n- Live connection — closed: Leave the page unchanged. Cannot happen: The listener is removed on close.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n",
-    )
-    .unwrap();
+    let spec = "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nThe retry is visible while the connection is down.\n\n## Out of scope\n\n## Outside states\n- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n- Live connection — closed: Leave the page unchanged. Cannot happen: The listener is removed on close.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    for (invalid, next) in [
+        ("src/retry.mjs", "testFiles globs"),
+        ("test\\retry.test.mjs", "Use / separators"),
+    ] {
+        std::fs::write(&path, spec.replace("test/retry.test.mjs", invalid)).unwrap();
+        r.commit_all();
+        let refused = r.call(&["done"]);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert!(
+            refused["refusal"]["next"].as_str().unwrap().contains(next),
+            "{refused}"
+        );
+    }
+    std::fs::write(path, spec).unwrap();
     r.commit_all();
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval", "{approval}");
@@ -2304,6 +2317,13 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     assert_eq!(test_first["step"], "test-first", "{test_first}");
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "outside-states", "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("testFiles globs"),
+        "{refused}"
+    );
     assert!(
         refused["refusal"]["message"]
             .as_str()

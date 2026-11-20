@@ -302,7 +302,16 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             ));
         }
         for (offset, line) in body.lines().enumerate() {
-            if !line.trim().is_empty() && outside::state(line).is_none() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if outside::test_path(line).is_some_and(|path| path.contains('\\')) {
+                errors.push(problem(
+                    Some(start + offset),
+                    "## Outside states test path contains a backslash.".into(),
+                    "Use / separators in the test file path.".into(),
+                ));
+            } else if outside::state(line).is_none() {
                 errors.push(problem(
                     Some(start + offset),
                     "## Outside states needs a dependency, state, behavior, and a test file or reason.".into(),
@@ -359,6 +368,24 @@ impl Spec {
             self.section(Section::OutsideStates).unwrap_or_default(),
             test_changed,
         )
+    }
+
+    /// Checks the test paths against the run's language packs.
+    pub fn check_outside_test_paths(&self, is_test: impl Fn(&str) -> bool) -> Vec<Problem> {
+        let section = Section::OutsideStates;
+        self.section(section)
+            .into_iter()
+            .flat_map(str::lines)
+            .enumerate()
+            .filter_map(|(offset, line)| {
+                let path = outside::state(line)?.test?;
+                (!is_test(path)).then(|| problem(
+                    Some(self.starts[&section] + offset),
+                    format!("## Outside states test file `{path}` does not match any pack's testFiles globs."),
+                    "Name a test file that matches a pack's testFiles globs, then commit the plan and call done.".into(),
+                ))
+            })
+            .collect()
     }
     /// The caller supplies the core-owned run kind, never a claim in the spec.
     pub fn check_existing_work(&self, existing_work: bool) -> Vec<Problem> {
