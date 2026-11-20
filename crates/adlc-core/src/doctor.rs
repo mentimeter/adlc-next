@@ -311,9 +311,12 @@ fn temp_name(target: &Path) -> PathBuf {
 }
 
 fn install_settings_skill(config_dir: &Path, pin: &Path) -> io::Result<(PathBuf, PluginState)> {
-    // The plugin install has already validated the config folder and encoded this path.
-    let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
     let path = config_dir.join("skills/adlc-next-user-config/SKILL.md");
+    if !safe_config(&path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
+    // The plugin install has already encoded the pinned path.
+    let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
     let content = format!(
         r#"---
 name: adlc-next-user-config
@@ -793,6 +796,18 @@ mod tests {
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
         assert!(!root.join("nested").exists());
+        assert!(!root.join("skills").exists());
+        assert!(!Path::new("relative-config").exists());
+    }
+
+    #[test]
+    fn settings_skill_install_rejects_relative_and_parent_components_before_writing() {
+        let root = crate::testutil::temp_dir("doctor-invalid-settings-skill");
+        for config in [PathBuf::from("relative-config"), root.join("nested/..")] {
+            let error = install_settings_skill(&config, Path::new("/bin/adlc-next"))
+                .expect_err("unsafe settings skill path must be refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        }
         assert!(!root.join("skills").exists());
         assert!(!Path::new("relative-config").exists());
     }
