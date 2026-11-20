@@ -30,6 +30,15 @@ fn provider(stub: &Stub) -> GatewayProvider {
 }
 
 #[test]
+fn unlisted_only_cheap_judge_makes_no_model_call() {
+    let cfg = support::config();
+    let stub = Stub::with_catalogue(vec![], Response::json(200, json!({"data":[]})));
+    let answer = ask(&provider(&stub), &cfg, None);
+    assert!(answer.reply.is_err());
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
 fn non_language_jev_uses_the_next_listed_cheap_model() {
     let cfg = ModelsConfig::from_config_json(Some(
         r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
@@ -108,7 +117,7 @@ fn uses_jev_when_listed_without_effort_at_cheap_timeout() {
 
 #[test]
 fn falls_back_when_missing_or_catalogue_unknown() {
-    for catalogue in [None, Some(vec![])] {
+    for catalogue in [None, Some(vec![ModelId::parse("acme/small").unwrap()])] {
         let mut provider = ScriptedProvider::new(vec![Ok(support::reply(None))]);
         let reason = if let Some(catalogue) = catalogue {
             provider = provider.with_catalogue(catalogue);
@@ -126,6 +135,31 @@ fn falls_back_when_missing_or_catalogue_unknown() {
         assert_eq!(requests[0].model.as_str(), "acme/small");
         assert_eq!(requests[0].timeout, Strength::Cheap.timeout());
     }
+}
+
+#[test]
+fn preferred_judge_failure_records_the_model_switch() {
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(200, json!({"data":[{"id":JEV}]})),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &support::config(), Some(&spend));
+    assert!(answer.reply.is_ok());
+    let event: Value = serde_json::from_str(
+        std::fs::read_to_string(spend.with_file_name("log.jsonl"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    assert_eq!(event["event"], "model-fallback");
+    assert_eq!(event["role"], "judge");
+    assert_eq!(event["from"], JEV);
+    assert_eq!(event["to"], "acme/small");
+    assert!(event["reason"].as_str().unwrap().contains("HTTP 404"));
 }
 
 #[test]
@@ -351,7 +385,7 @@ fn skips_a_catalogued_decision_model_without_a_failed_call_or_note() {
         vec![Response::json(200, support::completion())],
         Response::json(
             200,
-            json!({"data":[{"id":decision.as_str(),"type":"evaluation"}]}),
+            json!({"data":[{"id":decision.as_str(),"type":"evaluation"},{"id":fallback.as_str(),"type":"language"}]}),
         ),
     );
     // Give the built-in preference a synthetic catalogue and wire id.
@@ -361,11 +395,20 @@ fn skips_a_catalogued_decision_model_without_a_failed_call_or_note() {
         fallback: ModelId,
     }
     impl Provider for CatalogueFixture {
-        fn lists(&self, _: &ModelId) -> Option<bool> {
-            self.gateway.lists(&self.decision)
+        fn lists(&self, model: &ModelId) -> Option<bool> {
+            self.gateway.lists(if model == &self.fallback {
+                model
+            } else {
+                &self.decision
+            })
         }
-        fn lists_as_non_language(&self, _: &ModelId) -> bool {
-            self.gateway.lists_as_non_language(&self.decision)
+        fn lists_as_non_language(&self, model: &ModelId) -> bool {
+            self.gateway
+                .lists_as_non_language(if model == &self.fallback {
+                    model
+                } else {
+                    &self.decision
+                })
         }
         fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
             let mut request = request.clone();

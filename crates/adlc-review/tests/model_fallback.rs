@@ -120,6 +120,28 @@ fn reviewer_timeout_never_falls_back() {
 }
 
 #[test]
+fn fallback_log_scrubs_other_secret_forms() {
+    let repo = Repo::default();
+    let secret = ["synthetic", "private", &std::process::id().to_string()].join("-");
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, format!("password={secret}")),
+            completion(),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
+        ),
+    );
+    assert!(matches!(
+        run(&stub, &config(false), &repo).status,
+        Status::Passed
+    ));
+    let log = std::fs::read_to_string(repo.dir.join("log.jsonl")).unwrap();
+    assert!(!log.contains(&secret), "{log}");
+}
+
+#[test]
 fn reviewer_retries_server_error_once() {
     let repo = Repo::default();
     let stub = Stub::with_catalogue(

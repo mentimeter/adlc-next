@@ -111,6 +111,12 @@ impl ProviderError {
 }
 
 pub trait Provider: Send + Sync {
+    fn preferred_judge(&self) -> Option<(ModelId, String)> {
+        None
+    }
+    fn send_preferred_judge(&self, _request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        Err(ProviderError::NoKey)
+    }
     fn scrub_value(&self, value: &Value) -> Value {
         value.clone()
     }

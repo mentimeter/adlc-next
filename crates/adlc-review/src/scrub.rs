@@ -4,11 +4,10 @@
 pub const SCRUB_VERSION: &str = "adlc.scrub/1";
 
 pub fn scrub(text: &str) -> String {
-    let mut text = if let Some(key) = adlc_models::ApiKey::from_env() {
-        key.scrub_with_marker(text, "<redacted:gateway-key>")
-    } else {
-        text.into()
-    };
+    let gateway = adlc_models::ApiKey::from_env();
+    let judge = adlc_models::ApiKey::judge_from_env();
+    let keys: Vec<_> = gateway.iter().chain(judge.iter()).collect();
+    let mut text = adlc_models::ApiKey::scrub_ordered(&keys, text, "<redacted:gateway-key>");
     let mut pem_offset = 0;
     while let Some(found) = text[pem_offset..].find("-----BEGIN ") {
         let start = pem_offset + found;

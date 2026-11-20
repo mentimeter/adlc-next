@@ -1,6 +1,6 @@
 //! One provider-call path shared by packet-only roles. Resolve and route before calling.
 
-use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution, record};
+use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution};
 use serde_json::Value;
 use std::path::Path;
 
@@ -28,6 +28,23 @@ pub struct JudgeAnswer {
     pub note: Option<String>,
 }
 
+fn public_model(provider: &dyn Provider, model: &crate::ModelId) -> crate::ModelId {
+    let value = provider.scrub_value(&serde_json::json!(model.as_str()));
+    value
+        .as_str()
+        .and_then(|text| crate::ModelId::parse(text).ok())
+        .unwrap_or_else(|| crate::ModelId::parse("redacted/model").expect("valid model id"))
+}
+
+fn public_note(provider: &dyn Provider, note: Option<String>) -> Option<String> {
+    note.and_then(|note| {
+        provider
+            .scrub_value(&Value::String(note))
+            .as_str()
+            .map(str::to_owned)
+    })
+}
+
 /// Discover the judge without making a model call. Explicit model pins always win.
 pub fn judge_source(
     cfg: &crate::ModelsConfig,
@@ -36,6 +53,13 @@ pub fn judge_source(
     let fallback = crate::resolve(cfg, &crate::Role::Judge);
     if fallback.strength.is_none() {
         return (fallback.model, JudgeSource::Pinned, None);
+    }
+    if let Some((model, host)) = provider.preferred_judge() {
+        return (
+            model,
+            JudgeSource::Jev,
+            Some(format!("Jev via ADLC_JUDGE_URL ({host}).")),
+        );
     }
     let jev = crate::ModelId::parse(crate::JEV).expect("built-in judge id");
     let reason = match provider.lists(&jev) {
@@ -58,9 +82,10 @@ pub fn call_judge(
 ) -> JudgeAnswer {
     let (selected, source, note) = judge_source(cfg, provider);
     let resolution = crate::resolve(cfg, &crate::Role::Judge);
-    if (source == JudgeSource::Fallback
-        || source == JudgeSource::Jev && provider.lists_as_non_language(&selected))
-        && !fallback_candidates(cfg, &resolution, None, &[]).is_empty()
+    if source == JudgeSource::Fallback
+        || source == JudgeSource::Jev
+            && provider.preferred_judge().is_none()
+            && provider.lists_as_non_language(&selected)
     {
         let log = spend.map(|path| path.with_file_name("log.jsonl"));
         let answer = call_with_fallback(
@@ -88,9 +113,9 @@ pub fn call_judge(
         };
         return JudgeAnswer {
             reply: answer.reply,
-            model: answer.resolution.model,
+            model: public_model(provider, &answer.resolution.model),
             source: JudgeSource::Fallback,
-            note,
+            note: public_note(provider, note),
         };
     }
     let first = call_judge_once(provider, cfg, step, packet, schema.clone(), spend);
@@ -100,20 +125,41 @@ pub fn call_judge(
     {
         return first;
     }
-    let reason = match first.reply {
-        Ok(_) => "Jev returned an unusable reply".into(),
-        Err(error) => format!("Jev failed: {error}"),
+    let label = first
+        .note
+        .as_deref()
+        .map(|note| note.trim_end_matches('.'))
+        .unwrap_or("Jev");
+    let (reason, switch_reason) = match first.reply {
+        Ok(_) => (
+            format!("{label} returned an unusable reply"),
+            "unusable reply".to_owned(),
+        ),
+        Err(error) => (format!("{label} failed: {error}"), error.to_string()),
     };
     let fallback = crate::resolve(cfg, &crate::Role::Judge);
+    let mut from = fallback.clone();
+    from.family = first.model.family().into();
+    from.model = first.model.clone();
+    let log = spend.map(|path| path.with_file_name("log.jsonl"));
+    if let Err(error) = record_fallback(provider, log.as_deref(), &from, &fallback, &switch_reason)
+    {
+        return JudgeAnswer {
+            reply: Err(error),
+            model: first.model,
+            source: JudgeSource::Jev,
+            note: first.note,
+        };
+    }
     let note = Some(format!(
         "{reason}; fallback {} answers.",
         fallback.model.as_str()
     ));
     JudgeAnswer {
         reply: call_role(provider, &fallback, step, packet, schema, spend),
-        model: fallback.model,
+        model: public_model(provider, &fallback.model),
         source: JudgeSource::Fallback,
-        note,
+        note: public_note(provider, note),
     }
 }
 
@@ -128,8 +174,9 @@ pub fn call_judge_once(
 ) -> JudgeAnswer {
     let (model, mut source, mut note) = judge_source(cfg, provider);
     let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
+    let endpoint = source == JudgeSource::Jev && provider.preferred_judge().is_some();
     if source == JudgeSource::Jev {
-        if provider.lists_as_non_language(&model) {
+        if !endpoint && provider.lists_as_non_language(&model) {
             source = JudgeSource::Fallback;
             note = None;
         } else {
@@ -140,11 +187,27 @@ pub fn call_judge_once(
             resolution.timeout = crate::Strength::Cheap.timeout();
         }
     }
+    let endpoint_provider = PreferredJudge(provider);
+    let selected: &dyn Provider = if endpoint {
+        &endpoint_provider
+    } else {
+        provider
+    };
     JudgeAnswer {
-        reply: call_role(provider, &resolution, step, packet, schema, spend),
-        model: resolution.model,
+        reply: call_role(selected, &resolution, step, packet, schema, spend),
+        model: public_model(provider, &resolution.model),
         source,
-        note,
+        note: public_note(provider, note),
+    }
+}
+
+struct PreferredJudge<'a>(&'a dyn Provider);
+impl Provider for PreferredJudge<'_> {
+    fn send(&self, request: &crate::ModelRequest) -> Result<ModelReply, ProviderError> {
+        self.0.send_preferred_judge(request)
+    }
+    fn scrub_value(&self, value: &Value) -> Value {
+        self.0.scrub_value(value)
     }
 }
 
@@ -224,7 +287,16 @@ fn record_fallback(
     let Some(log) = log else {
         return Ok(());
     };
-    let event = provider.scrub_value(&serde_json::json!({"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let mut event = provider.scrub_value(&serde_json::json!({"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    if let Some(fields) = event.as_object_mut() {
+        for value in fields.values_mut() {
+            if let Some(text) = value.as_str() {
+                *value = Value::String(adlc_evidence::scrub(text, &known));
+            }
+        }
+    }
     let result = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .create(true)
@@ -457,7 +529,9 @@ pub fn call_role(
         Err(_) => None,
     };
     if let (Some(path), Some(usage)) = (spend, usage)
-        && let Err(cause) = record(path, step, resolution, usage)
+        && let Err(cause) = crate::spend::record_with(path, step, resolution, usage, &|value| {
+            provider.scrub_value(value)
+        })
     {
         return Err(ProviderError::Spend {
             result: Box::new(result),

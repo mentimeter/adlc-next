@@ -3,11 +3,16 @@ const MARKER: &str = "[redacted]";
 
 /// Values of the credential environment variables shared by evidence writers.
 pub fn known_from_env() -> Vec<String> {
-    ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .filter(|value| !value.is_empty())
-        .collect()
+    [
+        "AI_GATEWAY_API_KEY",
+        "ADLC_JUDGE_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+    ]
+    .into_iter()
+    .filter_map(|name| std::env::var(name).ok())
+    .filter(|value| !value.is_empty())
+    .collect()
 }
 
 /// Redacts known values and common secret forms. Existing markers stay opaque.

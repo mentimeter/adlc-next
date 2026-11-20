@@ -209,6 +209,22 @@ fn scrubs_known_values_and_common_secret_forms() {
 }
 
 #[test]
+fn scrubs_judge_endpoint_key_in_report() {
+    let key = ["synthetic", "judge", "value"].join("-");
+    let (root, dir, _) = setup("report-judge-scrubbing", &format!("Check {key}"));
+    state::append_log(&dir, &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{"code":"example","message":key,"next":"Retry."}}})).unwrap();
+    let text = bundle(
+        command(&root)
+            .arg("report")
+            .env("ADLC_JUDGE_API_KEY", &key)
+            .output()
+            .unwrap(),
+    );
+    assert!(!text.contains(&key), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+}
+
+#[test]
 fn scrubs_secret_prefixes_at_the_title_and_refusal_limits() {
     let secret = ["hidden", "gateway", "value"].join("-").repeat(256);
     let title_start = "x".repeat(108);

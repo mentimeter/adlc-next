@@ -403,10 +403,7 @@ pub(crate) fn first_title_line(text: &str) -> &str {
 }
 
 pub(crate) fn scrub_title(text: &str) -> String {
-    let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .collect();
+    let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     adlc_evidence::scrub(text, &known)
 }

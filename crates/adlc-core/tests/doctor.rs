@@ -53,6 +53,94 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
 }
 
 #[test]
+fn doctor_discovers_unpinned_roles_with_a_pinned_judge() {
+    let root = scratch_repo("doctor-pinned-judge-unpinned-roles");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
+    let stub = adlc_models::stub::Stub::with_catalogue(
+        vec![],
+        adlc_models::stub::Response::json(200, serde_json::json!({"data":[{"id":"globex/mid"}]})),
+    );
+    let output = model_doctor(&root, &stub, true);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("model judge: acme/judge (pinned, effort: default); pinned"),
+        "{text}"
+    );
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("model builder:"))
+        .unwrap();
+    assert!(
+        line.contains("fallback globex/mid (acme/mid not listed)"),
+        "{line}"
+    );
+    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn doctor_reports_judge_endpoint_and_missing_key() {
+    let root = scratch_repo("doctor-judge-endpoint");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
+    for with_key in [true, false] {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&root)
+            .env("HOME", root.join("home"))
+            .env("XDG_CONFIG_HOME", root.join("home/config"))
+            .env_remove("GH_CONFIG_DIR")
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env(
+                "PATH",
+                std::env::join_paths(std::iter::once(binary_dir().to_path_buf()).chain(
+                    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+                ))
+                .unwrap(),
+            )
+            .env("ADLC_JUDGE_URL", stub.url())
+            .env("ADLC_JUDGE_MODEL", "acme/endpoint");
+        if with_key {
+            command.env("ADLC_JUDGE_API_KEY", &key);
+        } else {
+            command.env_remove("ADLC_JUDGE_API_KEY");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains(&key), "{text}");
+        if with_key {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with("model judge:"))
+                .unwrap();
+            assert!(
+                line.contains("acme/endpoint")
+                    && line.contains("ADLC_JUDGE_URL")
+                    && line.contains("127.0.0.1")
+                    && line.contains("fallback"),
+                "{line}"
+            );
+        } else {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("missing:") && line.contains("ADLC_JUDGE_API_KEY")),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn doctor_reports_unlisted_role_fallback() {
     let root = scratch_repo("doctor-role-fallback");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
@@ -355,6 +443,11 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
             "AI_GATEWAY_API_KEY",
             ["synthetic", "doctor", "key"].join("-"),
         )
+        .env(
+            "ADLC_JUDGE_API_KEY",
+            ["synthetic", "judge", "key"].join("-"),
+        )
+        .env_remove("GH_CONFIG_DIR")
         .env_remove("ADLC_NEXT_BIN")
         .output()
         .unwrap()
@@ -389,7 +482,9 @@ fn doctor_warns_about_old_curl_without_failing() {
 fn doctor_checks_minimum_curl_without_forwarding_the_gateway_key() {
     let output = doctor_with_curl(
         "doctor-curl-no-key",
-        Some("test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\necho 'curl 7.54.0 test'"),
+        Some(
+            "test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\ntest -z \"${ADLC_JUDGE_API_KEY}\" || exit 1\necho 'curl 7.54.0 test'",
+        ),
     );
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);

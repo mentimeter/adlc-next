@@ -60,6 +60,7 @@ pub fn check_curl(program: impl AsRef<OsStr>) -> Result<(u32, u32, u32), String>
     let mut child = Command::new(program)
         .arg("--version")
         .env_remove(ApiKey::ENV)
+        .env_remove(crate::judge_endpoint::KEY_ENV)
         .env_remove("SSLKEYLOGFILE")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -136,6 +137,7 @@ impl CurlRequest {
         command
             .args(&self.argv)
             .env_remove(ApiKey::ENV)
+            .env_remove(crate::judge_endpoint::KEY_ENV)
             // TLS session keys must never be persisted by the child.
             .env_remove("SSLKEYLOGFILE")
             .stdin(Stdio::piped())
@@ -327,6 +329,7 @@ pub(crate) fn send_until(
     request: &CurlRequest,
     key: &ApiKey,
     deadline: Option<Instant>,
+    scrub: &dyn Fn(&str) -> String,
 ) -> Result<(u16, String), ProviderError> {
     let started = Instant::now();
     let limit = wall_limit(request.timeout);
@@ -436,9 +439,9 @@ pub(crate) fn send_until(
             return Err(read_failure(http_status));
         }
         if status.code() == Some(28) {
-            return Err(timeout_failure(request.timeout, &key.scrub(&stderr)));
+            return Err(timeout_failure(request.timeout, &scrub(&stderr)));
         }
-        return Err(curl_failure(status.code(), &stderr, key));
+        return Err(curl_failure(status.code(), &scrub(&stderr), key));
     }
     let input = input_rx
         .recv_timeout(remaining())

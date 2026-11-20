@@ -635,6 +635,11 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
     use adlc_models::{GatewayProvider, ModelsConfig, Provider, Role, resolve, resolve_reviewer};
     let key = adlc_models::ApiKey::from_env();
+    let judge_key = adlc_models::ApiKey::judge_from_env();
+    let scrub = |line: &str| {
+        let keys: Vec<_> = key.iter().chain(judge_key.iter()).collect();
+        adlc_models::ApiKey::scrub_ordered(&keys, line, "<redacted>")
+    };
     let config = match std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok())
@@ -643,8 +648,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             Ok(config) => config,
             Err(error) => {
                 let line = format!("models: {} {}", error.message, error.next);
-                let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
-                writeln!(out, "{line}")?;
+                writeln!(out, "{}", scrub(&line))?;
                 return Ok(());
             }
         },
@@ -652,6 +656,17 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     };
     let builder = resolve(&config, &Role::Builder);
     let provider = GatewayProvider::from_env().ok();
+    let judge_provider = adlc_models::JudgeProvider::from_env().ok();
+    if std::env::var(adlc_models::judge_endpoint::URL_ENV)
+        .ok()
+        .is_some_and(|url| !url.trim().is_empty())
+        && judge_key.is_none()
+    {
+        writeln!(
+            out,
+            "judge-endpoint: missing: ADLC_JUDGE_API_KEY is not set. Fix: set ADLC_JUDGE_API_KEY, or unset ADLC_JUDGE_URL."
+        )?;
+    }
     let mut roles = vec![
         ("planner".into(), Role::Planner),
         ("builder".into(), Role::Builder),
@@ -705,7 +720,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         let mut note = resolution.note;
         if role == Role::Judge {
             let unknown = adlc_models::ScriptedProvider::new(vec![]);
-            let discovery: &dyn adlc_models::Provider = provider
+            let discovery: &dyn adlc_models::Provider = judge_provider
                 .as_ref()
                 .map(|p| p as &dyn adlc_models::Provider)
                 .unwrap_or(&unknown);
@@ -715,11 +730,29 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
                 effort = None;
                 strength = "cheap";
             }
-            note = Some(format!(
-                "{}{}",
-                source.as_str(),
-                reason.map(|r| format!(": {r}")).unwrap_or_default()
-            ));
+            note = if source == adlc_models::JudgeSource::Jev {
+                discovery
+                    .preferred_judge()
+                    .map(|(_, host)| {
+                        format!(
+                            "via ADLC_JUDGE_URL ({host}), fallback {}",
+                            resolution.model.as_str()
+                        )
+                    })
+                    .or_else(|| {
+                        Some(format!(
+                            "{}{}",
+                            source.as_str(),
+                            reason.map(|r| format!(": {r}")).unwrap_or_default()
+                        ))
+                    })
+            } else {
+                Some(format!(
+                    "{}{}",
+                    source.as_str(),
+                    reason.map(|r| format!(": {r}")).unwrap_or_default()
+                ))
+            };
         }
         let line = format!(
             "model {name}: {} ({strength}, effort: {}){}{}",
@@ -729,8 +762,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             fallback
         );
         // Configured values and discovery failures can contain an echoed key.
-        let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
-        writeln!(out, "{line}")?;
+        writeln!(out, "{}", scrub(&line))?;
     }
     Ok(())
 }

@@ -366,10 +366,7 @@ fn format_character(c: char) -> bool {
 }
 
 fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
-    let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
-        .iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .collect();
+    let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     let clean = |text: &str, limit| {
         let mut text = adlc_evidence::scrub(text, &known);

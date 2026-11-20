@@ -1607,6 +1607,35 @@ fn typed_chat_fails_closed_when_the_judges_spend_cannot_be_saved() {
 }
 
 #[test]
+fn typed_chat_does_not_retry_a_failed_judge_endpoint() {
+    let (_, repo, run, packet) = setup_chat();
+    let gateway = Stub::start(vec![Response::json(200, json!({"unused":true}))]);
+    let endpoint = Stub::start(vec![Response::text(500, "unavailable".into())]);
+    let url = endpoint.url();
+    let key = ["synthetic", "endpoint"].join("-");
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    let reply = typed_chat_with_env(
+        &repo,
+        &request,
+        Some(&gateway),
+        [
+            ("ADLC_JUDGE_URL", url.as_str()),
+            ("ADLC_JUDGE_API_KEY", key.as_str()),
+        ],
+    );
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was signed"),
+        "{reply}"
+    );
+    assert_eq!(endpoint.requests().len(), 1);
+    assert!(gateway.requests().is_empty());
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
 fn typed_chat_does_not_retry_an_unreadable_preferred_judgment() {
     let (_, repo, run, packet) = setup_chat();
     let judge = Stub::with_catalogue(

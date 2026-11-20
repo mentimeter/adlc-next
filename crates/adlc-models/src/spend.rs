@@ -57,6 +57,16 @@ pub struct SpendSummary {
 }
 
 pub fn record(path: &Path, step: &str, resolution: &Resolution, usage: &Usage) -> io::Result<()> {
+    record_with(path, step, resolution, usage, &|value| value.clone())
+}
+
+pub(crate) fn record_with(
+    path: &Path,
+    step: &str,
+    resolution: &Resolution,
+    usage: &Usage,
+    scrub: &dyn Fn(&Value) -> Value,
+) -> io::Result<()> {
     if usage
         .cost_usd
         .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
@@ -65,6 +75,7 @@ pub fn record(path: &Path, step: &str, resolution: &Resolution, usage: &Usage) -
     }
     let entry = json!({"step":step,"role":resolution.role.as_str(),"model":resolution.model.as_str(),"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let entry = scrub(&entry);
     let line = format!("{entry}\n");
     file.write_all(line.as_bytes())?;
     file.sync_all()
