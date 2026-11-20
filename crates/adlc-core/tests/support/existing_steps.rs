@@ -185,6 +185,8 @@ impl Run {
                 (adlc_models::ApiKey::ENV, "synthetic-model-value"),
                 ("GH_TOKEN", "synthetic-host-value"),
                 ("GITHUB_API_URL", &self.host.url),
+                // The push URL is a local mirror, so name the repository explicitly.
+                ("GITHUB_REPOSITORY", "example/project"),
             ],
         )
         .unwrap();
