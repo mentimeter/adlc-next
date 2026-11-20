@@ -282,7 +282,7 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             ));
         }
         for (offset, line) in body.lines().enumerate() {
-            if !line.trim().is_empty() && changed_test_path(line).is_none() {
+            if !line.trim().is_empty() && changed_test_entry(line).is_none() {
                 errors.push(problem(
                     Some(start + offset),
                     "## Changed tests needs a test path and a reason.".into(),
@@ -327,13 +327,13 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     }
 }
 
-pub(crate) fn changed_test_path(line: &str) -> Option<&str> {
+pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
     let (path, reason) = line.strip_prefix("- `")?.split_once('`')?;
     let reason = reason.strip_prefix(':')?.trim();
     (!reason.is_empty()
         && !path.chars().any(char::is_control)
         && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
-    .then_some(path)
+    .then_some((path, reason))
 }
 
 /// Items with their zero-based starting line offsets. Indented lines continue

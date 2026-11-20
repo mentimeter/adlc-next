@@ -30,6 +30,11 @@ pub struct Earlier {
     pub diff: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct ChangedTest {
+    path: String,
+    reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Packet {
     pub round: u8,
     pub from: String,
@@ -44,6 +49,8 @@ pub struct Packet {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     test_neighbors: BTreeMap<String, Vec<String>>,
+    #[serde(default, rename = "changedTests", skip_serializing_if = "Vec::is_empty")]
+    changed_tests: Vec<ChangedTest>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -161,6 +168,20 @@ fn diff_text(top: &Path, from: &str, to: &str, path: &str) -> Result<String> {
 impl Packet {
     pub(crate) fn has_new_tests(&self) -> bool {
         !self.test_neighbors.is_empty()
+    }
+
+    pub(crate) fn has_changed_tests(&self) -> bool {
+        !self.changed_tests.is_empty()
+    }
+
+    pub(crate) fn add_changed_tests(&mut self, approved_plan: &adlc_ticket::approval::Covered) {
+        self.changed_tests = approved_plan
+            .changed_test_entries()
+            .map(|(path, reason)| ChangedTest {
+                path: scrub(path),
+                reason: scrub(reason),
+            })
+            .collect();
     }
 
     pub(crate) fn add_test_neighbors(&mut self, top: &Path, base: &str) -> Result<()> {
@@ -359,6 +380,7 @@ impl Packet {
             files,
             earlier: vec![],
             test_neighbors: BTreeMap::new(),
+            changed_tests: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
@@ -378,6 +400,7 @@ impl Packet {
             && let Some(fields) = data.as_object_mut()
         {
             fields.remove("testNeighbors");
+            fields.remove("changedTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

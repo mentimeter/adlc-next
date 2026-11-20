@@ -266,10 +266,20 @@ fn verdict_file(ctx: &StepContext) -> PathBuf {
 pub fn advance(ctx: &Context) -> Result<Action> {
     advance_kind(ctx, Kind::Review)
 }
-pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
-    advance_inner(&StepContext { inputs: ctx, kind })
+/// The caller must verify that the owner approved this covered plan.
+pub fn advance_with_approved_plan(
+    ctx: &Context,
+    approved_plan: &adlc_ticket::approval::Covered,
+) -> Result<Action> {
+    advance_inner(&StepContext { inputs: ctx, kind: Kind::Review }, Some(approved_plan))
 }
-fn advance_inner(ctx: &StepContext) -> Result<Action> {
+pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
+    advance_inner(&StepContext { inputs: ctx, kind }, None)
+}
+fn advance_inner(
+    ctx: &StepContext,
+    approved_plan: Option<&adlc_ticket::approval::Covered>,
+) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
         Some(state) => state,
         None => {
@@ -333,7 +343,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 .notice()
                 .unwrap_or_else(|| format!("{} needs an owner decision.", ctx.kind.title())),
         ),
-        Phase::Reviewing => review(ctx, &mut state)?,
+        Phase::Reviewing => review(ctx, &mut state, approved_plan)?,
         Phase::Answering => answer(ctx, &mut state)?,
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
@@ -347,7 +357,11 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
 }
-fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
+fn review(
+    ctx: &StepContext,
+    state: &mut State,
+    approved_plan: Option<&adlc_ticket::approval::Covered>,
+) -> Result<Action> {
     if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
         state.phase = Phase::NotRun;
         state.not_run_reason = Some(format!(
@@ -447,7 +461,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let mut tests_packet = if tests_id.is_some() {
         let mut variant = packet.clone();
         variant.add_test_neighbors(ctx.top, ctx.base)?;
-        variant.has_new_tests().then_some(variant)
+        if let Some(plan) = approved_plan {
+            variant.add_changed_tests(plan);
+        }
+        (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
     } else {
         None
     };
@@ -457,7 +474,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids, false)?,
+            run::system_bytes(ctx.config, &ids, false, false)?,
         )?;
         if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
             variant.add_earlier(
@@ -465,7 +482,12 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.base,
                 ctx.run,
                 &state.frozen,
-                run::system_bytes(ctx.config, std::slice::from_ref(id), true)?,
+                run::system_bytes(
+                    ctx.config,
+                    std::slice::from_ref(id),
+                    variant.has_new_tests(),
+                    variant.has_changed_tests(),
+                )?,
             )?;
         }
     }

@@ -26,6 +26,105 @@ fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
     );
 }
 
+const CHANGED_TESTS: &str = "## Changed tests\n- `tests/z.rs`: Rename `ready` to `active`: keep  the check.\n- `tests/a.rs`: Update the default.\n\n";
+
+fn existing_test_edit(changed_tests: &str) -> (Repo, adlc_ticket::approval::Covered) {
+    let mut repo = Repo::default();
+    repo.write("tests/z.rs", "#[test]\nfn ready() {\n    assert!(true);\n}\n");
+    repo.write("tests/a.rs", "#[test]\nfn default_value() {}\n");
+    support::git(&repo.top, &["add", "--", "tests"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base tests"]);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let spec = format!(
+        "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe check exercises the renamed function.\n\n## Out of scope\nOther changes.\n\n{changed_tests}---\n\n## Appendix\n### Changes\n```text\n## Changed tests\n- `tests/other.rs`: An example, not approved.\n```\n### Checks\nCheck 1: `git --version`\n"
+    );
+    let approved = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(&spec).unwrap(), &[]);
+    repo.write(&format!(".adlc/changes/{RUN}/spec.md"), &spec);
+    repo.write("tests/z.rs", "#[test]\nfn active() {\n}\n");
+    repo.write("tests/a.rs", "#[test]\nfn default_is_active() {}\n");
+    (repo, approved)
+}
+
+#[test]
+fn changed_tests_use_covered_order_and_reasons_in_the_tests_packet_only() {
+    let config = ModelsConfig::builtin();
+    for section in ["", CHANGED_TESTS] {
+        let (repo, approved) = existing_test_edit(section);
+        let mut ctx = context(&repo, &config);
+        let baseline_dir = repo.dir.join("without-tests");
+        std::fs::create_dir(&baseline_dir).unwrap();
+        ctx.run_dir = &baseline_dir;
+        ctx.reviewers = vec!["correctness".into()];
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        let baseline = adlc_review::state::load(&baseline_dir).unwrap().unwrap();
+
+        ctx.run_dir = &repo.dir;
+        ctx.reviewers.push("tests".into());
+        assert_eq!(
+            step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+            Action::Continue
+        );
+        let name = "review-packet-correctness.txt";
+        let common = std::fs::read(repo.dir.join(name)).unwrap();
+        assert_eq!(common, std::fs::read(baseline_dir.join(name)).unwrap());
+        let common = String::from_utf8(common).unwrap();
+        let data = |text: &str| -> serde_json::Value {
+            serde_json::from_str(text.split_once(adlc_review::packet::DATA_HEADER).unwrap().1)
+                .unwrap()
+        };
+        assert!(data(&common).get("changedTests").is_none());
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let mut manifests = state.evidence.iter().filter(|e| e.name == "review-packet");
+        assert_eq!(
+            manifests.next().unwrap().digest,
+            baseline.evidence.iter().find(|e| e.name == "review-packet").unwrap().digest
+        );
+        let tests = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+        let data = data(&tests);
+        if section.is_empty() {
+            assert!(data.get("changedTests").is_none());
+            assert!(manifests.next().is_none());
+        } else {
+            assert_eq!(
+                data["changedTests"],
+                json!([
+                    {"path":"tests/z.rs", "reason":"Rename `ready` to `active`: keep  the check."},
+                    {"path":"tests/a.rs", "reason":"Update the default."}
+                ])
+            );
+            assert!(manifests.next().is_some());
+            assert!(manifests.next().is_none());
+        }
+    }
+}
+
+#[test]
+fn changed_test_finding_on_a_removed_assertion_reaches_verification() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    assert!(packet.contains("-    assert!(true);"), "{packet}");
+    answer(
+        &repo,
+        1,
+        "tests",
+        json!({"findings":[{"severity":"medium","path":"tests/z.rs","line":2,"text":"This removes the assertion; the approved reason only allows a rename."}]}),
+    );
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+    support::confirm(&repo, "confirmed");
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    assert!(packet.contains("Compare each `changedTests` file's diff with its reason"), "{packet}");
+}
+
 #[test]
 fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
     for (changed, committed) in [

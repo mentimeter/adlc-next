@@ -52,7 +52,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let may_write = vec!["**".into()];
         let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
         crate::second_opinion_step::apply_grant(ctx, "review")?;
-        step::advance(&Context {
+        let review = Context {
             top: ctx.top,
             run_dir: ctx.state_dir,
             run: ctx.run,
@@ -63,7 +63,16 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             signals: signal_ids,
             config: &config,
             provider,
-        })
+        };
+        if let Ok(plan) = crate::planning::covered_plan(ctx.top, ctx.run)
+            && plan.changed_tests.is_some()
+            && crate::planning::has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &plan.hash())
+                .map_err(|r| r.message)?
+        {
+            step::advance_with_approved_plan(&review, &plan)
+        } else {
+            step::advance(&review)
+        }
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,

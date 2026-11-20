@@ -63,6 +63,7 @@ pub(crate) fn system_bytes(
     config: &ModelsConfig,
     ids: &[String],
     new_tests: bool,
+    changed_tests: bool,
 ) -> Result<usize> {
     let mut largest = 0;
     for id in ids {
@@ -77,7 +78,7 @@ pub(crate) fn system_bytes(
                 })?;
             (
                 Role::Reviewer(id.clone()),
-                reviewers::instructions_for(spec, new_tests),
+                reviewers::instructions_for(spec, new_tests, changed_tests),
             )
         };
         let resolution = adlc_models::resolve(config, &role);
@@ -102,7 +103,7 @@ pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Resul
     let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
     let request = prepare_request(
         &request,
-        &reviewers::instructions_for(spec, packet.has_new_tests()),
+        &packet_instructions(spec, packet),
         !packet.earlier.is_empty(),
     )
     .map_err(|e| scrub(&e.to_string()))?;
@@ -112,6 +113,10 @@ pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Resul
         findings::schema(),
         data
     ))
+}
+
+fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> String {
+    reviewers::instructions_for(spec, packet.has_new_tests(), packet.has_changed_tests())
 }
 impl Provider for PromptProvider<'_> {
     fn send(
@@ -237,7 +242,7 @@ pub(crate) fn run_packet_variants(
         let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
         prepare_request(
             &request,
-            &reviewers::instructions_for(spec, packet.has_new_tests()),
+            &packet_instructions(spec, packet),
             !packet.earlier.is_empty(),
         )
         .map_err(|e| scrub(&e.to_string()))?;
@@ -258,7 +263,7 @@ pub(crate) fn run_packet_variants(
             let packet = packets.for_reviewer(id);
             let handle = scope.spawn(move || -> Result<Vec<Finding>> {
                 let data = packet.render_for(id)?;
-                let instructions = reviewers::instructions_for(spec, packet.has_new_tests());
+                let instructions = packet_instructions(spec, packet);
                 let provider = PromptProvider {
                     provider,
                     prompt: &instructions,
