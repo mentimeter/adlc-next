@@ -111,6 +111,9 @@ impl ProviderError {
 }
 
 pub trait Provider: Send + Sync {
+    fn scrub_value(&self, value: &Value) -> Value {
+        value.clone()
+    }
     fn lists(&self, _model: &ModelId) -> Option<bool> {
         None
     }

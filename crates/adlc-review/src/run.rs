@@ -125,6 +125,18 @@ fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> Strin
     )
 }
 impl Provider for PromptProvider<'_> {
+    fn lists(&self, model: &adlc_models::ModelId) -> Option<bool> {
+        self.provider.lists(model)
+    }
+
+    fn lists_as_non_language(&self, model: &adlc_models::ModelId) -> bool {
+        self.provider.lists_as_non_language(model)
+    }
+
+    fn scrub_value(&self, value: &serde_json::Value) -> serde_json::Value {
+        self.provider.scrub_value(value)
+    }
+
     fn send(
         &self,
         request: &adlc_models::ModelRequest,
@@ -135,6 +147,7 @@ impl Provider for PromptProvider<'_> {
 }
 pub fn run_second_opinion(
     provider: &dyn Provider,
+    config: &ModelsConfig,
     resolution: &adlc_models::Resolution,
     reviewer_families: &[String],
     packet: &Packet,
@@ -149,21 +162,35 @@ pub fn run_second_opinion(
         prompt: SECOND_OPINION_PROMPT,
         has_earlier: !packet.earlier.is_empty(),
     };
+    let builder = adlc_models::resolve(config, &Role::Builder);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let reply = adlc_models::call_role(
+        let answer = adlc_models::call::call_with_fallback(
             &provider,
+            config,
             resolution,
-            "second-opinion",
-            &data,
-            findings::schema(),
-            Some(&run_dir.join("spend.jsonl")),
-        )
-        .map_err(|e| scrub(&e.to_string()))?;
-        findings::parse_reply(&reply.answer, packet, "second-opinion")
+            adlc_models::call::FallbackCall {
+                step: "second-opinion",
+                packet: &data,
+                schema: findings::schema(),
+                spend: Some(&run_dir.join("spend.jsonl")),
+                log: Some(&run_dir.join("log.jsonl")),
+                builder_family: Some(&builder.family),
+                reviewer_families,
+            },
+        );
+        let parsed = answer
+            .reply
+            .map_err(|e| scrub(&e.to_string()))
+            .and_then(|reply| findings::parse_reply(&reply.answer, packet, "second-opinion"));
+        (answer.resolution, parsed)
     }))
     .unwrap_or_else(|_| {
-        Err("Second-opinion provider panicked. Call done to retry second-opinion.".into())
+        (
+            resolution.clone(),
+            Err("Second-opinion provider panicked. Call done to retry second-opinion.".into()),
+        )
     });
+    let (resolution, result) = result;
     let (status, findings, error) = match result {
         Ok(findings) => (Status::Passed, findings, None),
         Err(error) => (
@@ -267,32 +294,54 @@ pub(crate) fn run_packet_variants(
             let model = resolution.model.as_str().to_string();
             let same_family = resolution.same_family;
             let packet = packets.for_reviewer(id);
-            let handle = scope.spawn(move || -> Result<Vec<Finding>> {
-                let data = packet.render_for(id)?;
-                let instructions = packet_instructions(spec, packet);
-                let provider = PromptProvider {
-                    provider,
-                    prompt: &instructions,
-                    has_earlier: !packet.earlier.is_empty(),
-                };
-                let reply = adlc_models::call_role(
-                    &provider,
-                    &resolution,
-                    "review",
-                    &data,
-                    findings::schema(),
-                    Some(&run_dir.join("spend.jsonl")),
-                )
-                .map_err(|e| scrub(&e.to_string()))?;
-                findings::parse_reply(&reply.answer, packet, id)
-            });
+            let builder_family = &builder.family;
+            let handle = scope.spawn(
+                move || -> Result<(adlc_models::Resolution, Result<Vec<Finding>>)> {
+                    let data = packet.render_for(id)?;
+                    let instructions = packet_instructions(spec, packet);
+                    let provider = PromptProvider {
+                        provider,
+                        prompt: &instructions,
+                        has_earlier: !packet.earlier.is_empty(),
+                    };
+                    let answer = adlc_models::call::call_with_fallback(
+                        &provider,
+                        config,
+                        &resolution,
+                        adlc_models::call::FallbackCall {
+                            step: "review",
+                            packet: &data,
+                            schema: findings::schema(),
+                            spend: Some(&run_dir.join("spend.jsonl")),
+                            log: Some(&run_dir.join("log.jsonl")),
+                            builder_family: Some(builder_family),
+                            reviewer_families: &[],
+                        },
+                    );
+                    let parsed = answer
+                        .reply
+                        .map_err(|e| scrub(&e.to_string()))
+                        .and_then(|reply| findings::parse_reply(&reply.answer, packet, id));
+                    Ok((answer.resolution, parsed))
+                },
+            );
             jobs.push((id, model, same_family, handle));
         }
         let mut results = vec![];
-        for (id, model, same_family, handle) in jobs {
+        for (id, mut model, mut same_family, handle) in jobs {
             let result = handle.join().unwrap_or_else(|_| {
                 Err("Reviewer provider panicked. Retry only this failed reviewer.".into())
             });
+            let result = match result {
+                Ok((resolution, result)) => {
+                    if model != resolution.model.as_str() {
+                        same_family = resolution.family == builder.family;
+                    }
+                    model = resolution.model.as_str().into();
+                    result
+                }
+                Err(error) => Err(error),
+            };
             let (status, findings, error) = match result {
                 Ok(findings) => (Status::Passed, findings, None),
                 Err(error) => (

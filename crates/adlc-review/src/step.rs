@@ -620,6 +620,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         } else {
             vec![run::run_second_opinion(
                 provider,
+                ctx.config,
                 &resolution,
                 &families,
                 &packet,

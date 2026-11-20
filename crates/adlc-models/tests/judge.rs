@@ -30,6 +30,63 @@ fn provider(stub: &Stub) -> GatewayProvider {
 }
 
 #[test]
+fn non_language_jev_uses_the_next_listed_cheap_model() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![Response::json(200, support::completion())],
+        Response::json(
+            200,
+            json!({"data":[{"id":JEV,"type":"embedding"},{"id":"globex/small"}]}),
+        ),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests()[0].body).unwrap()["model"],
+        "globex/small"
+    );
+}
+
+#[test]
+fn unpinned_cheap_judge_retries_the_next_strength_model() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"acme/small"},{"id":"globex/small"}]}),
+        ),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[1].body).unwrap()["model"],
+        "globex/small"
+    );
+    let log = std::fs::read_to_string(spend.with_file_name("log.jsonl")).unwrap();
+    assert!(
+        log.contains("model-fallback") && log.contains("HTTP 404"),
+        "{log}"
+    );
+}
+
+#[test]
 fn uses_jev_when_listed_without_effort_at_cheap_timeout() {
     let cfg = ModelsConfig::from_config_json(Some(
         r#"{"models":{"effort":{"cheap":"low","frontier":"high"},"roles":{"judge":{"strength":"frontier","effort":"custom"}}}}"#,

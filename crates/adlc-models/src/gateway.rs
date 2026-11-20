@@ -130,6 +130,10 @@ impl GatewayProvider {
 }
 
 impl Provider for GatewayProvider {
+    fn scrub_value(&self, value: &Value) -> Value {
+        GatewayProvider::scrub_value(self, value)
+    }
+
     fn lists(&self, model: &ModelId) -> Option<bool> {
         self.catalogue_entries()
             .ok()

@@ -56,6 +56,43 @@ pub fn call_judge(
     spend: Option<&Path>,
     usable: &dyn Fn(&Value) -> bool,
 ) -> JudgeAnswer {
+    let (selected, source, note) = judge_source(cfg, provider);
+    let resolution = crate::resolve(cfg, &crate::Role::Judge);
+    if (source == JudgeSource::Fallback
+        || source == JudgeSource::Jev && provider.lists_as_non_language(&selected))
+        && !fallback_candidates(cfg, &resolution, None, &[]).is_empty()
+    {
+        let log = spend.map(|path| path.with_file_name("log.jsonl"));
+        let answer = call_with_fallback(
+            provider,
+            cfg,
+            &resolution,
+            FallbackCall {
+                step,
+                packet,
+                schema,
+                spend,
+                log: log.as_deref(),
+                builder_family: None,
+                reviewer_families: &[],
+            },
+        );
+        let note = if answer.resolution.model != resolution.model {
+            Some(format!(
+                "Judge fallback {} answers instead of {}.",
+                answer.resolution.model.as_str(),
+                resolution.model.as_str()
+            ))
+        } else {
+            note
+        };
+        return JudgeAnswer {
+            reply: answer.reply,
+            model: answer.resolution.model,
+            source: JudgeSource::Fallback,
+            note,
+        };
+    }
     let first = call_judge_once(provider, cfg, step, packet, schema.clone(), spend);
     if first.source != JudgeSource::Jev
         || first.reply.as_ref().is_ok_and(|r| usable(&r.answer))
@@ -120,6 +157,158 @@ pub fn judge_wall_limit(cfg: &crate::ModelsConfig) -> std::time::Duration {
     } else {
         call + crate::GatewayProvider::catalogue_wall_limit()
             + crate::GatewayProvider::call_wall_limit(crate::Strength::Cheap)
+    }
+}
+
+/// Candidate models after the selected model, in strength order.
+pub fn fallback_candidates(
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    builder_family: Option<&str>,
+    reviewer_families: &[String],
+) -> Vec<Resolution> {
+    let Some(strength) = resolution.strength else {
+        return vec![];
+    };
+    let models = &cfg.strengths[&strength];
+    let Some(start) = models.iter().position(|model| model == &resolution.model) else {
+        return vec![];
+    };
+    let mut candidates: Vec<_> = models
+        .iter()
+        .skip(start + 1)
+        .filter(|model| *model != &resolution.model)
+        .map(|model| {
+            let mut candidate = resolution.clone();
+            candidate.model = model.clone();
+            candidate.family = model.family().into();
+            candidate
+        })
+        .collect();
+    if matches!(resolution.role, crate::Role::SecondOpinion) {
+        candidates.retain(|candidate| Some(candidate.family.as_str()) != builder_family);
+        candidates.sort_by_key(|candidate| reviewer_families.contains(&candidate.family));
+    } else if matches!(resolution.role, crate::Role::Reviewer(_)) {
+        candidates.sort_by_key(|candidate| Some(candidate.family.as_str()) == builder_family);
+    }
+    candidates
+}
+
+pub struct FallbackCall<'a> {
+    pub step: &'a str,
+    pub packet: &'a str,
+    pub schema: Value,
+    pub spend: Option<&'a Path>,
+    pub log: Option<&'a Path>,
+    pub builder_family: Option<&'a str>,
+    pub reviewer_families: &'a [String],
+}
+
+pub struct FallbackAnswer {
+    pub resolution: Resolution,
+    pub reply: Result<ModelReply, ProviderError>,
+}
+
+fn usable_candidate(provider: &dyn Provider, model: &crate::ModelId) -> bool {
+    provider.lists(model) != Some(false) && !provider.lists_as_non_language(model)
+}
+
+fn record_fallback(
+    provider: &dyn Provider,
+    log: Option<&Path>,
+    from: &Resolution,
+    to: &Resolution,
+    reason: &str,
+) -> Result<(), ProviderError> {
+    use std::io::Write;
+    let Some(log) = log else {
+        return Ok(());
+    };
+    let event = provider.scrub_value(&serde_json::json!({"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)?;
+        file.write_all(format!("{event}\n").as_bytes())?;
+        file.sync_all()
+    })();
+    result.map_err(|_| ProviderError::Transport {
+        message: "Cannot append model fallback to log.jsonl.".into(),
+        next: "Make the run folder writable, then retry.",
+    })
+}
+
+pub fn call_with_fallback(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    call: FallbackCall<'_>,
+) -> FallbackAnswer {
+    let mut candidates =
+        fallback_candidates(cfg, resolution, call.builder_family, call.reviewer_families)
+            .into_iter()
+            .filter(|candidate| usable_candidate(provider, &candidate.model));
+    let mut selected = resolution.clone();
+    if resolution.strength.is_some() && !usable_candidate(provider, &selected.model) {
+        if let Some(next) = candidates.next() {
+            if let Err(error) = record_fallback(provider, call.log, &selected, &next, "not listed")
+            {
+                return FallbackAnswer {
+                    resolution: selected,
+                    reply: Err(error),
+                };
+            }
+            selected = next;
+        } else {
+            return FallbackAnswer {
+                resolution: selected,
+                reply: Err(ProviderError::Transport {
+                    message: "No listed model is available for this role.".into(),
+                    next: "Configure a listed model for the role, then retry.",
+                }),
+            };
+        }
+    }
+    let first = call_role(
+        provider,
+        &selected,
+        call.step,
+        call.packet,
+        call.schema.clone(),
+        call.spend,
+    );
+    let retry = match &first {
+        Err(ProviderError::Http { status, .. }) => {
+            matches!(status, 400 | 404 | 408 | 429 | 500..=599)
+        }
+        Err(ProviderError::Transport { .. } | ProviderError::BadReply { .. }) => true,
+        _ => false,
+    };
+    if retry && let Some(next) = candidates.next() {
+        let reason = first.as_ref().unwrap_err().to_string();
+        if let Err(error) = record_fallback(provider, call.log, &selected, &next, &reason) {
+            return FallbackAnswer {
+                resolution: selected,
+                reply: Err(error),
+            };
+        }
+        let reply = call_role(
+            provider,
+            &next,
+            call.step,
+            call.packet,
+            call.schema,
+            call.spend,
+        );
+        return FallbackAnswer {
+            resolution: next,
+            reply,
+        };
+    }
+    FallbackAnswer {
+        resolution: selected,
+        reply: first,
     }
 }
 

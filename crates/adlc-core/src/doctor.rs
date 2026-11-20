@@ -633,7 +633,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 }
 
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
-    use adlc_models::{GatewayProvider, ModelsConfig, Role, resolve, resolve_reviewer};
+    use adlc_models::{GatewayProvider, ModelsConfig, Provider, Role, resolve, resolve_reviewer};
     let key = adlc_models::ApiKey::from_env();
     let config = match std::env::current_dir()
         .ok()
@@ -672,6 +672,33 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         } else {
             resolve(&config, &role)
         };
+        let fallback = provider
+            .as_ref()
+            .and_then(|provider| {
+                if resolution.strength.is_none() || provider.lists(&resolution.model) != Some(false)
+                {
+                    return None;
+                }
+                adlc_models::call::fallback_candidates(
+                    &config,
+                    &resolution,
+                    Some(&builder.family),
+                    &[],
+                )
+                .into_iter()
+                .find(|candidate| {
+                    provider.lists(&candidate.model) != Some(false)
+                        && !provider.lists_as_non_language(&candidate.model)
+                })
+                .map(|candidate| {
+                    format!(
+                        ", fallback {} ({} not listed)",
+                        candidate.model.as_str(),
+                        resolution.model.as_str()
+                    )
+                })
+            })
+            .unwrap_or_default();
         let mut model = resolution.model.clone();
         let mut effort = resolution.effort.as_deref();
         let mut strength = resolution.strength.map_or("pinned", |s| s.as_str());
@@ -695,10 +722,11 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             ));
         }
         let line = format!(
-            "model {name}: {} ({strength}, effort: {}){}",
+            "model {name}: {} ({strength}, effort: {}){}{}",
             model.as_str(),
             effort.unwrap_or("default"),
-            note.map(|n| format!("; {n}")).unwrap_or_default()
+            note.map(|n| format!("; {n}")).unwrap_or_default(),
+            fallback
         );
         // Configured values and discovery failures can contain an echoed key.
         let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);

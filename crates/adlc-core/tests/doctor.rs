@@ -38,6 +38,7 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
         .env("XDG_CONFIG_HOME", root.join("home/config"))
         .env_remove("USERPROFILE")
         .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("GH_CONFIG_DIR")
         .env_remove("ADLC_NEXT_BIN")
         .env_remove("AI_GATEWAY_API_KEY")
         .env("ADLC_AI_GATEWAY_URL", stub.url())
@@ -49,6 +50,32 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
         );
     }
     command.output().unwrap()
+}
+
+#[test]
+fn doctor_reports_unlisted_role_fallback() {
+    let root = scratch_repo("doctor-role-fallback");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"models":{"strengths":{"mid":["acme/first","globex/next"]}}}"#,
+    )
+    .unwrap();
+    let stub = adlc_models::stub::Stub::with_catalogue(
+        vec![],
+        adlc_models::stub::Response::json(200, serde_json::json!({"data":[{"id":"globex/next"}]})),
+    );
+    let output = model_doctor(&root, &stub, true);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("model builder:"))
+        .unwrap();
+    assert!(
+        line.contains("fallback globex/next (acme/first not listed)"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -211,7 +238,7 @@ fn doctor_keeps_pins_and_shows_same_family_advice() {
     use adlc_models::stub::Stub;
     let root = scratch_repo("doctor-pinned-models");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"planner":"acme/planner","builder":"acme/mid","verifier":"acme/verifier","fixer":"acme/fixer","second-opinion":"globex/second","reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
     let stub = Stub::start(vec![]);
     let output = model_doctor(&root, &stub, true);
     assert!(output.status.success());

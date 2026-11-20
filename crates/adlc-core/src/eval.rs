@@ -510,14 +510,22 @@ impl EvalMode {
             "type":"object","properties":{"answer":{"type":"string"}},
             "required":["answer"],"additionalProperties":false
         });
-        let reply = adlc_models::call::call_role(
+        let log = spend.with_file_name("log.jsonl");
+        let reply = adlc_models::call::call_with_fallback(
             provider,
+            &adlc_models::ModelsConfig::builtin(),
             &resolution,
-            "eval-owner",
-            &packet,
-            schema,
-            Some(spend),
+            adlc_models::call::FallbackCall {
+                step: "eval-owner",
+                packet: &packet,
+                schema,
+                spend: Some(spend),
+                log: Some(&log),
+                builder_family: None,
+                reviewer_families: &[],
+            },
         )
+        .reply
         .map_err(|error| match error {
             adlc_models::ProviderError::BadReply { .. } => "bad-reply",
             adlc_models::ProviderError::Spend { .. } => "spend-record-failed",
