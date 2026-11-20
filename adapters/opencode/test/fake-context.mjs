@@ -2,7 +2,7 @@
 const nativeTimeout = setTimeout;
 const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
-  const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], parents = new Map();
+  const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], updates = [], parents = new Map();
   let wake, stopped = false;
   let onPrompt;
   const events = [];
@@ -19,6 +19,7 @@ export function fakeContext(directory, options = {}) {
     command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
     session: {
       get: async ({ sessionID }) => ({ id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel }),
+      update: async input => { updates.push(input); },
       prompt: async input => { prompts.push({ kind: "prompt", ...input }); onPrompt?.(); },
       synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); onPrompt?.(); },
     },
@@ -57,6 +58,7 @@ export function fakeContext(directory, options = {}) {
   return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "prompts") return prompts.splice(0);
+    if (action.kind === "session-updates") return updates.splice(0);
     if (action.kind === "copy") { const { copyFile } = await import("node:fs/promises"); await copyFile(action.from, action.to); return null; }
     if (action.kind === "write-file") {
       const { mkdir, writeFile } = await import("node:fs/promises"), { dirname } = await import("node:path");

@@ -253,6 +253,38 @@ fn settings_command_points_to_the_skill_without_starting_a_run() {
     assert_eq!(replies[1]["result"]["refusal"]["code"], "no-run");
 }
 #[test]
+fn opencode_sets_only_the_session_title_from_start() {
+    let repo = scratch_repo("shim-session-title");
+    let settings = repo.join(".git/settings.json");
+    std::fs::write(
+        &settings,
+        r#"{"session":{"titleRule":"Change: {request}"}}"#,
+    )
+    .unwrap();
+    let Some(replies) = drive(
+        "session-title",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"session":"title-session","args":{"action":"start","request":"Export rows"},
+            "harness":{"coreEnv":{"ADLC_NEXT_SETTINGS":settings}}}),
+            json!({"session":"title-session","args":{"action":"next"}}),
+            json!({"kind":"session-updates"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[0]["result"]["sessionTitle"], "Change: Export rows");
+    assert!(replies[1]["result"].get("sessionTitle").is_none());
+    assert_eq!(
+        replies[2],
+        json!([{"sessionID":"title-session","title":"Change: Export rows"}])
+    );
+    assert_eq!(replies[3], json!([]));
+}
+
+#[test]
 fn opencode_invalid_provider_option_names_the_config_repair() {
     for action in ["start", "next"] {
         let repo = scratch_repo(&format!("shim-invalid-provider-{action}"));
