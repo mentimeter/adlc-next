@@ -203,12 +203,12 @@ core refuses it when:
 - a list item, with its indented continuation lines, has more than 40 words;
 - a parenthetical lists three or more items, separated by commas or semicolons. Write them as a sub-list instead.
 
-A word is a run of non-space characters, so a code span or a link counts as its words. A sentence ends at `.`, `?`
+A word is a run of non-space characters, so a code span or a link counts as its words; a list marker is not a word. A sentence ends at `.`, `?`
 or `!` before a space or the end of the text, except after `e.g.`, `i.e.` or `vs.`. Each heading, list item and
 blank line also ends one. Code fences, tables and headings are not counted. In a run for existing work, quoted owner
 text in `## Intent` (lines that start with `>`) is exempt. The refusal names the section and line, quotes the first
-words, and names the fix: split the sentence, split the paragraph, or move the items into a sub-list. The rule runs
-only at those three steps; later steps, approval digests and the gate do not apply it, so existing approvals stay
+words, and names the fix: split the sentence, the paragraph or the list item, or move the items into a sub-list.
+The rule runs only at those three steps, and not for a covered plan that a person's approval already covers; later steps, approval digests and the gate do not apply it, so existing approvals stay
 valid. [The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin each limit and the
 exemption. The planner brief asks for an Intent shaped as an outcome sentence with the issue link, the reason as 2
 to 4 bullets and one boundary line, and for Done-when outcomes whose first line reads alone.
