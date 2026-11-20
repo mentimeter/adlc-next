@@ -64,10 +64,13 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             config: &config,
             provider,
         };
+        // The current covered plan with a matching approval digest is the approved spec.
         if let Ok(plan) = crate::planning::covered_plan(ctx.top, ctx.run)
             && plan.changed_tests.is_some()
-            && crate::planning::has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &plan.hash())
-                .map_err(|r| r.message)?
+            && matches!(
+                crate::planning::has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &plan.hash()),
+                Ok(true)
+            )
         {
             step::advance_with_approved_plan(&review, &plan)
         } else {

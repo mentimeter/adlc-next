@@ -107,6 +107,39 @@ fn changed_tests_use_covered_order_and_reasons_in_the_tests_packet_only() {
 }
 
 #[test]
+fn changed_tests_omit_redacted_paths_and_scrub_reasons() {
+    let sensitive = format!("{}{}", ["gh", "p_"].concat(), "x".repeat(32));
+    let hidden = format!("tests/{sensitive}.rs");
+    let config = ModelsConfig::builtin();
+    for visible in [false, true] {
+        let entry = if visible {
+            format!("- `tests/z.rs`: Remove {sensitive} from the fixture.\n")
+        } else {
+            String::new()
+        };
+        let (repo, approved) = existing_test_edit(&format!(
+            "## Changed tests\n- `{hidden}`: Rename this file.\n{entry}\n"
+        ));
+        let ctx = context(&repo, &config);
+        assert_eq!(
+            step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+            Action::Continue
+        );
+        let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+        let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        if visible {
+            assert_eq!(
+                data["changedTests"],
+                json!([{"path":"tests/z.rs","reason":"Remove <redacted:token> from the fixture."}])
+            );
+        } else {
+            assert!(data.get("changedTests").is_none(), "{data}");
+        }
+    }
+}
+
+#[test]
 fn changed_test_finding_on_a_removed_assertion_reaches_verification() {
     let (repo, approved) = existing_test_edit(CHANGED_TESTS);
     let config = ModelsConfig::builtin();
@@ -118,6 +151,10 @@ fn changed_test_finding_on_a_removed_assertion_reaches_verification() {
     answer(&repo, 1, "correctness", json!({"findings":[]}));
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    assert!(
+        packet.contains("Compare each `changedTests` file's diff with its reason"),
+        "{packet}"
+    );
     assert!(packet.contains("-    assert!(true);"), "{packet}");
     answer(
         &repo,
@@ -130,10 +167,6 @@ fn changed_test_finding_on_a_removed_assertion_reaches_verification() {
     support::confirm(&repo, "confirmed");
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    assert!(
-        packet.contains("Compare each `changedTests` file's diff with its reason"),
-        "{packet}"
-    );
 }
 
 #[test]

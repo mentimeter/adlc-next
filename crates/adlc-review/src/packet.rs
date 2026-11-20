@@ -181,8 +181,9 @@ impl Packet {
     pub(crate) fn add_changed_tests(&mut self, approved_plan: &adlc_ticket::approval::Covered) {
         self.changed_tests = approved_plan
             .changed_test_entries()
+            .filter(|(path, _)| scrub(path) == *path)
             .map(|(path, reason)| ChangedTest {
-                path: scrub(path),
+                path: path.to_owned(),
                 reason: scrub(reason),
             })
             .collect();
