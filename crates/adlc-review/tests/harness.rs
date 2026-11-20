@@ -28,7 +28,12 @@ fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
 
 #[test]
 fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
-    for changed in ["tests/new.rs", "tests/existing_00.rs", "other/tests/new.rs"] {
+    for (changed, committed) in [
+        ("tests/new.rs", true),
+        ("tests/new.rs", false),
+        ("tests/existing_00.rs", true),
+        ("other/tests/new.rs", true),
+    ] {
         let mut repo = Repo::default();
         for n in (0..22).rev() {
             repo.write(&format!("tests/existing_{n:02}.rs"), "neighbor contents\n");
@@ -42,11 +47,13 @@ fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
         );
         repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
         repo.write(changed, "updated test\n");
-        support::git(&repo.top, &["add", "--", changed]);
-        support::git(
-            &repo.top,
-            &["commit", "--no-gpg-sign", "-qm", "Update tests"],
-        );
+        if committed {
+            support::git(&repo.top, &["add", "--", changed]);
+            support::git(
+                &repo.top,
+                &["commit", "--no-gpg-sign", "-qm", "Update tests"],
+            );
+        }
         let config = ModelsConfig::builtin();
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
@@ -61,6 +68,8 @@ fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
                     .collect();
                 assert_eq!(data["testNeighbors"], json!({"tests/new.rs":expected}));
                 assert!(!packet.contains("neighbor contents"));
+            } else if id == "tests" && changed == "other/tests/new.rs" {
+                assert_eq!(data["testNeighbors"], json!({"other/tests/new.rs":[]}));
             } else {
                 assert!(data.get("testNeighbors").is_none(), "{data}");
             }
@@ -76,6 +85,99 @@ fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
         .find(|spec| spec.id == "tests")
         .unwrap();
     assert!(adlc_review::reviewers::prompt(spec).contains("naming convention"));
+}
+
+#[test]
+fn test_neighbors_skip_redacted_base_names() {
+    let mut repo = Repo::default();
+    let hidden = format!("tests/{}{}.rs", ["gh", "p_"].concat(), "x".repeat(32));
+    repo.write(&hidden, "base test\n");
+    repo.write("tests/visible.rs", "base test\n");
+    support::git(&repo.top, &["add", "--", "tests"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base tests"]);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("tests/new.rs", "new test\n");
+    support::git(&repo.top, &["add", "--", "tests/new.rs"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "New test"]);
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    assert!(!packet.contains(&hidden));
+    let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["testNeighbors"],
+        json!({"tests/new.rs":["tests/visible.rs"]})
+    );
+}
+
+#[test]
+fn evidence_hashes_each_packet_variant_without_changing_the_common_manifest() {
+    use sha2::{Digest, Sha256};
+    let mut repo = Repo::default();
+    repo.write("tests/base.rs", "base test\n");
+    support::git(&repo.top, &["add", "--", "tests/base.rs"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base test"]);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    repo.write("tests/new.rs", "new test\n");
+    support::git(&repo.top, &["add", "--", "tests/new.rs"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "New test"]);
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let reference = adlc_evidence::local_refs(&repo.top, RUN)
+        .unwrap()
+        .into_iter()
+        .find(|(name, _)| name.starts_with("refs/adlc/evidence/"))
+        .unwrap()
+        .0;
+    let manifests: Vec<serde_json::Value> = state
+        .evidence
+        .iter()
+        .filter(|e| e.name == "review-packet")
+        .map(|e| {
+            serde_json::from_str(&support::git(
+                &repo.top,
+                &[
+                    "show",
+                    &format!(
+                        "{reference}:sha256/{}",
+                        e.digest.strip_prefix("sha256:").unwrap()
+                    ),
+                ],
+            ))
+            .unwrap()
+        })
+        .collect();
+    let common = adlc_review::packet::Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1)
+        .unwrap()
+        .manifest()
+        .unwrap();
+    assert!(manifests.contains(&common), "{manifests:?}");
+    for (id, label) in [
+        ("correctness", serde_json::Value::Null),
+        ("tests", json!("tests")),
+    ] {
+        let text =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (_, data) = text.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let hash = format!(
+            "sha256:{:x}",
+            Sha256::digest(format!("{}{data}", adlc_review::packet::DATA_HEADER))
+        );
+        assert!(
+            manifests
+                .iter()
+                .any(|m| m["reviewer"] == label && m["packetHash"] == hash),
+            "{id}: {manifests:?}"
+        );
+    }
 }
 
 #[test]

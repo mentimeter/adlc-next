@@ -101,19 +101,8 @@ pub fn paths(top: &Path, from: &str, to: &str) -> Result<Vec<String>> {
     diff_paths(top, from, to, &[])
 }
 
-pub(crate) fn added_at_head(top: &Path, base: &str) -> Result<Vec<String>> {
-    let head = command(top)
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .output()
-        .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
-    if head.status.code() == Some(1) {
-        return Ok(vec![]);
-    }
-    if !head.status.success() {
-        return Err("Cannot inspect HEAD for review. Check git and retry done.".into());
-    }
-    let head = String::from_utf8_lossy(&head.stdout);
-    diff_paths(top, base, head.trim(), &["--diff-filter=A"])
+pub(crate) fn added_paths(top: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
+    diff_paths(top, base, tree, &["--diff-filter=A"])
 }
 
 fn diff_paths(top: &Path, from: &str, to: &str, options: &[&str]) -> Result<Vec<String>> {

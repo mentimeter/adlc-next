@@ -443,33 +443,59 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         None
     };
     let ids = waiting_reviewers(state);
-    if ids.iter().any(|id| id == "tests") {
-        packet.add_test_neighbors(ctx.top, ctx.base)?;
-    }
+    let tests_id = ids.iter().find(|id| *id == "tests");
+    let mut tests_packet = if tests_id.is_some() {
+        let mut variant = packet.clone();
+        variant.add_test_neighbors(ctx.top, ctx.base)?;
+        variant.has_new_tests().then_some(variant)
+    } else {
+        None
+    };
     if state.round > 1 {
         packet.add_earlier(
             ctx.top,
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids, packet.has_new_tests())?,
+            run::system_bytes(ctx.config, &ids, false)?,
         )?;
+        if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
+            variant.add_earlier(
+                ctx.top,
+                ctx.base,
+                ctx.run,
+                &state.frozen,
+                run::system_bytes(ctx.config, std::slice::from_ref(id), true)?,
+            )?;
+        }
     }
     // Oversized packets are a preparation error, not a reviewer to retry.
-    let manifest = packet.manifest()?;
+    let common_manifest = (tests_packet.is_none() || ids.iter().any(|id| id != "tests"))
+        .then(|| packet.manifest())
+        .transpose()?;
+    let tests_manifest = tests_packet
+        .as_ref()
+        .map(Packet::tests_manifest)
+        .transpose()?;
     pin_snapshot(ctx, state, &packet.to)?;
-    add_evidence(
-        state,
-        adlc_evidence::put_evidence(
-            ctx.top,
-            ctx.run,
-            adlc_evidence::EvidenceKind::ReviewPacket,
-            manifest.to_string().as_bytes(),
-        )
-        .map_err(|e| e.to_string())?,
-    );
+    for manifest in common_manifest.into_iter().chain(tests_manifest) {
+        add_evidence(
+            state,
+            adlc_evidence::put_evidence(
+                ctx.top,
+                ctx.run,
+                adlc_evidence::EvidenceKind::ReviewPacket,
+                manifest.to_string().as_bytes(),
+            )
+            .map_err(|e| e.to_string())?,
+        );
+    }
+    let packets = run::Packets {
+        common: &packet,
+        tests: tests_packet.as_ref(),
+    };
     let Some(provider) = ctx.provider else {
-        return start_harness(ctx, state, &packet, &ids);
+        return start_harness(ctx, state, packets, &ids);
     };
     let results = if let Some((resolution, families)) = resolution {
         if ids.is_empty() {
@@ -500,7 +526,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             .into_iter()
             .collect::<Vec<_>>();
         state.resolution_note = (!notes.is_empty()).then(|| notes.join(" "));
-        run::run_reviewers(provider, ctx.config, &packet, &ids, ctx.run_dir)?
+        run::run_packet_variants(provider, ctx.config, packets, &ids, ctx.run_dir)?
     };
     for result in results {
         state.results.retain(|r| r.id != result.id);
@@ -542,7 +568,7 @@ fn answer_path(run: &str, round: u8, id: &str) -> String {
 fn start_harness(
     ctx: &StepContext,
     state: &mut State,
-    packet: &Packet,
+    packets: run::Packets<'_>,
     ids: &[String],
 ) -> Result<Action> {
     if ids.is_empty() {
@@ -559,7 +585,7 @@ fn start_harness(
     // Prepare every full request before writing any packet file.
     let packets = ids
         .iter()
-        .map(|id| run::harness_packet(ctx.config, packet, id))
+        .map(|id| run::harness_packet(ctx.config, packets.for_reviewer(id), id))
         .collect::<Result<Vec<_>>>()?;
     for (id, packet) in ids.iter().zip(packets) {
         std::fs::write(ctx.run_dir.join(format!("review-packet-{id}.txt")), packet).map_err(

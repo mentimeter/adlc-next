@@ -41,7 +41,7 @@ pub struct Packet {
     #[serde(
         default,
         rename = "testNeighbors",
-        skip_serializing_if = "no_test_neighbors"
+        skip_serializing_if = "BTreeMap::is_empty"
     )]
     test_neighbors: BTreeMap<String, Vec<String>>,
     pub spec: String,
@@ -51,10 +51,6 @@ pub struct Packet {
     pub review_findings: Vec<crate::findings::Finding>,
     #[serde(default, skip_serializing_if = "Lint::is_empty")]
     pub lint: Lint,
-}
-
-fn no_test_neighbors(neighbors: &BTreeMap<String, Vec<String>>) -> bool {
-    neighbors.values().all(Vec::is_empty)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -170,7 +166,7 @@ impl Packet {
     pub(crate) fn add_test_neighbors(&mut self, top: &Path, base: &str) -> Result<()> {
         let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
         let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
-        let added: Vec<_> = snapshot::added_at_head(top, base)?
+        let added: Vec<_> = snapshot::added_paths(top, base, &self.to)?
             .into_iter()
             .filter(|path| is_test(path))
             .collect();
@@ -188,6 +184,7 @@ impl Packet {
         for path in names.split_terminator('\0') {
             if let Some(neighbors) = by_folder.get_mut(folder(path))
                 && is_test(path)
+                && scrub(path) == path
             {
                 neighbors.push(path);
             }
@@ -195,9 +192,6 @@ impl Packet {
         for neighbors in by_folder.values_mut() {
             neighbors.sort_unstable();
             neighbors.truncate(20);
-            for name in neighbors.iter() {
-                check_path(name)?;
-            }
         }
         for path in &added {
             check_path(path)?;
@@ -221,7 +215,7 @@ impl Packet {
         self.earlier.clear();
         // Reserve the full system prompt and the JSON field's brackets and key.
         let mut room = MAX_PACKET_BYTES
-            .saturating_sub(self.render()?.len())
+            .saturating_sub(self.render_for("tests")?.len())
             .saturating_sub(system_bytes)
             .saturating_sub(",\"earlier\":[]".len());
         let run_dir = format!(".adlc/changes/{run}/");
@@ -373,7 +367,7 @@ impl Packet {
         })
     }
     pub fn render(&self) -> Result<String> {
-        self.render_for("tests")
+        self.render_for("")
     }
     pub(crate) fn render_for(&self, reviewer: &str) -> Result<String> {
         // Value uses sorted object keys (serde_json's default BTreeMap).
@@ -393,8 +387,18 @@ impl Packet {
     }
     /// Evidence contains no diff or document text, only reproducible digests.
     pub fn manifest(&self) -> Result<Value> {
+        self.manifest_for("")
+    }
+
+    pub(crate) fn tests_manifest(&self) -> Result<Value> {
+        let mut manifest = self.manifest_for("tests")?;
+        manifest["reviewer"] = json!("tests");
+        Ok(manifest)
+    }
+
+    fn manifest_for(&self, reviewer: &str) -> Result<Value> {
         Ok(
-            json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"scrubVersion":SCRUB_VERSION,"packetHash":hash(self.render()?.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()}),
+            json!({"schema":"adlc.review-packet/1", "round":self.round,"from":self.from,"to":self.to,"documentsFrom":self.documents_from,"scrubVersion":SCRUB_VERSION,"packetHash":hash(self.render_for(reviewer)?.as_bytes()),"files":self.files.iter().map(|f| json!({"path":f.path,"digest":hash(f.diff.as_bytes())})).collect::<Vec<_>>(),"spec":hash(self.spec.as_bytes()),"ticket":hash(self.ticket.as_bytes()),"guides":self.guides.iter().map(|(path,text)| json!({"path":path,"digest":hash(text.as_bytes())})).collect::<Vec<_>>()}),
         )
     }
 }
