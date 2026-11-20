@@ -192,7 +192,10 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
         id: id.into(),
         kind: if step == "static-checks" {
             Kind::Static
-        } else if matches!(id, "test" | "run-a" | "run-b") || step == "base-proof" {
+        } else if matches!(id, "test" | "run-a" | "run-b")
+            || id.starts_with("test-")
+            || step == "base-proof"
+        {
             Kind::Test
         } else if step == "test-first" {
             Kind::Format
@@ -818,15 +821,13 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
     for check in checks {
-        let CheckCommand {
-            id, label, command, ..
-        } = &check;
+        let CheckCommand { label, command, .. } = &check;
         match check.run(ctx, step) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 crate::trace::cause(if step == "static-checks" {
                     "static-check-failed"
-                } else if id == "test" {
+                } else if matches!(&check.source, CheckSource::Test) {
                     "test-failed"
                 } else {
                     "check-failed"
@@ -841,7 +842,10 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
                     ran.tail
                 ));
             }
-            Err(e) if e.kind == crate::ErrorKind::Setup => {
+            Err(mut e) if e.kind == crate::ErrorKind::Setup => {
+                if matches!(step, "review" | "second-opinion") {
+                    e.message = format!("`{command}`: {}", e.message);
+                }
                 if let Some(first) = setup_error.as_mut() {
                     first.message.push_str(&format!("\n{}", e.message));
                     if !first.next.contains(&e.next) {
@@ -876,7 +880,25 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
     }
 }
 pub fn build(ctx: &Ctx) -> Verdict {
-    verdict(build_check(ctx))
+    verdict(build_check(ctx, false))
+}
+
+pub fn build_full(ctx: &Ctx) -> Verdict {
+    verdict(build_check(ctx, true))
+}
+
+pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), PackError> {
+    let checks = commands
+        .iter()
+        .enumerate()
+        .map(|(i, command)| CheckCommand {
+            id: format!("test-{}", i + 1),
+            label: "Review test command".into(),
+            command: command.clone(),
+            source: CheckSource::Test,
+        })
+        .collect();
+    run_checks(ctx, step, checks)
 }
 
 /// Capture the already-checked minimal change for the subsequent static checks.
@@ -887,18 +909,19 @@ pub fn record_minimal(ctx: &Ctx) -> Verdict {
         changes::save_built(ctx.run_dir, &snapshot)
     })())
 }
-fn build_check(ctx: &Ctx) -> Result<(), PackError> {
-    let (built, _) = build_checked(ctx)?;
+fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
+    let (built, _) = build_checked(ctx, full)?;
     changes::save_built(ctx.run_dir, &built)
 }
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
+    full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let frozen = Record::load(ctx.run_dir)?;
     frozen.verify_at(ctx)?;
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-    let selected = selected_test(ctx.top, &changed.paths)?;
+    let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
     let label = selected.paths.as_ref().map_or_else(
         || "Test command".into(),
         |paths| format!("Test command (scope `{}`)", paths.join(", ")),
@@ -970,7 +993,11 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
     ).with_cause("code-changed")
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
-    verdict(static_check(ctx))
+    verdict(static_check(ctx, false))
+}
+
+pub fn static_checks_full(ctx: &Ctx) -> Verdict {
+    verdict(static_check(ctx, true))
 }
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
 pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
@@ -1085,7 +1112,7 @@ fn static_check_plan(
     })
 }
 
-fn static_check(ctx: &Ctx) -> Result<(), PackError> {
+fn static_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
     match std::fs::remove_file(ctx.run_dir.join("lint.json")) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1114,7 +1141,7 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     changes::load_built(ctx.run_dir)?;
     let base = changes::base(ctx.run_dir)?;
     let (built, mut changed) = if built_snapshot_moved(ctx)? {
-        let (built, changed) = build_checked(ctx)?;
+        let (built, changed) = build_checked(ctx, full)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {

@@ -783,10 +783,15 @@ pub(crate) fn record(
     if step == "static-checks" {
         record_replaced_checks(repo, st, &mut evidence, &mut notices)?;
     }
+    let full_after_review = matches!(step, "build" | "static-checks")
+        && crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))?.is_some_and(
+            |signals| crate::signals::build_after_review(&signals.derived.steps, st.open),
+        );
     if matches!(
         step,
         "test-first" | "base-proof" | "build" | "static-checks"
-    ) {
+    ) && !full_after_review
+    {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
     if matches!(step, "base-proof" | "test-first") {

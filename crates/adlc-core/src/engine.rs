@@ -90,8 +90,8 @@ fn done_reply_budget(
         }
         _ => Duration::ZERO,
     };
-    // A single step runs commands or a review, not both. A passing step may then judge the
-    // diff. The eval owner deadline starts at request entry, so it overlaps this work.
+    // A passing step may then judge the diff. The eval owner deadline starts at
+    // request entry, so it overlaps this work.
     let budget = (check + judge).max(owner);
     (!budget.is_zero() || closes_run).then(|| budget + DONE_REPLY_MARGIN)
 }
@@ -1126,6 +1126,15 @@ impl Engine {
             eval_budget,
             closing && self.table.signal_driven(),
         );
+        // A fix can run commands and then start another reviewer round on this done.
+        let limit = if crate::second_opinion_step::review_like(open.id)
+            && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
+                state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
+            }) {
+            Some(limit.unwrap_or(DONE_REPLY_MARGIN) + adlc_packs::steps::STEP_BUDGET)
+        } else {
+            limit
+        };
         if let Some(limit) = limit {
             announce(ReplyBudget::Work(limit));
         }
@@ -1837,6 +1846,14 @@ impl Engine {
             .iter()
             .find(|q| q.id.starts_with(HANDOVER_PREFIX))
             .map(|q| q.text.clone());
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let log = std::fs::read_to_string(dir.join("log.jsonl"))
+            .ok()
+            .map(|log| {
+                log.lines()
+                    .filter_map(|line| serde_json::from_str(line).ok())
+                    .collect::<Vec<Value>>()
+            });
         let mut reply = json!({
             "ok": true,
             "run": st.run,
@@ -1849,12 +1866,18 @@ impl Engine {
             "handover": handover,
             "awayAnswers": crate::away::answers(st),
             "finished": st.status == RunStatus::Finished,
-            "timing": std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
-                .ok().map(|log| {
-                    let entries: Vec<Value> = log.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
-                    timing::summary(&entries, now_millis())
-                }),
+            "timing": log.as_ref().map(|entries| timing::summary(entries, now_millis())),
         });
+        if let Some(scope) = log.as_ref().and_then(|entries| {
+            entries
+                .iter()
+                .rfind(|entry| entry["event"] == "review-test-scope")
+        }) {
+            reply["reviewTestScope"] = json!({
+                "step":scope["step"], "round":scope["round"],
+                "commands":scope["commands"], "full":scope["full"],
+            });
+        }
         if st.eval {
             reply["eval"] = json!(true);
             reply["interventions"] = json!(st.interventions.as_ref().cloned().unwrap_or_default());
@@ -1866,14 +1889,11 @@ impl Engine {
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
-        if let Some(mutation) =
-            adlc_packs::mutation::totals(&state::run_dir(&repo.common_dir, &st.run))
-        {
+        if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
         if !st.eval
-            && let Some(review) =
-                crate::team_review::stored(&state::run_dir(&repo.common_dir, &st.run))
+            && let Some(review) = crate::team_review::stored(&dir)
         {
             reply["planReview"] = json!(review);
         }

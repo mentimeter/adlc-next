@@ -125,7 +125,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
         frozen.extend(crate::review_step::frozen_paths(ctx.run));
         apply_grant(ctx, "second-opinion")?;
-        step::advance_kind(
+        crate::review_step::advance(
+            ctx,
             &Context {
                 top: ctx.top,
                 run_dir: ctx.state_dir,
@@ -134,11 +135,13 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 reviewers,
                 may_write: vec!["**".into()],
                 frozen,
-                signals: signals.map_or_else(Vec::new, |s| s.signals.ids()),
+                signals: signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids()),
                 config: &config,
                 provider,
             },
             Kind::SecondOpinion,
+            signals.as_ref(),
+            None,
         )
     }();
     match result {

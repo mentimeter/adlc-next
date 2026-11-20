@@ -2,7 +2,7 @@
 use crate::state::Question;
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
 use adlc_models::{GatewayProvider, Provider};
-use adlc_review::step::{self, Action, Context};
+use adlc_review::step::{self, Action, Context, Kind};
 
 pub fn step() -> Step {
     Step {
@@ -50,25 +50,27 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
         frozen.extend(frozen_paths(ctx.run));
         let may_write = vec!["**".into()];
-        let signal_ids = signals.map_or_else(Vec::new, |s| s.signals.ids());
+        let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
         crate::second_opinion_step::apply_grant(ctx, "review")?;
-        let review = Context {
-            top: ctx.top,
-            run_dir: ctx.state_dir,
-            run: ctx.run,
-            base: &base,
-            reviewers,
-            may_write,
-            frozen,
-            signals: signal_ids,
-            config: &config,
-            provider,
-        };
-        if let Some(plan) = approved_plan(ctx.top, ctx.run, ctx.eval) {
-            step::advance_with_approved_plan(&review, &plan)
-        } else {
-            step::advance(&review)
-        }
+        let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
+        advance(
+            ctx,
+            &Context {
+                top: ctx.top,
+                run_dir: ctx.state_dir,
+                run: ctx.run,
+                base: &base,
+                reviewers,
+                may_write,
+                frozen,
+                signals: signal_ids,
+                config: &config,
+                provider,
+            },
+            Kind::Review,
+            signals.as_ref(),
+            plan.as_ref(),
+        )
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,
@@ -96,6 +98,56 @@ fn approved_plan(
     .then_some(plan)
 }
 
+pub(crate) fn advance(
+    ctx: &CheckCtx,
+    review: &Context,
+    kind: Kind,
+    signals: Option<&crate::signals::RunSignals>,
+    approved_plan: Option<&adlc_ticket::approval::Covered>,
+) -> Result<Action, String> {
+    let (reopen, frozen_run) = if let Some(signals) = signals {
+        let st = crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|e| e.message)?;
+        let steps = &signals.derived.steps;
+        (
+            crate::signals::build_after_review(steps, st.open)
+                && steps.iter().take(st.open).any(|id| id == kind.id()),
+            steps
+                .iter()
+                .take(st.open)
+                .any(|id| id == "build")
+                .then_some(ctx.state_dir),
+        )
+    } else {
+        (false, None)
+    };
+    step::advance_with_tests(review, kind, approved_plan, reopen, &|round, paths| {
+        let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        crate::state::append_log(
+            ctx.state_dir,
+            &serde_json::json!({
+                "event":"review-test-scope", "ts":crate::engine::now_millis(),
+                "step":kind.id(), "round":round, "full":selected.full,
+                "commands":selected.commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
+            }),
+        )
+        .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
+        adlc_packs::steps::review_tests(
+            &crate::build_steps::pack_context(ctx),
+            kind.id(),
+            &selected.commands,
+        )
+        .map_err(|e| {
+            format!(
+                "{} Fix the code or test setup without editing frozen files, commit the fix, then call done.",
+                adlc_review::scrub::evidence_text(&e.message)
+            )
+        })
+    })
+}
 fn not_ready(message: String) -> Outcome {
     Outcome::NotReady {
         message,

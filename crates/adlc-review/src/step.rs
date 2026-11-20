@@ -107,7 +107,10 @@ struct StepContext<'a, 'b> {
     inputs: &'a Context<'b>,
     kind: Kind,
     approved_plan: Option<&'a adlc_ticket::approval::Covered>,
+    check_tests: Option<&'a CheckTests<'a>>,
+    reopen: bool,
 }
+type CheckTests<'a> = dyn Fn(u8, &[String]) -> Result<()> + 'a;
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
     type Target = Context<'b>;
     fn deref(&self) -> &Self::Target {
@@ -276,6 +279,8 @@ pub fn advance_with_approved_plan(
         inputs: ctx,
         kind: Kind::Review,
         approved_plan: Some(approved_plan),
+        check_tests: None,
+        reopen: false,
     })
 }
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
@@ -283,6 +288,23 @@ pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
         inputs: ctx,
         kind,
         approved_plan: None,
+        check_tests: None,
+        reopen: false,
+    })
+}
+pub fn advance_with_tests(
+    ctx: &Context,
+    kind: Kind,
+    approved_plan: Option<&adlc_ticket::approval::Covered>,
+    reopen: bool,
+    check_tests: &CheckTests,
+) -> Result<Action> {
+    advance_inner(&StepContext {
+        inputs: ctx,
+        kind,
+        approved_plan,
+        check_tests: Some(check_tests),
+        reopen,
     })
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
@@ -341,6 +363,21 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
             }
         }
     };
+    if ctx.reopen && state.phase == Phase::Passed {
+        let tree = crate::snapshot::tree(ctx.top)?;
+        if tree != state.to {
+            state.from = std::mem::replace(&mut state.to, tree);
+            state.round = state.round.checked_add(1).ok_or_else(|| {
+                "Review cannot open another round. Ask the owner to stop this run and start a new one."
+                    .to_string()
+            })?;
+            if ctx.kind == Kind::Review {
+                state.reviewers = state.chosen.iter().map(|c| c.reviewer.clone()).collect();
+            }
+            state.history.append(&mut state.results);
+            state.phase = Phase::Reviewing;
+        }
+    }
     // New mandatory freezes can strengthen a saved run, never widen its writes.
     for path in &ctx.frozen {
         if !state.frozen.contains(path) {
@@ -940,6 +977,13 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.kind.title()
             ),
         );
+    }
+    if let Some(check_tests) = ctx.check_tests {
+        let paths = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+        check_tests(state.round, &paths)?;
+        if crate::snapshot::tree(ctx.top)? != after {
+            return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
+        }
     }
     next_round(state, after);
     review(ctx, state)

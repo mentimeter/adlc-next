@@ -137,6 +137,63 @@ pub fn select_test_command(
     }))
 }
 
+pub struct ReviewTests {
+    pub commands: Vec<String>,
+    pub full: bool,
+}
+
+/// Review uses scopes as a quick check, not evidence for the whole change.
+pub fn select_review_tests(
+    top: &Path,
+    frozen_run: Option<&Path>,
+    files: &[String],
+) -> Result<Option<ReviewTests>, PackError> {
+    let test = if let Some(run_dir) = frozen_run {
+        let error = || {
+            PackError::new(
+                "The review test config does not match the frozen .adlc/config.json.",
+                "Restore the frozen config and call done.",
+            )
+        };
+        let bytes = crate::freeze::Frozen::load(run_dir)?
+            .and_then(|frozen| frozen.read_matching(top, ".adlc/config.json"))
+            .ok_or_else(error)?;
+        parse_test_settings(std::str::from_utf8(&bytes).map_err(|_| error())?)?
+    } else {
+        test_config(top)?
+    };
+    let Some(test) = test else {
+        return Ok(None);
+    };
+    let files: Vec<_> = files
+        .iter()
+        .filter(|file| !adlc_signals::ignored(file))
+        .collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let covers =
+        |scope: &ScopedCommand, path: &str| adlc_paths::glob::any_match(&scope.paths, path);
+    if files.iter().any(|file| {
+        file.as_str() == ".adlc/config.json" || !test.scopes.iter().any(|scope| covers(scope, file))
+    }) {
+        return Ok(Some(ReviewTests {
+            commands: vec![test.command],
+            full: true,
+        }));
+    }
+    let mut commands = Vec::new();
+    for scope in test.scopes {
+        if files.iter().any(|file| covers(&scope, file)) && !commands.contains(&scope.command) {
+            commands.push(scope.command);
+        }
+    }
+    Ok(Some(ReviewTests {
+        commands,
+        full: false,
+    }))
+}
+
 fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
     let text = match std::fs::read_to_string(top.join(".adlc/config.json")) {
         Ok(text) => text,

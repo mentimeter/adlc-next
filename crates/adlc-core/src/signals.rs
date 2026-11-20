@@ -1357,6 +1357,105 @@ pub(crate) fn after_judgment(
     Ok(added)
 }
 
+/// The recorded schedule also tells the build checker and statement writer to use the full command.
+pub(crate) fn build_after_review(steps: &[String], open: usize) -> bool {
+    let checked = steps.get(..=open).unwrap_or_default();
+    checked
+        .iter()
+        .rposition(|id| id == "build")
+        .is_some_and(|build| {
+            checked[..build]
+                .iter()
+                .any(|id| crate::second_opinion_step::review_like(id))
+        })
+}
+
+fn review_rebuild_needed(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    step: &str,
+    steps: &[String],
+) -> Result<bool, Refusal> {
+    if !crate::second_opinion_step::review_like(step)
+        || !steps.iter().take(st.open).any(|id| id == "build")
+    {
+        return Ok(false);
+    }
+    let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
+        return Ok(false);
+    };
+    if review.phase != adlc_review::state::Phase::Passed
+        || (!build_after_review(steps, st.open)
+            && !review_trees_differ(repo, st, &review.documents_from, &review.to)?)
+    {
+        return Ok(false);
+    }
+    for (_, bytes) in adlc_evidence::read_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+        .into_iter()
+        .rev()
+    {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(&bytes).map_err(failure)?;
+        if statement.predicate.step == "build"
+            && statement.predicate.result == adlc_evidence::StepResult::Pass
+        {
+            return review_trees_differ(
+                repo,
+                st,
+                &statement.subject[0].digest.git_tree,
+                &review.to,
+            );
+        }
+    }
+    Ok(false)
+}
+
+fn review_trees_differ(
+    repo: &Repo,
+    st: &RunState,
+    before: &str,
+    after: &str,
+) -> Result<bool, Refusal> {
+    adlc_evidence::run_data::trees_differ(&repo.top, &st.run, before, after)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))
+}
+
+fn skip_current_reviews(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    steps: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    if !build_after_review(steps, st.open) {
+        return Ok(());
+    }
+    let next = st.open + 1;
+    let mut current = None;
+    // Keep a repeat review pending until every earlier recheck has passed.
+    while let Some(step) = steps.get(next) {
+        if !crate::second_opinion_step::review_like(step) || !steps[..next].contains(step) {
+            break;
+        }
+        let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
+            break;
+        };
+        if review.phase != adlc_review::state::Phase::Passed {
+            break;
+        }
+        if current.is_none() {
+            current = head(&repo.top)?;
+        }
+        let Some(current) = &current else { break };
+        if review_trees_differ(repo, st, &review.to, current)? {
+            break;
+        }
+        steps.remove(next);
+    }
+    Ok(())
+}
+
 pub(crate) fn after_with_eval(
     repo: &Repo,
     st: &mut RunState,
@@ -1506,8 +1605,14 @@ pub(crate) fn after_with_eval(
             .iter()
             .take(st.open)
             .any(|id| id == "minimal");
-    run.derived.steps =
-        adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
+    let rebuild = review_rebuild_needed(repo, st, &dir, step, &run.derived.steps)?;
+    run.derived.steps = adlc_signals::steps::reschedule_with_build(
+        &run.derived.steps,
+        st.open,
+        &derived.steps,
+        rebuild,
+    );
+    skip_current_reviews(repo, st, &dir, &mut run.derived.steps)?;
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
