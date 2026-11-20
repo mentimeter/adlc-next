@@ -22,7 +22,7 @@ pub use not_run::{NotRun, not_run};
 
 pub use chain::{
     append, append_express, append_local, append_person, append_person_from, chain_signals,
-    check_chain, check_chain_with_express, check_statements, eval_tip, read_chain,
+    check_chain, check_chain_with_express, check_statements, closing, eval_tip, read_chain,
 };
 pub use close::{close_run, close_run_with_evidence};
 pub use evidence::{local_refs, publish, publish_plan_branch, push, put_evidence, set_reviewed};

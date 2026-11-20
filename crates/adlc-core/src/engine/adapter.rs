@@ -100,8 +100,7 @@ impl Engine {
             if let Ok(entries) = std::fs::read_dir(&runs_dir) {
                 for entry in entries.flatten() {
                     let dir = entry.path();
-                    crate::dispatch_state::record_turn_end(&dir, session)
-                        .map_err(|e| state_io(&dir, &e))?;
+                    let _ = crate::dispatch_state::record_turn_end(&dir, session);
                 }
             }
         }

@@ -192,20 +192,63 @@ fn unrelated_ticket_with_finished_or_missing_state_keeps_the_old_entry_decision(
 }
 
 #[test]
-fn stop_and_restart_explain_the_certificate_only_when_its_ref_is_missing() {
-    for certified in [false, true] {
+fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
+    for closing in [None, Some("certificate"), Some("minimal")] {
         let mut f = Fixture::new();
         let run = f.start_open();
         let folder = f.plan(&run);
         f.change("Branch work\n");
-        if certified {
-            git(
+        let statement = |step: &str| adlc_evidence::Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            subject: vec![adlc_evidence::Subject {
+                name: "change".into(),
+                digest: adlc_evidence::subject(&f.path, "HEAD", None).unwrap(),
+            }],
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            predicate: adlc_evidence::Predicate {
+                ticket: run.clone(),
+                step: step.into(),
+                eval: false,
+                result: adlc_evidence::StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: adlc_evidence::Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-01-01T00:00:00Z".into(),
+            },
+        };
+        adlc_evidence::append_local(
+            &f.path,
+            &run,
+            statement("build"),
+            &adlc_evidence::Signer::Unsigned,
+        )
+        .unwrap();
+        if let Some(step) = closing {
+            adlc_evidence::append_local(
                 &f.path,
-                &["update-ref", &format!("refs/adlc/cert/{run}"), "HEAD"],
-            );
-            git(&f.path, &["pack-refs", "--all"]);
+                &run,
+                statement(step),
+                &adlc_evidence::Signer::Unsigned,
+            )
+            .unwrap();
         }
+        git(&f.path, &["pack-refs", "--all"]);
+        let dir = state::run_dir(&f.repo.common_dir, &run);
+        let mut st = state::load(&f.repo.common_dir, &run).unwrap();
+        st.open = state::step_ids(&dir)
+            .unwrap()
+            .iter()
+            .position(|step| step == "build")
+            .unwrap();
+        state::save_atomic(&dir, &st).unwrap();
         let reply = f.stop(&run);
+        assert_eq!(reply["step"], "build", "{reply}");
         let notice = reply["notice"]
             .as_str()
             .expect("stop reply must include a notice");
@@ -217,14 +260,14 @@ fn stop_and_restart_explain_the_certificate_only_when_its_ref_is_missing() {
         let sentence = format!(
             "Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified."
         );
-        assert_eq!(notice.contains(&sentence), !certified, "{notice}");
+        assert_eq!(notice.contains(&sentence), closing.is_none(), "{notice}");
         let reply = f.start(None);
         assert_eq!(
             reply["refusal"]["code"], "existing-work-stopped-run",
             "{reply}"
         );
         let next = reply["refusal"]["next"].as_str().unwrap();
-        assert_eq!(next.contains(&sentence), !certified, "{next}");
+        assert_eq!(next.contains(&sentence), closing.is_none(), "{next}");
         assert!(f.path.join(folder).join("ticket.json").is_file());
     }
 }

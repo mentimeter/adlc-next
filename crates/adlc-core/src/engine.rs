@@ -260,9 +260,8 @@ impl Engine {
         let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
             .then(|| (st.session.clone(), session.clone()));
         if let Some((old, new)) = &adopted {
-            if !(op == "next"
-                && crate::dispatch_state::in_flight(&dir, st.open, now_millis())
-                    .is_some_and(|flight| flight.held_by(new)))
+            if !crate::dispatch_state::in_flight(&dir, st.open, now_millis())
+                .is_some_and(|flight| flight.held_by(new))
                 && st.builder.as_deref() != Some(old.as_str())
                 && st.builder.as_deref() != Some(new.as_str())
                 && st.builder.as_deref().is_none_or(|builder| {
@@ -433,7 +432,7 @@ impl Engine {
             crate::eval::update_reply(&mut reply, &st);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
-        record_dispatch(&dir, &st, &reply)?;
+        let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
     }
 
@@ -446,6 +445,28 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
     ) -> Result<Value, Refusal> {
+        // A child tool call is evidence of a start even when the guard denies it.
+        // The holder's dispatch call is tracked only after an allow decision below.
+        if obj.get("tool").and_then(Value::as_str).is_some() && obj.contains_key("args") {
+            let parent = match obj.get("parentSession") {
+                None | Some(Value::Null) => Some(None),
+                Some(Value::String(parent)) if !parent.trim().is_empty() => {
+                    Some(Some(parent.as_str()))
+                }
+                _ => None,
+            };
+            if let Some(parent) = parent {
+                let recorded = state::parent_of(&repo.common_dir, session);
+                if let Some(parent) = parent.or(recorded.as_deref()) {
+                    let runs = StoreLookup::new(repo, &self.table, session, Some(parent));
+                    for run in runs.governing_runs() {
+                        let dir = state::run_dir(&repo.common_dir, &run.run);
+                        let _ =
+                            crate::dispatch_state::record_start(&dir, session, Some(parent), "");
+                    }
+                }
+            }
+        }
         if let Some(denial) = adlc_paths::decide::eval_boundary_at(
             &repo.top,
             tool_name(obj),
@@ -490,17 +511,6 @@ impl Engine {
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
-        }
-        let recorded_parent = state::parent_of(&repo.common_dir, session);
-        for run in runs.governing_runs() {
-            let dir = state::run_dir(&repo.common_dir, &run.run);
-            // Tracking is advisory and must not change the tool guard's decision.
-            let _ = crate::dispatch_state::record_start(
-                &dir,
-                session,
-                parent.or(recorded_parent.as_deref()),
-                tool,
-            );
         }
         if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool) {
             let governing = runs.governing_runs();
@@ -654,6 +664,12 @@ impl Engine {
             decide_for_session(&runs, session, tool, args).to_json()
         };
         reply["ok"] = Value::Bool(true);
+        if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
+            for run in runs.governing_runs() {
+                let dir = state::run_dir(&repo.common_dir, &run.run);
+                let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+            }
+        }
         Ok(reply)
     }
 
@@ -909,7 +925,7 @@ impl Engine {
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
-            record_dispatch(&dir, &st, &reply)?;
+            let _ = record_dispatch(&dir, &st, &reply);
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {

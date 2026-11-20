@@ -1064,8 +1064,8 @@ the person to type `stop`. Both stdin and stdout must be terminals. After confir
 `{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…],"notice":"…"}`; `sessions` lists the recorded holders
 and ancestors this run no longer guards. Another open run can still guard them. **Proposed (#491).** `notice` explains
 that stopping keeps commits and the run folder, removes and certifies nothing, and that removing the folder in a commit
-keeps it out of a later pull request. If the certificate ref is missing, it says a check requiring it fails until a run
-on the branch is certified. An unreadable schedule shows
+keeps it out of a later pull request. If the chain has no certificate or minimal closing statement, it says a check
+requiring a certificate fails until a run on the branch is certified. An unreadable schedule shows
 `Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A malformed different schedule entry
 does not hide a readable open step. A refusal prints JSON and exits one.
 Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
@@ -1251,7 +1251,8 @@ refusals, in order:
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
 
 **Proposed (#491).** The stopped-run refusal applies with or without a request. If the stopped run has no certificate
-ref, its next action also explains that a check requiring a certificate fails until a run on the branch is certified.
+or minimal closing statement, its next action also explains that a check requiring a certificate fails until a run on
+the branch is certified.
 
 The run-document check applies to every step table and uses the person's ignore rules, unlike §9.2's clean-tree
 exemption. When the same simulation as `init` finds a safe root `.gitignore` repair, `start` first requires a clean tree,
@@ -1410,10 +1411,11 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`. **Proposed (#491):** a reply may also say `subagent`;
   this value is not saved in run state.
 - **Proposed (#491).** The core records each planner or builder offer separately from run state. An offer alone is not
-  a start: the holder's `task` or `subagent` tool call, or a tool call from its child, marks it started. While started
-  and live, a packet that would dispatch that role instead has `dispatch: null`, `waitingFor: subagent`, and tells the
-  agent to wait. A child's turn end or a change of open step clears the record. After ten minutes without a tool call,
-  the next dispatch says to make sure the earlier agent has stopped before dispatching again.
+  a start: an allowed `task` or `subagent` call from the holder, or a tool call from its child, marks it started.
+  While started and live, a packet that would dispatch that role instead has `dispatch: null`, `waitingFor: subagent`,
+  and tells the agent to wait. A child's turn end or a change of open step clears the record. If no child was recorded,
+  the holder's turn end clears a started offer. After ten minutes without a tool call, the next dispatch says to make
+  sure the earlier agent has stopped before dispatching again. Tracking failures do not change the operation or guard.
 - When the session that asks is the run's builder, the packet for `test-first`, `build` (when joined, or when the builder
   was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
   `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a

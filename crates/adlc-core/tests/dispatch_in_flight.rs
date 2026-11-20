@@ -232,16 +232,117 @@ fn a_later_offer_uses_the_recorded_child_parent() {
 }
 
 #[test]
-fn dispatching_holder_does_not_become_builder_on_return() {
-    let (f, _) = Fixture::new("builder");
-    f.tool("holder", None, "task");
+fn denied_holder_task_does_not_start_an_offer() {
+    let (f, _) = Fixture::new("planner");
     let repo = git::discover(&f.path).unwrap();
-    state::record_parent(&repo.common_dir, "holder", "other").unwrap();
     let mut st = state::load(&repo.common_dir, &f.run).unwrap();
-    st.session = "other".into();
-    st.include_session(&repo.common_dir, "other");
+    let open = st.open;
+    st.open = 99;
     state::save_atomic(&f.dir, &st).unwrap();
-    f.waiting(&f.ask("holder", "next", json!({})), "builder");
-    let st = state::load(&repo.common_dir, &f.run).unwrap();
-    assert_eq!(st.builder, None);
+    let reply = f.tool("holder", None, "task");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+    assert!(record["startedAt"].is_null(), "{record}");
+    st.open = open;
+    state::save_atomic(&f.dir, &st).unwrap();
+    assert_eq!(
+        f.ask("holder", "next", json!({}))["dispatch"]["role"],
+        "planner"
+    );
+}
+
+#[test]
+fn holder_turn_end_clears_only_a_started_offer_without_a_child() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "task");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    f.ask("holder", "turn-ended", json!({}));
+    assert_eq!(
+        f.ask("holder", "next", json!({}))["dispatch"]["role"],
+        "planner"
+    );
+    f.tool("holder", None, "task");
+    f.tool("child", Some("holder"), "read");
+    f.ask("holder", "turn-ended", json!({}));
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+}
+
+#[test]
+fn dispatch_io_errors_do_not_change_replies_or_guard_decisions() {
+    let (f, _) = Fixture::new("planner");
+    let expected = f.tool("holder", None, "task");
+    assert_eq!(expected["decision"], "allow", "{expected}");
+    f.ask("holder", "turn-ended", json!({}));
+    f.ask("holder", "next", json!({}));
+    let denied_request = json!({"parentSession":"holder","tool":"write","args":{"filePath":f.dir.join("state.json"),"content":"x"}});
+    let denied = f.ask("child", "tool-before", denied_request.clone());
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    f.ask("child", "turn-ended", json!({}));
+    f.ask("holder", "next", json!({}));
+    fs::create_dir(f.dir.join("dispatch.json.tmp")).unwrap();
+    let allowed = f.tool("holder", None, "task");
+    assert_eq!(allowed, expected);
+    assert_eq!(f.ask("child", "tool-before", denied_request), denied);
+    fs::remove_dir(f.dir.join("dispatch.json.tmp")).unwrap();
+    f.tool("holder", None, "task");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    fs::remove_file(f.dir.join("dispatch.lock")).unwrap();
+    fs::create_dir(f.dir.join("dispatch.lock")).unwrap();
+    let ended = f.ask("holder", "turn-ended", json!({}));
+    assert_eq!(ended["ok"], true, "{ended}");
+    fs::remove_dir(f.dir.join("dispatch.lock")).unwrap();
+    fs::remove_file(f.dir.join("dispatch.json")).unwrap();
+    fs::create_dir(f.dir.join("dispatch.json")).unwrap();
+    let reply = f.ask("holder", "next", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+}
+
+#[test]
+fn start_succeeds_when_the_offer_cannot_be_recorded() {
+    fn broken_dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
+        fs::create_dir_all(ctx.state_dir.join("dispatch.lock")).unwrap();
+        planner(ctx)
+    }
+    let path = support::scratch_repo("dispatch-start-io");
+    let table = StepTable::new(vec![Step {
+        id: "draft",
+        instruction: "Dispatch.",
+        may_write: &[],
+        why: "Test tracking failure.",
+        check,
+        dispatch: Some(broken_dispatch),
+    }])
+    .unwrap();
+    let engine = Engine::new(path.clone(), table);
+    let reply = support::handle(
+        &engine,
+        &json!({"op":"start","session":"holder","request":"Add a synthetic note"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let repo = git::discover(&path).unwrap();
+    assert!(state::load(&repo.common_dir, reply["run"].as_str().unwrap()).is_ok());
+}
+
+#[test]
+fn dispatching_holder_does_not_become_builder_on_return() {
+    for op in ["next", "done", "answer"] {
+        let (f, _) = Fixture::new("builder");
+        f.tool("holder", None, "task");
+        let repo = git::discover(&f.path).unwrap();
+        state::record_parent(&repo.common_dir, "holder", "other").unwrap();
+        let mut st = state::load(&repo.common_dir, &f.run).unwrap();
+        st.session = "other".into();
+        st.include_session(&repo.common_dir, "other");
+        state::save_atomic(&f.dir, &st).unwrap();
+        let reply = f.ask("holder", op, json!({"question":"missing","text":"reply"}));
+        if op != "answer" {
+            f.waiting(&reply, "builder");
+        }
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.builder, None, "{op}: {reply}");
+    }
 }

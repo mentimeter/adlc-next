@@ -51,10 +51,12 @@ pub(crate) fn refusal(id: &str) -> Refusal {
 }
 
 pub(crate) fn add_certificate_notice(repo: &Repo, id: &str, text: &mut String) {
-    let reference = format!("refs/adlc/cert/{id}");
-    let missing = local::output(&repo.top, &["show-ref", "--verify", "--quiet", &reference])
-        .is_ok_and(|out| out.status.code() == Some(1));
-    if missing {
+    let certified = adlc_evidence::read_chain(&repo.top, id)
+        .ok()
+        .and_then(|entries| entries.last().cloned())
+        .and_then(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
+        .is_some_and(|statement| adlc_evidence::closing(&statement.predicate.step));
+    if !certified {
         text.push_str(&format!(
             " Run {id} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified."
         ));

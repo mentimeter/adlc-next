@@ -134,12 +134,27 @@ pub(crate) fn record_start(
     record_start_at(dir, session, parent, tool, crate::engine::now_millis())
 }
 
+pub(crate) fn record_holder_start(dir: &Path, session: &str, tool: &str) -> io::Result<()> {
+    record_start_inner(dir, session, None, tool, crate::engine::now_millis(), true)
+}
+
 fn record_start_at(
     dir: &Path,
     session: &str,
     parent: Option<&str>,
     tool: &str,
     now: u64,
+) -> io::Result<()> {
+    record_start_inner(dir, session, parent, tool, now, false)
+}
+
+fn record_start_inner(
+    dir: &Path,
+    session: &str,
+    parent: Option<&str>,
+    tool: &str,
+    now: u64,
+    holder_only: bool,
 ) -> io::Result<()> {
     if !dir.join(FILE).try_exists()? {
         return Ok(());
@@ -150,8 +165,11 @@ fn record_start_at(
     };
     let mut changed = false;
     if session != record.holder {
+        if holder_only {
+            return Ok(());
+        }
         if let Some(child) = &record.child {
-            if session != child {
+            if session != child || parent.is_some_and(|parent| parent != record.holder) {
                 return Ok(());
             }
         } else if parent == Some(record.holder.as_str()) {
@@ -194,7 +212,10 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 }
 
 pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
-    clear_if(dir, |r| r.child.as_deref() == Some(session))
+    clear_if(dir, |r| {
+        r.child.as_deref() == Some(session)
+            || (r.child.is_none() && r.started_at.is_some() && r.holder == session)
+    })
 }
 
 fn clear_if(dir: &Path, matches: impl Fn(&InFlight) -> bool) -> io::Result<()> {
