@@ -106,6 +106,7 @@ impl Kind {
 struct StepContext<'a, 'b> {
     inputs: &'a Context<'b>,
     kind: Kind,
+    approved_plan: Option<&'a adlc_ticket::approval::Covered>,
 }
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
     type Target = Context<'b>;
@@ -271,21 +272,20 @@ pub fn advance_with_approved_plan(
     ctx: &Context,
     approved_plan: &adlc_ticket::approval::Covered,
 ) -> Result<Action> {
-    advance_inner(
-        &StepContext {
-            inputs: ctx,
-            kind: Kind::Review,
-        },
-        Some(approved_plan),
-    )
+    advance_inner(&StepContext {
+        inputs: ctx,
+        kind: Kind::Review,
+        approved_plan: Some(approved_plan),
+    })
 }
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
-    advance_inner(&StepContext { inputs: ctx, kind }, None)
+    advance_inner(&StepContext {
+        inputs: ctx,
+        kind,
+        approved_plan: None,
+    })
 }
-fn advance_inner(
-    ctx: &StepContext,
-    approved_plan: Option<&adlc_ticket::approval::Covered>,
-) -> Result<Action> {
+fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
         Some(state) => state,
         None => {
@@ -349,7 +349,7 @@ fn advance_inner(
                 .notice()
                 .unwrap_or_else(|| format!("{} needs an owner decision.", ctx.kind.title())),
         ),
-        Phase::Reviewing => review(ctx, &mut state, approved_plan)?,
+        Phase::Reviewing => review(ctx, &mut state)?,
         Phase::Answering => answer(ctx, &mut state)?,
         Phase::Verifying => verify(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
@@ -363,11 +363,7 @@ fn advance_inner(
     state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
 }
-fn review(
-    ctx: &StepContext,
-    state: &mut State,
-    approved_plan: Option<&adlc_ticket::approval::Covered>,
-) -> Result<Action> {
+fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
         state.phase = Phase::NotRun;
         state.not_run_reason = Some(format!(
@@ -467,7 +463,7 @@ fn review(
     let mut tests_packet = if tests_id.is_some() {
         let mut variant = packet.clone();
         variant.add_test_neighbors(ctx.top, ctx.base)?;
-        if let Some(plan) = approved_plan {
+        if let Some(plan) = ctx.approved_plan {
             variant.add_changed_tests(plan);
         }
         (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
