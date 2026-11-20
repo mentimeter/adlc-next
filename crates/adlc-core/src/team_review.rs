@@ -4,7 +4,9 @@ use crate::{
     engine::now_millis,
     git::Repo,
     planning, publication,
-    pull_request_step::{GitHubPullRequests, PlanPull, PullRequests},
+    pull_request_step::{
+        GitHubPullRequests, PlanPull, PullRequests, team_host_error as host_error,
+    },
     refusal::Refusal,
     settings::{PlanReview, Settings},
     state::{self, RunState},
@@ -317,14 +319,6 @@ pub(crate) fn refresh(
     Ok(Some(review))
 }
 
-fn host_error(message: &str) -> Refusal {
-    Refusal::new(
-        "plan-review-host",
-        message,
-        "Check the GitHub repository and token.",
-    )
-}
-
 fn safe_error(message: &str) -> String {
     let known: Vec<_> = ["GH_TOKEN", "GITHUB_TOKEN"]
         .into_iter()
@@ -356,7 +350,7 @@ fn open(
     head: &str,
     review: &mut Review,
 ) -> Result<(), Refusal> {
-    let host = GitHubPullRequests::from_env(&repo.top)?;
+    let host = GitHubPullRequests::for_team_review(&repo.top)?;
     let base = publication::publish_plan(repo, st, head)?;
     let branch = st
         .branch
@@ -416,7 +410,7 @@ fn open(
 }
 
 fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> {
-    let host = GitHubPullRequests::from_env(&repo.top)?;
+    let host = GitHubPullRequests::for_team_review(&repo.top)?;
     let (Some(number), Some(author), Some(commit), Some(repository)) = (
         review.number,
         &review.author,
@@ -432,6 +426,7 @@ fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> 
             "GitHub no longer points at the repository that opened team review.",
         ));
     }
+    let token_user = host.team_login()?;
     let mut latest = BTreeMap::<String, Value>::new();
     for page in 1..=3 {
         let reviews = host.review_page(number, page)?;
@@ -439,7 +434,9 @@ fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> 
         for entry in reviews {
             let login = entry["login"].as_str().unwrap_or_default();
             if login.is_empty()
+                || entry["userType"] != "User"
                 || login.eq_ignore_ascii_case(author)
+                || login.eq_ignore_ascii_case(&token_user)
                 || entry["commit"] != *commit
                 || !matches!(
                     entry["state"].as_str(),

@@ -10,11 +10,37 @@ pub(crate) struct PlanPull {
     pub author: String,
 }
 
+pub(crate) fn team_host_error(message: impl Into<String>) -> Refusal {
+    Refusal::new(
+        "plan-review-host",
+        message,
+        "Check the repository and set GH_TOKEN to a token that can push, comment, and open pull requests.",
+    )
+}
+
 impl GitHubPullRequests {
+    pub(crate) fn for_team_review(top: &Path) -> Result<Self, Refusal> {
+        Self::connect(
+            top,
+            team_host_error,
+            "Team review needs a token that can push, comment, and open pull requests.",
+        )
+    }
+
+    pub(crate) fn team_login(&self) -> Result<String, Refusal> {
+        self.0
+            .api_call("GET", "/user", None)
+            .map_err(|e| team_host_error(e.message))?["login"]
+            .as_str()
+            .filter(|login| !login.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| team_host_error("Cannot read the team review token's login."))
+    }
+
     fn team_call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Refusal> {
         self.0
             .api_call(method, &format!("/repos/{}{path}", self.repository()), body)
-            .map_err(|e| host_error(e.message))
+            .map_err(|e| team_host_error(e.message))
     }
 
     fn parse_plan_pull(&self, value: &Value, branch: &str) -> Result<PlanPull, Refusal> {
@@ -48,8 +74,9 @@ impl GitHubPullRequests {
                 author: author.into(),
             })
         };
-        parse()
-            .ok_or_else(|| host_error("GitHub returned invalid team review pull request metadata."))
+        parse().ok_or_else(|| {
+            team_host_error("GitHub returned invalid team review pull request metadata.")
+        })
     }
 
     pub(crate) fn find_plan_pull(
@@ -80,7 +107,7 @@ impl GitHubPullRequests {
                 .as_array()
                 .filter(|list| list.len() <= 100)
                 .ok_or_else(|| {
-                    host_error("GitHub returned an invalid list of open pull requests.")
+                    team_host_error("GitHub returned an invalid list of open pull requests.")
                 })?;
             for pull in pulls {
                 if pull["head"]["ref"] == branch
@@ -99,7 +126,7 @@ impl GitHubPullRequests {
                 return Ok(matching.into_iter().min_by_key(|pull| pull.number));
             }
         }
-        Err(host_error(
+        Err(team_host_error(
             "GitHub returned too many open pull requests to find the plan review.",
         ))
     }

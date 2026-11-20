@@ -59,6 +59,7 @@ fn setup(team: bool, host: &pull_server::Server) -> (Model, PathBuf) {
         json!({}),
     );
     host.respond_path(REVIEWS, 200, json!([]));
+    host.respond_path("/user", 200, json!({"login":"owner"}));
     (model, origin)
 }
 
@@ -191,6 +192,48 @@ fn pull_request_nudge_names_the_team_review_draft() {
     assert!(nudge.contains("gh pr edit 7"), "{reply}");
     assert!(nudge.contains("gh pr ready 7"), "{reply}");
     assert!(!nudge.contains("gh pr create"), "{reply}");
+}
+
+#[test]
+fn team_review_ignores_the_token_user_and_bots() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let mut existing = pull();
+    existing["user"]["login"] = json!("author");
+    host.respond(json!([existing]));
+    let packet = open_approval(&mut model, true);
+    let commit = packet["planReview"]["commit"].as_str().unwrap();
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(1, "Owner", "APPROVED", commit)]),
+    );
+    waiting(&model.one(Call::send("next")), "waiting");
+    let mut bot = review(2, "reader", "APPROVED", commit);
+    bot["user"]["type"] = json!("Bot");
+    host.respond_path(REVIEWS, 200, json!([bot]));
+    waiting(&model.one(Call::send("next")), "waiting");
+    let calls = host.requests.lock().unwrap();
+    assert_eq!(
+        calls.iter().filter(|r| r.starts_with("GET /user ")).count(),
+        2
+    );
+}
+
+#[test]
+fn team_review_host_failure_names_the_permissions_it_needs() {
+    let host = pull_server::Server::new();
+    let (model, _) = setup(true, &host);
+    let mut env = host_env(&host);
+    env.extend([("GH_TOKEN", String::new()), ("GITHUB_TOKEN", String::new())]);
+    let mut model = model.with_env(env);
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "failed");
+    let error = packet["planReview"]["error"].as_str().unwrap();
+    for text in ["push", "comment", "open pull requests"] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert!(!error.contains("read token"), "{error}");
 }
 
 #[test]
