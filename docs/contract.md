@@ -79,6 +79,8 @@ published JSON Schema.
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
   `"noChange": true`. Planning cannot finish while an answer has neither (**decided**).
+  **Proposed (#501).** When the owner picks a planner option by its number, the answer is that option's text, byte for
+  byte, and the run state keeps the owner's words as the answer's `reply` (§7.2).
   `by` is `owner`, `away` or `eval`; `away` records a recommendation taken under personal `owner.away` (§7.2),
   and `eval` records a process-owned simulated answer (§7.5).
 - `tests.skipReason` is filled when no failing test is required (styling, copy, config, a dependency bump, generated
@@ -1103,6 +1105,24 @@ While questions are open, the packet tells the agent to show them in chat and en
 question tool. That turn end arms the wake. Irrelevant questions do not load settings; a broken settings file never
 blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
+
+**Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring
+surrounding whitespace and case, and records the text as sent. For a planner question (`D<n>`), it also accepts an
+option's number, counted from 1 in the packet's order: `2`, `2.`, `2)`, `(2)`, `#2` or `option 2`. One reply may
+number several questions, such as `D1 2, D2 1` or `Answers: D1: 2; D2: 1`. Items are `D<n>` and a number, joined
+by `,`, `;`, `and` or a new line, optionally after a lead-in ending in `:`. The agent submits that reply word for
+word once for each question it names. A number records the option's text as the answer, and the state keeps the
+owner's words as `reply`. These replies are refused, and the question stays open:
+
+- `unclear-answer` when any option's text starts with a digit, so a number could be a label;
+  when the reply names the question twice with different numbers;
+  or when the reply only agrees or disagrees (`yes`, `ok`, `no`, `sure`, `both` and the like) without naming an option.
+  Its next action lists the options numbered and tells the agent not to choose for the owner.
+- `not-an-answer` for a number with no option, a list that does not name this question, or any other reply.
+
+Handovers, `not-run-*`, `pull-request-merged`, the test-command question and plan approval keep their own rules:
+a number never retries, stops or approves. Free-text questions record any reply as written. Eval answers are
+unchanged (§7.5).
 
 Before a person approves the plan, a late `answer <id> <text>` replaces an away answer, sets `by: owner`
 and resets its spec link. It must match the original options, using the normal answer check. A failed replacement
@@ -3033,6 +3053,8 @@ eval mark; append and normal evidence checks still reject mixed chains.
   `harness-question` and `deny` for tool denials. `owner-model` answers also record `cause` (null on
   success); fallback stops name the cause in `stopped.reason`.
   `planning_questions` retains each original planner question, including the options checked for a late answer.
+  **Proposed (#501).** An answer whose number picked an option also has `reply`, the owner's words as submitted;
+  older state without it stays readable.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has
   only the local binding and commit list; that `done` adds owner and intent. State also keeps the starting `tree`,
