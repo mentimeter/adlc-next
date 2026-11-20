@@ -90,7 +90,7 @@ impl FakeGh {
         let path = repo.with_extension("fake-gh");
         fixture::write_executable(
             &path,
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_GH_LOG\"\nif IFS= read -r unexpected; then printf 'unexpected-stdin\\n' >> \"$FAKE_GH_LOG\"; exit 2; fi\nif [ \"$FAKE_GH_MODE\" = slow ]; then exec /bin/sleep 60; fi\nif [ \"$FAKE_GH_MODE\" = fail ]; then\n  printf '%s\\n' \"$FAKE_GH_VALUE\"\n  printf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n  exit 1\nfi\nprintf '  %s \\n' \"$FAKE_GH_VALUE\"\nprintf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$FAKE_GH_LOG\"\nif [ \"${GH_ENTERPRISE_TOKEN+x}\" = x ] || [ \"${GITHUB_ENTERPRISE_TOKEN+x}\" = x ]; then exit 16; fi\nif IFS= read -r unexpected; then printf 'unexpected-stdin\\n' >> \"$FAKE_GH_LOG\"; exit 2; fi\nif [ \"$FAKE_GH_MODE\" = slow ]; then exec /bin/sleep 60; fi\nif [ \"$FAKE_GH_MODE\" = fail ]; then\n  printf '%s\\n' \"$FAKE_GH_VALUE\"\n  printf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n  exit 1\nfi\nprintf '  %s \\n' \"$FAKE_GH_VALUE\"\nprintf '%s\\n' \"$FAKE_GH_ERROR\" >&2\n",
             0o700,
         );
         Self(path)
@@ -143,6 +143,15 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
         return;
     };
     let cases = [
+        Case {
+            origin: "git@github.com:example/project.git",
+            gh_token: None,
+            github_token: None,
+            gh_mode: "ok",
+            api_status: 200,
+            expected: "fallback",
+            gh_called: true,
+        },
         Case {
             origin: "enterprise.example:example/project.git",
             gh_token: None,
@@ -229,6 +238,8 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
     let first = ["synthetic", "first", "credential"].join("-");
     let second = ["synthetic", "second", "credential"].join("-");
     let fallback = ["synthetic", "fallback", "credential"].join("-");
+    let enterprise = ["synthetic", "enterprise", "value"].join("-");
+    let enterprise_alias = ["synthetic", "enterprise", "alias"].join("-");
     let gh_error = ["synthetic", "gh", "diagnostic"].join("-");
     for case in cases {
         let repo = fixture::Repo::new();
@@ -251,6 +262,13 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
         let head = repo.commit("change.txt", "Synthetic existing change\n");
         let gh = FakeGh::new(&repo.0);
         let log = repo.0.join(".git/fake-gh-log");
+        let ssh = repo.0.join(".git/fake-ssh");
+        let ssh_marker = repo.0.join(".git/fake-ssh-called");
+        fixture::write_executable(
+            &ssh,
+            "#!/bin/sh\nprintf called > \"$FAKE_SSH_MARKER\"\nexit 1\n",
+            0o700,
+        );
         let host = Host::new(&head, case.api_status);
         let home = repo.0.join(".git/home");
         fs::create_dir(&home).unwrap();
@@ -268,6 +286,10 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
             .env("ADLC_NEXT_GH", &gh.0)
             .env("GITHUB_API_URL", &host.url)
+            .env("GH_ENTERPRISE_TOKEN", &enterprise)
+            .env("GITHUB_ENTERPRISE_TOKEN", &enterprise_alias)
+            .env("GIT_SSH_COMMAND", &ssh)
+            .env("FAKE_SSH_MARKER", &ssh_marker)
             .env("FAKE_GH_LOG", &log)
             .env("FAKE_GH_MODE", case.gh_mode)
             .env(
@@ -309,8 +331,19 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             );
         }
         assert!(output.status.success(), "serve failed: {}", output.status);
+        assert!(
+            !ssh_marker.exists(),
+            "host selection must not execute the SSH command"
+        );
         for bytes in [&output.stdout, &output.stderr] {
-            for secret in [&first, &second, &fallback, &gh_error] {
+            for secret in [
+                &first,
+                &second,
+                &fallback,
+                &enterprise,
+                &enterprise_alias,
+                &gh_error,
+            ] {
                 assert!(
                     !bytes
                         .windows(secret.len())
@@ -382,10 +415,27 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
                 "gh must not run when an environment token is present"
             );
         }
-        assert_not_in_files(&dir, &[&first, &second, &fallback, &gh_error]);
+        assert_not_in_files(
+            &dir,
+            &[
+                &first,
+                &second,
+                &fallback,
+                &enterprise,
+                &enterprise_alias,
+                &gh_error,
+            ],
+        );
         assert_not_in_files(
             &repo.0.join(".adlc/changes").join(run),
-            &[&first, &second, &fallback, &gh_error],
+            &[
+                &first,
+                &second,
+                &fallback,
+                &enterprise,
+                &enterprise_alias,
+                &gh_error,
+            ],
         );
     }
 }

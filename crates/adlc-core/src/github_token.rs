@@ -36,6 +36,10 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
         .map_err(|_| "gh is not installed; install gh or set a GitHub token")?;
     let mut child = command
         .args(["auth", "token", "--hostname", host])
+        // These gh variables are not scoped to a host. Only an authenticated
+        // gh account for the selected authority may supply the fallback.
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -146,6 +150,7 @@ fi
 if IFS= read -r ignored; then exit 12; fi
 case "$FIXTURE_MODE" in
   success) printf ' \n%s\t\n' "$FIXTURE_VALUE" ;;
+  scoped) if [ "${GH_ENTERPRISE_TOKEN+x}" = x ] || [ "${GITHUB_ENTERPRISE_TOKEN+x}" = x ]; then exit 15; fi; printf '%s\n' "$FIXTURE_VALUE" ;;
   helper) dbus-launch ;;
   empty) printf ' \n\t' ;;
   fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
@@ -252,6 +257,104 @@ esac
             ("FIXTURE_VALUE", &first),
             ("LOOKUP_TEST_EXPECT", &first),
         ]);
+    }
+
+    #[test]
+    fn gh_fallback_removes_unscoped_enterprise_environment_tokens() {
+        let fixture = Fixture::new();
+        let fallback = ["synthetic", "host", "value"].join("-");
+        let first = ["synthetic", "enterprise", "one"].join("-");
+        let second = ["synthetic", "enterprise", "two"].join("-");
+        for enterprise in [
+            vec![("GH_ENTERPRISE_TOKEN", first.as_str())],
+            vec![("GITHUB_ENTERPRISE_TOKEN", second.as_str())],
+            vec![
+                ("GH_ENTERPRISE_TOKEN", first.as_str()),
+                ("GITHUB_ENTERPRISE_TOKEN", second.as_str()),
+            ],
+        ] {
+            let mut env = enterprise;
+            env.extend([
+                ("FIXTURE_MODE", "scoped"),
+                ("FIXTURE_VALUE", fallback.as_str()),
+                ("LOOKUP_TEST_EXPECT", fallback.as_str()),
+            ]);
+            fixture.run(&env);
+        }
+        // Direct environment tokens retain their documented precedence even
+        // when the two gh-only enterprise variables are also present.
+        fixture.run(&[
+            ("GH_TOKEN", &first),
+            ("GITHUB_TOKEN", &second),
+            ("GH_ENTERPRISE_TOKEN", &second),
+            ("GITHUB_ENTERPRISE_TOKEN", &second),
+            ("FIXTURE_MODE", "fail"),
+            ("LOOKUP_TEST_EXPECT", &first),
+        ]);
+        fixture.run(&[
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", &second),
+            ("GH_ENTERPRISE_TOKEN", &first),
+            ("GITHUB_ENTERPRISE_TOKEN", &first),
+            ("FIXTURE_MODE", "fail"),
+            ("LOOKUP_TEST_EXPECT", &second),
+        ]);
+    }
+
+    #[test]
+    fn real_gh_fallback_uses_host_config_not_enterprise_environment() {
+        let fixture = Fixture::new();
+        let gh = if let Some(explicit) = std::env::var_os("ADLC_TEST_REAL_GH") {
+            let gh = PathBuf::from(explicit);
+            assert!(
+                gh.is_absolute() && gh.is_file(),
+                "ADLC_TEST_REAL_GH must name an absolute gh executable"
+            );
+            gh
+        } else {
+            let Ok(command) = adlc_evidence::gh_auth_command(&fixture.0.join("repo"), None) else {
+                eprintln!("trusted real gh unavailable; the synthetic fallback test still runs");
+                return;
+            };
+            PathBuf::from(command.get_program())
+        };
+        let config = fixture.0.join("gh-config");
+        fs::create_dir(&config).unwrap();
+        let host_value = ["synthetic", "host", "value"].join("-");
+        let environment_value = ["synthetic", "environment", "value"].join("-");
+        fs::write(
+            config.join("hosts.yml"),
+            format!("example.test:\n  user: synthetic\n  oauth_token: {host_value}\n"),
+        )
+        .unwrap();
+        for name in ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] {
+            // Direct gh demonstrates the unscoped behavior with an isolated
+            // config and synthetic values; it never contacts a host.
+            let output = Command::new(&gh)
+                .args(["auth", "token", "--hostname", "example.test"])
+                .env_clear()
+                .env("HOME", &fixture.0)
+                .env("GH_CONFIG_DIR", &config)
+                .env("GH_PROMPT_DISABLED", "1")
+                .env(name, &environment_value)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "real gh did not resolve the synthetic environment value"
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                environment_value
+            );
+            fixture.run(&[
+                ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+                ("HOME", fixture.0.to_str().unwrap()),
+                ("GH_CONFIG_DIR", config.to_str().unwrap()),
+                (name, &environment_value),
+                ("LOOKUP_TEST_EXPECT", &host_value),
+            ]);
+        }
     }
 
     #[test]

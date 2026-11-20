@@ -1205,14 +1205,23 @@ question. It uses the existing GitHub client through trusted `curl` for API call
 fetch and push URLs without network access, using publication's trusted Git, config preflight and rewrite rules (§9.3).
 A missing origin or failed read refuses the host read before credential lookup. If the URLs do not all identify one GitHub repository,
 including local paths and file URLs, require both `GITHUB_API_URL` and an explicit repository (`GITHUB_REPOSITORY`, or
-`--repo` for signed-chain verification). An Enterprise origin also requires `GITHUB_API_URL`. Otherwise the repository
-comes from origin and GitHub.com uses its public API. For signed-chain verification an explicit `--repo` still selects
-the repository. The first non-empty `GH_TOKEN`, then `GITHUB_TOKEN`, supplies the credential. If neither is set, a
-non-interactive `gh auth token` lookup may supply it for the API destination's authority, retaining any port. Only the
-canonical HTTPS `api.github.com` authority maps to `github.com`. The lookup has a three-second deadline and caps stdout
-at 8 KiB. `ADLC_NEXT_GH` selects the `gh` executable when it is not on the harness's PATH. A failed, empty or timed-out
-lookup is a missing token, not an approval; a rejected environment token does not trigger a fallback. Never put the
-token or `gh` output in errors or logs. The gate's separate credential rules do not change.
+`--repo` for signed-chain verification). An Enterprise origin also requires `GITHUB_API_URL`. An explicitly selected
+`GITHUB_API_URL` is trusted even when its host differs from origin. Otherwise the repository comes from origin and
+GitHub.com uses its public API. For signed-chain verification an explicit `--repo` still selects the repository.
+
+The first non-empty `GH_TOKEN`, then `GITHUB_TOKEN`, supplies the credential. If neither is set, a non-interactive
+`gh auth token` lookup may supply it for the API destination's authority, retaining any port. The fallback removes
+`GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` from the `gh` process because those values are not host-scoped.
+To use one, set `GH_TOKEN` or `GITHUB_TOKEN` in the core's environment instead, or log in to that host with `gh`.
+Only the canonical HTTPS `api.github.com` authority maps to `github.com`. The lookup has a three-second deadline and
+caps stdout at 8 KiB. `ADLC_NEXT_GH` selects the `gh` executable when it is not on the harness's PATH. A failed,
+empty or timed-out lookup is a missing token, not an approval; a rejected environment token does not trigger a
+fallback. Never put the token or `gh` output in errors or logs. The gate's separate credential rules do not change.
+
+SSH settings remain the person's trusted configuration (§9.3). A host written in an SSH origin can select the default
+GitHub.com API, but an SSH alias, port setting or command can send Git transport elsewhere. The core does not run SSH
+to resolve that mapping and cannot prove the transport and API hosts match. Set `GITHUB_API_URL` to the intended API
+when SSH settings redirect the transport.
 
 The core reads pull requests for `H`, keeping open requests whose head repository matches this repository without
 case and whose head branch matches the run's branch. A draft counts. A full 100-entry pull request response is
