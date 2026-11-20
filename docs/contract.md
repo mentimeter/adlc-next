@@ -703,7 +703,7 @@ in a terminal, or retry without an open run. Bare binary names, assignments, wra
 
 **Proposed (#464, #465, #468, #469).** One entry point holds the settings flow: the skill `adlc-next-user-config`,
 which `adlc-next doctor` installs next to the plugin, as `skills/adlc-next-user-config/SKILL.md` under the same
-OpenCode config folder, and refreshes on every run like `binary.json`. The skill names the pinned core by its
+OpenCode config folder, and refreshes it on every doctor run like `binary.json`. The skill names the pinned core by its
 absolute path and tells the agent to run `<core> settings`, ask with the printed `questions.select` and
 `questions.ask` arguments, run each chosen option's `apply.command` word for word, then give one summary line per
 setting. It holds no setting names, choices or defaults of its own. The separate `/adlc-next-settings` command is
@@ -769,8 +769,8 @@ warnings has `warnings:[]`.
 Each run's JSON includes `awayAnswers`: `{question, text, by: "away", at}` entries, with `at` in Unix milliseconds.
 The table adds one footer line per run with current away answers and their times, within the terminal width.
 **Proposed (#464).** A run with team review state also has `planReview` (§13), which `status` shows too; other runs
-omit the field. While it waits, the table adds a footer line `Team review: waiting on #<N> since <time>`, or names the
-failure. Neither `status` nor the dashboard calls the host.
+omit the field. While it waits, the table adds a footer line `#<row> Team review: waiting on #<N> since <time>`, as
+for away answers, or names the failure. Neither `status` nor the dashboard calls the host.
 
 The columns are a state symbol, `#`, Repo, Branch, Request, Progress and In step. Headers are capitalised and bold
 only on a capable terminal. All rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
