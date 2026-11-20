@@ -148,6 +148,7 @@ pub(crate) fn advance(
         })
     })
 }
+
 fn not_ready(message: String) -> Outcome {
     Outcome::NotReady {
         message,
