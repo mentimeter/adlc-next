@@ -111,6 +111,16 @@ impl ProviderError {
 }
 
 pub trait Provider: Send + Sync {
+    fn deadline(&self) -> Option<std::time::Instant> {
+        None
+    }
+    fn send_with_deadline(
+        &self,
+        request: &ModelRequest,
+        _deadline: std::time::Instant,
+    ) -> Result<ModelReply, ProviderError> {
+        self.send(request)
+    }
     fn preferred_judge(&self) -> Option<(ModelId, String)> {
         None
     }
@@ -123,8 +133,18 @@ pub trait Provider: Send + Sync {
     fn lists(&self, _model: &ModelId) -> Option<bool> {
         None
     }
+    fn lists_with_deadline(&self, model: &ModelId, _deadline: std::time::Instant) -> Option<bool> {
+        self.lists(model)
+    }
     fn lists_as_non_language(&self, _model: &ModelId) -> bool {
         false
+    }
+    fn lists_as_non_language_with_deadline(
+        &self,
+        model: &ModelId,
+        _deadline: std::time::Instant,
+    ) -> bool {
+        self.lists_as_non_language(model)
     }
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError>;
 }

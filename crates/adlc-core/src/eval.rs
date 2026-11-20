@@ -156,6 +156,8 @@ fn gateway_digest() -> String {
         ),
         (adlc_models::ApiKey::ENV, None),
         (adlc_models::GatewayProvider::CURL_ENV, None),
+        (adlc_models::judge_endpoint::URL_ENV, None),
+        (adlc_models::judge_endpoint::MODEL_ENV, None),
     ]
     .into_iter()
     .map(|(name, default)| {
@@ -510,22 +512,14 @@ impl EvalMode {
             "type":"object","properties":{"answer":{"type":"string"}},
             "required":["answer"],"additionalProperties":false
         });
-        let log = spend.with_file_name("log.jsonl");
-        let reply = adlc_models::call::call_with_fallback(
+        let reply = adlc_models::call::call_role(
             provider,
-            &adlc_models::ModelsConfig::builtin(),
             &resolution,
-            adlc_models::call::FallbackCall {
-                step: "eval-owner",
-                packet: &packet,
-                schema,
-                spend: Some(spend),
-                log: Some(&log),
-                builder_family: None,
-                reviewer_families: &[],
-            },
+            "eval-owner",
+            &packet,
+            schema,
+            Some(spend),
         )
-        .reply
         .map_err(|error| match error {
             adlc_models::ProviderError::BadReply { .. } => "bad-reply",
             adlc_models::ProviderError::Spend { .. } => "spend-record-failed",

@@ -89,6 +89,58 @@ fn second_opinion_retries_the_next_candidate() {
 }
 
 #[test]
+fn slow_first_second_opinion_failure_leaves_no_time_for_another_call() {
+    let repo = Repo::default();
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"mid":"acme/builder","frontier":["globex/one","globex/two"]}}}"#,
+    ))
+    .unwrap();
+    let builder = adlc_models::resolve(&cfg, &adlc_models::Role::Builder);
+    let resolution = adlc_models::resolve_second_opinion(&cfg, &builder, &[]).unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::stall(std::time::Duration::from_secs(6)),
+            completion(),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
+        ),
+    );
+    let key = ["synthetic", "value"].join("-");
+    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url()).unwrap();
+    let result = adlc_review::run::run_second_opinion(
+        &provider,
+        &cfg,
+        &resolution,
+        &[],
+        &packet(),
+        &repo.dir,
+    )
+    .unwrap();
+    assert!(matches!(result.status, Status::Failed));
+    assert_eq!(models(&stub), ["globex/one"]);
+}
+
+#[test]
+fn slow_first_review_failure_leaves_no_time_for_another_call() {
+    let repo = Repo::default();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::stall(std::time::Duration::from_secs(6)),
+            completion(),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
+        ),
+    );
+    let result = run(&stub, &config(false), &repo);
+    assert!(matches!(result.status, Status::Failed));
+    assert_eq!(models(&stub), ["globex/one"]);
+}
+
+#[test]
 fn reviewer_timeout_never_falls_back() {
     let repo = Repo::default();
     let stub = Stub::with_catalogue(
@@ -117,6 +169,28 @@ fn reviewer_timeout_never_falls_back() {
     assert!(matches!(result.status, Status::Failed));
     assert_eq!(models(&stub), ["globex/one"]);
     assert!(result.error.unwrap().to_lowercase().contains("tim"));
+}
+
+#[test]
+fn fallback_event_has_timestamp_and_capped_reason() {
+    for text in ["x".repeat(1200), "å".repeat(600)] {
+        let repo = Repo::default();
+        let stub = Stub::with_catalogue(
+            vec![Response::text(404, text), completion()],
+            Response::json(
+                200,
+                json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
+            ),
+        );
+        assert!(matches!(
+            run(&stub, &config(false), &repo).status,
+            Status::Passed
+        ));
+        let log = std::fs::read_to_string(repo.dir.join("log.jsonl")).unwrap();
+        let event: Value = serde_json::from_str(log.trim()).unwrap();
+        assert!(event["ts"].as_u64().is_some());
+        assert!(event["reason"].as_str().unwrap().len() <= 500);
+    }
 }
 
 #[test]

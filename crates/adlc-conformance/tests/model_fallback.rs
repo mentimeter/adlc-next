@@ -69,6 +69,7 @@ fn check(status: u16, pinned: bool, missing: bool) {
             log: Some(&dir.join("log.jsonl")),
             builder_family: Some("other"),
             reviewer_families: &[],
+            deadline: None,
         },
     );
     if pinned || status == 401 {
@@ -92,6 +93,8 @@ fn check(status: u16, pinned: bool, missing: bool) {
         )
         .unwrap();
         assert_eq!(event["event"], "model-fallback");
+        assert!(event["ts"].as_u64().is_some());
+        assert!(event["reason"].as_str().unwrap().len() <= 500);
         assert_eq!(event["from"], "acme/first");
         assert_eq!(event["to"], "globex/second");
         if missing {
@@ -115,6 +118,41 @@ fn fallback_and_handover_follow_the_contract() {
     check(401, false, false);
     check(404, true, false);
     check(200, false, true);
+}
+
+#[test]
+fn no_listed_alternative_calls_the_resolved_model() {
+    let stub = Stub::with_catalogue(
+        vec![Response::json(
+            200,
+            json!({"model":"acme/first","choices":[{"message":{"content":"{\"answer\":\"ok\"}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        )],
+        Response::json(200, json!({"data":[]})),
+    );
+    let key = ["synthetic", "conformance", &std::process::id().to_string()].join("-");
+    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url()).unwrap();
+    let config = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"mid":["acme/first","globex/second"]}}}"#,
+    ))
+    .unwrap();
+    let resolution = adlc_models::resolve(&config, &Role::Reviewer("test".into()));
+    let answer = call_with_fallback(
+        &provider,
+        &config,
+        &resolution,
+        FallbackCall {
+            step: "review",
+            packet: "data",
+            schema: json!({}),
+            spend: None,
+            log: None,
+            builder_family: None,
+            reviewer_families: &[],
+            deadline: None,
+        },
+    );
+    assert!(answer.reply.is_ok());
+    assert_eq!(model_requests(&stub), ["acme/first"]);
 }
 
 #[test]

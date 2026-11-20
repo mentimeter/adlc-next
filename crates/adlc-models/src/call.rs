@@ -50,6 +50,14 @@ pub fn judge_source(
     cfg: &crate::ModelsConfig,
     provider: &dyn Provider,
 ) -> (crate::ModelId, JudgeSource, Option<String>) {
+    judge_source_until(cfg, provider, None)
+}
+
+fn judge_source_until(
+    cfg: &crate::ModelsConfig,
+    provider: &dyn Provider,
+    deadline: Option<std::time::Instant>,
+) -> (crate::ModelId, JudgeSource, Option<String>) {
     let fallback = crate::resolve(cfg, &crate::Role::Judge);
     if fallback.strength.is_none() {
         return (fallback.model, JudgeSource::Pinned, None);
@@ -62,7 +70,11 @@ pub fn judge_source(
         );
     }
     let jev = crate::ModelId::parse(crate::JEV).expect("built-in judge id");
-    let reason = match provider.lists(&jev) {
+    let listed = match deadline {
+        Some(deadline) => provider.lists_with_deadline(&jev, deadline),
+        None => provider.lists(&jev),
+    };
+    let reason = match listed {
         Some(true) => return (jev, JudgeSource::Jev, None),
         Some(false) => "Jev is not listed by the gateway",
         None => "Jev availability is unknown (no key or catalogue unavailable)",
@@ -80,12 +92,16 @@ pub fn call_judge(
     spend: Option<&Path>,
     usable: &dyn Fn(&Value) -> bool,
 ) -> JudgeAnswer {
-    let (selected, source, note) = judge_source(cfg, provider);
+    let deadline = std::time::Instant::now() + judge_wall_limit(cfg);
+    let deadline = provider
+        .deadline()
+        .map_or(deadline, |old| old.min(deadline));
+    let (selected, source, note) = judge_source_until(cfg, provider, Some(deadline));
     let resolution = crate::resolve(cfg, &crate::Role::Judge);
     if source == JudgeSource::Fallback
         || source == JudgeSource::Jev
             && provider.preferred_judge().is_none()
-            && provider.lists_as_non_language(&selected)
+            && provider.lists_as_non_language_with_deadline(&selected, deadline)
     {
         let log = spend.map(|path| path.with_file_name("log.jsonl"));
         let answer = call_with_fallback(
@@ -100,6 +116,7 @@ pub fn call_judge(
                 log: log.as_deref(),
                 builder_family: None,
                 reviewer_families: &[],
+                deadline: Some(deadline),
             },
         );
         let note = if answer.resolution.model != resolution.model {
@@ -138,23 +155,12 @@ pub fn call_judge(
         Err(error) => (format!("{label} failed: {error}"), error.to_string()),
     };
     let mut fallback = crate::resolve(cfg, &crate::Role::Judge);
-    if !usable_candidate(provider, &fallback.model) {
-        if let Some(candidate) = fallback_candidates(cfg, &fallback, None, &[])
+    if !usable_candidate(provider, &fallback.model, Some(deadline))
+        && let Some(candidate) = fallback_candidates(cfg, &fallback, None, &[])
             .into_iter()
-            .find(|candidate| usable_candidate(provider, &candidate.model))
-        {
-            fallback = candidate;
-        } else {
-            return JudgeAnswer {
-                reply: Err(ProviderError::Transport {
-                    message: "No listed model is available for the judge fallback.".into(),
-                    next: "Configure a listed judge fallback, then retry.",
-                }),
-                model: first.model,
-                source: JudgeSource::Jev,
-                note: first.note,
-            };
-        }
+            .find(|candidate| listed_candidate(provider, &candidate.model, Some(deadline)))
+    {
+        fallback = candidate;
     }
     let mut from = fallback.clone();
     from.family = first.model.family().into();
@@ -174,7 +180,15 @@ pub fn call_judge(
         fallback.model.as_str()
     ));
     JudgeAnswer {
-        reply: call_role(provider, &fallback, step, packet, schema, spend),
+        reply: call_role_with_deadline(
+            provider,
+            &fallback,
+            step,
+            packet,
+            schema,
+            spend,
+            Some(deadline),
+        ),
         model: public_model(provider, &fallback.model),
         source: JudgeSource::Fallback,
         note: public_note(provider, note),
@@ -283,6 +297,7 @@ pub struct FallbackCall<'a> {
     pub log: Option<&'a Path>,
     pub builder_family: Option<&'a str>,
     pub reviewer_families: &'a [String],
+    pub deadline: Option<std::time::Instant>,
 }
 
 pub struct FallbackAnswer {
@@ -290,8 +305,32 @@ pub struct FallbackAnswer {
     pub reply: Result<ModelReply, ProviderError>,
 }
 
-fn usable_candidate(provider: &dyn Provider, model: &crate::ModelId) -> bool {
-    provider.lists(model) != Some(false) && !provider.lists_as_non_language(model)
+fn usable_candidate(
+    provider: &dyn Provider,
+    model: &crate::ModelId,
+    deadline: Option<std::time::Instant>,
+) -> bool {
+    match deadline {
+        Some(deadline) => {
+            provider.lists_with_deadline(model, deadline) != Some(false)
+                && !provider.lists_as_non_language_with_deadline(model, deadline)
+        }
+        None => provider.lists(model) != Some(false) && !provider.lists_as_non_language(model),
+    }
+}
+
+fn listed_candidate(
+    provider: &dyn Provider,
+    model: &crate::ModelId,
+    deadline: Option<std::time::Instant>,
+) -> bool {
+    match deadline {
+        Some(deadline) => {
+            provider.lists_with_deadline(model, deadline) == Some(true)
+                && !provider.lists_as_non_language_with_deadline(model, deadline)
+        }
+        None => provider.lists(model) == Some(true) && !provider.lists_as_non_language(model),
+    }
 }
 
 fn record_fallback(
@@ -305,7 +344,10 @@ fn record_fallback(
     let Some(log) = log else {
         return Ok(());
     };
-    let mut event = provider.scrub_value(&serde_json::json!({"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64);
+    let mut event = provider.scrub_value(&serde_json::json!({"ts":ts,"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     if let Some(fields) = event.as_object_mut() {
@@ -314,6 +356,16 @@ fn record_fallback(
                 *value = Value::String(adlc_evidence::scrub(text, &known));
             }
         }
+    }
+    if let Some(Value::String(reason)) = event.get_mut("reason")
+        && reason.len() > 500
+    {
+        let mut end = 497;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        reason.push_str("...");
     }
     let result = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
@@ -335,38 +387,40 @@ pub fn call_with_fallback(
     resolution: &Resolution,
     call: FallbackCall<'_>,
 ) -> FallbackAnswer {
+    let deadline = match (call.deadline, provider.deadline()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     let mut candidates =
-        fallback_candidates(cfg, resolution, call.builder_family, call.reviewer_families)
-            .into_iter()
-            .filter(|candidate| usable_candidate(provider, &candidate.model));
+        fallback_candidates(cfg, resolution, call.builder_family, call.reviewer_families);
     let mut selected = resolution.clone();
-    if resolution.strength.is_some() && !usable_candidate(provider, &selected.model) {
-        if let Some(next) = candidates.next() {
-            if let Err(error) = record_fallback(provider, call.log, &selected, &next, "not listed")
-            {
-                return FallbackAnswer {
-                    resolution: selected,
-                    reply: Err(error),
-                };
-            }
-            selected = next;
-        } else {
+    if resolution.strength.is_some()
+        && !usable_candidate(provider, &selected.model, deadline)
+        && let Some(index) = candidates
+            .iter()
+            .position(|candidate| listed_candidate(provider, &candidate.model, deadline))
+    {
+        let next = candidates[index].clone();
+        candidates.drain(..=index);
+        if let Err(error) = record_fallback(provider, call.log, &selected, &next, "not listed") {
             return FallbackAnswer {
                 resolution: selected,
-                reply: Err(ProviderError::Transport {
-                    message: "No listed model is available for this role.".into(),
-                    next: "Configure a listed model for the role, then retry.",
-                }),
+                reply: Err(error),
             };
         }
+        selected = next;
     }
-    let first = call_role(
+    let mut candidates = candidates
+        .into_iter()
+        .filter(|candidate| usable_candidate(provider, &candidate.model, deadline));
+    let first = call_role_with_deadline(
         provider,
         &selected,
         call.step,
         call.packet,
         call.schema.clone(),
         call.spend,
+        deadline,
     );
     let retry = match &first {
         Err(ProviderError::Http { status, .. }) => {
@@ -375,7 +429,12 @@ pub fn call_with_fallback(
         Err(ProviderError::Transport { .. } | ProviderError::BadReply { .. }) => true,
         _ => false,
     };
-    if retry && let Some(next) = candidates.next() {
+    if retry
+        && let Some(next) = candidates.next()
+        && deadline.is_none_or(|deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now()) >= next.timeout
+        })
+    {
         let reason = first.as_ref().unwrap_err().to_string();
         if let Err(error) = record_fallback(provider, call.log, &selected, &next, &reason) {
             return FallbackAnswer {
@@ -383,13 +442,22 @@ pub fn call_with_fallback(
                 reply: Err(error),
             };
         }
-        let reply = call_role(
+        if deadline.is_some_and(|deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now()) < next.timeout
+        }) {
+            return FallbackAnswer {
+                resolution: selected,
+                reply: first,
+            };
+        }
+        let reply = call_role_with_deadline(
             provider,
             &next,
             call.step,
             call.packet,
             call.schema,
             call.spend,
+            deadline,
         );
         return FallbackAnswer {
             resolution: next,
@@ -531,11 +599,26 @@ pub fn call_role(
     schema: Value,
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
+    call_role_with_deadline(provider, resolution, step, packet, schema, spend, None)
+}
+
+fn call_role_with_deadline(
+    provider: &dyn Provider,
+    resolution: &Resolution,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    deadline: Option<std::time::Instant>,
+) -> Result<ModelReply, ProviderError> {
     if resolution.role.reads_repo() {
         return Err(ProviderError::HarnessRole);
     }
     let request = role_request(resolution, packet, schema);
-    let result = provider.send(&request);
+    let result = match deadline {
+        Some(deadline) => provider.send_with_deadline(&request, deadline),
+        None => provider.send(&request),
+    };
     let unknown = crate::Usage {
         tokens_in: 0,
         tokens_out: 0,

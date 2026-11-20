@@ -92,13 +92,71 @@ impl JudgeProvider {
     }
 
     fn scrub(&self, text: &str) -> String {
-        let text = self
+        let keys: Vec<_> = self
             .gateway_key
-            .as_ref()
-            .map_or_else(|| text.to_owned(), |key| key.scrub(text));
-        self.endpoint_key
-            .as_ref()
-            .map_or(text.clone(), |key| key.scrub(&text))
+            .iter()
+            .chain(self.endpoint_key.iter())
+            .collect();
+        ApiKey::scrub_ordered(&keys, text, "<redacted>")
+    }
+
+    fn endpoint_error(error: ProviderError) -> ProviderError {
+        const NEXT: &str = "Check ADLC_JUDGE_URL and ADLC_JUDGE_API_KEY, then retry.";
+        let message = |text: String| {
+            text.replace("ADLC_AI_GATEWAY_URL", "ADLC_JUDGE_URL")
+                .replace("AI_GATEWAY_API_KEY", "ADLC_JUDGE_API_KEY")
+                .replace("AI Gateway", "judge endpoint")
+                .replace("gateway", "judge endpoint")
+        };
+        match error {
+            ProviderError::Http { status, body } => ProviderError::Transport {
+                message: format!("Judge endpoint returned HTTP {status}: {body}."),
+                next: NEXT,
+            },
+            ProviderError::Transport { message: text, .. } => ProviderError::Transport {
+                message: message(text),
+                next: NEXT,
+            },
+            ProviderError::Timeout {
+                call_limit,
+                message: text,
+                ..
+            } => ProviderError::Timeout {
+                call_limit,
+                message: message(text),
+                next: NEXT,
+            },
+            ProviderError::BadReply {
+                message: text,
+                usage,
+                ..
+            } => ProviderError::BadReply {
+                message: message(text),
+                usage,
+                next: NEXT,
+            },
+            ProviderError::NoKey => ProviderError::Transport {
+                message: "The judge endpoint key is missing.".into(),
+                next: NEXT,
+            },
+            other => other,
+        }
+    }
+
+    fn scrub_json(&self, value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.scrub(text)),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.scrub_json(item)).collect())
+            }
+            Value::Object(fields) => Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, value)| (self.scrub(key), self.scrub_json(value)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
 
     fn scrub_error(&self, error: ProviderError) -> ProviderError {
@@ -163,6 +221,30 @@ impl EndpointDeadline for Result<GatewayProvider, ProviderError> {
 }
 
 impl Provider for JudgeProvider {
+    fn deadline(&self) -> Option<Instant> {
+        self.gateway
+            .as_ref()
+            .and_then(Provider::deadline)
+            .or_else(|| {
+                self.endpoint
+                    .as_ref()
+                    .and_then(|endpoint| endpoint.provider.as_ref().ok())
+                    .and_then(Provider::deadline)
+            })
+    }
+    fn send_with_deadline(
+        &self,
+        request: &ModelRequest,
+        deadline: Instant,
+    ) -> Result<ModelReply, ProviderError> {
+        self.scrub_result(
+            self.gateway
+                .as_ref()
+                .map_or(Err(ProviderError::NoKey), |provider| {
+                    provider.send_with_deadline(request, deadline)
+                }),
+        )
+    }
     fn preferred_judge(&self) -> Option<(ModelId, String)> {
         self.endpoint
             .as_ref()
@@ -180,20 +262,14 @@ impl Provider for JudgeProvider {
             }) => Err(error.clone()),
             None => Err(ProviderError::NoKey),
         };
-        self.scrub_result(result)
+        self.scrub_result(result.map_err(Self::endpoint_error))
     }
     fn scrub_value(&self, value: &Value) -> Value {
         let value = self
             .gateway
             .as_ref()
             .map_or_else(|| value.clone(), |provider| provider.scrub_value(value));
-        let value = self
-            .gateway_key
-            .as_ref()
-            .map_or_else(|| value.clone(), |key| key.scrub_value(&value));
-        self.endpoint_key
-            .as_ref()
-            .map_or(value.clone(), |key| key.scrub_value(&value))
+        self.scrub_json(&value)
     }
     fn lists(&self, model: &ModelId) -> Option<bool> {
         self.gateway
@@ -204,6 +280,16 @@ impl Provider for JudgeProvider {
         self.gateway
             .as_ref()
             .is_some_and(|provider| provider.lists_as_non_language(model))
+    }
+    fn lists_with_deadline(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
+        self.gateway
+            .as_ref()
+            .and_then(|provider| provider.lists_with_deadline(model, deadline))
+    }
+    fn lists_as_non_language_with_deadline(&self, model: &ModelId, deadline: Instant) -> bool {
+        self.gateway
+            .as_ref()
+            .is_some_and(|provider| provider.lists_as_non_language_with_deadline(model, deadline))
     }
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         self.scrub_result(
@@ -216,6 +302,23 @@ impl Provider for JudgeProvider {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlapping_keys_are_scrubbed_longest_first() {
+        let short = ["synthetic", "prefix"].join("-");
+        let suffix = ["private", "tail"].join("-");
+        let long = format!("{short}-{suffix}");
+        let provider = super::JudgeProvider {
+            gateway: None,
+            endpoint: None,
+            gateway_key: Some(super::ApiKey::new(short).unwrap()),
+            endpoint_key: Some(super::ApiKey::new(long.clone()).unwrap()),
+        };
+        let output = provider.scrub(&long);
+        assert!(!output.contains(&suffix), "{output}");
+        let value = super::Provider::scrub_value(&provider, &serde_json::json!({"answer":long}));
+        assert!(!value.to_string().contains(&suffix), "{value}");
+    }
+
     #[test]
     fn endpoint_requires_https_except_in_stub_tests() {
         assert!(!super::valid_endpoint_url(

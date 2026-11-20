@@ -5,16 +5,19 @@ Status: proposed (#363, #361).
 ## Decision
 
 Packet-only roles resolved from a strength use the configured models in order. Skip models the catalogue reports as
-missing or non-language. Keep the reviewer and second-opinion family rules. After a call, try at most one more
-candidate for HTTP 400, 404, 408, 429 or 5xx, transport errors and bad replies. Record the switch and its scrubbed
-reason in the run log; spend records name each called model.
+missing or non-language only when another candidate is listed; otherwise call the resolved model. Keep the existing
+reviewer and second-opinion family rules. After a call, try at most one more candidate for HTTP 400, 404, 408, 429 or
+5xx, transport errors and bad replies. Reviewers and second-opinion share one strength wall limit with the fallback;
+the fallback-source judge uses its judge wall limit. Do not make a fallback call without its full call limit left.
+Record the switch and its scrubbed, capped reason in the run log; spend records name each called model.
 
 Authentication failures, missing keys, spend failures, harness roles and non-judge timeouts hand over without a
-second call. A model pin never falls back. If the spend record cannot be saved, do not make another paid call.
+second call. A pinned resolution never falls back; eval-owner is pinned. If the spend record cannot be saved, do not make another paid call.
 
 The judge keeps its separate preferred attempt: a configured endpoint, or Jev when the gateway lists it. On a failed
 or unusable preferred reply, the resolved cheap judge gets one call through the gateway. If discovery reports that
-model missing or non-language, use the next available model of that strength. A preferred timeout may also fall back
+model missing or non-language, use the next available model of that strength, or the resolved model if none is available.
+A preferred timeout may also fall back
 within the existing wall limit. Chat approval gets only one call. A configured judge strength changes the
 resolved fallback; a pin bypasses the preferred attempt.
 

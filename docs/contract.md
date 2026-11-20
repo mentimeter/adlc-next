@@ -846,8 +846,9 @@ PATH failures still exit one. New checks appear before the signing-key limit not
 sources, including `.git/info/exclude` and `core.excludesFile`.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
 Doctor also lists each supported role and configured reviewer: its model, strength or pin, effort, and any family
-advice. **Proposed (#363).** When discovery says the first strength model is not listed and another candidate is
-available, the role line names that fallback. The judge line names its selection and reason.
+advice. **Proposed (#363).** For packet-only roles, when discovery says the first strength model is not listed and
+another candidate is available, the role line names that fallback. Harness roles do not advertise it. The judge line
+names its selection and reason.
 **Proposed (#361).** An unpinned judge with `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` shows the endpoint host,
 selected model and gateway fallback. A URL without a key prints a missing line naming `ADLC_JUDGE_API_KEY`.
 Doctor never prints either key. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
@@ -1647,7 +1648,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `judge` | Direct call | Configured endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
-| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
+| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
 **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
@@ -1672,14 +1673,15 @@ tools. The core calls it, not the main agent, at three points:
   is kept; the run output and doctor show an advisory note. When only one family is available, the statement says so.
 - The policy maps each role to a strength or a model, and may change any row above.
 - **Proposed (#363).** For packet-only roles resolved from a strength, walk the remaining models of that strength in
-  order. Skip models the catalogue reports missing or non-language. Reviewers prefer a family other than the builder's;
-  second-opinion keeps its family rule. A pinned second-opinion keeps its model, with advice if it shares a reviewer's
-  family; it refuses a pin in the builder's family. After a call fails, make at most one fallback call. HTTP 400, 404, 408, 429
-  and 5xx, transport failures and bad replies can fall back. HTTP 401 or 403, no key, spend failures, harness roles and
-  non-judge timeouts hand over without another call. The judge keeps its preferred-attempt rule below. Pinned roles never
-  fall back. This does not change harness dispatch.
-  Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `role`, `from`, `to` and `reason`.
-  Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
+  order. Skip models the catalogue reports missing or non-language when another candidate is listed; otherwise call
+  the resolved model. Reviewers prefer a family other than the builder's; second-opinion keeps its existing family rule.
+  After a call fails, make at most one fallback call. HTTP 400, 404, 408, 429 and 5xx, transport failures and bad replies
+  can fall back. HTTP 401 or 403, no key, spend failures, harness roles and non-judge timeouts hand over without another
+  call. The judge keeps its preferred-attempt rule below. A pinned resolution never falls back. This does not change
+  harness dispatch. A reviewer or second-opinion call shares one strength wall limit with its fallback; skip a fallback
+  if less than its call limit remains. The fallback-source judge follows the same check within its judge wall limit.
+  Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
+  capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 
 **Proposed (#361).** A pinned judge uses the gateway. Otherwise, when both `ADLC_JUDGE_URL` and
 `ADLC_JUDGE_API_KEY` are set, the judge calls that compatible chat-completions endpoint directly, without a catalogue check.
@@ -1688,8 +1690,8 @@ unset or empty uses Jev. Without both settings, use Jev when the gateway lists i
 
 The judge tries its preferred model at most once, with no effort override and the cheap call limit. If that call fails
 or returns an unusable typed answer, the resolved cheap judge answers once through the gateway instead. If discovery
-reports that model missing or non-language, use the next available model of that strength. A configured judge strength
-changes that fallback. A pinned judge skips the preferred model and fallback. When no preferred call is made, the
+reports that model missing or non-language, use the next available model of that strength when one exists; otherwise
+call the resolved model. A configured judge strength changes that fallback. A pinned judge skips the preferred model and fallback. When no preferred call is made, the
 resolved judge can use the strength fallback rule above. The run log and spend records name the model that
 answered; a preferred endpoint note names its host. A billed but unusable reply keeps its own spend entry. If spend
 cannot be saved, stop without another paid call. Chat approval uses the first model selected for the judge role and
@@ -1804,8 +1806,8 @@ disable further calls in that settlement. Invalid answer shapes or options still
 Serialized packets over 64 KiB use `packet-too-large` and `otherwise` before any provider call.
 
 For owner-model runs, `eval.json` also pins `gateway_digest`: SHA-256 of the startup gateway URL
-(including the default), credential environment value and curl selection. Raw credentials are never
-recorded. A later process with different inputs refuses `eval-config-changed` before sending anything.
+(including the default), credential environment value, curl selection, `ADLC_JUDGE_URL` and `ADLC_JUDGE_MODEL`.
+The judge key is not included. Raw credentials are never recorded. A later process with different inputs refuses `eval-config-changed` before sending anything.
 Resuming or verifying these runs requires the same inputs. Older owner-model records without this pin
 must be restarted.
 

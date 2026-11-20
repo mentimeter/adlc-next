@@ -1,21 +1,13 @@
 use adlc_models::{ModelsConfig, Role, resolve, resolve_second_opinion};
 
 #[test]
-fn pinned_second_opinion_does_not_switch_to_another_family() {
-    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":"acme/builder","frontier":"third/model"},"roles":{"second-opinion":"globex/pinned"}}}"#)).unwrap();
-    let builder = resolve(&cfg, &Role::Builder);
-    let second = resolve_second_opinion(&cfg, &builder, &["globex".into()]).unwrap();
-    assert_eq!(second.model.as_str(), "globex/pinned");
-    assert!(second.strength.is_none());
-    assert!(second.note.unwrap().contains("reviewers' family"));
-
-    let cfg = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"mid":"acme/builder","frontier":"third/model"},"roles":{"second-opinion":"acme/pinned"}}}"#)).unwrap();
-    let builder = resolve(&cfg, &Role::Builder);
-    assert!(
-        resolve_second_opinion(&cfg, &builder, &[])
-            .unwrap_err()
-            .contains("another family")
-    );
+fn second_opinion_uses_original_family_selection_with_a_pin() {
+    for pin in ["globex/pinned", "acme/pinned"] {
+        let cfg = ModelsConfig::from_config_json(Some(&serde_json::json!({"models":{"strengths":{"mid":"acme/builder","frontier":"third/model"},"roles":{"second-opinion":pin}}}).to_string())).unwrap();
+        let builder = resolve(&cfg, &Role::Builder);
+        let second = resolve_second_opinion(&cfg, &builder, &["globex".into()]).unwrap();
+        assert_eq!(second.model.as_str(), "third/model");
+    }
 }
 
 #[test]

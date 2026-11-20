@@ -130,12 +130,6 @@ pub fn prerequisite_checks(
             "AI_GATEWAY_API_KEY is not set",
             "set AI_GATEWAY_API_KEY in the shell or app that starts OpenCode",
         ),
-        (
-            "gh-auth",
-            auth,
-            "gh is missing, not signed in or did not answer within 5 seconds",
-            "gh auth login",
-        ),
     ]
     .into_iter()
     .map(|(name, ready, what, fix)| {
@@ -146,21 +140,27 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
-    if !auth {
+    let gh_line = if auth {
+        "gh-auth: ok".into()
+    } else {
         let gh = env("GH_CONFIG_DIR").filter(|value| !value.is_empty());
         let xdg = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
+        let failure =
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds";
         if let Some(gh) = gh {
-            lines[2] = format!(
-                "gh-auth: missing: gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
-            );
+            format!(
+                "{failure}; gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
+            )
         } else if let Some(xdg) = xdg {
-            let path = Path::new(&xdg).join("gh");
-            lines[2] = format!(
-                "gh-auth: missing: gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode, or run gh auth login",
-                path.display()
-            );
+            format!(
+                "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
+                Path::new(&xdg).join("gh").display()
+            )
+        } else {
+            format!("{failure}. Fix: gh auth login")
         }
-    }
+    };
+    lines.push(gh_line);
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
         let enabled = value.trim().eq_ignore_ascii_case("true");
@@ -690,28 +690,31 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         let fallback = provider
             .as_ref()
             .and_then(|provider| {
-                if resolution.strength.is_none() || provider.lists(&resolution.model) != Some(false)
-                {
+                if role.reads_repo() || resolution.strength.is_none() {
                     return None;
                 }
-                adlc_models::call::fallback_candidates(
+                let candidates = adlc_models::call::fallback_candidates(
                     &config,
                     &resolution,
                     Some(&builder.family),
                     &[],
-                )
-                .into_iter()
-                .find(|candidate| {
-                    provider.lists(&candidate.model) != Some(false)
-                        && !provider.lists_as_non_language(&candidate.model)
-                })
-                .map(|candidate| {
-                    format!(
-                        ", fallback {} ({} not listed)",
-                        candidate.model.as_str(),
-                        resolution.model.as_str()
-                    )
-                })
+                );
+                if candidates.is_empty() || provider.lists(&resolution.model) != Some(false) {
+                    return None;
+                }
+                candidates
+                    .into_iter()
+                    .find(|candidate| {
+                        provider.lists(&candidate.model) != Some(false)
+                            && !provider.lists_as_non_language(&candidate.model)
+                    })
+                    .map(|candidate| {
+                        format!(
+                            ", fallback {} ({} not listed)",
+                            candidate.model.as_str(),
+                            resolution.model.as_str()
+                        )
+                    })
             })
             .unwrap_or_default();
         let mut model = resolution.model.clone();

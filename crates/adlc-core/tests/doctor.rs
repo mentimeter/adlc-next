@@ -60,10 +60,13 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
 fn doctor_discovers_unpinned_roles_with_a_pinned_judge() {
     let root = scratch_repo("doctor-pinned-judge-unpinned-roles");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"],"frontier":["acme/first","globex/next"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
     let stub = adlc_models::stub::Stub::with_catalogue(
         vec![],
-        adlc_models::stub::Response::json(200, serde_json::json!({"data":[{"id":"globex/mid"}]})),
+        adlc_models::stub::Response::json(
+            200,
+            serde_json::json!({"data":[{"id":"globex/mid"},{"id":"globex/next"}]}),
+        ),
     );
     let output = model_doctor(&root, &stub, true);
     assert!(output.status.success());
@@ -74,12 +77,19 @@ fn doctor_discovers_unpinned_roles_with_a_pinned_judge() {
     );
     let line = text
         .lines()
-        .find(|line| line.starts_with("model builder:"))
+        .find(|line| line.starts_with("model second-opinion:"))
         .unwrap();
     assert!(
-        line.contains("fallback globex/mid (acme/mid not listed)"),
+        line.contains("fallback globex/next (acme/first not listed)"),
         "{line}"
     );
+    for name in ["planner", "builder", "verifier", "fixer"] {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("model {name}:")))
+            .unwrap();
+        assert!(!line.contains(", fallback "), "{line}");
+    }
     assert_eq!(stub.catalogue_requests().len(), 1);
     assert!(stub.requests().is_empty());
 }
@@ -148,7 +158,7 @@ fn doctor_reports_unlisted_role_fallback() {
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     std::fs::write(
         root.join(".adlc/config.json"),
-        r#"{"models":{"strengths":{"mid":["acme/first","globex/next"]}}}"#,
+        r#"{"models":{"strengths":{"frontier":["acme/first","globex/next"]}}}"#,
     )
     .unwrap();
     let stub = adlc_models::stub::Stub::with_catalogue(
@@ -160,7 +170,7 @@ fn doctor_reports_unlisted_role_fallback() {
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text
         .lines()
-        .find(|line| line.starts_with("model builder:"))
+        .find(|line| line.starts_with("model second-opinion:"))
         .unwrap();
     assert!(
         line.contains("fallback globex/next (acme/first not listed)"),
@@ -328,7 +338,7 @@ fn doctor_keeps_pins_and_shows_same_family_advice() {
     use adlc_models::stub::Stub;
     let root = scratch_repo("doctor-pinned-models");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"planner":"acme/planner","builder":"acme/mid","verifier":"acme/verifier","fixer":"acme/fixer","second-opinion":"globex/second","reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"mid":["acme/mid","globex/mid"]},"roles":{"reviewer":{"model":"acme/default","effort":"high"},"reviewer.tests":"acme/tests","judge":"acme/judge"}}}"#).unwrap();
     let stub = Stub::start(vec![]);
     let output = model_doctor(&root, &stub, true);
     assert!(output.status.success());
@@ -390,6 +400,21 @@ fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
     support::write_executable(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
     let path = std::env::join_paths([root.as_path(), binary_dir()]).unwrap();
     let start = Instant::now();
+    let output = doctor(&root, true, Path::new(&path));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("gh-auth: missing:"), "{text}");
+    assert!(text.contains("did not answer within 5 seconds"), "{text}");
+    assert!(text.contains("Fix: gh auth login"), "{text}");
+    assert!(
+        text.contains("$XDG_CONFIG_HOME/gh") && text.contains("GH_CONFIG_DIR"),
+        "{text}"
+    );
+
+    let start = Instant::now();
     let output = doctor(&root, false, Path::new(&path));
     let elapsed = start.elapsed();
     assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
@@ -399,18 +424,6 @@ fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
     assert!(text.contains("gh-auth: missing:"), "{text}");
     assert!(text.contains("did not answer within 5 seconds"), "{text}");
     assert!(text.contains("Fix: gh auth login"), "{text}");
-
-    let start = Instant::now();
-    let output = doctor(&root, true, Path::new(&path));
-    let elapsed = start.elapsed();
-    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("gh-auth: missing:"), "{text}");
-    assert!(text.contains("$XDG_CONFIG_HOME/gh"), "{text}");
-    assert!(text.contains("GH_CONFIG_DIR"), "{text}");
-    assert!(text.contains("gh auth login"), "{text}");
 }
 
 #[test]

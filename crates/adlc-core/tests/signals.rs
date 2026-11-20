@@ -1248,10 +1248,7 @@ fn judge_log_and_spend_name_the_answering_model() {
         replies.push(Response::json(200, json!({"model":model,"choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}})));
         run.stub = Stub::with_catalogue(
             replies,
-            Response::json(
-                200,
-                json!({"data":[{"id":adlc_models::JEV},{"id":"acme/small"}]}),
-            ),
+            Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
         );
         let mut config = json!({"models":{"strengths":{"cheap":"acme/small"}}});
         if source == "pinned" {

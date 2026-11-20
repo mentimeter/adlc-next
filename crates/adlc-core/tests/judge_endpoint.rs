@@ -118,6 +118,75 @@ fn evidence(root: &Path, started: &Value) -> String {
 }
 
 #[test]
+fn eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key() {
+    const CHILD: &str = "ADLC_TEST_DIGEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let repo = std::env::var_os("ADLC_TEST_DIGEST_REPO").unwrap();
+        let config = std::env::var_os("ADLC_TEST_DIGEST_CONFIG").unwrap();
+        let mode = adlc_core::eval::EvalMode::load(Path::new(&repo), Path::new(&config)).unwrap();
+        println!("digest={}", mode.record().gateway_digest.unwrap());
+        return;
+    }
+    let root = support::scratch_repo("eval-endpoint-digest");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("eval-endpoint-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, r#"{"schema":"adlc.eval/1","questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}}"#).unwrap();
+    let digest = |url: &str, model: &str, key: &str| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("ADLC_TEST_DIGEST_REPO", &root)
+            .env("ADLC_TEST_DIGEST_CONFIG", &path)
+            .env("ADLC_JUDGE_URL", url)
+            .env("ADLC_JUDGE_MODEL", model)
+            .env("ADLC_JUDGE_API_KEY", key)
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env_remove("ADLC_AI_GATEWAY_URL")
+            .env_remove("ADLC_CURL")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split("digest=")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let key = secret("digest-a");
+    let first = digest("https://first.example.test/v1", "acme/first", &key);
+    assert_ne!(
+        first,
+        digest("https://second.example.test/v1", "acme/first", &key)
+    );
+    assert_ne!(
+        first,
+        digest("https://first.example.test/v1", "acme/second", &key)
+    );
+    assert_eq!(
+        first,
+        digest(
+            "https://first.example.test/v1",
+            "acme/first",
+            &secret("digest-b")
+        )
+    );
+}
+
+#[test]
 fn endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys() {
     if signing_fixture::isolated(
         "endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys",
@@ -300,4 +369,20 @@ fn endpoint_failure_falls_back_to_gateway_and_scrubs_both_keys() {
         !saved.contains(&endpoint_key) && !saved.contains(&gateway_key),
         "{saved}"
     );
+    let dir = root.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "model-fallback")
+        .unwrap();
+    let reason = event["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("ADLC_JUDGE_URL") && reason.contains("ADLC_JUDGE_API_KEY"),
+        "{reason}"
+    );
+    assert!(!reason.contains("AI_GATEWAY_API_KEY"), "{reason}");
 }

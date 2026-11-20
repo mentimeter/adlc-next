@@ -30,12 +30,16 @@ fn provider(stub: &Stub) -> GatewayProvider {
 }
 
 #[test]
-fn unlisted_only_cheap_judge_makes_no_model_call() {
+fn unlisted_only_cheap_judge_is_called_when_no_alternative_is_listed() {
     let cfg = support::config();
-    let stub = Stub::with_catalogue(vec![], Response::json(200, json!({"data":[]})));
+    let stub = Stub::with_catalogue(
+        vec![Response::json(200, support::completion())],
+        Response::json(200, json!({"data":[]})),
+    );
     let answer = ask(&provider(&stub), &cfg, None);
-    assert!(answer.reply.is_err());
-    assert!(stub.requests().is_empty());
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "acme/small");
+    assert_eq!(stub.requests().len(), 1);
 }
 
 #[test]
@@ -60,6 +64,74 @@ fn non_language_jev_uses_the_next_listed_cheap_model() {
         serde_json::from_str::<Value>(&stub.requests()[0].body).unwrap()["model"],
         "globex/small"
     );
+}
+
+#[test]
+fn judge_discovery_respects_the_provider_deadline() {
+    use std::time::{Duration, Instant};
+    struct SlowDiscovery {
+        provider: GatewayProvider,
+        deadline: Instant,
+    }
+    impl Provider for SlowDiscovery {
+        fn deadline(&self) -> Option<Instant> {
+            Some(self.deadline)
+        }
+        fn lists(&self, _: &ModelId) -> Option<bool> {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        }
+        fn lists_with_deadline(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
+            self.provider.lists_with_deadline(model, deadline)
+        }
+        fn lists_as_non_language_with_deadline(&self, model: &ModelId, deadline: Instant) -> bool {
+            self.provider
+                .lists_as_non_language_with_deadline(model, deadline)
+        }
+        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+            self.provider.send(request)
+        }
+        fn send_with_deadline(
+            &self,
+            request: &ModelRequest,
+            deadline: Instant,
+        ) -> Result<ModelReply, ProviderError> {
+            self.provider.send_with_deadline(request, deadline)
+        }
+    }
+    let stub = Stub::with_catalogue(vec![], Response::stall(Duration::from_secs(2)));
+    let start = Instant::now();
+    let provider = SlowDiscovery {
+        provider: provider(&stub),
+        deadline: start + Duration::from_millis(200),
+    };
+    let answer = ask(&provider, &support::config(), None);
+    assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn fallback_source_judge_does_not_retry_without_a_full_call_budget() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::stall(std::time::Duration::from_secs(2)),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"acme/small"},{"id":"globex/small"}]}),
+        ),
+    );
+    let provider = provider(&stub)
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(61));
+    let answer = ask(&provider, &cfg, None);
+    assert!(answer.reply.is_err());
+    assert_eq!(stub.requests().len(), 1);
 }
 
 #[test]
@@ -117,7 +189,7 @@ fn uses_jev_when_listed_without_effort_at_cheap_timeout() {
 
 #[test]
 fn falls_back_when_missing_or_catalogue_unknown() {
-    for catalogue in [None, Some(vec![ModelId::parse("acme/small").unwrap()])] {
+    for catalogue in [None, Some(vec![])] {
         let mut provider = ScriptedProvider::new(vec![Ok(support::reply(None))]);
         let reason = if let Some(catalogue) = catalogue {
             provider = provider.with_catalogue(catalogue);
@@ -196,7 +268,7 @@ fn falls_back_once_on_jev_decision_model_400() {
             ),
             Response::json(200, support::completion()),
         ],
-        Response::json(200, json!({"data":[{"id":JEV},{"id":"acme/small"}]})),
+        Response::json(200, json!({"data":[{"id":JEV}]})),
     );
     let answer = ask(&provider(&stub), &support::config(), None);
     assert!(answer.reply.is_ok());
@@ -223,7 +295,7 @@ fn unusable_jev_reply_records_both_billed_models() {
     let mut unusable = support::reply(Some(0.01));
     unusable.answer = json!({"wrong":true});
     let provider = ScriptedProvider::new(vec![Ok(unusable), Ok(support::reply(Some(0.02)))])
-        .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
+        .with_catalogue(vec![jev()]);
     let path = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
@@ -252,7 +324,7 @@ fn malformed_billed_jev_reply_falls_back_and_records_unknown_usage() {
         }),
         Ok(support::reply(None)),
     ])
-    .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
+    .with_catalogue(vec![jev()]);
     let path = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
@@ -343,7 +415,7 @@ fn judge_source_only_discovers_and_does_not_call_a_model() {
 fn fallback_failure_is_returned_without_a_third_call() {
     let provider =
         ScriptedProvider::new(vec![Err(ProviderError::NoKey), Err(ProviderError::NoKey)])
-            .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
+            .with_catalogue(vec![jev()]);
     let answer = ask(&provider, &support::config(), None);
     assert!(matches!(answer.reply, Err(ProviderError::NoKey)));
     assert_eq!(answer.source, JudgeSource::Fallback);
@@ -409,7 +481,7 @@ fn skips_a_catalogued_decision_model_without_a_failed_call_or_note() {
         vec![Response::json(200, support::completion())],
         Response::json(
             200,
-            json!({"data":[{"id":decision.as_str(),"type":"evaluation"},{"id":fallback.as_str(),"type":"language"}]}),
+            json!({"data":[{"id":decision.as_str(),"type":"evaluation"}]}),
         ),
     );
     // Give the built-in preference a synthetic catalogue and wire id.
@@ -419,20 +491,11 @@ fn skips_a_catalogued_decision_model_without_a_failed_call_or_note() {
         fallback: ModelId,
     }
     impl Provider for CatalogueFixture {
-        fn lists(&self, model: &ModelId) -> Option<bool> {
-            self.gateway.lists(if model == &self.fallback {
-                model
-            } else {
-                &self.decision
-            })
+        fn lists(&self, _: &ModelId) -> Option<bool> {
+            self.gateway.lists(&self.decision)
         }
-        fn lists_as_non_language(&self, model: &ModelId) -> bool {
-            self.gateway
-                .lists_as_non_language(if model == &self.fallback {
-                    model
-                } else {
-                    &self.decision
-                })
+        fn lists_as_non_language(&self, _: &ModelId) -> bool {
+            self.gateway.lists_as_non_language(&self.decision)
         }
         fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
             let mut request = request.clone();

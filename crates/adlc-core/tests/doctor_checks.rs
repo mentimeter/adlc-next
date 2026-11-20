@@ -38,17 +38,17 @@ fn gh_auth_reports_the_config_folder_and_fix() {
         (
             Some("/isolated"),
             None,
-            "gh-auth: missing: gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode, or run gh auth login",
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
         ),
         (
             Some("/isolated"),
             Some("/login"),
-            "gh-auth: missing: gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
         ),
         (
             None,
             Some("/login"),
-            "gh-auth: missing: gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
         ),
         (
             Some(""),

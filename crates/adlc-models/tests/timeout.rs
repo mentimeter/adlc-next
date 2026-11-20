@@ -65,6 +65,75 @@ fn pinned_model_role_uses_its_default_strength_timeout() {
 }
 
 #[test]
+fn an_unknown_alternative_does_not_displace_an_unlisted_first_model() {
+    struct PartialCatalogue(GatewayProvider);
+    impl Provider for PartialCatalogue {
+        fn lists(&self, model: &ModelId) -> Option<bool> {
+            if model.as_str() == "acme/medium" {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+            self.0.send(request)
+        }
+    }
+    let stub = stub::Stub::start(vec![stub::Response::json(200, support::completion())]);
+    let provider = PartialCatalogue(
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap(),
+    );
+    let config = support::config();
+    let resolution = resolve(&config, &Role::Reviewer("test".into()));
+    let answer = call::call_with_fallback(
+        &provider,
+        &config,
+        &resolution,
+        call::FallbackCall {
+            step: "review",
+            packet: "data",
+            schema: json!({}),
+            spend: None,
+            log: None,
+            builder_family: None,
+            reviewer_families: &[],
+            deadline: None,
+        },
+    );
+    assert!(answer.reply.is_ok());
+    let body: serde_json::Value = serde_json::from_str(&stub.requests()[0].body).unwrap();
+    assert_eq!(body["model"], "acme/medium");
+}
+
+#[test]
+fn fallback_deadline_bounds_catalogue_discovery() {
+    let stub = stub::Stub::with_catalogue(vec![], stub::Response::stall(Duration::from_secs(2)));
+    let provider =
+        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+    let config = support::config();
+    let resolution = resolve(&config, &Role::Reviewer("test".into()));
+    let start = Instant::now();
+    let answer = call::call_with_fallback(
+        &provider,
+        &config,
+        &resolution,
+        call::FallbackCall {
+            step: "review",
+            packet: "data",
+            schema: json!({}),
+            spend: None,
+            log: None,
+            builder_family: None,
+            reviewer_families: &[],
+            deadline: Some(start + Duration::from_millis(200)),
+        },
+    );
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
 fn stalled_gateway_call_is_refused_with_next_action() {
     // Only this loopback integration needs the optional system executable.
     if std::process::Command::new("curl")

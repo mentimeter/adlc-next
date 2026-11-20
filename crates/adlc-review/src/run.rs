@@ -125,12 +125,42 @@ fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> Strin
     )
 }
 impl Provider for PromptProvider<'_> {
+    fn deadline(&self) -> Option<std::time::Instant> {
+        self.provider.deadline()
+    }
+
+    fn send_with_deadline(
+        &self,
+        request: &adlc_models::ModelRequest,
+        deadline: std::time::Instant,
+    ) -> std::result::Result<adlc_models::ModelReply, adlc_models::ProviderError> {
+        let request = prepare_request(request, self.prompt, self.has_earlier)?;
+        self.provider.send_with_deadline(&request, deadline)
+    }
+
     fn lists(&self, model: &adlc_models::ModelId) -> Option<bool> {
         self.provider.lists(model)
     }
 
     fn lists_as_non_language(&self, model: &adlc_models::ModelId) -> bool {
         self.provider.lists_as_non_language(model)
+    }
+
+    fn lists_with_deadline(
+        &self,
+        model: &adlc_models::ModelId,
+        deadline: std::time::Instant,
+    ) -> Option<bool> {
+        self.provider.lists_with_deadline(model, deadline)
+    }
+
+    fn lists_as_non_language_with_deadline(
+        &self,
+        model: &adlc_models::ModelId,
+        deadline: std::time::Instant,
+    ) -> bool {
+        self.provider
+            .lists_as_non_language_with_deadline(model, deadline)
     }
 
     fn scrub_value(&self, value: &serde_json::Value) -> serde_json::Value {
@@ -153,6 +183,12 @@ pub fn run_second_opinion(
     packet: &Packet,
     run_dir: &std::path::Path,
 ) -> Result<ReviewResult> {
+    let deadline = std::time::Instant::now()
+        + adlc_models::GatewayProvider::call_wall_limit(
+            resolution
+                .strength
+                .unwrap_or_else(|| resolution.role.default_strength()),
+        );
     let data = packet.render_for("second-opinion")?;
     let request = adlc_models::call::role_request(resolution, &data, findings::schema());
     prepare_request(&request, SECOND_OPINION_PROMPT, !packet.earlier.is_empty())
@@ -176,6 +212,7 @@ pub fn run_second_opinion(
                 log: Some(&run_dir.join("log.jsonl")),
                 builder_family: Some(&builder.family),
                 reviewer_families,
+                deadline: Some(deadline),
             },
         );
         let parsed = answer
@@ -297,6 +334,12 @@ pub(crate) fn run_packet_variants(
             let builder_family = &builder.family;
             let handle = scope.spawn(
                 move || -> Result<(adlc_models::Resolution, Result<Vec<Finding>>)> {
+                    let deadline = std::time::Instant::now()
+                        + adlc_models::GatewayProvider::call_wall_limit(
+                            resolution
+                                .strength
+                                .unwrap_or_else(|| resolution.role.default_strength()),
+                        );
                     let data = packet.render_for(id)?;
                     let instructions = packet_instructions(spec, packet);
                     let provider = PromptProvider {
@@ -316,6 +359,7 @@ pub(crate) fn run_packet_variants(
                             log: Some(&run_dir.join("log.jsonl")),
                             builder_family: Some(builder_family),
                             reviewer_families: &[],
+                            deadline: Some(deadline),
                         },
                     );
                     let parsed = answer

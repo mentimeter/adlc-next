@@ -93,8 +93,9 @@ approval prompt. That commit still counts as a trust-root change.
 If you gave the wrong command, edit and commit `.adlc/config.json` on the run branch in your terminal before
 approving, then call `done` or `next`. The next approval prompt shows the corrected command.
 
-Model strength lists can name alternatives in order. Packet-only roles skip models the catalogue reports missing and
-can try one more after a qualifying failure. Pins do not fall back. Doctor shows a known unlisted-model fallback;
+Model strength lists can name alternatives in order. Packet-only roles skip models the catalogue reports missing when
+an alternative is listed, and can try one more after a qualifying failure if time remains. A resolved pin does not fall back.
+Doctor shows a known unlisted-model fallback for packet-only roles;
 `log.jsonl` and `spend.jsonl` show the switches and calls. Repository-reading roles still use the harness.
 
 In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected

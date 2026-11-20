@@ -147,16 +147,7 @@ pub fn resolve_second_opinion(
     builder: &Resolution,
     reviewer_families: &[String],
 ) -> Result<Resolution, String> {
-    let mut preferred = resolve(cfg, &Role::SecondOpinion);
-    if preferred.strength.is_none() {
-        if preferred.family == builder.family {
-            return Err("Second-opinion cannot review the builder's family. Pin a model from another family in .adlc/config.json, then ask the owner to start a new run.".into());
-        }
-        if reviewer_families.contains(&preferred.family) {
-            preferred.note = Some("Pinned second-opinion uses the reviewers' family. Pin a model from a third family in .adlc/config.json to use another family.".into());
-        }
-        return Ok(preferred);
-    }
+    let preferred = resolve(cfg, &Role::SecondOpinion);
     let mut candidates = vec![preferred.clone()];
     for strength in [Strength::Frontier, Strength::Mid, Strength::Cheap] {
         for model in &cfg.strengths[&strength] {
