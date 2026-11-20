@@ -111,9 +111,9 @@ A cold first build eats into a step's time budget.
 7. `adlc-next dashboard` in a terminal lists your runs and shows which ones wait for you.
 8. `adlc-next stop` in a terminal, on the run's branch, stops its open run. Type `stop` to confirm.
 
-## Going back to the earlier tool
+## Returning to your existing workflow
 
-You can go back to the earlier tool at any time. adlc-next does not change it, and both can stay installed.
+You can return to your existing workflow at any time. adlc-next does not change it, and both setups can stay installed.
 Stop any open adlc-next run first with `adlc-next stop`. Use separate branches for the two tools; see
 [next to the earlier process tool](../adapters/opencode/README.md#next-to-the-earlier-process-tool) for why.
 

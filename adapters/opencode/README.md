@@ -25,7 +25,7 @@ OpenCode loads user-level plugin folders automatically. No repository config is 
 Use `/adlc-next <request>` to start and `/adlc-next` to resume. With no run and committed work ahead of the base,
 `/adlc-next` returns the core's next action: call `start` without `request` to check that existing work.
 For a new request, the core's `command` reply carries `request`; the adapter passes it to `start` word for word,
-even if the agent paraphrases or omits it. A command without a request (resume, settings, `bug-report`) clears it.
+even if the agent paraphrases or omits it. A command without a request clears it.
 `/adlc-next <request>` also starts existing work on a qualifying branch with unchecked commits. The request is
 the intent, with no intent question, and may ask for extra work beyond those commits.
 The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
@@ -118,12 +118,11 @@ Expect that check to flag any later edit to the file.
 
 adlc-next does not yet manage worktrees; the
 [contract defaults to reuse](../../docs/contract.md#12-settings-and-policy). Until it does, do not start a run on a branch where
-the earlier tool has an open ticket or has registered the branch, because some of its plugins react to the branch or
-the ticket. Watch for the earlier process tool's triggers:
+an existing workflow has an open ticket or has registered the branch. Its plugins can react to the branch or ticket:
 
-- When the earlier tool's enforcement switch is on and one of its tickets is open, one of its plugins refuses every
+- When enforcement is on and a ticket is open, one of its plugins refuses every
   `adlc_next` call and most shell commands. Turn enforcement off before you start an adlc-next run.
-- On branches the earlier tool has registered, one of its plugins can write log files into the working tree.
+- On branches that workflow has registered, one of its plugins can write log files into the working tree.
   adlc-next's `done` then refuses with `uncommitted-changes`.
 - Its review-dispatch guard refuses any shell command or Code Mode code containing `/api/session` even as plain text.
   Do not drive a nested OpenCode server from inside a guarded session.
