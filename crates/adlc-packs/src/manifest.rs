@@ -28,6 +28,12 @@ pub struct Grammar {
     pub wasm: String,
 }
 #[derive(Debug, Clone)]
+pub struct Setup {
+    pub tools: Vec<String>,
+    pub missing: Vec<String>,
+    pub fix: String,
+}
+#[derive(Debug, Clone)]
 pub struct Pack {
     pub id: String,
     pub files: Vec<String>,
@@ -36,6 +42,7 @@ pub struct Pack {
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
     pub syntax_check: Option<String>,
+    pub setup: Option<Setup>,
     pub grammars: Vec<Grammar>,
     pub rules: Option<String>,
 }
@@ -198,6 +205,21 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             });
         }
     }
+    let setup = value.get("setup").map(|setup| Setup {
+        tools: strings(&setup["tools"]),
+        missing: strings(&setup["missing"]),
+        fix: setup["fix"].as_str().unwrap().to_owned(),
+    });
+    if let Some(setup) = &setup
+        && setup.tools.iter().any(|tool| {
+            tool.contains(['\\', ':'])
+                || tool.split('/').any(|part| matches!(part, "" | "." | ".."))
+        })
+    {
+        return Err(error(
+            "/setup/tools must list relative file paths with forward slashes.".into(),
+        ));
+    }
     Ok(Pack {
         id: source.into(),
         files: globs("files", &value["files"])?,
@@ -212,6 +234,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         },
         static_checks: checks,
         syntax_check: value["syntaxCheck"].as_str().map(String::from),
+        setup,
         grammars,
         rules: value["rules"].as_str().map(String::from),
     })

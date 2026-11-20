@@ -4,7 +4,7 @@ use crate::{
     command::{self, Exit, Kind, Limits},
     config,
     freeze::{self, Record},
-    manifest,
+    manifest, setup,
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
 use std::{
@@ -43,6 +43,10 @@ pub struct Ctx<'a> {
 pub enum Verdict {
     Pass,
     NotReady {
+        message: String,
+        next: String,
+    },
+    Setup {
         message: String,
         next: String,
     },
@@ -124,6 +128,10 @@ impl From<PackError> for Verdict {
                 next: e.next,
             },
             crate::ErrorKind::Progressed => Self::Progressed {
+                message: e.message,
+                next: e.next,
+            },
+            crate::ErrorKind::Setup => Self::Setup {
                 message: e.message,
                 next: e.next,
             },
@@ -294,7 +302,10 @@ fn test_first_check(
 }
 
 fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
-    let ran = command::run(ctx.top, command, &limits(ctx, "test-first", "test")?)?;
+    let limits = limits(ctx, "test-first", "test")?;
+    let ran = command::run(ctx.top, command, &limits)
+        .map_err(|error| setup::program(error, None, "Test command", false))?;
+    setup::failed_output(&ran, &limits, "Test command", false)?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -422,6 +433,7 @@ fn check_test_file_output(
     let Some(ran) = ran.filter(|ran| !ran.passed()) else {
         return Ok(());
     };
+    setup::failed_output(&ran, limit, &format!("Static check `{key}`"), true)?;
     let log = limit.log.as_ref().expect("step limits always set a log");
     let label = if check.format {
         "format check"
@@ -742,17 +754,66 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     })())
 }
 
-fn run_checks(
-    ctx: &Ctx,
-    step: &str,
-    checks: Vec<(String, String, String, Option<Vec<String>>)>,
-) -> Result<(), PackError> {
+enum CheckSource {
+    Test,
+    Appendix,
+    Static {
+        pack: &'static manifest::Pack,
+        shipped: bool,
+        files: Vec<String>,
+    },
+}
+
+struct CheckCommand {
+    id: String,
+    label: String,
+    command: String,
+    source: CheckSource,
+}
+
+impl CheckCommand {
+    fn run(&self, ctx: &Ctx, step: &str) -> Result<command::Ran, PackError> {
+        let Self {
+            id,
+            label,
+            command,
+            source,
+        } = self;
+        let limits = limits(ctx, step, id)?;
+        let ran = match source {
+            CheckSource::Test => command::run(ctx.top, command, &limits)
+                .map_err(|error| setup::program(error, None, label, false)),
+            CheckSource::Appendix => command::run(ctx.top, command, &limits),
+            CheckSource::Static {
+                pack,
+                shipped,
+                files,
+            } => {
+                if *shipped {
+                    setup::preflight(ctx.top, pack, label, command, true, &limits)?;
+                }
+                command::run_args(ctx.top, command, files, &limits)
+                    .map_err(|error| setup::program(error, Some(pack), label, true))
+            }
+        }?;
+        setup::failed_output(
+            &ran,
+            &limits,
+            label,
+            matches!(source, CheckSource::Static { .. }),
+        )?;
+        Ok(ran)
+    }
+}
+
+fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
     let mut failures = Vec::new();
-    for (id, label, command, files) in checks {
-        match limits(ctx, step, &id).and_then(|limits| match files {
-            Some(files) => command::run_args(ctx.top, &command, &files, &limits),
-            None => command::run(ctx.top, &command, &limits),
-        }) {
+    let mut setup_error: Option<PackError> = None;
+    for check in checks {
+        let CheckCommand {
+            id, label, command, ..
+        } = &check;
+        match check.run(ctx, step) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 crate::trace::cause(if step == "static-checks" {
@@ -772,6 +833,16 @@ fn run_checks(
                     ran.tail
                 ));
             }
+            Err(e) if e.kind == crate::ErrorKind::Setup => {
+                if let Some(first) = setup_error.as_mut() {
+                    first.message.push_str(&format!("\n{}", e.message));
+                    if !first.next.contains(&e.next) {
+                        first.next.push_str(&format!("\n{}", e.next));
+                    }
+                } else {
+                    setup_error = Some(e);
+                }
+            }
             Err(e) => {
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
@@ -779,6 +850,13 @@ fn run_checks(
                 failures.push(format!("{label} (`{command}`): {e}"));
             }
         }
+    }
+    if let Some(mut error) = setup_error {
+        if !failures.is_empty() {
+            error.message.push('\n');
+            error.message.push_str(&failures.join("\n"));
+        }
+        return Err(error);
     }
     if failures.is_empty() {
         Ok(())
@@ -832,14 +910,17 @@ fn build_checked<'a>(
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
     }
-    let mut checks = vec![("test".into(), label, selected.command, None)];
-    checks.extend(spec.checks().into_iter().map(|c| {
-        (
-            format!("check-{}", c.number),
-            format!("Check {}", c.number),
-            c.command,
-            None,
-        )
+    let mut checks = vec![CheckCommand {
+        id: "test".into(),
+        label,
+        command: selected.command,
+        source: CheckSource::Test,
+    }];
+    checks.extend(spec.checks().into_iter().map(|c| CheckCommand {
+        id: format!("check-{}", c.number),
+        label: format!("Check {}", c.number),
+        command: c.command,
+        source: CheckSource::Appendix,
     }));
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
@@ -847,7 +928,10 @@ fn build_checked<'a>(
     let result = run_checks(ctx, "build", checks);
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
-        result?;
+        let result = match result {
+            Err(error) if error.kind != crate::ErrorKind::Setup => return Err(error),
+            result => result,
+        };
         let after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
         let paths = changes::differ(&before, &after.snapshot()?);
         if !paths.is_empty() {
@@ -856,6 +940,7 @@ fn build_checked<'a>(
                 &paths,
             ));
         }
+        result?;
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -904,7 +989,7 @@ pub fn may_write_mutation() -> &'static [&'static str] {
     })
 }
 struct StaticCheckPlan {
-    checks: Vec<(String, String, String, Option<Vec<String>>)>,
+    checks: Vec<CheckCommand>,
     replaced: Vec<serde_json::Value>,
     lint: Vec<adlc_lint::Doc>,
     lint_checks: Vec<String>,
@@ -926,19 +1011,24 @@ fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, Pa
         if !owned.is_empty() {
             for check in &pack.static_checks {
                 let key = format!("{}/{}", pack.id, check.id);
-                if let Some(command) = overrides.get(&key) {
+                let replacement = overrides.get(&key);
+                if let Some(command) = replacement {
                     replaced.push(serde_json::json!({"check":key,"command":command}));
                 } else if let Some(file) = &check.lint {
                     lint.push(crate::lint::document(pack, file)?);
                     lint_checks.push(key);
                     continue;
                 }
-                checks.push((
-                    format!("{}-{}", pack.id, check.id),
-                    format!("Static check `{key}`"),
-                    overrides.get(&key).unwrap_or(&check.command).clone(),
-                    Some(owned.clone()),
-                ));
+                checks.push(CheckCommand {
+                    id: format!("{}-{}", pack.id, check.id),
+                    label: format!("Static check `{key}`"),
+                    command: replacement.unwrap_or(&check.command).clone(),
+                    source: CheckSource::Static {
+                        pack,
+                        shipped: replacement.is_none(),
+                        files: owned.clone(),
+                    },
+                });
             }
         }
     }

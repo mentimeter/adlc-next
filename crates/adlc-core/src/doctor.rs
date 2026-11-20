@@ -11,6 +11,68 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const GH_AUTH_LIMIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+#[path = "../tests/support/doctor_pack_tools.rs"]
+mod pack_tool_tests;
+
+fn pack_tools(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+    program_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, adlc_packs::PackError> {
+    let detected = crate::init::detected_pack_ids(top, &is_file);
+    let mut lines = Vec::new();
+    for pack in adlc_packs::manifest::builtin()?
+        .iter()
+        .filter(|pack| detected.contains(&pack.id))
+    {
+        let mut missing = Vec::new();
+        let mut fixes = Vec::new();
+        if let Some(setup) = &pack.setup {
+            missing.extend(
+                setup
+                    .tools
+                    .iter()
+                    .filter(|tool| !is_file(&top.join(tool)))
+                    .cloned(),
+            );
+            if !missing.is_empty() {
+                fixes.push(setup.fix.clone());
+            }
+        }
+        let programs: std::collections::BTreeSet<_> = pack
+            .syntax_check
+            .iter()
+            .chain(
+                pack.static_checks
+                    .iter()
+                    .filter(|check| check.lint.is_none())
+                    .map(|check| &check.command),
+            )
+            .filter(|command| !program_exists(command))
+            .filter_map(|command| adlc_packs::command::words(command).into_iter().next())
+            .collect();
+        if !programs.is_empty() {
+            let names = programs.into_iter().collect::<Vec<_>>().join(", ");
+            missing.push(format!("{names} on PATH"));
+            fixes.push(format!(
+                "Install {names} and make sure doctor can find it on PATH."
+            ));
+        }
+        let id = &pack.id;
+        if missing.is_empty() {
+            lines.push(format!("pack-tools {id}: ok"));
+        } else {
+            lines.push(format!(
+                "pack-tools {id}: missing: {}. Fix: {}",
+                missing.join(", "),
+                fixes.join(" ")
+            ));
+        }
+    }
+    Ok(lines)
+}
+
 pub fn prerequisite_checks(
     env: impl Fn(&str) -> Option<String>,
     command: impl Fn(&str, &[&str]) -> Option<String>,
@@ -492,6 +554,17 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
                 "run-documents: missing: {} Fix: {}",
                 error.message, error.next
             )?,
+        }
+        let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
+        match pack_tools(&repo.top, Path::is_file, |command| {
+            lookup.find(command).is_ok()
+        }) {
+            Ok(lines) => {
+                for line in lines {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
         }
     }
     model_checks(out)?;

@@ -256,3 +256,12 @@ pub fn refusal(verdict: adlc_packs::steps::Verdict, text: &str) -> String {
     assert!(!next.trim().is_empty());
     next
 }
+
+pub fn setup_refusal(verdict: adlc_packs::steps::Verdict, text: &str) -> String {
+    let adlc_packs::steps::Verdict::Setup { message, next } = verdict else {
+        panic!("expected setup refusal naming {text}, got {verdict:?}");
+    };
+    assert!(message.contains(text), "{message}");
+    assert!(!next.trim().is_empty());
+    next
+}

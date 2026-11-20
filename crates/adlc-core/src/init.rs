@@ -51,6 +51,23 @@ fn root_packs() -> Vec<RootPack> {
         .expect("built-in root detection is valid JSON")
 }
 
+fn detected_root_packs(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+) -> impl Iterator<Item = (RootPack, String)> {
+    root_packs().into_iter().filter_map(move |pack| {
+        let marker = pack.files.iter().find(|file| is_file(&top.join(file)))?;
+        let marker = marker.clone();
+        Some((pack, marker))
+    })
+}
+
+pub(crate) fn detected_pack_ids(top: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<String> {
+    detected_root_packs(top, is_file)
+        .map(|(pack, _)| pack.id)
+        .collect()
+}
+
 fn workspace_header(line: &str) -> bool {
     let line = line.split('#').next().unwrap_or("").trim();
     if line.starts_with("[[") {
@@ -67,10 +84,7 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
         tests: Vec::new(),
         missing_dependencies: Vec::new(),
     };
-    for pack in root_packs() {
-        let Some(marker) = pack.files.iter().find(|file| top.join(file).is_file()) else {
-            continue;
-        };
+    for (pack, marker) in detected_root_packs(top, Path::is_file) {
         found.packs.push(format!("{} ({marker})", pack.id));
         match pack.test {
             TestKind::Cargo => {

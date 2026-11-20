@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LOG_BYTES: usize = 1024 * 1024;
+pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 pub struct Limits {
     pub kind: Kind,
     pub id: String,

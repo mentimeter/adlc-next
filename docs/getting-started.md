@@ -120,6 +120,9 @@ statement chain instead, use `adlc-next verify --chain TICKET --mode enforce --r
   cannot supply the allowed signing domain. Do not turn off signing just to pass a check.
 - **Gateway missing or unexpected approval:** pass `AI_GATEWAY_API_KEY` through to the OpenCode server and its children.
 - **Authentication missing:** install `gh`, run `gh auth login`, and check push access to `origin`.
+- **Pack tool missing (`pack-tools` or `setup`):** follow the printed fix from the repository root. For TypeScript,
+  install the development dependencies (for example, `npm ci`). Call `done` again, or reply `retry` if the run is
+  waiting for you.
 - **Slow first test:** install dependencies and warm the test build before starting a fresh run.
 - **Ref fetch refused:** use current git and check HTTPS access to the remote. Follow the fetch error's next action.
 - **An agent stops in chat:** resume with `/adlc-next`; a chat message is not an answer to a core question.

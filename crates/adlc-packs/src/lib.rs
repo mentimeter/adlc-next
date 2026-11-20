@@ -23,6 +23,7 @@ pub struct PackError {
 pub(crate) enum ErrorKind {
     Other,
     ProgramUnavailable,
+    Setup,
     Progressed,
     Refusal(&'static str),
 }
@@ -31,6 +32,7 @@ impl PackError {
     pub fn code(&self) -> &'static str {
         match self.kind {
             ErrorKind::Refusal(code) => code,
+            ErrorKind::Setup => "setup",
             _ => "not-ready",
         }
     }
@@ -57,6 +59,7 @@ impl std::fmt::Display for PackError {
 
 impl std::error::Error for PackError {}
 pub mod mutation;
+mod setup;
 
 pub mod lint;
 #[cfg(test)]

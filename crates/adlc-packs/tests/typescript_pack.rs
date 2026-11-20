@@ -4,7 +4,7 @@ use adlc_packs::{
     steps::{self, Verdict},
 };
 use serde_json::json;
-use support::{TypeScriptScenario as Scenario, refusal};
+use support::{TypeScriptScenario as Scenario, refusal, setup_refusal};
 
 #[test]
 fn typescript_pack_loads_and_owns_source_and_test_globs() {
@@ -48,7 +48,7 @@ fn typescript_test_first_requires_red_and_build_refuses_frozen_test_edits() {
             "red-freeze",
             true,
             &format!("node --test test/{test}.test.ts"),
-            json!({}),
+            json!({"typescript/typecheck":"node --version"}),
         );
         let file = s.top.join(format!("test/{test}.test.ts"));
         let text = std::fs::read_to_string(&file).unwrap();
@@ -89,6 +89,133 @@ fn typescript_build_requires_every_done_when_check_to_pass() {
         "node --test test/strong.test.ts",
     );
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn missing_appendix_program_is_not_setup() {
+    if !support::needs_node("missing_appendix_program_is_not_setup", false) {
+        return;
+    }
+    let s = Scenario::new("appendix-program", false, "node --version", json!({}));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    s.spec("node --version", "adlc-synthetic-absent-program");
+    refusal(steps::build(&s.ctx()), "adlc-synthetic-absent-program");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn missing_test_program_is_setup_in_build() {
+    let s = Scenario::new(
+        "test-program",
+        false,
+        "adlc-synthetic-absent-program",
+        json!({}),
+    );
+    s.spec("git --version", "git --version");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    setup_refusal(steps::build(&s.ctx()), "adlc-synthetic-absent-program");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn build_detects_missing_dependency_in_test_or_appendix_output() {
+    if !support::needs_node(
+        "build_detects_missing_dependency_in_test_or_appendix_output",
+        false,
+    ) {
+        return;
+    }
+    for (test, appendix) in [
+        ("node missing.cjs", "node --version"),
+        ("node --version", "node missing.cjs"),
+    ] {
+        let s = Scenario::new("build-module", false, test, json!({}));
+        s.spec("node --version", appendix);
+        std::fs::write(
+            s.top.join("missing.cjs"),
+            r#"console.error("Cannot find module 'C:\\scratch\\node_modules\\typescript\\bin\\tsc'");
+console.error("x".repeat(8192));
+process.exit(1);"#,
+        )
+        .unwrap();
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+        setup_refusal(steps::build(&s.ctx()), "node_modules/typescript/bin/tsc");
+        assert!(!s.state.join("built.json").exists());
+    }
+}
+
+#[test]
+fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup() {
+    if !support::needs_node(
+        "test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup",
+        false,
+    ) {
+        return;
+    }
+    let s = Scenario::new(
+        "test-first-module",
+        true,
+        "node missing.cjs",
+        json!({"typescript/typecheck":"adlc-synthetic-absent-program"}),
+    );
+    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    let script = s.top.join("missing.cjs");
+    std::fs::write(
+        &script,
+        "console.error(\"Cannot find module '/scratch/node_modules/typescript/bin/tsc'\"); process.exit(1);",
+    )
+    .unwrap();
+    let outcome = steps::test_first(&s.ctx());
+    assert!(
+        adlc_packs::freeze::Frozen::load(&s.state)
+            .unwrap()
+            .is_none()
+    );
+    setup_refusal(outcome, "node_modules/typescript/bin/tsc");
+    std::fs::write(
+        &script,
+        "console.error('Cannot find module\\n/scratch/node_modules/typescript/bin/tsc'); process.exit(1);",
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(
+        adlc_packs::freeze::Frozen::load(&s.state)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn mutation_preflights_the_baseline_syntax_tool() {
+    if !support::needs_node("mutation_preflights_the_baseline_syntax_tool", false) {
+        return;
+    }
+    let s = Scenario::new(
+        "mutation-missing-tool",
+        true,
+        "node --test test/strong.test.ts",
+        json!({"typescript/typecheck":"node --version"}),
+    );
+    let source = s.top.join("src/shipping.ts");
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, original.replace(">=", "<")).unwrap();
+    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        &source,
+        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
+    )
+    .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let outcome = steps::mutation(&s.ctx());
+    let Verdict::Setup { ref message, .. } = outcome else {
+        panic!("expected setup, got {outcome:?}");
+    };
+    assert!(
+        message.contains("`node_modules` directory is missing"),
+        "{message}"
+    );
+    setup_refusal(outcome, "baseline syntaxCheck");
 }
 
 #[test]
@@ -154,11 +281,55 @@ fn typescript_missing_installed_tools_names_install_or_override_action() {
     );
     s.change_source("\n// Changed source.\n");
     s.built();
-    let next = refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
+    let next = setup_refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
     assert!(
         next.contains("install") && next.contains("README") && next.contains("staticChecks"),
         "{next}"
     );
+    assert!(next.contains("npm ci") && next.contains("owner"), "{next}");
+    assert!(
+        !s.state
+            .join("output/static-checks/typescript-typecheck.log")
+            .exists()
+    );
+}
+
+#[test]
+fn static_override_skips_preflight_but_detects_a_missing_program_or_tool_output() {
+    if !support::needs_node(
+        "static_override_skips_preflight_but_detects_a_missing_program_or_tool_output",
+        false,
+    ) {
+        return;
+    }
+    for (replacement, missing) in [
+        ("node --version node_modules/typescript/bin/tsc", None),
+        (
+            "adlc-synthetic-absent-program",
+            Some("adlc-synthetic-absent-program"),
+        ),
+        ("node missing.cjs", Some("node_modules/typescript/bin/tsc")),
+    ] {
+        let s = Scenario::new(
+            "static-override-setup",
+            false,
+            "node --version",
+            json!({"typescript/typecheck": replacement}),
+        );
+        std::fs::write(
+            s.top.join("missing.cjs"),
+            "console.error(\"Cannot find module '/scratch/node_modules/typescript/bin/tsc'\"); process.exit(1);",
+        )
+        .unwrap();
+        s.change_source("\n// Changed source.\n");
+        s.built();
+        let outcome = steps::static_checks(&s.ctx());
+        if let Some(missing) = missing {
+            setup_refusal(outcome, missing);
+        } else {
+            assert_eq!(outcome, Verdict::Pass);
+        }
+    }
 }
 
 #[test]
@@ -253,7 +424,15 @@ fn missing_tools_next_action_locates_the_pack_readme() {
     );
     s.change_source("\n// Changed source.\n");
     s.built();
-    let next = refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
+    let outcome = steps::static_checks(&s.ctx());
+    let Verdict::Setup { ref message, .. } = outcome else {
+        panic!("expected setup, got {outcome:?}");
+    };
+    assert!(
+        message.contains("`node_modules` directory is missing"),
+        "{message}"
+    );
+    let next = setup_refusal(outcome, "typescript/typecheck");
     for text in [
         "install",
         "README",

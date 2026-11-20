@@ -34,6 +34,11 @@
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "node node_modules/typescript/bin/tsc --noEmit --noCheck",
+  "setup": {
+    "tools": ["node_modules/typescript/bin/tsc"],
+    "missing": ["Cannot find module"],
+    "fix": "Install the repository's development dependencies from the repository root (for example, npm ci)."
+  },
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
     { "files": ["**/*.ts"], "wasm": "typescript.wasm" }

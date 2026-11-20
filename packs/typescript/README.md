@@ -19,6 +19,10 @@ Install TypeScript and `@types/node` as development dependencies in your reposit
 `tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2; its old lint dependency remains until #187.
 The type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
 
+If doctor reports `pack-tools typescript: missing` or a step refuses with `setup`, install the repository's
+development dependencies from its root (for example, `npm ci`). Missing tools do not spend a try. Tell the owner
+if you cannot install them. The owner can reply `retry` after fixing setup if the run has handed over.
+
 The built-in security lint runs [lint.json](lint.json) in process, using the embedded grammars; it needs no Node or
 installed lint tool. It checks changed lines, not every pre-existing issue, and advice never fails the check.
 Shared text rules also check every changed file, including files this pack does not own. They cannot be replaced.

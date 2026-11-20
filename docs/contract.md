@@ -551,7 +551,9 @@ For in-process lint, error findings on changed test files refuse the step;
 lint rules still decide whether they apply to tests. The refusal shows the check, command and failing lines, and asks
 the builder to fix the tests, commit only the test files and call done.
 
-Failures only outside changed test files and programs that cannot start or are not found pass through to `static-checks`.
+Failures in static checks only outside changed test files and static check programs that cannot start or are not found
+pass through to `static-checks`. A test-command or check failure that names a missing pack tool (§11.1) returns `setup`
+and freezes nothing; a missing test program also returns `setup`. Neither is evidence of a failing test.
 Changing the tree, changing frozen inputs during a check, or running out of the step budget refuses the step and
 freezes nothing. A skipped `test-first` runs none of these checks.
 
@@ -672,6 +674,10 @@ Doctor also lists each supported role and configured reviewer: its model, streng
 advice. The judge line names Jev or the fallback and its reason. Without a key, Jev is unknown and the fallback
 answers. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
 
+- **Proposed (#404).** In a repository, doctor uses the same root markers as `init` and prints `pack-tools <id>: ok`
+  or `pack-tools <id>: missing: <what>. Fix: <fix>` before the signing-key limit note. It looks for `setup.tools`
+  under the root and resolves the programs of `syntaxCheck` and shipped command-based static checks. It never runs
+  a pack command. Missing tools do not fail doctor.
 - **Proposed (#424).** Doctor pins its absolute PATH entry if it selects the running executable, preserving any
   symlink. Otherwise it pins the canonical executable path. It writes `binary.json` beside the installed OpenCode
   plugin and prints `plugin-binary: <path> (pinned)`. The plugin uses `ADLC_NEXT_BIN` first, then the pin, then
@@ -1190,6 +1196,9 @@ Rules for `done` (**decided**, spike 6):
   `handover-<step>` and options `retry` and `stop`. The question text and the refusal's next action keep the last
   refusal's own next action. `retry` clears the count, giving the agent 3 more tries; the question says so.
   `stop` stops the run.
+- **Proposed (#404).** A missing pack tool or unavailable program (§11.1) refuses with code `setup` and leaves the
+  step's try count unchanged. The core saves a separate setup refusal count per step. At 3, it opens `handover-<step>`:
+  fix the setup, then reply `retry` or `stop`. `retry` clears the setup count as well as the try count.
 - **Proposed (#417).** The core saves the last counted refusal for the open step. If the session that holds the run
   ends its turn with that refusal still current and HEAD and the Git-visible working tree unchanged from the last
   observation, the turn adds one try with the same message and next action. If the checkout changed or the core
@@ -2513,6 +2522,14 @@ The manifest:
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.
+- **Proposed (#404).** A pack may supply `setup: {tools, missing, fix}`. `tools` lists repository-relative tool file
+  paths, `missing` lists literal error strings, and `fix` tells the reader how to install the tools. Before running a
+  shipped static check or mutation `syntaxCheck`, a missing tool used as a command word refuses as `setup`. Repository
+  replacements are not preflighted. A failing test command, Appendix check, static check or `syntaxCheck` also refuses as
+  `setup` if one output line contains both a `missing` string and a `tools` path from the same built-in pack, with either
+  slash. A program that cannot start or is not found refuses as `setup` for the test command, `syntaxCheck` and static
+  checks, except that missing static check programs still pass through at `test-first`. A missing Appendix program
+  counts as a failed try.
 - `"testFirst": {}` opts a static check into `test-first`. Command checks may set `testFirst.allow` to a list of
   nonempty literal prefixes matched at the start of a diagnostic header for grouped output, or after the file and
   location for line-based output. `testFirst.refuse` lists nonempty literal substrings that override `allow` when

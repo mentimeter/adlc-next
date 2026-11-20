@@ -1,0 +1,125 @@
+use crate::{
+    ErrorKind, PackError, command,
+    manifest::{self, Pack},
+};
+use std::{fs, io::Read, path::Path, time::Duration};
+
+fn error(pack: Option<&Pack>, message: String, static_check: bool) -> PackError {
+    let mut next = "To fix setup, install the missing tools.".to_owned();
+    if let Some(pack) = pack {
+        if let Some(setup) = &pack.setup {
+            next.push(' ');
+            next.push_str(&setup.fix);
+        }
+        next.push_str(&format!(
+            " See `packs/{}/README.md` (pack READMEs are at packs/<id>/README.md in the adlc repository).",
+            pack.id
+        ));
+    }
+    if static_check {
+        next.push_str(
+            " Or replace the command under staticChecks in .adlc/config.json before restarting the run.",
+        );
+    }
+    next.push_str(" If you cannot install the tools, tell the owner. Otherwise call done.");
+    let mut error = PackError::new(message, next).with_cause("setup");
+    error.kind = ErrorKind::Setup;
+    error
+}
+
+pub(crate) fn preflight(
+    top: &Path,
+    pack: &Pack,
+    label: &str,
+    command: &str,
+    static_check: bool,
+    limits: &command::Limits,
+) -> Result<(), PackError> {
+    let Some(setup) = &pack.setup else {
+        return Ok(());
+    };
+    let words = command::words(command);
+    for tool in &setup.tools {
+        if words.iter().any(|word| {
+            let word = word.replace('\\', "/");
+            word.strip_prefix("./").unwrap_or(&word) == tool
+        }) && !top.join(tool).is_file()
+        {
+            let mut message = format!("{label} needs `{tool}`, which is missing.");
+            if let Some((dir, _)) = tool.split_once('/')
+                && !top.join(dir).exists()
+            {
+                message.push_str(&format!(" The `{dir}` directory is missing entirely."));
+            }
+            crate::trace::command(limits, Duration::ZERO, None);
+            return Err(error(Some(pack), message, static_check));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn program(
+    error_from_command: PackError,
+    pack: Option<&Pack>,
+    label: &str,
+    static_check: bool,
+) -> PackError {
+    if error_from_command.kind == ErrorKind::ProgramUnavailable {
+        error(
+            pack,
+            format!("{label}: {}", error_from_command.message),
+            static_check,
+        )
+    } else {
+        error_from_command
+    }
+}
+
+pub(crate) fn failed_output(
+    ran: &command::Ran,
+    limits: &command::Limits,
+    label: &str,
+    static_check: bool,
+) -> Result<(), PackError> {
+    if ran.passed() {
+        return Ok(());
+    }
+    let packs = manifest::builtin()?;
+    let find = |text: &str| {
+        text.lines().find_map(|line| {
+            packs.iter().find_map(|pack| {
+                let setup = pack.setup.as_ref()?;
+                if !setup.missing.iter().any(|marker| line.contains(marker)) {
+                    return None;
+                }
+                let path_line = line.replace('\\', "/");
+                setup
+                    .tools
+                    .iter()
+                    .find(|tool| path_line.contains(tool.as_str()))
+                    .map(|tool| (pack, tool))
+            })
+        })
+    };
+    let matched = find(&ran.tail).or_else(|| {
+        let log = limits.log.as_ref()?;
+        if !fs::symlink_metadata(log).ok()?.is_file() {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        fs::File::open(log)
+            .ok()?
+            .take(command::LOG_BYTES as u64)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        find(&String::from_utf8_lossy(&bytes))
+    });
+    match matched {
+        Some((pack, tool)) => Err(error(
+            Some(pack),
+            format!("{label} reported a missing tool: `{tool}`."),
+            static_check,
+        )),
+        None => Ok(()),
+    }
+}

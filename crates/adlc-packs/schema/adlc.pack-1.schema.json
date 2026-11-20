@@ -42,6 +42,16 @@
       }
     },
     "syntaxCheck": { "type": "string", "minLength": 1 },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tools", "missing", "fix"],
+      "properties": {
+        "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "missing": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "fix": { "type": "string", "minLength": 1 }
+      }
+    },
     "grammars": {
       "type": "array",
       "items": {

@@ -45,6 +45,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             command: "./check",
             packs: &packs,
             log: None,
+            setup_error: None,
         };
         adlc_mutator::run(
             top,
@@ -206,6 +207,7 @@ fn main() {
             command: &command,
             packs: &packs,
             log: Some(top.join("test.log")),
+            setup_error: None,
         };
         assert_eq!(
             runner
@@ -319,6 +321,7 @@ fn main() {
         command: &command,
         packs: &packs,
         log: None,
+        setup_error: None,
     };
     adlc_mutator::run(
         top,
