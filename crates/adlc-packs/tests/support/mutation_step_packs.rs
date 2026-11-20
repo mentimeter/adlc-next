@@ -532,6 +532,48 @@ fn rust_helper_in_typescript_test_directory_is_mutated_and_part_of_code_hash() {
 }
 
 #[test]
+fn mutation_result_explains_a_test_gitlink_refusal() {
+    let scenario = Scenario::new(false);
+    let top = &scenario.scratch.path;
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    let output = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(top)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let head = String::from_utf8(output.stdout).unwrap();
+    let link = "tests/example.rs";
+    assert!(
+        std::process::Command::new("git")
+            .args([
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{},{}", head.trim(), link)
+            ])
+            .current_dir(top)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::create_dir(top.join(link)).unwrap();
+    fs::write(top.join("tests/added.rs"), "// synthetic test\n").unwrap();
+    changes::save_built(
+        &scenario.state,
+        &changes::snapshot(top, &scenario.state).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    let result = scenario.report();
+    let reason = result["carry"]["refused"].as_str().unwrap_or_default();
+    assert!(
+        reason.contains(link) && reason.contains("not a regular file"),
+        "{result}"
+    );
+}
+
+#[test]
 fn a_cached_mutation_call_adds_time_without_attempting_mutants() {
     let scenario = Scenario::new(false);
     assert_eq!(scenario.check(false), Verdict::Pass);

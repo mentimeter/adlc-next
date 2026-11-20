@@ -220,7 +220,6 @@ fn planned(
 
 pub(super) struct Baselines<'a> {
     pub key: &'a str,
-    pub reuse: bool,
     pub records: &'a mut serde_json::Map<String, Value>,
 }
 
@@ -260,7 +259,8 @@ pub(super) fn prepare(
     }
     let mut related = BTreeMap::new();
     for (file, command) in candidates {
-        if !baselines.reuse && !baselines.records.contains_key(&command) {
+        // A previous call may have run out of time before trying this command.
+        if !baselines.records.contains_key(&command) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -302,6 +302,51 @@ mod regression {
     use super::*;
 
     #[test]
+    fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch =
+            adlc_conformance::fixture::Scratch::new(&root, "related-baseline-resume").unwrap();
+        let top = &scratch.path;
+        let runner = top.join("vitest");
+        fs::write(&runner, "#!/bin/sh\nprintf 'Tests  1 passed (1)\\n'\n").unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+        let mutants = builtin("typescript")
+            .unwrap()
+            .generate(vec![Input {
+                file: "src.ts".into(),
+                bytes: b"export const answer = 42;\n".to_vec(),
+                lines: None,
+            }])
+            .unwrap()
+            .mutants;
+        let mut records = serde_json::Map::new();
+        let key = "this-key";
+        let prepare = |records: &mut serde_json::Map<String, Value>, budget| {
+            prepare(
+                top,
+                manifest::builtin().unwrap(),
+                "./vitest run",
+                &mutants,
+                Instant::now() + budget,
+                Baselines { key, records },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        assert!(prepare(&mut records, Duration::ZERO).is_empty());
+        assert!(records.is_empty());
+        let command = "./vitest related src.ts --run --bail=1";
+        assert_eq!(
+            prepare(&mut records, Duration::from_secs(15))
+                .get("src.ts")
+                .map(String::as_str),
+            Some(command)
+        );
+        assert!(passed(&records[command], key, command));
+    }
+
+    #[test]
     fn resumed_related_baseline_must_belong_to_this_key_and_command() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
         let scratch = adlc_conformance::fixture::Scratch::new(&root, "related-baseline").unwrap();
@@ -333,7 +378,6 @@ mod regression {
                 Instant::now() + Duration::from_secs(15),
                 Baselines {
                     key,
-                    reuse: true,
                     records: results,
                 },
                 || Ok(()),
@@ -351,15 +395,17 @@ mod regression {
         wrong_command["command"] = json!("another command");
         let mut malformed = valid;
         malformed["baselineMs"] = Value::Null;
-        for record in [Some(wrong_key), Some(wrong_command), Some(malformed), None] {
+        let kill = json!({"outcome":"killed","tests":"related","command":command});
+        assert!(!verified_kill(
+            &json!({"key":key,"relatedBaselines":{}}),
+            &kill
+        ));
+        for record in [wrong_key, wrong_command, malformed] {
             let mut results: serde_json::Map<_, _> =
-                record.map(|v| (command.into(), v)).into_iter().collect();
+                [(command.into(), record)].into_iter().collect();
             assert!(prepare(&mut results).is_empty(), "{results:?}");
             let saved = json!({"key":key,"relatedBaselines":results});
-            assert!(!verified_kill(
-                &saved,
-                &json!({"outcome":"killed","tests":"related","command":command})
-            ));
+            assert!(!verified_kill(&saved, &kill));
         }
     }
 }

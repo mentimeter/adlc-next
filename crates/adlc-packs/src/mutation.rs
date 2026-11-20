@@ -343,13 +343,17 @@ fn baseline_syntax(
 fn timeout(baseline: Duration) -> Duration {
     Duration::from_secs(60).max(baseline.saturating_mul(5))
 }
-fn is_test(packs: &[Pack], file: &str) -> bool {
+fn test_pack<'a>(packs: &'a [Pack], file: &str) -> Option<&'a Pack> {
     // Some tests (for example `.test.jsx`) are recognized by a pack without
     // being source that any pack can mutate. An owner always takes precedence.
-    packs.iter().find(|pack| pack.owns(file)).map_or_else(
-        || packs.iter().any(|pack| pack.is_test(file)),
-        |pack| pack.is_test(file),
-    )
+    if let Some(owner) = packs.iter().find(|pack| pack.owns(file)) {
+        return owner.is_test(file).then_some(owner);
+    }
+    packs.iter().find(|pack| pack.is_test(file))
+}
+
+fn is_test(packs: &[Pack], file: &str) -> bool {
+    test_pack(packs, file).is_some()
 }
 
 fn skipped_test(file: &str) -> Value {
@@ -474,7 +478,6 @@ pub fn mutate_reply(input: &Value) -> Value {
             related::Baselines {
                 // The one-off reply never reads or reuses its baseline records.
                 key: "",
-                reuse: false,
                 records: &mut related_baselines,
             },
             || Ok(()),
@@ -942,9 +945,10 @@ fn check_inner(
                         && saved["carry"]["codeSha256"] == code_sha
                 })
                 .and_then(|saved| saved["carry"]["tests"].as_object());
-            carry::tests(ctx, packs, previous).map_or((Value::Null, false), |(tests, eligible)| {
-                (json!({"codeSha256":code_sha,"tests":tests}), eligible)
-            })
+            match carry::tests(ctx, packs, &before, previous) {
+                Ok((tests, eligible)) => (json!({"codeSha256":code_sha,"tests":tests}), eligible),
+                Err(reason) => (json!({"refused": reason}), false),
+            }
         };
         if reuse || carry_kills {
             let saved = cached.as_ref().unwrap();
@@ -996,7 +1000,6 @@ fn check_inner(
             ctx.deadline,
             related::Baselines {
                 key: &key,
-                reuse,
                 records: &mut related_baselines,
             },
             verify_related,

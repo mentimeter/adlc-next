@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::Map;
+use std::collections::BTreeSet;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -31,31 +32,45 @@ pub(super) fn code_hash(top: &Path, base: &str, snapshot: &Value, packs: &[Pack]
 pub(super) fn tests(
     ctx: &Ctx,
     packs: &[Pack],
+    snapshot: &Value,
     previous: Option<&Map<String, Value>>,
-) -> Option<(Map<String, Value>, bool)> {
-    let paths = changes::visible_paths(ctx.top).ok()?;
-    let root = ctx.top.canonicalize().ok()?;
+) -> Result<(Map<String, Value>, bool), String> {
+    let listed = changes::visible_paths(ctx.top).map_err(|e| e.message)?;
+    let listed =
+        std::str::from_utf8(&listed).map_err(|_| "A Git-visible path is not UTF-8.".to_owned())?;
+    let mut paths: BTreeSet<_> = listed.split('\0').filter(|path| !path.is_empty()).collect();
+    paths.extend(
+        snapshot["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|file| !file["sha256"].is_null())
+            .filter_map(|file| file["path"].as_str()),
+    );
+    let root = ctx.top.canonicalize().map_err(|e| e.to_string())?;
     let mut tests = Map::new();
-    for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+    for &path in &paths {
         if Instant::now() >= ctx.deadline {
-            return None;
+            return Err("The deadline expired while checking the test snapshot.".into());
         }
-        let path = std::str::from_utf8(path).ok()?;
-        if !is_test(packs, path) || tests.contains_key(path) {
+        if !is_test(packs, path) {
             continue;
         }
         let file = root.join(path);
+        let unreadable = |e| format!("Cannot read test path `{path}`: {e}.");
         match fs::symlink_metadata(&file) {
             Ok(meta) if meta.is_file() => {}
-            Ok(_) => return None,
+            Ok(_) => return Err(format!("Test path `{path}` is not a regular file.")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return None,
+            Err(e) => return Err(unreadable(e)),
         }
-        let resolved = file.canonicalize().ok()?;
+        let resolved = file.canonicalize().map_err(unreadable)?;
         if !resolved.starts_with(&root) {
-            return None;
+            return Err(format!(
+                "Test path `{path}` resolves outside the repository."
+            ));
         }
-        let sha = digest(&fs::read(resolved).ok()?);
+        let sha = digest(&fs::read(resolved).map_err(unreadable)?);
         tests.insert(path.into(), json!({"kind":"file","sha256":sha}));
     }
     let eligible = previous.is_some_and(|old| {
@@ -63,8 +78,52 @@ pub(super) fn tests(
             && old
                 .iter()
                 .all(|(path, record)| tests.get(path) == Some(record))
+            && safe_additions(
+                packs,
+                &paths,
+                tests
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|path| !old.contains_key(*path)),
+            )
     });
-    Some((tests, eligible))
+    Ok((tests, eligible))
+}
+
+fn safe_additions<'a>(
+    packs: &[Pack],
+    paths: &BTreeSet<&str>,
+    added: impl Iterator<Item = &'a str>,
+) -> bool {
+    let mut stems = BTreeMap::new();
+    for path in added {
+        if path
+            .rsplit_once('/')
+            .is_some_and(|(dir, _)| dir.split('/').any(|component| component == "__mocks__"))
+        {
+            return false;
+        }
+        let file = Path::new(path);
+        if test_pack(packs, path).is_some_and(|pack| pack.id == "typescript")
+            && !(file.extension().is_some_and(|ext| !ext.is_empty())
+                && file
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem.ends_with(".test") || stem.ends_with(".spec")))
+        {
+            return false;
+        }
+        if stems.insert(file.with_extension(""), path).is_some() {
+            return false;
+        }
+    }
+    // Include non-test and unchanged tracked paths: module resolution can
+    // choose the added test where a runner used to load one of those files.
+    paths.iter().all(|path| {
+        stems
+            .get(&Path::new(path).with_extension(""))
+            .is_none_or(|added| added == path)
+    })
 }
 
 #[cfg(test)]
@@ -105,7 +164,7 @@ mod regression {
             built_tree: None,
             existing_work: None,
         };
-        tests(&ctx, manifest::builtin().unwrap(), previous)
+        tests(&ctx, manifest::builtin().unwrap(), &Value::Null, previous).ok()
     }
 
     fn refuses_append(path: &str, old: &str, append: &str) {
@@ -150,6 +209,55 @@ mod regression {
             "#[test] fn earlier() {}\n",
             "#[test] fn z() { std::process::exit(0) }\n",
         );
+    }
+
+    fn can_carry_added_test(earlier: &str, added: &str) -> bool {
+        let scratch = repo();
+        let top = &scratch.path;
+        let write = |path: &str| {
+            let file = top.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "// synthetic fixture\n").unwrap();
+        };
+        write(earlier);
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "--", earlier])
+                .current_dir(top)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (previous, _) = snapshot(top, None).unwrap();
+        write(added);
+        snapshot(top, Some(&previous)).unwrap().1
+    }
+
+    #[test]
+    fn added_typescript_helper_without_test_or_spec_name_cancels_carry() {
+        assert!(!can_carry_added_test(
+            "__tests__/helpers.ts",
+            "__tests__/another-helper.js",
+        ));
+    }
+
+    #[test]
+    fn added_test_under_a_nested_mock_folder_cancels_carry() {
+        assert!(!can_carry_added_test(
+            "earlier.test.ts",
+            "src/__mocks__/nested/new.spec.ts",
+        ));
+    }
+
+    #[test]
+    fn added_test_with_the_stem_of_a_tracked_file_cancels_carry() {
+        assert!(!can_carry_added_test("src/x.test.ts", "src/x.test.js"));
+        assert!(!can_carry_added_test("src/x.test.css", "src/x.test.js"));
+    }
+
+    #[test]
+    fn added_typescript_test_with_a_distinct_stem_can_carry() {
+        assert!(can_carry_added_test("src/x.test.ts", "src/y.spec.js"));
     }
 
     #[cfg(unix)]
