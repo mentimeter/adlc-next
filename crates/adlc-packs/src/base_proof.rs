@@ -202,17 +202,7 @@ fn run_in_tree(
         None,
         &limits,
         &[("CARGO_TARGET_DIR", target.as_os_str())],
-    )
-    .map_err(|error| {
-        if step == "test-first" {
-            crate::setup::program(error, None, "Test command", false)
-        } else {
-            error
-        }
-    })?;
-    if step == "test-first" {
-        crate::setup::failed_output(&ran, &limits, "Test command", false)?;
-    }
+    )?;
     Ok(RunResult {
         exit: ran.exit,
         reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),

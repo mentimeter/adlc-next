@@ -307,7 +307,7 @@ fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
     let limits = limits(ctx, "test-first", "test")?;
     let ran = command::run(ctx.top, command, &limits)
         .map_err(|error| setup::program(error, None, "Test command", false))?;
-    setup::failed_output(&ran, &limits, "Test command", false)?;
+    setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -441,7 +441,7 @@ fn check_test_file_output(
     let Some(ran) = ran.filter(|ran| !ran.passed()) else {
         return Ok(());
     };
-    setup::failed_output(&ran, limit, &format!("Static check `{key}`"), true)?;
+    setup::failed_output(ctx.top, &ran, limit, &format!("Static check `{key}`"), true)?;
     let log = limit.log.as_ref().expect("step limits always set a log");
     let label = if check.format {
         "format check"
@@ -805,6 +805,7 @@ impl CheckCommand {
             }
         }?;
         setup::failed_output(
+            ctx.top,
             &ran,
             &limits,
             label,
@@ -859,24 +860,20 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
             }
         }
     }
-    if let Some(mut error) = setup_error {
-        if !failures.is_empty() {
-            error.message.push('\n');
-            error.message.push_str(&failures.join("\n"));
-        }
-        return Err(error);
-    }
     if failures.is_empty() {
-        Ok(())
+        setup_error.map_or(Ok(()), Err)
     } else {
-        Err(PackError::new(
-            failures.join("\n"),
-            if step == "static-checks" {
-                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
-            } else {
-                "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
-            },
-        ))
+        let mut next = if step == "static-checks" {
+            "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+        } else {
+            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
+        }.to_owned();
+        if let Some(setup) = setup_error {
+            failures.push(setup.message);
+            next.push('\n');
+            next.push_str(&setup.next);
+        }
+        Err(PackError::new(failures.join("\n"), next))
     }
 }
 pub fn build(ctx: &Ctx) -> Verdict {
@@ -1146,7 +1143,16 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
             format!("{message}\nStatic checks: {}", plan.lint_checks.join(", "))
         };
         match &mut result {
-            Err(error) => error.message.push_str(&format!("\n{message}")),
+            Err(error) => {
+                error.message.push_str(&format!("\n{message}"));
+                if error.kind == crate::ErrorKind::Setup {
+                    error.kind = crate::ErrorKind::Other;
+                    error.cause = None;
+                    error
+                        .next
+                        .push_str("\nFix the lint findings as well, then call done.");
+                }
+            }
             Ok(()) => {
                 result = Err(PackError::new(
                     message,

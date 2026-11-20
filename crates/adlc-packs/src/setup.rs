@@ -75,7 +75,15 @@ pub(crate) fn program(
     }
 }
 
+fn quoted_path(text: &str) -> Option<&str> {
+    let start = text.find(['\'', '"'])?;
+    let quote = text.as_bytes()[start] as char;
+    let (path, _) = text[start + 1..].split_once(quote)?;
+    (!path.is_empty()).then_some(path)
+}
+
 pub(crate) fn failed_output(
+    top: &Path,
     ran: &command::Ran,
     limits: &command::Limits,
     label: &str,
@@ -89,15 +97,16 @@ pub(crate) fn failed_output(
         text.lines().find_map(|line| {
             packs.iter().find_map(|pack| {
                 let setup = pack.setup.as_ref()?;
-                if !setup.missing.iter().any(|marker| line.contains(marker)) {
-                    return None;
-                }
-                let path_line = line.replace('\\', "/");
-                setup
-                    .tools
-                    .iter()
-                    .find(|tool| path_line.contains(tool.as_str()))
-                    .map(|tool| (pack, tool))
+                setup.missing.iter().find_map(|marker| {
+                    let (_, after_marker) = line.split_once(marker)?;
+                    let path_line = line.replace('\\', "/");
+                    let path = quoted_path(after_marker);
+                    setup.tools.iter().find_map(|tool| {
+                        (path_line.contains(tool.as_str())
+                            && matches!(top.join(path.unwrap_or(tool)).try_exists(), Ok(false)))
+                        .then_some((pack, tool))
+                    })
+                })
             })
         })
     };

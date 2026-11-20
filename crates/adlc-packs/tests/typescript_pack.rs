@@ -39,7 +39,7 @@ fn typescript_pack_loads_and_owns_source_and_test_globs() {
 fn typescript_test_first_requires_red_and_build_refuses_frozen_test_edits() {
     if !support::needs_node(
         "typescript_test_first_requires_red_and_build_refuses_frozen_test_edits",
-        false,
+        true,
     ) {
         return;
     }
@@ -48,13 +48,19 @@ fn typescript_test_first_requires_red_and_build_refuses_frozen_test_edits() {
             "red-freeze",
             true,
             &format!("node --test test/{test}.test.ts"),
-            json!({"typescript/typecheck":"node --version"}),
+            json!({}),
         );
+        s.tools();
         let file = s.top.join(format!("test/{test}.test.ts"));
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, text + "\n// Changed test.\n").unwrap();
         if red {
             assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+            assert!(
+                s.state
+                    .join("output/test-first/typescript-typecheck.log")
+                    .is_file()
+            );
             std::fs::write(&file, "// Edited frozen test.\n").unwrap();
             refusal(steps::build(&s.ctx()), "Frozen test or config");
         } else {
@@ -142,6 +148,99 @@ process.exit(1);"#,
         setup_refusal(steps::build(&s.ctx()), "node_modules/typescript/bin/tsc");
         assert!(!s.state.join("built.json").exists());
     }
+}
+
+#[test]
+fn build_only_reports_setup_for_a_missing_diagnostic_path() {
+    if !support::needs_node(
+        "build_only_reports_setup_for_a_missing_diagnostic_path",
+        false,
+    ) {
+        return;
+    }
+    let s = Scenario::new("diagnostic-path", false, "node missing.cjs", json!({}));
+    let tool = "node_modules/typescript/bin/tsc";
+    let installed = s.top.join(tool);
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::write(&installed, "").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    for path in [
+        format!("'{tool}'"),
+        format!("\"{}\"", installed.display()),
+        tool.into(),
+    ] {
+        std::fs::write(
+            s.top.join("missing.cjs"),
+            format!(
+                "console.error({}); process.exit(1);",
+                json!(format!("Cannot find module {path}"))
+            ),
+        )
+        .unwrap();
+        refusal(steps::build(&s.ctx()), "Cannot find module");
+    }
+    std::fs::write(
+        s.top.join("missing.cjs"),
+        format!("console.error(\"Cannot find module 'other/{tool}'\"); process.exit(1);"),
+    )
+    .unwrap();
+    setup_refusal(steps::build(&s.ctx()), tool);
+    std::fs::remove_file(installed).unwrap();
+    std::fs::write(
+        s.top.join("missing.cjs"),
+        format!("console.error('Cannot find module {tool}'); process.exit(1);"),
+    )
+    .unwrap();
+    setup_refusal(steps::build(&s.ctx()), tool);
+}
+
+#[test]
+fn build_counts_an_ordinary_failure_alongside_setup() {
+    if !support::needs_node("build_counts_an_ordinary_failure_alongside_setup", false) {
+        return;
+    }
+    let s = Scenario::new("mixed-build-failures", false, "node missing.cjs", json!({}));
+    std::fs::write(
+        s.top.join("missing.cjs"),
+        "console.error(\"Cannot find module 'node_modules/typescript/bin/tsc'\"); process.exit(1);",
+    )
+    .unwrap();
+    s.spec("node --version", "node --test test/failing.test.ts");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let verdict = steps::build(&s.ctx());
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected counted failure, got {verdict:?}");
+    };
+    for text in [
+        "Check 2",
+        "reported a missing tool",
+        "node_modules/typescript/bin/tsc",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(next.contains("npm ci"), "{next}");
+}
+
+#[test]
+fn static_checks_count_a_lint_failure_alongside_setup() {
+    if !support::needs_node("static_checks_count_a_lint_failure_alongside_setup", false) {
+        return;
+    }
+    let s = Scenario::new("mixed-static-failures", false, "node --version", json!({}));
+    s.change_source("\nexport function risky() { return eval('1'); }\n");
+    s.built();
+    let verdict = steps::static_checks(&s.ctx());
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected counted failure, got {verdict:?}");
+    };
+    for text in [
+        "typescript/typecheck",
+        "typescript/security-lint",
+        "is missing",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(next.contains("npm ci"), "{next}");
 }
 
 #[test]

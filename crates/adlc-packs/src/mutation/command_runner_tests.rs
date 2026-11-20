@@ -67,6 +67,62 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
 }
 
 #[test]
+#[cfg(unix)]
+fn mutant_missing_tool_diagnostic_does_not_change_classification() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), "mutant-tool-output")
+            .unwrap();
+    let top = &scratch.path;
+    let script = top.join("check");
+    let packs = manifest::builtin().unwrap();
+    let mut pack = packs.iter().find(|pack| pack.id == "rust").unwrap().clone();
+    let setup = packs.iter().find_map(|pack| pack.setup.as_ref()).unwrap();
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nif grep -q 'let _ = 1;' source.rs || test \"$1\" = pass; then exit 0; fi\nprintf \"%s\\n\" \"{} '{}'\"\nexit 1\n",
+            setup.missing[0], setup.tools[0]
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let source = "fn main() { let _ = 1; }\n";
+    fs::write(top.join("source.rs"), source).unwrap();
+    for (syntax, expected) in [("pass", "killed"), ("fail", "unviable")] {
+        pack.syntax_check = Some(format!("./check {syntax}"));
+        let mut mutants = builtin("rust")
+            .unwrap()
+            .generate(vec![Input {
+                file: "source.rs".into(),
+                bytes: source.as_bytes().to_vec(),
+                lines: None,
+            }])
+            .unwrap()
+            .mutants;
+        mutants.truncate(1);
+        let mut runner = CommandRunner {
+            top,
+            command: "./check",
+            packs: std::slice::from_ref(&pack),
+            log: None,
+            setup_error: None,
+        };
+        adlc_mutator::run(
+            top,
+            &top.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(30),
+            Duration::from_secs(10),
+            &mut runner,
+        )
+        .unwrap();
+        assert_eq!(mutants[0].outcome, expected);
+    }
+}
+
+#[test]
 fn no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance() {
     let refusal = no_progress(
         &json!({"id":"synthetic", "timeoutMs":0}),

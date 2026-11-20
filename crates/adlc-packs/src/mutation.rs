@@ -119,7 +119,9 @@ fn run_tests(
     };
     let ran = command::run(top, command, &limits)
         .map_err(|error| crate::setup::program(error, None, "Test command", false))?;
-    crate::setup::failed_output(&ran, &limits, "Test command", false)?;
+    if kind == Kind::Baseline {
+        crate::setup::failed_output(top, &ran, &limits, "Test command", false)?;
+    }
     Ok(ran)
 }
 
@@ -132,10 +134,8 @@ fn run_syntax(
     limits: &Limits,
 ) -> Result<command::Ran, PackError> {
     crate::setup::preflight(top, pack, label, syntax, false, limits)?;
-    let ran = command::run_args(top, syntax, files, limits)
-        .map_err(|error| crate::setup::program(error, Some(pack), label, false))?;
-    crate::setup::failed_output(&ran, limits, label, false)?;
-    Ok(ran)
+    command::run_args(top, syntax, files, limits)
+        .map_err(|error| crate::setup::program(error, Some(pack), label, false))
 }
 
 impl CommandRunner<'_> {
@@ -285,20 +285,16 @@ fn baseline_syntax(
             )
             .with_cause("budget-exhausted"));
         }
-        let ran = run_syntax(
-            top,
-            pack,
-            &format!("Pack `{}` baseline syntaxCheck", pack.id),
-            syntax,
-            files,
-            &Limits {
-                kind: Kind::Syntax,
-                id: "syntax".into(),
-                timeout: left,
-                tail_bytes: 64 * 1024,
-                ..Limits::default()
-            },
-        )?;
+        let label = format!("Pack `{}` baseline syntaxCheck", pack.id);
+        let limits = Limits {
+            kind: Kind::Syntax,
+            id: "syntax".into(),
+            timeout: left,
+            tail_bytes: 64 * 1024,
+            ..Limits::default()
+        };
+        let ran = run_syntax(top, pack, &label, syntax, files, &limits)?;
+        crate::setup::failed_output(top, &ran, &limits, &label, false)?;
         if !ran.passed() {
             return Err(PackError::new(
                 format!(
