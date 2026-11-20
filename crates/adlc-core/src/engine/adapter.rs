@@ -191,8 +191,12 @@ impl Engine {
         let mut instruction = step.instruction_for(&st.run);
         let settings =
             matches!(step.id, "minimal" | "pull-request").then(|| Self::packet_settings(&st));
-        if step.id == "pull-request" && settings.as_ref().is_some_and(|s| s.pull_request_draft) {
-            instruction = crate::pull_request_step::instruction(&dir, instruction, true);
+        if step.id == "pull-request" && !st.eval {
+            instruction = crate::pull_request_step::instruction(
+                &dir,
+                instruction,
+                settings.as_ref().is_some_and(|s| s.pull_request_draft),
+            );
         }
         let mut nudge = format!(
             "The open step is `{}`. {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",

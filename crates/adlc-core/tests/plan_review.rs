@@ -170,6 +170,20 @@ fn pull_request_guard_only_allows_the_stored_number_or_current_branch() {
 }
 
 #[test]
+fn pull_request_nudge_names_the_team_review_draft() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let engine = pull_request_engine(&model, run);
+    let reply = engine.handle(&json!({"op":"turn-ended","session":"s-1"}));
+    let nudge = reply["nudge"].as_str().unwrap();
+    assert!(nudge.contains("gh pr edit 7"), "{reply}");
+    assert!(nudge.contains("gh pr ready 7"), "{reply}");
+    assert!(!nudge.contains("gh pr create"), "{reply}");
+}
+
+#[test]
 fn team_review_off_never_contacts_host_or_pushes_run_branch() {
     let host = pull_server::Server::new();
     let (mut model, origin) = setup(false, &host);
