@@ -4,7 +4,9 @@
 mod support;
 
 use serde_json::{Value, json};
-use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
+use support::model::{
+    Call, Model, assert_packet, assert_refusal, assert_untitled_packet, note_path,
+};
 
 #[path = "support/run_documents.rs"]
 mod run_documents_fixture;
@@ -555,7 +557,7 @@ fn repair_does_not_create_an_unborn_branch_commit() {
 #[test]
 fn personal_session_title_is_scrubbed_and_bounded_on_start_and_next() {
     let settings = ".git/personal/settings.json";
-    let mut plain = Model::new("session-title-default").with_personal_settings();
+    let mut plain = Model::new("session-title-off").with_personal_settings();
     plain.replay(vec![Call::write(
         settings,
         r#"{"session":{"titleRule":""}}"#,
@@ -585,18 +587,32 @@ fn personal_session_title_is_scrubbed_and_bounded_on_start_and_next() {
     assert_eq!(model.one(Call::send("next"))["sessionTitle"], title);
 }
 
-fn titled_model(name: &str) -> Model {
-    let mut model = Model::new(name).with_personal_settings();
+#[test]
+fn default_session_title_uses_the_issue_and_adds_the_ticket_title() {
+    let mut model = Model::builtin("session-title-issue").with_personal_settings();
+    let start = model.one(Call::send_with(
+        "start",
+        json!({"request":"Start the export for #123."}),
+    ));
+    assert_eq!(start["sessionTitle"], "#123 · plan", "{start}");
+    let run = start["run"].as_str().unwrap();
+    support::planning::write_ticket(&model.repo, run);
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["sessionTitle"], "#123 · plan · Export rows", "{next}");
     model.replay(vec![Call::write(
         ".git/personal/settings.json",
-        r#"{"session":{"titleRule":"{request}"}}"#,
+        r#"{"session":{"titleRule":"Change: {label}"}}"#,
     )]);
-    model
+    let next = model.one(Call::send("next"));
+    assert_eq!(
+        next["sessionTitle"], "Change: #123 · Export rows · plan",
+        "{next}"
+    );
 }
 
 #[test]
 fn root_session_title_tracks_waiting_retry_and_stop() {
-    let mut model = titled_model("session-title-wait");
+    let mut model = Model::new("session-title-wait");
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = start["run"].as_str().unwrap();
     assert_eq!(start["sessionTitle"], "Export rows · stub-one");
@@ -640,7 +656,7 @@ fn root_session_title_tracks_waiting_retry_and_stop() {
 
 #[test]
 fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled() {
-    let mut model = titled_model("session-title-adopt")
+    let mut model = Model::new("session-title-adopt")
         .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
@@ -699,7 +715,7 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
 
 #[test]
 fn finished_session_title_reports_pull_request_and_local_certification() {
-    let mut model = titled_model("session-title-pr");
+    let mut model = Model::new("session-title-pr");
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = start["run"].as_str().unwrap();
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
@@ -1123,7 +1139,7 @@ fn kill_mid_step_resumes_with_new_session() {
         },
     ]);
     let resumed = model.one(Call::send("next"));
-    assert_packet(&resumed, "stub-two", [2, 3]);
+    assert_untitled_packet(&resumed, "stub-two", [2, 3]);
     assert_eq!(resumed["run"], run.as_str());
     let status = model.one(Call::send("status"));
     assert_eq!(status["session"], "s-2", "{status}");

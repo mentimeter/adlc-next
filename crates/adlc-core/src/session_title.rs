@@ -9,13 +9,15 @@ pub(crate) enum End {
     Stopped,
 }
 
-#[allow(dead_code)] // Used once settings can fill the {label} placeholder.
-pub(crate) fn request_label(request: &str, ticket_title: Option<&str>) -> String {
+pub(crate) fn request_label(
+    request: &str,
+    ticket_title: impl FnOnce() -> Option<String>,
+) -> String {
     let request = scrub_title(request);
     if let Some(number) = issue_number(&request) {
         let mut label = format!("#{number}");
-        if let Some(title) = ticket_title {
-            let title: String = title_chars(&scrub_title(first_title_line(title))).collect();
+        if let Some(title) = ticket_title() {
+            let title: String = title_chars(&scrub_title(first_title_line(&title))).collect();
             if !title.trim().is_empty() {
                 label.push_str(SEP);
                 label.push_str(title.trim());
@@ -23,7 +25,7 @@ pub(crate) fn request_label(request: &str, ticket_title: Option<&str>) -> String
         }
         label
     } else {
-        first_words(first_title_line(&request))
+        first_words(&request)
     }
 }
 
@@ -73,7 +75,9 @@ pub(crate) fn root_title(label: &str, step: &str, waiting: bool, end: Option<End
         .split_once(SEP)
         .filter(|(issue, _)| {
             issue.strip_prefix('#').is_some_and(|number| {
-                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+                number.len() <= 20
+                    && number.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    && number.parse::<u64>().is_ok_and(|n| n > 0)
             })
         })
         .map_or((label, ""), |(issue, detail)| (issue, detail.trim()));
@@ -173,20 +177,20 @@ mod tests {
     #[test]
     fn first_issue_reference_and_ticket_title_form_the_label() {
         assert_eq!(
-            request_label("Please work on #123 before #456", None),
+            request_label("Please work on #123 before #456", || None),
             "#123"
         );
         assert_eq!(
             request_label(
                 "See (https://github.com/example/widgets/issues/123), then #456",
-                Some("Scoped review reruns"),
+                || Some("Scoped review reruns".into()),
             ),
             "#123 · Scoped review reruns"
         );
         assert_eq!(
             request_label(
                 "#456 before https://github.com/example/widgets/issues/123",
-                None
+                || None
             ),
             "#456"
         );
@@ -197,19 +201,23 @@ mod tests {
         assert_eq!(
             request_label(
                 "Export `rows` with each column intact today.\nDetails.",
-                Some("Different ticket")
+                || panic!("a request without an issue does not read its ticket")
             ),
             "Export rows with each column intact"
         );
         assert_eq!(
-            request_label("Avoid #123abc and https://example.test/issues/42", None),
+            request_label("Avoid #123abc and https://example.test/issues/42", || None),
             "Avoid #123abc and https://example.test/issues/42"
+        );
+        assert_eq!(
+            request_label("\n  Export rows\nKeep every column today please.", || None),
+            "Export rows Keep every column today"
         );
     }
 
     #[test]
     fn running_title_accepts_default_and_rule_filled_labels() {
-        let label = request_label("#123", Some("Scoped review reruns"));
+        let label = request_label("#123", || Some("Scoped review reruns".into()));
         assert_eq!(
             root_title(&label, "build", false, None),
             "#123 · build · Scoped review reruns"
@@ -282,6 +290,10 @@ mod tests {
         assert_eq!(title.chars().count(), 80);
         assert!(title.starts_with("⏳ #123 · plan approval · "), "{title}");
         assert!(title.ends_with('…'), "{title}");
+        let rule_label = format!("#{} · Custom", "9".repeat(70));
+        let title = root_title(&rule_label, "plan approval", true, None);
+        assert_eq!(title.chars().count(), 80);
+        assert!(title.ends_with("… · plan approval"), "{title}");
     }
 
     #[test]

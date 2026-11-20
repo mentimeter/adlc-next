@@ -38,7 +38,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         file,
         r#"{
         "pullRequest":{"draft":true,"titleRule":"Start with a verb"},
-        "branch":{"nameRule":"topic"},"session":{"titleRule":"{request}"},
+        "branch":{"nameRule":"topic"},"session":{"titleRule":"Personal override"},
         "questions":{"level":"every-choice"},"notify":{"waiting":true}
     }"#,
     )]);
@@ -47,7 +47,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         json!({"request":"Export rows"}),
     ));
     assert_eq!(started["ok"], true, "{started}");
-    assert!(started.get("sessionTitle").is_none(), "{started}");
+    assert_eq!(started["sessionTitle"], "Export rows · plan", "{started}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
@@ -60,8 +60,14 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         ))
     };
     let configured = next(&mut model);
-    model.replay(vec![support::model::Call::write(file, "{}")]);
-    assert_eq!(next(&mut model), configured);
+    assert_eq!(
+        configured["sessionTitle"], started["sessionTitle"],
+        "{configured}"
+    );
+    for settings in [r#"{"session":{"titleRule":""}}"#, "{}"] {
+        model.replay(vec![support::model::Call::write(file, settings)]);
+        assert_eq!(next(&mut model), configured);
+    }
 }
 
 #[cfg(unix)]

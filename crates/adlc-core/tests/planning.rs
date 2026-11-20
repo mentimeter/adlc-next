@@ -1796,7 +1796,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "done",
         json!({"step":"plan", "session":"s-retry"}),
     ));
-    assert_packet(&reply, "questions", [2, 7]);
+    support::model::assert_untitled_packet(&reply, "questions", [2, 7]);
     assert_eq!(reply["questions"][0]["id"], "D1");
     assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
 }

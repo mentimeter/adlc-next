@@ -94,10 +94,10 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "session.titleRule",
-            json!(""),
-            "{repo}: {request} ({run})",
-            json!("{repo}: {request} ({run})"),
-            "{other}",
+            json!("{label}"),
+            "{repo}: {label} — {request} ({run})",
+            json!("{repo}: {label} — {request} ({run})"),
+            "{step}",
         ),
         (
             "questions.level",
@@ -120,7 +120,11 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         let entry = find(&initial);
         assert_eq!(entry["default"], default, "{key}");
         assert_eq!(entry["current"], default, "{key}");
-        if default == "" {
+        let text = matches!(
+            key,
+            "pullRequest.titleRule" | "branch.nameRule" | "session.titleRule"
+        );
+        if text {
             assert_eq!(entry["options"], json!([]));
             assert_eq!(
                 entry["apply"]["args"],
@@ -139,13 +143,30 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         let (_, listing) = command(&repo, &["settings"]);
         assert_eq!(find(&listing)["current"], expected);
         assert_eq!(find(&listing)["source"], "personal");
-        if default == "" {
+        if text {
             assert_eq!(
                 command(&repo, &["settings", "set", key, "\u{7f}"]).1["refusal"]["code"],
                 "setting-value"
             );
             assert_eq!(command(&repo, &["settings", "set", key, ""]).1["to"], "");
             assert_eq!(find(&command(&repo, &["settings"]).1)["current"], "");
+        }
+    }
+}
+
+#[test]
+fn invalid_session_title_rules_list_the_supported_placeholders() {
+    let repo = fixture::Repo::new();
+    let (_, set) = command(&repo, &["settings", "set", "session.titleRule", "{step}"]);
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, r#"{"session":{"titleRule":"{step}"}}"#).unwrap();
+    let (_, read) = command(&repo, &["settings"]);
+    for (reply, code) in [(set, "setting-value"), (read, "settings-invalid")] {
+        assert_eq!(reply["refusal"]["code"], code, "{reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        for placeholder in ["{label}", "{request}", "{repo}", "{run}"] {
+            assert!(next.contains(placeholder), "{next}");
         }
     }
 }
@@ -1177,7 +1198,7 @@ fn explicit_personal_choices_are_written_even_when_effective_values_match() {
         ("pullRequest.draft", "false"),
         ("pullRequest.titleRule", ""),
         ("branch.nameRule", ""),
-        ("session.titleRule", ""),
+        ("session.titleRule", "{label}"),
         ("questions.level", "default"),
         ("notify.waiting", "false"),
     ] {

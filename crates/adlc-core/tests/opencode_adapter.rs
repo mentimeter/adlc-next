@@ -256,19 +256,12 @@ fn settings_command_points_to_the_skill_without_starting_a_run() {
 #[test]
 fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     let repo = scratch_repo("shim-session-title");
-    let settings = repo.join(".git/settings.json");
-    std::fs::write(
-        &settings,
-        r#"{"session":{"titleRule":"Change: {request}"}}"#,
-    )
-    .unwrap();
     let Some(replies) = drive(
         "session-title",
         Path::new(BIN),
         &repo,
         &[
-            json!({"session":"title-session","args":{"action":"start","request":"Export rows"},
-            "harness":{"coreEnv":{"ADLC_NEXT_SETTINGS":settings}}}),
+            json!({"session":"title-session","args":{"action":"start","request":"Export rows in all supported formats today"}}),
             json!({"session":"title-session","args":{"action":"next"}}),
             json!({"kind":"session-updates"}),
             json!({"kind":"prompts"}),
@@ -278,7 +271,7 @@ fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     };
     assert_eq!(
         replies[0]["result"]["sessionTitle"],
-        "Change: Export rows · plan"
+        "Export rows in all supported formats · plan"
     );
     assert_eq!(
         replies[1]["result"]["sessionTitle"],
@@ -286,7 +279,7 @@ fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     );
     assert_eq!(
         replies[2],
-        json!([{"sessionID":"title-session","title":"Change: Export rows · plan"}])
+        json!([{"sessionID":"title-session","title":"Export rows in all supported formats · plan"}])
     );
     assert_eq!(replies[3], json!([]));
 }

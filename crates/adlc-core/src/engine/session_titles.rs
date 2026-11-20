@@ -33,7 +33,9 @@ impl Engine {
         if st.root_session.as_deref() != Some(session) {
             return;
         }
-        let Some(label) = settings.session_title(&st.request, &repo.top, &st.run) else {
+        let Some(label) =
+            settings.session_title(&st.request, &repo.top, &st.run, || ticket_title(repo, st))
+        else {
             return;
         };
         let waiting = st.waiting_for == WaitingFor::Owner;
@@ -61,6 +63,23 @@ impl Engine {
             end
         ));
     }
+}
+
+fn ticket_title(repo: &Repo, st: &RunState) -> Option<String> {
+    let dir = repo.top.join(".adlc/changes").join(&st.run);
+    if dir
+        .ancestors()
+        .take(3)
+        .any(|path| !path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+    {
+        return None;
+    }
+    let path = dir.join("ticket.json");
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let ticket = adlc_ticket::ticket::load(&path, &st.run).ok()?;
+    ticket["title"].as_str().map(str::to_owned)
 }
 
 fn finished(repo: &Repo, st: &RunState) -> Option<End> {

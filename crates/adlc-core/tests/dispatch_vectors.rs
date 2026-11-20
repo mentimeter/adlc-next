@@ -63,13 +63,20 @@ fn dispatch_vectors_pass_over_serve() {
         assert_eq!(reply["ok"], true, "{v}: {reply}");
         let dispatch = &reply["dispatch"];
         let expected = &v["expect"];
-        for field in ["gatewayModel", "role", "model", "agent", "effort"] {
+        for field in ["gatewayModel", "role", "model", "agent", "effort", "title"] {
             assert!(
                 dispatch.get(field).is_some(),
                 "{v}: missing {field}: {reply}"
             );
             assert_eq!(dispatch[field], expected[field], "{v}: {field}: {reply}");
         }
+        assert!(
+            reply["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("Pass dispatch.title as the subagent tool's description."),
+            "{v}: {reply}"
+        );
         assert_eq!(
             dispatch["brief"]
                 .as_str()

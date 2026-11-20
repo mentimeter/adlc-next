@@ -225,7 +225,7 @@ impl Engine {
             ));
         }
         if st.eval && matches!(op, "next" | "done") && st.status == RunStatus::Stopped {
-            return Err(Refusal::new(
+            let mut reply = Refusal::new(
                 "run-stopped",
                 if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
                     "The eval policy stopped this run."
@@ -233,7 +233,10 @@ impl Engine {
                     "The owner stopped this run."
                 },
                 "Call start <request> to begin a new run.",
-            ));
+            )
+            .to_json();
+            self.add_session_title(&mut reply, &st, &repo, &session);
+            return Ok(reply);
         }
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;

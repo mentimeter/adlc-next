@@ -33,6 +33,24 @@ fn personal_settings_questions_and_round_trip() {
     assert_eq!(reply["settings"][3]["current"], false);
     assert_eq!(reply["settings"][4]["key"], "approval.express");
     assert_eq!(reply["settings"][4]["current"], false);
+    let title = |reply: &Value| {
+        reply["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == "session.titleRule")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(title(&reply)["current"], "{label}");
+    assert_eq!(title(&reply)["source"], "default");
+    let help = reply["questions"]["ask"]["session.titleRule"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        help.contains("{label}") && help.contains("turns off"),
+        "{help}"
+    );
     assert_eq!(
         reply["questions"]["select"]["questions"][0]["multiple"],
         true
@@ -72,6 +90,14 @@ fn personal_settings_questions_and_round_trip() {
         run(&["settings", "set", "worktree.mode", "new"])["unchanged"],
         true
     );
+    let off = run(&["settings", "set", "session.titleRule", ""]);
+    assert_eq!(off["from"], "{label}");
+    assert_eq!(off["to"], "");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["session"]["titleRule"], "");
+    let listed = title(&run(&["settings"]));
+    assert_eq!(listed["current"], "");
+    assert_eq!(listed["source"], "personal");
 }
 
 #[test]

@@ -130,7 +130,10 @@ fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
     let before = std::fs::read(&path).unwrap();
     let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
-    assert_eq!(reply, json!({"id":reply["id"],"ok":true,"nudge":null}));
+    assert_eq!(
+        reply,
+        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"Export rows · questions"})
+    );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -427,7 +430,7 @@ fn dispatch_vectors_pass() {
         assert_eq!(reply["ok"], true, "{v}: {reply}");
         let dispatch = &reply["dispatch"];
         let expected = &v["expect"];
-        for field in ["gatewayModel", "role", "model", "agent", "effort"] {
+        for field in ["gatewayModel", "role", "model", "agent", "effort", "title"] {
             assert!(
                 dispatch.get(field).is_some(),
                 "{v}: missing {field}: {reply}"
@@ -929,7 +932,10 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     assert!(saved.sessions.contains("s-1"), "{saved:?}");
     assert!(saved.sessions.contains("s-2"), "{saved:?}");
     assert_eq!(saved, adopted, "the nudge overwrote saved progress");
-    assert_eq!(reply, json!({"ok":true,"nudge":null}));
+    assert_eq!(
+        reply,
+        json!({"ok":true,"nudge":null,"sessionTitle":"Synthetic change · questions"})
+    );
 }
 #[test]
 fn turn_ended_while_waiting_for_owner_is_silent() {
@@ -938,7 +944,10 @@ fn turn_ended_while_waiting_for_owner_is_silent() {
     for _ in 0..3 {
         ask(&e, "s-1", "done", json!({}));
     }
-    assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));
+    assert_eq!(
+        turn(&e, "s-1"),
+        json!({"ok":true,"nudge":null,"sessionTitle":"⏳ Synthetic change · plan"})
+    );
 }
 #[test]
 fn start_records_capabilities() {
