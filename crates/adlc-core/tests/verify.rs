@@ -21,7 +21,7 @@ fn check_express_policy(config: Option<bool>, policy: Option<bool>, allowed: boo
     use serde_json::{Value, json};
     let repo = Repo::new();
     std::fs::create_dir(repo.0.join(".adlc")).unwrap();
-    let mut base = json!({"signing":{"mode":"unsigned"}});
+    let mut base = json!({"signing":{"mode":"unsigned"},"test":{"command":"git --version"}});
     if let Some(config) = config {
         base["gate"] = json!({"allowExpress":config});
     }

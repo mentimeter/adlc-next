@@ -26,6 +26,7 @@ fn stop_is_not_a_serve_operation() {
 #[test]
 fn serve_echoes_id_and_ok() {
     let repo = scratch_repo("serve-echo");
+    support::configure_test_command(&repo);
     let inputs = [
         json!({ "id": "a-1", "session": "s-1", "op": "next" }),
         json!({ "id": 7, "session": "s-1", "op": "status" }),
@@ -65,6 +66,7 @@ fn unknown_op_is_refused_with_next() {
 #[test]
 fn bad_json_gets_null_id_and_serve_keeps_going() {
     let repo = scratch_repo("serve-bad-json");
+    support::configure_test_command(&repo);
     let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
     let reply = ask(&mut serve, "{not json");
     assert!(reply["id"].is_null(), "{reply}");

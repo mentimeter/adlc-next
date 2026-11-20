@@ -33,6 +33,8 @@ pub enum ShellTargets {
 #[derive(Debug, Default)]
 pub struct Line {
     pub commands: Vec<CommandWrites>,
+    /// Concurrent commands can change the selected git worktree after inspection.
+    pub(crate) protected_worktree_unknown: bool,
 }
 
 /// Writes from one simple command, including its redirects.
@@ -51,6 +53,8 @@ pub struct CommandWrites {
     pub(crate) restored_below: Vec<Target>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
+    /// A protected-file scan cannot identify a different git worktree's root.
+    pub(crate) protected_worktree_unknown: bool,
     /// Operands that may carry a folder's links to another place.
     pub(crate) sources: Vec<Target>,
     /// Folder sources whose hard-linked contents stay writable at the old name.
@@ -832,10 +836,10 @@ const PIPE_GROUP: &str = "__ADLC_PIPE_GROUP";
 const GROUP_END: &str = "__ADLC_GROUP_END";
 const PROCESS_PATH: &str = "__ADLC_PROCESS_PATH";
 
-/// A signing-only view of syntax the file-target parser deliberately rejects.
+/// An opaque view of syntax the file-target parser deliberately rejects.
 /// Substitutions stay opaque words, not command text or options. Heredoc bodies
 /// stay opaque reads on their own command. Group markers retain stdin scope.
-/// This view must never be used to infer file writes or execute a command.
+/// This view is only for refusals, never to infer file writes or execute a command.
 fn unreadable_code(text: &str) -> Option<Vec<Command>> {
     fn quoted_end(chars: &[char], start: usize, quote: char) -> Option<usize> {
         let mut i = start;
@@ -2705,12 +2709,38 @@ pub(crate) fn read_checked_for_step(
     root: Option<&str>,
     pull_request: Option<PullRequest>,
 ) -> Result<Line, ReadError> {
-    read_checked_inner(command, workdir, root, pull_request, false)
+    let result = read_checked_inner(command, workdir, root, pull_request, false);
+    if matches!(result, Err(ReadError::Unknown(_))) && visible_git_c_writer(command) {
+        return Err(unreadable_git_c_writer());
+    }
+    result
 }
 
 /// Read the known writes even if the line also runs an unknown program.
 pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
-    read_checked_inner(command, workdir, Some(root), None, true).ok()
+    let visible = visible_git_c_writer(command);
+    if visible && read_checked_inner(command, workdir, Some(root), None, false).is_err() {
+        return Some(unknown_protected_worktree());
+    }
+    match read_checked_inner(command, workdir, Some(root), None, true) {
+        Ok(line) => Some(line),
+        Err(_) if visible => Some(unknown_protected_worktree()),
+        Err(_) => None,
+    }
+}
+
+fn unreadable_git_c_writer() -> ReadError {
+    ReadError::Directory(
+        "cannot fully read a line containing a git -C writer; run the git command separately"
+            .into(),
+    )
+}
+
+fn unknown_protected_worktree() -> Line {
+    Line {
+        protected_worktree_unknown: true,
+        ..Line::default()
+    }
 }
 
 fn read_checked_inner(
@@ -2725,15 +2755,30 @@ fn read_checked_inner(
             "unsupported control characters in shell words; write the command without them".into(),
         );
     }
-    let commands = tokenise(command).and_then(split_commands).map_err(|why| {
-        if crate::broad::dynamic_printf_variable(command) {
-            ReadError::Directory(format!(
-                "printf -v has a non-literal variable name and may set CDPATH ({why}); use a plain literal variable name"
-            ))
-        } else {
-            ReadError::Unknown(why)
+    let commands = match tokenise(command).and_then(split_commands) {
+        Ok(commands) => commands,
+        Err(why) => {
+            // This opaque view is used only to refuse the call, never to infer
+            // its paths. It keeps literal commands around substitutions visible.
+            if unreadable_code(command)
+                .is_some_and(|commands| git_c_writer_with_parallel_cd(&commands))
+            {
+                return parallel_cd_refusal(keep_known);
+            }
+            return Err(if crate::broad::dynamic_printf_variable(command) {
+                ReadError::Directory(format!(
+                    "printf -v has a non-literal variable name and may set CDPATH ({why}); use a plain literal variable name"
+                ))
+            } else {
+                ReadError::Unknown(why)
+            });
         }
-    })?;
+    };
+    // A cd near a pipe or background job makes the folders of later commands
+    // uncertain. Check before cd parsing can return Unknown and skip the guard.
+    if git_c_writer_with_parallel_cd(&commands) {
+        return parallel_cd_refusal(keep_known);
+    }
     if git_environment_redirect(&commands) {
         return Err(ReadError::GitEnvironment);
     }
@@ -2757,9 +2802,13 @@ fn read_checked_inner(
     let mut line = Line::default();
     let mut mkdirs = Vec::new();
     let mut unknown = None;
+    let mut git_folder_may_have_changed = false;
     let mut destination_may_have_changed = false;
+    // Unknown commands may write. Known commands replace this with their facts.
+    let mut possible_writes = vec![true; commands.len()];
+    let mut git_c_writers = vec![false; commands.len()];
 
-    for (cmd, glob_cmd) in commands.iter().zip(&glob_commands) {
+    for (index, (cmd, glob_cmd)) in commands.iter().zip(&glob_commands).enumerate() {
         if cmd.before != Some(Sep::And) {
             union(&mut now, &fallback);
             fallback.clear();
@@ -2769,6 +2818,7 @@ fn read_checked_inner(
 
         let mut found = CommandWrites::default();
         let mut raws = Vec::new();
+        let mut command_folders = before.clone();
         let mut sources = Vec::new();
         let mut bsd_operands = Vec::new();
         let mut flat_raws = None;
@@ -2778,6 +2828,7 @@ fn read_checked_inner(
         let mut file_transfer = None;
         let mut restored = Vec::new();
         let mut removal = Removal::default();
+        let mut git_writer = false;
         for (kind, file) in &cmd.redirects {
             let text = match file.literal() {
                 Ok(text) => text,
@@ -2795,11 +2846,63 @@ fn read_checked_inner(
             }
         }
 
-        let redirect_targets = before
+        let redirect_targets: Vec<_> = before
             .iter()
-            .flat_map(|cwd| raws.iter().map(move |raw| target(raw, cwd)));
-        let redirect_raws = raws.clone();
-        let words = skip_assignments(&cmd.words);
+            .flat_map(|cwd| raws.iter().map(move |raw| target(raw, cwd)))
+            .collect();
+        found.redirects.extend(redirect_targets.iter().cloned());
+        found.targets.extend(redirect_targets.iter().cloned());
+        raws.clear();
+        let original_words = skip_assignments(&cmd.words);
+        let git_words;
+        let words = if original_words
+            .first()
+            .is_some_and(|word| program_name(word) == Ok("git"))
+        {
+            // The protected-file scan also checks writes outside the worktree.
+            let (parsed, folders, ambiguous_folder) =
+                match git_global_options(original_words, &before, root, !keep_known) {
+                    Ok(parsed) => parsed,
+                    Err(ReadError::Unknown(why)) => {
+                        unknown.get_or_insert(why);
+                        if keep_known {
+                            line.commands.push(found);
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+            let prefix_end = 1 + original_words.len() - parsed.len();
+            let uses_c = original_words[1..prefix_end]
+                .iter()
+                .any(|word| word.text == "-C");
+            git_writer = parsed.get(1).is_some_and(|word| {
+                matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout")
+            });
+            git_c_writers[index] = uses_c && git_writer;
+            found.protected_worktree_unknown = keep_known && ambiguous_folder && git_writer;
+            if uses_c
+                && git_writer
+                && (unknown.is_some()
+                    || line.commands.iter().any(|command| {
+                        !command.targets.is_empty()
+                            || !command.links.is_empty()
+                            || !command.carried.is_empty()
+                            || command.restores_worktree
+                            || command.runner.is_some()
+                    }))
+            {
+                // Earlier writes can create a nested repository after the disk
+                // check, changing git's config and worktree before it runs.
+                git_folder_may_have_changed = true;
+                found.protected_worktree_unknown |= keep_known;
+            }
+            git_words = parsed;
+            command_folders = folders;
+            git_words.as_slice()
+        } else {
+            original_words
+        };
         let earlier_destination_command = destination_may_have_changed;
         destination_may_have_changed |= !matches!(
             words.first().and_then(|word| program_name(word).ok()),
@@ -2811,7 +2914,6 @@ fn read_checked_inner(
                 Err(why) => {
                     unknown.get_or_insert(why);
                     if keep_known {
-                        found.targets.extend(redirect_targets);
                         line.commands.push(found);
                     }
                     continue;
@@ -2838,7 +2940,6 @@ fn read_checked_inner(
                 if name == "gh" && cmd.words.len() != words.len() {
                     unknown.get_or_insert("gh after an environment assignment".into());
                     if keep_known {
-                        found.targets.extend(redirect_targets);
                         line.commands.push(found);
                     }
                     continue;
@@ -2850,7 +2951,6 @@ fn read_checked_inner(
                         // earlier program's writes are unknown.
                         unknown.get_or_insert(why);
                         if keep_known {
-                            found.targets.extend(redirect_targets);
                             line.commands.push(found);
                         }
                         continue;
@@ -2919,15 +3019,14 @@ fn read_checked_inner(
             }
         }
 
-        // Only cd changes `now` above. Its writes are redirects, opened by
-        // the shell before the directory change. Other commands keep their cwd.
-        for cwd in &before {
+        // Redirects were opened by the shell before git's -C or cd changes.
+        if flat_raws.is_some() {
+            found.flat_targets = Some(redirect_targets);
+        }
+        for cwd in &command_folders {
             found
                 .bsd_subtrees
                 .extend(bsd_operands.iter().map(|raw| target(raw, cwd)));
-            found
-                .redirects
-                .extend(redirect_raws.iter().map(|raw| target(raw, cwd)));
             found
                 .restored
                 .extend(restored.iter().map(|place| target(&place.raw, cwd)));
@@ -3068,17 +3167,464 @@ fn read_checked_inner(
         if removal.worktree {
             found.removed.push(target(".", &None));
         }
+        if keep_known && (removal.worktree || found.restores_worktree) {
+            for cwd in &command_folders {
+                let place = target(".", cwd);
+                if removal.worktree {
+                    found.removed.push(place.clone());
+                }
+                if found.restores_worktree {
+                    found.restored_below.push(place);
+                }
+                // Another repository can use config to select its worktree,
+                // even on another volume. The no-run scan cannot inspect that
+                // config safely, so it must protect any configured file.
+                found.protected_worktree_unknown |= root.is_none_or(|root| {
+                    crate::resolve::resolve(root, cwd.as_deref(), ".").is_err()
+                        || check_git_folder(root, cwd.as_deref()).is_err()
+                });
+            }
+        }
         if let Some(operands) = plain_mkdir_operands(cmd) {
             for cwd in &before {
                 mkdirs.extend(operands.iter().map(|word| target(&word.text, cwd)));
             }
         }
+        possible_writes[index] = git_writer
+            || !found.targets.is_empty()
+            || !found.links.is_empty()
+            || !found.carried.is_empty()
+            || found.runner.is_some()
+            || found.restores_worktree;
         line.commands.push(found);
     }
-    if !keep_known && let Some(why) = unknown {
-        return Err(ReadError::Unknown(why));
+    let concurrent_git_write =
+        git_c_writes_concurrently(&commands, &git_c_writers, &possible_writes);
+    if keep_known && concurrent_git_write {
+        line.protected_worktree_unknown = true;
+    }
+    if !keep_known {
+        if concurrent_git_write {
+            return Err(ReadError::Directory(
+                "a concurrent command may change the git -C folder or its repository; run git separately".into(),
+            ));
+        }
+        if git_folder_may_have_changed {
+            return Err(ReadError::Directory(
+                "an earlier write may change the git -C folder or its repository; run git separately".into(),
+            ));
+        }
+        if let Some(why) = unknown {
+            return Err(ReadError::Unknown(why));
+        }
     }
     Ok(line)
+}
+
+fn parallel_cd_refusal(keep_known: bool) -> Result<Line, ReadError> {
+    if keep_known {
+        Ok(Line {
+            protected_worktree_unknown: true,
+            ..Line::default()
+        })
+    } else {
+        Err(ReadError::Directory(
+            "git -C writes with cd and a pipe or background command; run the commands separately"
+                .into(),
+        ))
+    }
+}
+
+/// Recognize a git -C writer for refusal only, without interpreting its
+/// directory, configuration, targets or any other global option.
+fn literal_git_c_writer(words: &[Word]) -> bool {
+    if words
+        .first()
+        .is_none_or(|word| program_name(word) != Ok("git"))
+    {
+        return false;
+    }
+    let mut directory = false;
+    let mut at = 1;
+    while let Some(word) = words.get(at) {
+        let Ok(text) = word.literal() else {
+            // An opaque option or subcommand cannot prove that the literal
+            // writer appearing later is harmless.
+            at += 1;
+            continue;
+        };
+        if text == "-C" {
+            if words.get(at + 1).is_none() {
+                return false;
+            }
+            directory = true;
+            at += 2;
+        } else if matches!(
+            text,
+            "-c" | "--config-env" | "--git-dir" | "--work-tree" | "--namespace"
+        ) {
+            at += 2;
+        } else if text.starts_with('-') {
+            at += 1;
+        } else {
+            return directory && matches!(text, "rm" | "mv" | "restore" | "checkout");
+        }
+    }
+    false
+}
+
+/// An opaque view is used only to refuse a call or protect the settings file.
+fn visible_git_c_writer(command: &str) -> bool {
+    // Past the nesting limit, refuse when the literal words still contain the
+    // program, directory option and a writer verb. Do not guess their paths.
+    fn deep_markers<'a>(parts: impl Iterator<Item = &'a str>) -> bool {
+        let mut git = false;
+        let mut directory = false;
+        let mut writer = false;
+        for part in parts {
+            for word in part.split(|c: char| {
+                c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '(' | ')' | ';' | '&' | '|')
+            }) {
+                git |= word.rsplit('/').next() == Some("git");
+                directory |= word == "-C";
+                writer |= matches!(word, "rm" | "mv" | "restore" | "checkout");
+            }
+        }
+        git && directory && writer
+    }
+    // If the tail is malformed, keep a complete prefix before the last
+    // unquoted operator. This view is only used for a conservative refusal.
+    fn prefixes(command: &str) -> [Option<&str>; 2] {
+        let mut quote = None;
+        let mut escaped = false;
+        let mut parentheses = 0usize;
+        let mut end = None;
+        let mut word_end = None;
+        for (at, c) in command.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && quote != Some('\'') {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() && matches!(c, '\'' | '"' | '`') {
+                quote = Some(c);
+            } else if quote.is_none() && c == '(' {
+                parentheses += 1;
+            } else if quote.is_none() && c == ')' {
+                parentheses = parentheses.saturating_sub(1);
+            } else if quote.is_none() && parentheses == 0 {
+                if matches!(c, ';' | '&' | '|' | '\n' | '<' | '>') {
+                    end = Some(at);
+                }
+                if c.is_whitespace() {
+                    word_end = Some(at);
+                }
+            }
+        }
+        [end, word_end].map(|at| at.filter(|at| *at > 0).map(|at| &command[..at]))
+    }
+    fn view(command: &str) -> Option<Vec<Command>> {
+        tokenise(command)
+            .and_then(split_commands)
+            .ok()
+            .or_else(|| unreadable_code(command))
+    }
+    // Substitutions are opaque in the ordinary shell view. Inspect their
+    // literal command text only to refuse, never to determine write targets.
+    fn substitutions(command: &str, depth: usize) -> bool {
+        fn end(chars: &[char], start: usize) -> Option<usize> {
+            let mut level = 1;
+            let mut at = start;
+            while at < chars.len() {
+                match chars[at] {
+                    '\\' => at += 2,
+                    quote @ ('\'' | '"' | '`') => {
+                        at += 1;
+                        while at < chars.len() && chars[at] != quote {
+                            if chars[at] == '\\' && quote != '\'' {
+                                at += 1;
+                            }
+                            at += 1;
+                        }
+                        if at == chars.len() {
+                            return None;
+                        }
+                        at += 1;
+                    }
+                    '(' => {
+                        level += 1;
+                        at += 1;
+                    }
+                    ')' => {
+                        level -= 1;
+                        at += 1;
+                        if level == 0 {
+                            return Some(at);
+                        }
+                    }
+                    _ => at += 1,
+                }
+            }
+            None
+        }
+        let chars: Vec<_> = command.chars().collect();
+        let mut at = 0;
+        let mut quote = None;
+        while at < chars.len() {
+            let c = chars[at];
+            if c == '\\' && quote != Some('\'') {
+                at += 2;
+                continue;
+            }
+            if c == '\'' && quote != Some('"') {
+                quote = if quote.is_some() { None } else { Some(c) };
+                at += 1;
+                continue;
+            }
+            if quote == Some('\'') {
+                at += 1;
+                continue;
+            }
+            if quote.is_none()
+                && c == '#'
+                && (at == 0 || chars[at - 1].is_whitespace() || ";|&()".contains(chars[at - 1]))
+            {
+                while at < chars.len() && chars[at] != '\n' {
+                    at += 1;
+                }
+                continue;
+            }
+            if c == '"' {
+                quote = if quote.is_some() { None } else { Some(c) };
+                at += 1;
+                continue;
+            }
+            if c == '$' && chars.get(at + 1) == Some(&'(') {
+                let Some(finish) = end(&chars, at + 2) else {
+                    break;
+                };
+                let code: String = chars[at + 2..finish - 1].iter().collect();
+                if text(&code, depth + 1) {
+                    return true;
+                }
+                at = finish;
+                continue;
+            }
+            if c == '`' {
+                let mut finish = at + 1;
+                while finish < chars.len() && chars[finish] != '`' {
+                    if chars[finish] == '\\' {
+                        finish += 1;
+                    }
+                    finish += 1;
+                }
+                if finish >= chars.len() {
+                    break;
+                }
+                let code: String = chars[at + 1..finish].iter().collect();
+                if text(&code, depth + 1) {
+                    return true;
+                }
+                at = finish + 1;
+                continue;
+            }
+            at += 1;
+        }
+        false
+    }
+    fn text(command: &str, depth: usize) -> bool {
+        if depth > 8 {
+            return deep_markers(std::iter::once(command));
+        }
+        view(command)
+            .or_else(|| prefixes(command).into_iter().flatten().find_map(view))
+            .is_some_and(|commands| {
+                commands
+                    .iter()
+                    .any(|command| program(&command.words, depth))
+            })
+            || substitutions(command, depth)
+    }
+    fn program(mut words: &[Word], depth: usize) -> bool {
+        if depth > 8 {
+            return deep_markers(words.iter().map(|word| word.text.as_str()));
+        }
+        loop {
+            words = skip_assignments(words);
+            let prefix = signing_prefix_len(words);
+            if prefix == 0 {
+                break;
+            }
+            words = &words[prefix..];
+        }
+        if literal_git_c_writer(words) {
+            return true;
+        }
+        let Some(name) = words.first().and_then(|word| program_name(word).ok()) else {
+            return false;
+        };
+        let args = &words[1..];
+        if name == "eval" {
+            let args = if args.first().is_some_and(|word| word.text == "--") {
+                &args[1..]
+            } else {
+                args
+            };
+            let code = args
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            return text(&code, depth + 1);
+        }
+        if matches!(name, "find" | "gfind" | "bfs") {
+            let mut at = 0;
+            while at < args.len() {
+                if matches!(
+                    args[at].text.as_str(),
+                    "-exec" | "-execdir" | "-ok" | "-okdir"
+                ) {
+                    let start = at + 1;
+                    let end = args[start..]
+                        .iter()
+                        .position(|word| matches!(word.text.as_str(), ";" | "+"))
+                        .map_or(args.len(), |offset| start + offset);
+                    if program(&args[start..end], depth + 1) {
+                        return true;
+                    }
+                    at = end.saturating_add(1);
+                } else {
+                    at += 1;
+                }
+            }
+            return false;
+        }
+        if code_runner(name) == Some(CodeRunner::Shell) {
+            return inline_code(name, CodeRunner::Shell, args)
+                .0
+                .iter()
+                .any(|word| word.literal().is_ok() && text(&word.text, depth + 1));
+        }
+        if name == "busybox" {
+            return program(args, depth + 1);
+        }
+        if name == "script"
+            && script_codes(args)
+                .iter()
+                .any(|word| word.literal().is_ok() && text(&word.text, depth + 1))
+        {
+            return true;
+        }
+        if name == "command"
+            && args
+                .iter()
+                .take_while(|word| word.text.starts_with('-'))
+                .any(|word| matches!(word.text.as_str(), "-v" | "-V"))
+        {
+            return false;
+        }
+        if matches!(
+            name,
+            "env"
+                | "command"
+                | "exec"
+                | "sudo"
+                | "nice"
+                | "timeout"
+                | "nohup"
+                | "xargs"
+                | "script"
+                | "stdbuf"
+                | "arch"
+                | "caffeinate"
+        ) {
+            if name == "env" {
+                let options = wrapper_options("env", args, false);
+                let rest = args
+                    .get(options.used..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if options.code.iter().any(|word| {
+                    word.literal().is_ok() && text(&format!("{} {rest}", word.text), depth + 1)
+                }) {
+                    return true;
+                }
+            }
+            return program(wrapped_program(name, args), depth + 1);
+        }
+        false
+    }
+    text(command, 0)
+}
+
+/// Keep unreadable cd forms from hiding a literal git -C writer when cd is
+/// beside a pipe or may overlap a background job. No disk resolution is needed.
+fn git_c_writer_with_parallel_cd(commands: &[Command]) -> bool {
+    let mut background = false;
+    let parallel_cd = commands.iter().any(|cmd| {
+        let beside = [cmd.before, cmd.after]
+            .iter()
+            .any(|sep| matches!(sep, Some(Sep::Pipe | Sep::Background)));
+        let cd = skip_assignments(&cmd.words)
+            .first()
+            .is_some_and(|word| program_name(word) == Ok("cd"));
+        let overlaps = cd && (beside || background);
+        background |= cmd.after == Some(Sep::Background);
+        overlaps
+    });
+    parallel_cd
+        && commands
+            .iter()
+            .any(|cmd| literal_git_c_writer(skip_assignments(&cmd.words)))
+}
+
+/// Pipelines run together. `&` backgrounds the entire preceding &&/|| list,
+/// which can then overlap later commands. Unknown programs may write.
+fn git_c_writes_concurrently(
+    commands: &[Command],
+    git_c_writers: &[bool],
+    possible_writes: &[bool],
+) -> bool {
+    let mut background_git = false;
+    let mut background_writer = false;
+    let mut job_git = false;
+    let mut job_writer = false;
+    let mut at = 0;
+    while at < commands.len() {
+        let mut git = false;
+        let mut writers = 0;
+        loop {
+            git |= git_c_writers[at];
+            writers += usize::from(possible_writes[at]);
+            if commands[at].after != Some(Sep::Pipe) || at + 1 == commands.len() {
+                break;
+            }
+            at += 1;
+        }
+        if git && writers > 1 {
+            return true;
+        }
+        job_git |= git;
+        job_writer |= writers > 0;
+        let end = commands[at].after;
+        if !matches!(end, Some(Sep::And | Sep::Or)) || at + 1 == commands.len() {
+            if job_git && background_writer || job_writer && background_git {
+                return true;
+            }
+            if end == Some(Sep::Background) {
+                background_git |= job_git;
+                background_writer |= job_writer;
+            }
+            job_git = false;
+            job_writer = false;
+        }
+        at += 1;
+    }
+    false
 }
 
 #[derive(Clone)]
@@ -6170,6 +6716,139 @@ fn sed_script_may_write(script: &str) -> bool {
     })
 }
 
+/// Strip only global options whose effects the path guard can account for.
+/// Git applies each -C to the preceding directory; it does not change the
+/// shell's directory or the base used for redirects and later commands.
+fn git_global_options(
+    words: &[Word],
+    before: &Directories,
+    root: Option<&str>,
+    validate_root: bool,
+) -> Result<(Vec<Word>, Directories, bool), ReadError> {
+    let mut folders = before.clone();
+    let mut changed_folders = Vec::new();
+    let mut ambiguous_folder = false;
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        let text = word
+            .literal()
+            .map_err(|why| ReadError::Unknown(format!("cannot read git global option: {why}")))?;
+        if !text.starts_with('-') {
+            break;
+        }
+        if matches!(text, "-P" | "--no-pager" | "--no-optional-locks") {
+            i += 1;
+            continue;
+        }
+        let (dir, consumed) = if text == "-C" {
+            let value = words
+                .get(i + 1)
+                .ok_or_else(|| ReadError::Unknown("git -C needs a literal folder".into()))?;
+            if value.ansi_escape {
+                return Err(ReadError::Unknown(
+                    "git -C has an encoded folder; write it literally".into(),
+                ));
+            }
+            (
+                value.literal().map_err(|why| {
+                    ReadError::Unknown(format!("cannot read git -C folder: {why}"))
+                })?,
+                2,
+            )
+        } else {
+            return Err(ReadError::Unknown(format!(
+                "unsupported git global option `{text}`; omit it"
+            )));
+        };
+        // A leading separator without a drive is rooted on the current Windows
+        // drive or share, not relative to the previous -C folder.
+        ambiguous_folder |= root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"))
+            && dir.starts_with(['/', '\\']);
+        let mut next = Vec::new();
+        for cwd in &folders {
+            union(&mut next, &[join_folder(cwd, dir)]);
+        }
+        changed_folders.extend(next.iter().cloned());
+        folders = next;
+        i += consumed;
+    }
+    if validate_root && ambiguous_folder {
+        return Err(ReadError::Directory(
+            "git -C has a Windows-rooted folder; use a drive-qualified or relative path".into(),
+        ));
+    }
+    // Reads have no known worktree writes. For known writers, validate every
+    // -C transition, including directories subsequently replaced by an absolute -C.
+    if validate_root
+        && words
+            .get(i)
+            .is_some_and(|word| matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout"))
+        && let Some(root) = root
+    {
+        for cwd in &changed_folders {
+            let paths = crate::resolve::resolve(root, cwd.as_deref(), ".").map_err(|_| {
+                ReadError::Directory("git -C folder is not known to be inside the worktree".into())
+            })?;
+            if paths.text.iter().chain(&paths.written).any(|path| {
+                path.split('/')
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case(".git"))
+            }) {
+                return Err(ReadError::Directory(
+                    "git -C cannot use the repository's .git folder".into(),
+                ));
+            }
+            check_git_folder(root, cwd.as_deref())?;
+        }
+    }
+    let mut parsed = vec![words[0].clone()];
+    parsed.extend_from_slice(&words[i..]);
+    Ok((parsed, folders, ambiguous_folder))
+}
+
+// A nested repository can select a different worktree or executable config.
+// Do not run git there based on path checks for the enclosing repository.
+fn check_git_folder(root: &str, cwd: Option<&str>) -> Result<(), ReadError> {
+    use std::path::Path;
+    let root = Path::new(root);
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let unknown = || {
+        ReadError::Directory(
+            "cannot inspect the git -C folder; use an existing folder in this worktree".into(),
+        )
+    };
+    let root = root.canonicalize().map_err(|_| unknown())?;
+    let dir = root
+        .join(cwd.unwrap_or("."))
+        .canonicalize()
+        .map_err(|_| unknown())?;
+    if !dir.starts_with(&root) {
+        return Err(unknown());
+    }
+    for ancestor in dir.ancestors().take_while(|dir| *dir != root) {
+        match std::fs::symlink_metadata(ancestor.join(".git")) {
+            Ok(_) => {
+                return Err(ReadError::Directory(
+                    "git -C enters a nested repository; run git from the intended worktree".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(unknown()),
+        }
+        if ancestor.join("HEAD").is_file()
+            && ancestor.join("objects").is_dir()
+            && ancestor.join("refs").is_dir()
+        {
+            return Err(ReadError::Directory(
+                "git -C enters a bare repository; run git from the intended worktree".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// `git rm|mv|checkout|restore` write their path arguments; a few commands
 /// only read.
 fn git(args: &[Word]) -> Result<Vec<String>, String> {
@@ -6185,6 +6864,8 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         if rest.iter().any(|a| a.text.starts_with("--output")) {
             return Err(format!("git {sub} with an output file"));
         }
+        Ok(Vec::new())
+    } else if sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current" {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)

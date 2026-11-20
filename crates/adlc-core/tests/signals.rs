@@ -124,6 +124,15 @@ impl Run {
             .map(|(_, b)| serde_json::from_slice(b).unwrap())
             .collect()
     }
+    fn configure_test_command(&self) {
+        std::fs::create_dir_all(self.repo.join(".adlc")).unwrap();
+        std::fs::write(
+            self.repo.join(".adlc/config.json"),
+            r#"{"test":{"command":"git --version"}}"#,
+        )
+        .unwrap();
+        self.commit_all();
+    }
     fn commit_all(&self) {
         let status = signing_fixture::git(&self.repo, &["status", "--porcelain"]);
         if status.is_empty() {
@@ -1225,7 +1234,7 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
-        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}},"test":{"command":"git --version"}}"#,
     )
     .unwrap();
     r.commit_all();
@@ -2249,6 +2258,162 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
 }
 
 #[test]
+fn start_checks_test_command_for_behavior_changes() {
+    if signing_fixture::isolated("start_checks_test_command_for_behavior_changes") {
+        return;
+    }
+    let behavior = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
+        {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+    ]});
+    for (label, config, code) in [
+        ("no-config", None, "test-command-missing"),
+        ("missing", Some(r#"{}"#), "test-command-missing"),
+        (
+            "null",
+            Some(r#"{"test":{"command":null}}"#),
+            "test-command-missing",
+        ),
+        (
+            "blank-command",
+            Some(r#"{"test":{"command":"  "}}"#),
+            "test-config-invalid",
+        ),
+        (
+            "scopes-only",
+            Some(r#"{"test":{"scopes":[{"paths":["src/**"],"command":"cargo test"}]}}"#),
+            "test-config-invalid",
+        ),
+    ] {
+        let mut r = Run::with_judge(label, behavior.clone());
+        r.table = "builtin";
+        if let Some(config) = config {
+            std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+            std::fs::write(r.repo.join(".adlc/config.json"), config).unwrap();
+            r.commit_all();
+        }
+        let reply = r.call(&["start", "Change the calculation"]);
+        assert_eq!(reply["refusal"]["code"], code, "{reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("test.command"), "{reply}");
+        assert!(next.contains("start"), "{reply}");
+        let runs = r.repo.join(".git/adlc-next/runs");
+        assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
+        assert!(!r.repo.join(".adlc/changes").exists());
+        let archives: Vec<_> = std::fs::read_dir(r.repo.join(".git/adlc-next/refused-starts"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(archives.len(), 1, "{reply}");
+        assert_eq!(adlc_models::summary(&archives[0]).unwrap().run.calls, 1);
+    }
+    let mut configured = Run::with_judge("test-configured", behavior);
+    configured.table = "builtin";
+    std::fs::create_dir_all(configured.repo.join(".adlc")).unwrap();
+    std::fs::write(configured.repo.join(".adlc/config.json"), r#"{"test":{"command":"cargo test --offline","scopes":[{"paths":["src/**"],"command":"cargo test --offline"}]}}"#).unwrap();
+    configured.commit_all();
+    let reply = configured.call(&["start", "Change the calculation"]);
+    assert_eq!(reply["step"], "plan", "{reply}");
+
+    let mut exempt = Run::new("test-not-required");
+    exempt.table = "builtin";
+    let reply = exempt.call(&["start", "Edit README.md"]);
+    assert_eq!(reply["step"], "minimal", "{reply}");
+
+    // Build runs the configured test command even when no failing test is required.
+    let mut planned = Run::new("test-required-by-build");
+    planned.table = "builtin";
+    let reply = planned.call(&["start", "Edit .github/workflows/ci.yml"]);
+    assert_eq!(reply["refusal"]["code"], "test-command-missing", "{reply}");
+}
+
+#[test]
+fn late_test_requirement_without_config_stops_before_test_first() {
+    if signing_fixture::isolated("late_test_requirement_without_config_stops_before_test_first") {
+        return;
+    }
+    let mut r = Run::new("late-test-command");
+    r.table = "builtin";
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    r.stub = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge",
+            "choices":[{"message":{"content":json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"add","reason":"Changes a result"}
+            ]}).to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )]);
+    std::fs::write(r.repo.join("Guide.mdx"), "# A changed guide\n").unwrap();
+    r.commit_all();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "test-command-missing", "{reply}");
+    assert_eq!(r.stub.requests().len(), 1);
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("Ask the owner"), "{reply}");
+    assert!(next.contains("adlc-next stop"), "{reply}");
+    assert!(next.contains("test.command"), "{reply}");
+    let why = r.call(&["why", "behavior-change"]);
+    assert_eq!(why["present"], true, "{why}");
+
+    r.stub = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge",
+            "choices":[{"message":{"content":json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"none","reason":"No change"}
+            ]}).to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )]);
+    let retry = r.call(&["done"]);
+    assert_eq!(retry["refusal"]["code"], "test-command-missing", "{retry}");
+    assert!(
+        r.stub.requests().is_empty(),
+        "retry must not pay the judge again"
+    );
+    let why = r.call(&["why", "behavior-change"]);
+    assert_eq!(why["present"], true, "{why}");
+}
+
+#[test]
+fn late_test_requirement_at_static_checks_keeps_refusal_on_retry() {
+    if signing_fixture::isolated("late_test_requirement_at_static_checks_keeps_refusal_on_retry") {
+        return;
+    }
+    let mut r = Run::new("late-test-command-static");
+    r.table = "builtin";
+    assert_eq!(r.call(&["start", "Edit README.md"])["step"], "minimal");
+    std::fs::write(r.repo.join("Guide.mdx"), "# A changed guide\n").unwrap();
+    r.commit_all();
+    let response = |verdict: &str| {
+        Response::json(
+            200,
+            json!({
+                "model":"synthetic/judge",
+                "choices":[{"message":{"content":json!({"verdicts":[
+                    {"signal":"behavior-change","verdict":verdict,"reason":"Fixture judgment"}
+                ]}).to_string()}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1}
+            }),
+        )
+    };
+    r.stub = Stub::start(vec![response("none")]);
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    r.stub = Stub::start(vec![response("add")]);
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "test-command-missing", "{reply}");
+    assert_eq!(r.stub.requests().len(), 1);
+    r.stub = Stub::start(vec![response("none")]);
+    let retry = r.call(&["done"]);
+    assert_eq!(retry["refusal"]["code"], "test-command-missing", "{retry}");
+    assert!(r.stub.requests().is_empty());
+}
+
+#[test]
 fn websocket_outside_states_require_a_changed_test_file_before_build() {
     if signing_fixture::isolated(
         "websocket_outside_states_require_a_changed_test_file_before_build",
@@ -2357,6 +2522,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     }
     let mut r = Run::new("signals-real-build");
     r.table = "builtin";
+    r.configure_test_command();
     r.key.clear();
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
@@ -2571,6 +2737,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     }
     let mut r = Run::new("signals-core-owned-tests");
     r.table = "builtin";
+    r.configure_test_command();
     r.key.clear();
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
@@ -2647,6 +2814,7 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
     }
     let mut r = Run::new("signals-minimal-static-code");
     r.table = "builtin";
+    r.configure_test_command();
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();

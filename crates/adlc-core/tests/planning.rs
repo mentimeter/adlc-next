@@ -111,6 +111,11 @@ mod named_issue {
         ) -> Self {
             let repo = Repo::new("named-issue");
             repo.init();
+            let config_path = repo.0.join(".adlc/config.json");
+            let mut config: Value =
+                serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+            config["test"] = json!({"command":"git --version"});
+            fs::write(config_path, config.to_string()).unwrap();
             repo.git(&["add", "--", ".gitignore", ".adlc/config.json"]);
             repo.git(&["commit", "-m", "Allow plan documents"]);
             if let Some(origin) = origin {

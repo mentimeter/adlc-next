@@ -69,7 +69,8 @@ adlc-next init
 
 Review `.adlc/config.json`. Init reports Rust and TypeScript packs and adds only missing `test`, `signing` and
 `models` sections. It keeps every present value and never commits anything. If it finds both Cargo and package
-tests, choose one and set `test.command`. Add that command yourself if none was found. If signing was skipped,
+tests, choose one and set `test.command`. Add that command yourself if none was found; `test.scopes` still needs a
+fallback `test.command`. Start refuses a missing command when the initial steps need one. If signing was skipped,
 set `signing.emailDomain` to your signing identity's lowercase domain; GitHub noreply domains are not accepted.
 
 Commit `.adlc/config.json` **before starting a run**. It is a trust-root file; changing it during a run adds checks.

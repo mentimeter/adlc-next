@@ -203,7 +203,10 @@ fn approval_settings_require_personal_booleans() {
 fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
     let repo = fixture::Repo::new();
     std::fs::create_dir(repo.0.join(".adlc")).unwrap();
-    repo.commit(".adlc/config.json", r#"{"planReview":{"typo":true}}"#);
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"planReview":{"typo":true},"test":{"command":"git --version"}}"#,
+    );
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(
         &settings,
@@ -271,7 +274,7 @@ fn team_review_combines_personal_choice_and_only_the_run_base() {
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();
         repo.commit(
             ".adlc/config.json",
-            &json!({"planReview":{"team":base_team,"reviewers":["base-reader"]}}).to_string(),
+            &json!({"planReview":{"team":base_team,"reviewers":["base-reader"]},"test":{"command":"git --version"}}).to_string(),
         );
         let (code, packet) = command(&repo, &["start", "Export rows"]);
         assert_eq!(code, 0, "{packet}");
@@ -702,6 +705,7 @@ fn waiting_notification_settings_describe_when_notifications_arrive() {
 #[test]
 fn invalid_new_preferences_do_not_block_a_signal_driven_start() {
     let repo = fixture::Repo::new();
+    support::configure_test_command(&repo.0);
     let path = repo.0.join(".git/settings.json");
     std::fs::write(&path, r#"{"approval":{"express":"yes"}}"#).unwrap();
     let output = support::command()
@@ -793,7 +797,7 @@ fn runs_ignore_working_tree_policy_and_repository_settings() {
     let repo = fixture::Repo::new();
     config(
         &repo,
-        json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}}),
+        json!({"policy":".adlc/absent.json", "worktree":{"mode":"invalid"}, "test":{"command":"git --version"}}),
     );
     for args in [
         &["add", ".adlc/config.json"][..],

@@ -1024,7 +1024,7 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git --version"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".adlc/config.json");

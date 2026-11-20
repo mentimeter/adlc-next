@@ -1053,6 +1053,54 @@ fn derive_run_steps(
     Ok(derived)
 }
 
+fn needs_test_command(signals: &SignalSet, steps: &RunSteps) -> bool {
+    steps.steps.iter().any(|step| {
+        step == "build"
+            || step == "test-first"
+            || (step == "base-proof" && signals.contains(SignalId::BehaviorChange))
+    })
+}
+
+fn require_test_command(top: &Path, starting: bool) -> Result<(), Refusal> {
+    let retry = if starting {
+        "Commit the config, then call start again."
+    } else {
+        "Ask the owner to run `adlc-next stop` in a terminal, commit the config, then start a new run."
+    };
+    match adlc_packs::config::test_command(top) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(Refusal::new(
+            "test-command-missing",
+            "The repository has no test.command.",
+            format!(
+                "Set test.command in .adlc/config.json, for example cargo test --offline. {retry}"
+            ),
+        )),
+        Err(error) => {
+            let advice = error
+                .next
+                .strip_suffix(", then call done.")
+                .or_else(|| error.next.strip_suffix(" then call done."))
+                .unwrap_or(&error.next)
+                .trim_end_matches('.');
+            Err(Refusal::new(
+                "test-config-invalid",
+                error.message,
+                format!("{advice}. {retry}"),
+            ))
+        }
+    }
+}
+
+pub(crate) fn require_scheduled_test_command(top: &Path, dir: &Path) -> Result<(), Refusal> {
+    if let Some(run) = load(dir)?
+        && needs_test_command(&run.signals, &run.derived)
+    {
+        require_test_command(top, false)?;
+    }
+    Ok(())
+}
+
 fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Value {
     let tests = run.signals.contains(SignalId::BehaviorChange)
         || baseline.is_some_and(|fields| fields["tests"]["required"] == true);
@@ -1223,6 +1271,9 @@ pub(crate) fn start(
         Source::Request,
     )?);
     let derived = derive_run_steps(&signals, table, mode)?;
+    if needs_test_command(&signals, &derived) {
+        require_test_command(&repo.top, true)?;
+    }
     if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
         return Err(Refusal::new(
             "eval-minimal",
@@ -1468,6 +1519,11 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    let missing_test_command = if needs_test_command(&run.signals, &derived) {
+        require_test_command(&repo.top, false).err()
+    } else {
+        None
+    };
     // These sections need approval even without a signal that schedules it.
     if matches!(step, "plan" | "questions")
         && !derived.steps.iter().any(|id| id == "plan-approval")
@@ -1494,6 +1550,11 @@ pub(crate) fn after_with_eval(
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
+    if let Some(refusal) = missing_test_command {
+        // A refusal must not discard a paid judgment or its new requirements.
+        save(&dir, &run, st)?;
+        return Err(refusal);
+    }
     // The gate recomputes signals and unions them with statement signals. Ticket
     // fields describe planning; live requirements stay in signals.json after it.
     // A later approval must not refresh a ticket already used by checked steps.

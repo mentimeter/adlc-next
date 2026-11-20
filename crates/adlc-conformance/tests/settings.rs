@@ -147,6 +147,11 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         return;
     };
     let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"test":{"command":"git --version"}}"#,
+    );
     let file = repo.0.join(".git/settings.json");
     #[cfg(unix)]
     let pinned = {

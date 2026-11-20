@@ -4,6 +4,12 @@ use serde_json::{Value, json};
 use std::path::Path;
 use support::{BIN, scratch_repo};
 
+fn configured_repo(name: &str) -> std::path::PathBuf {
+    let repo = scratch_repo(name);
+    support::configure_test_command(&repo);
+    repo
+}
+
 fn drive(name: &str, bin: &Path, repo: &Path, actions: &[Value]) -> Option<Vec<Value>> {
     let actions: Vec<_> = actions
         .iter()
@@ -69,7 +75,7 @@ fn opencode_command_supplies_an_omitted_request() {
 }
 
 fn command_request_is_saved(name: &str, args: Value) {
-    let repo = scratch_repo(&format!("shim-command-{name}"));
+    let repo = configured_repo(&format!("shim-command-{name}"));
     let request = "  Export rows.\n\nKeep every column, including café.\r\n\t";
     let Some(replies) = drive(
         name,
@@ -95,7 +101,7 @@ fn command_request_is_saved(name: &str, args: Value) {
 fn opencode_resume_clears_only_its_sessions_pending_request() {
     let request = "  Export rows.\nKeep every column.\n";
     for (session, expected) in [("s-1", "Agent request"), ("other", request)] {
-        let repo = scratch_repo("shim-command-resume");
+        let repo = configured_repo("shim-command-resume");
         let Some(replies) = drive(
             "resume-request",
             Path::new(BIN),
@@ -121,7 +127,7 @@ fn opencode_resume_clears_only_its_sessions_pending_request() {
 
 #[test]
 fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
-    let repo = scratch_repo("shim-command-retry");
+    let repo = configured_repo("shim-command-retry");
     let exclude = repo.join(".git/info/exclude");
     std::fs::write(&exclude, ".adlc/changes/\n").unwrap();
     let request = "  Export rows.\nKeep every column.\n";
@@ -204,6 +210,7 @@ fn request_lifecycle_repo(name: &str) -> std::path::PathBuf {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    support::configure_test_command(&repo);
     repo
 }
 
@@ -254,7 +261,7 @@ fn settings_command_points_to_the_skill_without_starting_a_run() {
 }
 #[test]
 fn opencode_sets_only_the_session_title_from_start() {
-    let repo = scratch_repo("shim-session-title");
+    let repo = configured_repo("shim-session-title");
     let settings = repo.join(".git/settings.json");
     std::fs::write(
         &settings,
@@ -287,7 +294,7 @@ fn opencode_sets_only_the_session_title_from_start() {
 #[test]
 fn opencode_invalid_provider_option_names_the_config_repair() {
     for action in ["start", "next"] {
-        let repo = scratch_repo(&format!("shim-invalid-provider-{action}"));
+        let repo = configured_repo(&format!("shim-invalid-provider-{action}"));
         if action == "next" {
             let Some(started) = drive(
                 "seed-provider-repair",
@@ -338,7 +345,7 @@ fn opencode_reports_session_provider_and_default_agent() {
         ),
         ("missing", json!({}), None),
     ] {
-        let repo = scratch_repo(&format!("shim-harness-{name}"));
+        let repo = configured_repo(&format!("shim-harness-{name}"));
         let Some(r) = drive(
             name,
             Path::new(BIN),
@@ -377,7 +384,7 @@ fn opencode_reports_session_provider_and_default_agent() {
 }
 #[test]
 fn opencode_shim_drives_a_run() {
-    let repo = scratch_repo("shim-run");
+    let repo = configured_repo("shim-run");
     let Some(r) = drive(
         "run",
         Path::new(BIN),
@@ -472,7 +479,7 @@ fn opencode_shim_drives_a_run() {
 }
 #[test]
 fn opencode_done_waits_for_the_turns_other_calls() {
-    let repo = scratch_repo("shim-done");
+    let repo = configured_repo("shim-done");
     // Start first to learn the synthetic run id; keep the same run across plugin processes.
     let Some(r) = drive(
         "done-start",
@@ -1427,7 +1434,7 @@ fn opencode_done_does_not_wait_for_other_messages_or_sessions() {
 }
 #[test]
 fn opencode_allows_a_write_inside_the_core_packet() {
-    let repo = scratch_repo("allowed-write");
+    let repo = configured_repo("allowed-write");
     let Some(r) = drive(
         "allowed-start",
         Path::new(BIN),
@@ -1455,7 +1462,7 @@ fn opencode_allows_a_write_inside_the_core_packet() {
 }
 #[test]
 fn opencode_queues_a_prompt_when_synthetic_delivery_fails() {
-    let repo = scratch_repo("nudge-fallback");
+    let repo = configured_repo("nudge-fallback");
     let Some(r) = drive(
         "nudge-fallback",
         Path::new(BIN),

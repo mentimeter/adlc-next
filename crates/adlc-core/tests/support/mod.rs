@@ -106,6 +106,27 @@ pub fn scratch_repo(label: &str) -> PathBuf {
     dir
 }
 
+/// Commit a valid test command for fixtures that start a signal-driven run.
+pub fn configure_test_command(repo: &std::path::Path) {
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"git --version"}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["add", "--", ".adlc/config.json"][..],
+        &["commit", "--quiet", "-m", "Configure test command"],
+    ] {
+        let output = Command::new("git")
+            .current_dir(repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    }
+}
+
 /// The same file-existence check without requiring POSIX tools on Windows.
 pub fn file_check(path: &str) -> String {
     if cfg!(windows) {

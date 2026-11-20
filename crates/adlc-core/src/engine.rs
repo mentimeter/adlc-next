@@ -821,7 +821,10 @@ impl Engine {
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {
-            if refusal.code == "judge-timeout" {
+            if matches!(
+                refusal.code,
+                "judge-timeout" | "test-command-missing" | "test-config-invalid"
+            ) {
                 let spend = dir.join("spend.jsonl");
                 if spend.try_exists().unwrap_or(true) {
                     let id = dir.file_name().unwrap().to_string_lossy();
@@ -946,6 +949,9 @@ impl Engine {
                 }
                 Some(_) => {}
             }
+        }
+        if self.table.signal_driven() {
+            crate::signals::require_scheduled_test_command(&repo.top, &dir)?;
         }
         if open.id == "plan"
             && crate::existing_work::planning_read::first_done(repo, st, || {

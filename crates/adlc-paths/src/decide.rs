@@ -106,32 +106,34 @@ pub fn writes_protected_file(
             return false;
         };
         return shell::known_writes(command, args["workdir"].as_str(), root).is_some_and(|line| {
-            line.commands.iter().any(|cmd| {
-                cmd.targets.iter().any(|target| matches(target, false))
-                    || cmd.links.iter().any(|link| {
-                        link.places.iter().any(|place| {
-                            matches(&place.path, false)
-                                || (!link.symbolic && matches(&place.target, false))
+            line.protected_worktree_unknown
+                || line.commands.iter().any(|cmd| {
+                    cmd.protected_worktree_unknown
+                        || cmd.targets.iter().any(|target| matches(target, false))
+                        || cmd.links.iter().any(|link| {
+                            link.places.iter().any(|place| {
+                                matches(&place.path, false)
+                                    || (!link.symbolic && matches(&place.target, false))
+                            })
                         })
-                    })
-                    || cmd
-                        .subtrees
-                        .iter()
-                        .chain(&cmd.bsd_subtrees)
-                        .chain(&cmd.removed)
-                        .chain(&cmd.restored_below)
-                        .chain(&cmd.hard_link_sources)
-                        .any(|target| matches(target, true))
-                    || cmd.restored.iter().any(|target| matches(target, false))
-                    || (cmd.restores_worktree
-                        && matches(
-                            &Target {
-                                raw: ".".into(),
-                                cwd: None,
-                            },
-                            true,
-                        ))
-            })
+                        || cmd
+                            .subtrees
+                            .iter()
+                            .chain(&cmd.bsd_subtrees)
+                            .chain(&cmd.removed)
+                            .chain(&cmd.restored_below)
+                            .chain(&cmd.hard_link_sources)
+                            .any(|target| matches(target, true))
+                        || cmd.restored.iter().any(|target| matches(target, false))
+                        || (cmd.restores_worktree
+                            && matches(
+                                &Target {
+                                    raw: ".".into(),
+                                    cwd: None,
+                                },
+                                true,
+                            ))
+                })
         });
     }
     matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)

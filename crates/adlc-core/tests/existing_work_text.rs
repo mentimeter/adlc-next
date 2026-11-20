@@ -29,7 +29,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git --version"}}"#,
         )
         .unwrap();
         support::planning::commit(&repo, ".adlc");
@@ -438,14 +438,46 @@ fn unborn_head_is_no_existing_work_with_normal_text_start() {
         git(&f.repo, &["switch", "--orphan", "fresh"]);
         let reply = f.ask("start", json!({"request":request}));
         if request.is_some() {
-            assert_eq!(reply["ok"], true, "{reply}");
-            assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
+            // The orphan branch has no committed config. Both paths fall back
+            // to a normal start, which now refuses the missing test command.
+            assert_eq!(reply["refusal"]["code"], "test-command-missing", "{reply}");
             let mut normal = Fixture::new("unborn-normal-start");
             git(&normal.repo, &["switch", "--orphan", "fresh"]);
             git(
                 &normal.repo,
                 &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
             );
+            let baseline = normal.ask("start", json!({"request":request}));
+            assert_eq!(
+                baseline["refusal"]["code"], "test-command-missing",
+                "{baseline}"
+            );
+            assert_eq!(reply["refusal"], baseline["refusal"], "{reply}");
+
+            // A docs-only judgment needs no test command and preserves the
+            // successful normal-start comparison on an unborn branch.
+            let answer = json!({"verdicts":[
+                {"signal":"behavior-change","verdict":"none","reason":"Documentation only"},
+                {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+            ]});
+            let completion = json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}});
+            let stub = adlc_models::stub::Stub::start(vec![
+                adlc_models::stub::Response::json(200, completion.clone()),
+                adlc_models::stub::Response::json(200, completion),
+            ]);
+            let key = ["test", "key"].join("-");
+            let url = stub.url();
+            for fixture in [&mut f, &mut normal] {
+                fixture.serve = Serve::start_with_env(
+                    Path::new(support::BIN),
+                    &fixture.repo,
+                    &[("ADLC_AI_GATEWAY_URL", &url), ("AI_GATEWAY_API_KEY", &key)],
+                )
+                .unwrap();
+            }
+            let reply = f.ask("start", json!({"request":request}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
             let baseline = normal.ask("start", json!({"request":request}));
             assert_eq!(baseline["ok"], true, "{baseline}");
             assert_eq!(reply["step"], baseline["step"], "{reply}");

@@ -824,6 +824,7 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
 #[test]
 fn eval_pull_request_hold_overrides_the_personal_setting() {
     let repo = support::scratch_repo("eval-hold");
+    support::configure_test_command(&repo);
     git_text(
         &repo,
         &[
@@ -1881,6 +1882,7 @@ fn owner_model_refuses_changed_gateway_inputs_before_sending() {
 #[test]
 fn pull_request_open_overrides_the_personal_setting() {
     let repo = support::scratch_repo("eval-open");
+    support::configure_test_command(&repo);
     git_text(
         &repo,
         &[
@@ -2162,6 +2164,7 @@ fn explicit_questions_and_handover_stop_policies_are_terminal() {
 #[test]
 fn eval_run_ignores_owner_away() {
     let repo = support::scratch_repo("eval-away");
+    support::configure_test_command(&repo);
     git_text(
         &repo,
         &[

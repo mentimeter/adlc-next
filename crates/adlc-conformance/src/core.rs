@@ -296,6 +296,34 @@ pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
     for case in &cases {
         let scratch = Scratch::new(scratch_base, "serve").expect("cannot make a scratch folder");
         git_init(&scratch.path);
+        std::fs::create_dir_all(scratch.path.join(".adlc")).unwrap();
+        std::fs::write(
+            scratch.path.join(".adlc/config.json"),
+            r#"{"test":{"command":"git --version"}}"#,
+        )
+        .unwrap();
+        for args in [
+            &["add", "-f", ".adlc/config.json"][..],
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--no-gpg-sign",
+                "-qm",
+                "Synthetic config",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&scratch.path)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         let mut serve = if case.value["providerFixture"] == true {
             // Enable the model path without making an HTTP request.
             Serve::start_with_env(
