@@ -4,7 +4,6 @@
   "files": ["**/*.rs"],
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
   "testFocusSkipMarkers": ["#[ignore"],
-  "relatedTests": "cargo-package",
   "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "format", "command": "cargo fmt --check", "kind": "format" },

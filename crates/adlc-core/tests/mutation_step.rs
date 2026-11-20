@@ -272,6 +272,12 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
     let mut before: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let mutants = before["mutants"].as_array_mut().unwrap();
     assert!(mutants.iter().any(|m| m["outcome"] == "survived"));
+    assert!(
+        mutants
+            .iter()
+            .all(|mutant| mutant["command"] == "cargo test --offline"
+                && mutant["tests"] == "selected")
+    );
     // Leave a survivor in the cache and model a separate mutant cut by the
     // deadline, so both must run again on the new key.
     mutants
@@ -286,10 +292,7 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
         .cloned()
         .collect::<Vec<_>>();
     assert!(!killed.is_empty());
-    assert!(killed.iter().all(
-        |mutant| mutant["command"] == "cargo test --offline -p shipping"
-            && mutant["tests"] == "related"
-    ));
+    assert_eq!(before["relatedBaselines"], json!({}));
     before["ms"] = json!(100_000);
     std::fs::write(&path, before.to_string()).unwrap();
     std::fs::write(s.top.join("tests/free_exact.rs"), "use shipping::shipping_fee;\n#[test]\nfn exact() { assert_eq!(shipping_fee(0, false), 0); }\n").unwrap();
@@ -312,7 +315,8 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
             assert_eq!(mutant["command"], old["command"]);
         } else {
             assert_ne!(mutant["carried"], true);
-            assert!(mutant["command"].is_string());
+            assert_eq!(mutant["command"], "cargo test --offline");
+            assert_eq!(mutant["tests"], "selected");
         }
     }
     assert!(after["skipped"].as_array().unwrap().contains(&json!({

@@ -4,7 +4,18 @@
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.tsx", "**/*.spec.tsx", "**/*.test.js", "**/*.spec.js", "**/*.test.jsx", "**/*.spec.jsx", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
-  "relatedTests": "vitest-or-jest",
+  "mutation": {
+    "addedTestNames": ["*.test.*", "*.spec.*"],
+    "relatedPrefixes": [
+      ["node"], ["npx"], ["npx", "--no-install"], ["bunx"],
+      ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
+      ["yarn", "exec"], ["yarn", "exec", "--"]
+    ],
+    "related": [
+      { "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1"], "requireTest": true },
+      { "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true }
+    ]
+  },
   "test": { "command": null, "results": null },
   "staticChecks": [
     {

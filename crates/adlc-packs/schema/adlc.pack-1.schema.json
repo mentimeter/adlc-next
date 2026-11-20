@@ -10,7 +10,27 @@
     "files": { "$ref": "#/$defs/globs" },
     "testFiles": { "$ref": "#/$defs/globs" },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "relatedTests": { "enum": ["vitest-or-jest", "cargo-package"] },
+    "mutation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addedTestNames": { "$ref": "#/$defs/globs" },
+        "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
+        "related": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["endsWith", "args", "requireTest"],
+            "properties": {
+              "endsWith": { "$ref": "#/$defs/words" },
+              "args": { "$ref": "#/$defs/words" },
+              "requireTest": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
     "test": {
       "type": "object",
       "additionalProperties": false,
@@ -73,6 +93,7 @@
     "rules": { "type": "string", "minLength": 1 }
   },
   "$defs": {
-    "globs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+    "globs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "words": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
   }
 }

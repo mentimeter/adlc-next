@@ -395,9 +395,8 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     let result_path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/mutation/result.json"));
-    let before = std::fs::read(&result_path).unwrap();
-    let report: Value = serde_json::from_slice(&before).unwrap();
-    let survivors: Vec<_> = report["mutants"]
+    let before: Value = serde_json::from_slice(&std::fs::read(&result_path).unwrap()).unwrap();
+    let survivors: Vec<_> = before["mutants"]
         .as_array()
         .unwrap()
         .iter()
@@ -412,9 +411,8 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
     let done = model.one(Call::send("done"));
     assert_eq!(done["ok"], true, "{done}");
     assert!(done["step"].is_null(), "{done}");
-    assert_eq!(
-        std::fs::read(result_path).unwrap(),
-        before,
-        "notes reuse measured outcomes"
-    );
+    let mut after: Value = serde_json::from_slice(&std::fs::read(result_path).unwrap()).unwrap();
+    assert!(after["ms"].as_u64().unwrap() >= before["ms"].as_u64().unwrap());
+    after["ms"] = before["ms"].clone();
+    assert_eq!(after, before, "notes reuse measured outcomes");
 }

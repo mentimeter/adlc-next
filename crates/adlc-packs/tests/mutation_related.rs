@@ -29,6 +29,12 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
         fs::write(top.join(name), script).unwrap();
         fs::set_permissions(top.join(name), fs::Permissions::from_mode(0o755)).unwrap();
     }
+    fs::write(
+        top.join("pnpm"),
+        "#!/bin/sh\n[ \"$1\" = exec ] && [ \"$2\" = -- ] || exit 2\nshift 2\nexec \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(top.join("pnpm"), fs::Permissions::from_mode(0o755)).unwrap();
     for (command, expected, baselines) in [
         ("./vitest run", "./vitest related src.ts --run --bail=1", 1),
         ("MODE=fail ./vitest run", "MODE=fail ./vitest run", 2),
@@ -38,6 +44,11 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
             "./vitest run --reporter=dot",
             "./vitest run --reporter=dot",
             3,
+        ),
+        (
+            "./pnpm exec -- ./vitest run",
+            "./pnpm exec -- ./vitest related src.ts --run --bail=1",
+            4,
         ),
     ] {
         let result = mutate_reply(

@@ -100,8 +100,8 @@ struct CommandRunner<'a> {
     log: Option<PathBuf>,
     setup_error: Option<PackError>,
 }
-mod carry;
-mod related;
+pub(crate) mod carry;
+pub(crate) mod related;
 pub(crate) mod test_report;
 
 fn run_tests(
