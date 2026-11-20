@@ -20,6 +20,8 @@ pub enum Reason {
         signal: String,
     },
     Listed,
+    #[serde(rename = "approved-test")]
+    ApprovedTest,
     Path {
         rule: String,
         source: String,
@@ -147,6 +149,45 @@ pub fn choose(
     let working_config = config::at_tree(top, tree, "working tree")?;
     let paths = crate::snapshot::paths(top, base, tree)?;
     by_rules(&paths, listed, signals, &base_config, &working_config)
+}
+
+/// Add the tests reviewer when a changed path has an approved reason.
+pub fn include_approved_tests(
+    top: &Path,
+    base: &str,
+    tree: &str,
+    choices: &mut Vec<Choice>,
+    paths: &[String],
+    plan: &adlc_ticket::approval::Covered,
+) -> Result<()> {
+    let approved: Vec<_> = plan.changed_test_paths().map(str::to_owned).collect();
+    let exact = paths.iter().any(|path| approved.contains(path));
+    let candidate = if !exact && !approved.is_empty() {
+        let present = crate::snapshot::present_paths(top, tree, &approved)?;
+        if approved.iter().any(|path| !present.contains(path)) {
+            let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+            crate::snapshot::added_paths(top, base, tree)?
+                .iter()
+                .any(|path| packs.iter().any(|pack| pack.is_test(path)))
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if !exact && !candidate {
+        return Ok(());
+    }
+    if let Some(choice) = choices.iter_mut().find(|choice| choice.reviewer == "tests") {
+        choice.reasons.push(Reason::ApprovedTest);
+    } else {
+        choices.push(Choice {
+            reviewer: "tests".into(),
+            reasons: vec![Reason::ApprovedTest],
+        });
+        choices.sort_by(|a, b| a.reviewer.cmp(&b.reviewer));
+    }
+    Ok(())
 }
 
 pub fn reply(v: &Value) -> Value {

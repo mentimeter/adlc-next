@@ -152,7 +152,7 @@ Markdown prose with no ids in it (**decided**). A spec has two parts, split by a
 | `## Behavior choices` | Optional. One line per choice someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not (may be empty) | **Yes** |
 | `## Known gaps` (**Proposed #324**) | Required only for existing work. What intent asks for but the commits lack and nobody will build in this run; `None.` is valid | **Yes** |
-| `## Changed tests` (**Proposed #420**) | Optional. One ``- `<test file>`: <why its expected behavior changes>`` line per changed or removed existing test file | **Yes** |
+| `## Changed tests` (**Proposed #420**) | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file | **Yes** |
 | `## Outside states` (**Proposed #479**) | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
@@ -215,6 +215,11 @@ not covered; #214 decides whether they freeze at approval.
 ask a question and recommend keeping existing behavior unless the request explicitly changes it. If the plan changes
 an existing test's expected behavior, list the test file and why under `## Changed tests`, above `---`. This section
 requires plan approval, even if no other rule asks for it. Approval covers each named test file, not other test files.
+
+**Proposed (#478).** The planner predicts these changes instead of leaving them for `build` to find. It reads the
+existing tests next to the files the plan will change, and lists each existing test file it expects to change, with
+a one-line reason: a renamed function, a removed client, a changed default. The planner brief says so. The gate
+rule below is unchanged and is the safety net: a listed change needs no new question, and an unlisted one stops.
 
 **Proposed (#479).** When `outside-dependency` is raised, the planner brief asks for the states the changed code can
 reach and what it must do in each. Put `## Outside states` after `## Changed tests` if present, before `---`. Use
@@ -396,9 +401,13 @@ the working tree only. The step's instruction says the same. Passing
 writes no statement and finishes the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
-reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings, on
-the fix's diff. A later-round packet also lists, as read-only context, the paths the run changed since its base before
-the fix. It carries the earlier diff of each file the fix changes again and of the run's frozen tests, in that order of
+reviewers and each choice's reasons in `review.json`. **Proposed (#478).** If the initial diff changes a test named in
+the current approved `## Changed tests`, or a possible moved destination described below, include the `tests` reviewer
+even when no signal chose it. The choice and `why` preview name `approved-test` as a reason. Later rounds run reviewers that raised confirmed findings, on
+the fix's diff. When a fix changes a listed test or a possible moved destination described below, the `tests` reviewer
+also runs on that fix, even if it raised no confirmed findings. A later-round packet also lists, as
+read-only context, the paths the run changed since its base before the fix. It carries the earlier diff of each file
+the fix changes again and of the run's frozen tests, in that order of
 priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
 their diff, then are dropped, before context would exceed the packet's size cap, including its system prompt. Omit
 `earlier` when empty. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
@@ -411,6 +420,23 @@ An added file without neighbors gets an empty list. The field is absent when the
 other reviewers' packets and their recorded packet hash never carry it. When the field is present, the round records
 a second `review-packet` evidence entry for the tests reviewer's packet, marked `"reviewer": "tests"`. A reviewer reads names only, not the
 neighbors' contents; a neighbor name that the secret scrubber would change is left out.
+
+**Proposed (#478).** When the current covered plan has `## Changed tests` and a person's approval covers its
+digest, the `tests` reviewer's packet also carries `changedTests`: one `{path, reason}` entry per listed file, in
+spec order, with the reason scrubbed like other packet text. An entry whose path the scrubber would change is left
+out. If the optional packet lookup cannot read the plan or approval, it leaves the field out and does not itself stop
+review. The separate existing-test gate and evidence-chain checks may still refuse before review. The field adds the
+tests reviewer's second `review-packet` evidence entry, as `testNeighbors` does. The reviewer
+compares each listed file's diff in the packet with its reason and flags a change that goes beyond it, such as a
+removed or weakened assertion when the reason is a rename. It cites the test file and a new-side line of the
+change. The field is absent without that section, and other reviewers' packets and their recorded hash never carry
+it. Git does not prove a rename: when an approved source is absent from the reviewed tree or was absent in an earlier
+round, each changed test path added since the base is a possible destination. This includes a source that existed when
+the run started but was not in the review base. The tests packet lists those paths in `testMoveCandidates`, with the
+missing approved source paths in spec order. The reviewer uses their reasons from `changedTests` and treats these as
+candidates, not proof that a destination was approved. An unrelated new test may be included when a source is missing.
+In later rounds, earlier context includes a candidate source's earlier diff only when it fits after fixed and frozen
+context; the same size and scrubbing limits apply. No candidates are added when every approved source has remained present.
 
 **Proposed (#479).** The `tests` reviewer reads `## Outside states` against the diff. It flags each state with no
 test and no reason, and flags a missing section if the diff touches an outside dependency.
@@ -473,6 +499,9 @@ file and give a reason. Restore the existing tests and put new tests after them,
 the tests does not drop the signal. Retry the refused check, then finish the remaining steps, including any
 mid-run `plan-approval` the signal scheduled. At that approval, the owner can choose Change to revise the spec;
 the ticket and frozen tests stay locked.
+**Proposed (#478).** A build that changes only listed test files passes this check and schedules no further
+`plan-approval`: the approval that covered `## Changed tests` already covers them. The `tests` reviewer then checks
+each listed reason against that file's diff (§6 review).
 To rewrite a test that is not covered by approval, start a new run and get the change approved. For existing work,
 `plan` refuses before approval unless it names each affected test file in `B..H`; revise the plan, not the tests.
 A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can close.

@@ -106,6 +106,7 @@ impl Kind {
 struct StepContext<'a, 'b> {
     inputs: &'a Context<'b>,
     kind: Kind,
+    approved_plan: Option<&'a adlc_ticket::approval::Covered>,
 }
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
     type Target = Context<'b>;
@@ -266,8 +267,23 @@ fn verdict_file(ctx: &StepContext) -> PathBuf {
 pub fn advance(ctx: &Context) -> Result<Action> {
     advance_kind(ctx, Kind::Review)
 }
+/// The caller must verify that the owner approved this covered plan.
+pub fn advance_with_approved_plan(
+    ctx: &Context,
+    approved_plan: &adlc_ticket::approval::Covered,
+) -> Result<Action> {
+    advance_inner(&StepContext {
+        inputs: ctx,
+        kind: Kind::Review,
+        approved_plan: Some(approved_plan),
+    })
+}
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
-    advance_inner(&StepContext { inputs: ctx, kind })
+    advance_inner(&StepContext {
+        inputs: ctx,
+        kind,
+        approved_plan: None,
+    })
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
@@ -275,7 +291,20 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         None => {
             let tree = crate::snapshot::tree(ctx.top)?;
             let chosen = if ctx.kind == Kind::Review {
-                crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?
+                let mut choices =
+                    crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
+                if let Some(plan) = ctx.approved_plan {
+                    let paths = crate::snapshot::paths(ctx.top, ctx.base, &tree)?;
+                    crate::choose::include_approved_tests(
+                        ctx.top,
+                        ctx.base,
+                        &tree,
+                        &mut choices,
+                        &paths,
+                        plan,
+                    )?;
+                }
+                choices
             } else {
                 vec![]
             };
@@ -296,6 +325,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 chosen,
                 may_write: ctx.may_write.clone(),
                 frozen: ctx.frozen.clone(),
+                approved_missing_tests: vec![],
                 results: vec![],
                 history: vec![],
                 verdicts: vec![],
@@ -371,6 +401,31 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
+    let mut approved_packet = if let Some(plan) = ctx.approved_plan {
+        let mut variant = packet.clone();
+        variant.add_changed_tests(plan);
+        state.approved_missing_tests =
+            variant.add_test_move_candidates(ctx.top, ctx.base, &state.approved_missing_tests)?;
+        Some(variant)
+    } else {
+        None
+    };
+    // Recheck a listed path or a possible moved destination on a fix.
+    if ctx.kind == Kind::Review
+        && state.round > 1
+        && let Some(plan) = ctx.approved_plan
+        && (packet
+            .files
+            .iter()
+            .any(|file| plan.changed_test_paths().any(|path| path == file.path))
+            || approved_packet
+                .as_ref()
+                .is_some_and(Packet::has_test_move_candidates))
+        && !state.reviewers.iter().any(|id| id == "tests")
+    {
+        state.reviewers.push("tests".into());
+        state.reviewers.sort();
+    }
     let resolution = if ctx.kind == Kind::SecondOpinion {
         let review = state::load(ctx.run_dir)?;
         if state.round == 1 {
@@ -445,19 +500,20 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let ids = waiting_reviewers(state);
     let tests_id = ids.iter().find(|id| *id == "tests");
     let mut tests_packet = if tests_id.is_some() {
-        let mut variant = packet.clone();
+        let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
-        variant.has_new_tests().then_some(variant)
+        (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
     } else {
         None
     };
     if state.round > 1 {
+        // Tests-only rules must not shrink the common packet's earlier context.
         packet.add_earlier(
             ctx.top,
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids, false)?,
+            run::system_bytes(ctx.config, &ids, false, false, false)?,
         )?;
         if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
             variant.add_earlier(
@@ -465,7 +521,13 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.base,
                 ctx.run,
                 &state.frozen,
-                run::system_bytes(ctx.config, std::slice::from_ref(id), true)?,
+                run::system_bytes(
+                    ctx.config,
+                    std::slice::from_ref(id),
+                    variant.has_new_tests(),
+                    variant.has_changed_tests(),
+                    variant.has_test_move_candidates(),
+                )?,
             )?;
         }
     }

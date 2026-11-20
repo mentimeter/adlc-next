@@ -85,6 +85,14 @@ fn changed_tests_requires_a_covered_path_and_reason() {
     }
     let digest =
         |text: &str| adlc_ticket::approval::covered(&spec::parse(text).unwrap(), &[]).hash();
+    let rename = plan("- `tests/player scores.rs`: Rename the test without changing its behavior.");
+    assert!(check_run_spec(&rename, false).is_empty());
+    let errors = spec::parse(&plan("- `tests/player scores.rs`:")).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|problem| problem.next.contains("<why it changes>"))
+    );
     assert_ne!(digest(&text), digest(&valid));
     assert_ne!(
         digest(&valid),

@@ -1739,7 +1739,7 @@ impl Engine {
             .and_then(Value::as_str)
             .and_then(|s| s.strip_prefix("reviewer."))
         {
-            return crate::review_step::why(&repo.top, &dir, id);
+            return crate::review_step::why(&repo.top, &dir, id, &st.run, self.eval.as_ref());
         }
         if let Some(id) = obj.get("step").and_then(Value::as_str)
             && let Some(reply) = crate::signals::why(&dir, &self.table, id)?

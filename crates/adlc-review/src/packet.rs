@@ -30,6 +30,11 @@ pub struct Earlier {
     pub diff: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+struct ChangedTest {
+    path: String,
+    reason: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Packet {
     pub round: u8,
     pub from: String,
@@ -44,6 +49,18 @@ pub struct Packet {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     test_neighbors: BTreeMap<String, Vec<String>>,
+    #[serde(
+        default,
+        rename = "changedTests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    changed_tests: Vec<ChangedTest>,
+    #[serde(
+        default,
+        rename = "testMoveCandidates",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    test_move_candidates: BTreeMap<String, Vec<String>>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -163,6 +180,69 @@ impl Packet {
         !self.test_neighbors.is_empty()
     }
 
+    pub(crate) fn has_changed_tests(&self) -> bool {
+        !self.changed_tests.is_empty()
+    }
+
+    pub(crate) fn add_changed_tests(&mut self, approved_plan: &adlc_ticket::approval::Covered) {
+        self.changed_tests = approved_plan
+            .changed_test_entries()
+            .filter(|(path, _)| scrub(path) == *path)
+            .map(|(path, reason)| ChangedTest {
+                path: path.to_owned(),
+                reason: scrub(reason),
+            })
+            .collect();
+    }
+
+    pub(crate) fn has_test_move_candidates(&self) -> bool {
+        !self.test_move_candidates.is_empty()
+    }
+
+    /// Git does not record renames. Treat added test paths as candidates, not proof,
+    /// when an approved source is or was missing in a reviewed tree.
+    pub(crate) fn add_test_move_candidates(
+        &mut self,
+        top: &Path,
+        base: &str,
+        previous: &[String],
+    ) -> Result<Vec<String>> {
+        let approved: Vec<_> = self
+            .changed_tests
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        let present_to = snapshot::present_paths(top, &self.to, &approved)?;
+        let present_from = if self.round > 1 {
+            snapshot::present_paths(top, &self.from, &approved)?
+        } else {
+            approved.clone()
+        };
+        let sources: Vec<_> = approved
+            .into_iter()
+            .filter(|path| {
+                !present_to.contains(path)
+                    || !present_from.contains(path)
+                    || previous.contains(path)
+            })
+            .collect();
+        if sources.is_empty() {
+            return Ok(sources);
+        }
+        let added: BTreeSet<_> = snapshot::added_paths(top, base, &self.from)?
+            .into_iter()
+            .chain(snapshot::added_paths(top, base, &self.to)?)
+            .collect();
+        let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
+        for file in &self.files {
+            if added.contains(&file.path) && packs.iter().any(|pack| pack.is_test(&file.path)) {
+                self.test_move_candidates
+                    .insert(file.path.clone(), sources.clone());
+            }
+        }
+        Ok(sources)
+    }
+
     pub(crate) fn add_test_neighbors(&mut self, top: &Path, base: &str) -> Result<()> {
         let packs = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
         let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
@@ -264,6 +344,31 @@ impl Packet {
             room -= bytes;
             earlier.push(entry);
         }
+        // Candidate source diffs are useful for judging a possible move, but
+        // never displace fixed-file or frozen-test context.
+        if !full {
+            let sources: BTreeSet<_> = self.test_move_candidates.values().flatten().collect();
+            for entry in &mut earlier {
+                if entry.diff.is_some()
+                    || !sources.contains(&entry.path)
+                    || entry.path.starts_with(".adlc/")
+                {
+                    continue;
+                }
+                let before = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
+                entry.diff = Some(scrub(&diff_text(top, base, &self.from, &entry.path)?));
+                let after = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
+                let extra = after.saturating_sub(before);
+                // Reserve a separator even if sorting later makes this entry first.
+                let diff_bytes = after.saturating_add(1);
+                if extra <= room && diff_bytes <= diff_room {
+                    room -= extra;
+                    diff_room -= diff_bytes;
+                } else {
+                    entry.diff = None;
+                }
+            }
+        }
         // Budgeting went fixed files first; the list keeps path order, with the fixed files after the rest.
         earlier.sort_by_key(|entry| fixed(&entry.path));
         self.earlier = earlier;
@@ -359,6 +464,8 @@ impl Packet {
             files,
             earlier: vec![],
             test_neighbors: BTreeMap::new(),
+            changed_tests: vec![],
+            test_move_candidates: BTreeMap::new(),
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
@@ -378,6 +485,8 @@ impl Packet {
             && let Some(fields) = data.as_object_mut()
         {
             fields.remove("testNeighbors");
+            fields.remove("changedTests");
+            fields.remove("testMoveCandidates");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
