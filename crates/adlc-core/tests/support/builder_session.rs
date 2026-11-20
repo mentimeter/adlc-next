@@ -203,13 +203,15 @@ const NEW_TEST: &str =
 const CHANGED_TESTS: &str = "## Changed tests\n- `tests/ready.rs`: Ready now defaults to true.\n\n";
 
 fn existing_test_signal(f: &BuilderRun) -> bool {
-    let saved: Value =
-        serde_json::from_slice(&std::fs::read(f.dir().join("signals.json")).unwrap()).unwrap();
-    saved["signals"]
+    saved_signals(f)["signals"]
         .as_array()
         .unwrap()
         .iter()
         .any(|signal| signal["id"] == "existing-test-change" && signal["from"] == "diff")
+}
+
+fn saved_signals(f: &BuilderRun) -> Value {
+    serde_json::from_slice(&std::fs::read(f.dir().join("signals.json")).unwrap()).unwrap()
 }
 
 fn assert_test_change_refused(reply: &Value) {
@@ -221,6 +223,52 @@ fn assert_test_change_refused(reply: &Value) {
             .contains("tests/ready.rs"),
         "{reply}"
     );
+}
+
+#[test]
+fn build_uses_the_approved_changed_test_reason() {
+    check_changed_test_at_build(CHANGED_TESTS);
+}
+
+#[test]
+fn build_refuses_an_unlisted_changed_test() {
+    check_changed_test_at_build("");
+}
+
+fn check_changed_test_at_build(changed_tests: &str) {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, changed_tests);
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    commit(&f.top);
+    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
+
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        BASE_TEST.replace("not_ready", "ready_by_default").replace("assert!(!", "assert!("),
+    )
+    .unwrap();
+    let checked = f.green("s");
+    if changed_tests.is_empty() {
+        assert_test_change_refused(&checked);
+    } else {
+        assert_eq!(checked["step"], "static-checks", "{checked}");
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert!(
+            checked["questions"].is_null() || checked["questions"] == json!([]),
+            "{checked}"
+        );
+        let saved = saved_signals(&f);
+        assert_eq!(
+            saved["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|step| *step == "plan-approval")
+                .count(),
+            1,
+            "{saved}"
+        );
+    }
+    assert!(existing_test_signal(&f));
 }
 
 #[test]
