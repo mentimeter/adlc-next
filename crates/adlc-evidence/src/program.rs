@@ -811,8 +811,8 @@ fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
     (command, trusted.executable.clone())
 }
 
-// Match git's url_is_local_not_ssh, including drive paths understood by its sh.
-pub(crate) fn local_url(url: &str) -> bool {
+/// Match Git's local URL and path rules, including drive paths understood by its shell.
+pub fn local_url(url: &str) -> bool {
     if url.starts_with("file://") {
         return true;
     }

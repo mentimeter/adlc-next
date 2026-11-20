@@ -501,8 +501,8 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 .clone()
                 .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
                 .ok_or_else(|| error("No GitHub repository configured."))?;
-            let (api, host) =
-                crate::pull_request_step::verification_destination(&self.top).map_err(error)?;
+            let (api, host) = crate::pull_request_step::verification_destination(&self.top, &repo)
+                .map_err(error)?;
             let token = crate::github_token::lookup(&host, &self.top).map_err(|reason| {
                 error(&format!("No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname {host}` failed: {reason}."))
             })?;

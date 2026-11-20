@@ -37,7 +37,7 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command,
+    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command, local_url,
     publication_programs,
 };
 pub use run_data::Change;

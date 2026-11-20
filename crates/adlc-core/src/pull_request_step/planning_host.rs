@@ -3,21 +3,17 @@ use super::*;
 
 impl GitHubPullRequests {
     pub fn for_existing_work(top: &Path) -> Result<Self, &'static str> {
-        let origin_url =
-            crate::existing_work::local::read(top, &["remote", "get-url", "origin"]).ok();
-        let origin = origin_url.as_deref().and_then(origin_parts);
-        let (api, host) =
-            api_destination(origin_url.as_deref(), std::env::var("GITHUB_API_URL").ok()).map_err(
-                |error| match error {
-                    DestinationError::NeedsApiUrl => "no-github-origin",
-                    DestinationError::InvalidApiUrl => "host-error",
-                },
-            )?;
-        let token = crate::github_token::lookup(&host, top).map_err(|_| "no-token")?;
-        let repository = origin
-            .map(|(_, repository)| repository)
-            .ok_or("no-github-origin")?;
-        GitHub::new(api, repository, token)
+        let destination = resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false)
+            .map_err(|error| match error {
+                DestinationError::MissingOrigin | DestinationError::NeedsBinding => {
+                    "no-github-origin"
+                }
+                DestinationError::ReadFailed
+                | DestinationError::InvalidApiUrl
+                | DestinationError::InvalidRepository => "host-error",
+            })?;
+        let token = crate::github_token::lookup(&destination.host, top).map_err(|_| "no-token")?;
+        GitHub::new(destination.api, destination.repository, token)
             .map(Self)
             .map_err(|_| "host-error")
     }

@@ -398,6 +398,15 @@ fn verify_chain_never_prints_token() {
         },
     };
     append(&repo.0, ticket, st, &Signer::Git).unwrap();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
     // verify --chain writes no run log. Its observable output is stdout/stderr.
     // A sibling scratch repository is outside the checkout under verification.
     let transport = Repo::empty();
@@ -584,6 +593,33 @@ printf '%s\n' "$FALLBACK_TOKEN"
             "github.com",
             true,
         ),
+        (
+            "github.com:example/project.git",
+            Some("https://api.github.com:8443"),
+            None,
+            None,
+            fallback.as_str(),
+            "api.github.com:8443",
+            true,
+        ),
+        (
+            "github.com:example/project.git",
+            Some("https://api.github.com:8443"),
+            Some(first.as_str()),
+            Some(second.as_str()),
+            first.as_str(),
+            "api.github.com:8443",
+            false,
+        ),
+        (
+            "file:///local/name@example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            Some(first.as_str()),
+            None,
+            first.as_str(),
+            "enterprise.example",
+            false,
+        ),
     ] {
         git(&repo.0, &["remote", "set-url", "origin", origin]);
         let _ = std::fs::remove_file(&curl_marker);
@@ -671,6 +707,74 @@ printf '%s\n' "$FALLBACK_TOKEN"
     assert!(String::from_utf8_lossy(&output.stderr).contains("GITHUB_API_URL"));
     assert!(!curl_marker.exists() && !gh_marker.exists());
     assert!(!String::from_utf8_lossy(&output.stderr).contains(&first));
+
+    let invalid_api = support::command()
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_BIN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env("GITHUB_API_URL", "https://api.github.com:65536")
+        .env("PATH", &path)
+        .env("ADLC_NEXT_GH", &gh)
+        .env("CURL_MARKER", &curl_marker)
+        .env("GH_MARKER", &gh_marker)
+        .args([
+            "verify",
+            "--chain",
+            ticket,
+            "--mode",
+            "enforce",
+            "--repo",
+            "example/project",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(invalid_api.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid_api.stderr).contains("Invalid GitHub API URL"));
+    assert!(!curl_marker.exists() && !gh_marker.exists());
+
+    let fake_git = transport.0.join("git");
+    write_executable(
+        &fake_git,
+        "#!/bin/sh\ncase \" $* \" in *\" remote \"*) if [ \"$FAIL_ORIGIN\" = yes ]; then exit 17; fi ;; esac\nexec /usr/bin/git \"$@\"\n",
+        0o700,
+    );
+    for (missing, expected) in [(false, "Cannot read origin"), (true, "No origin")] {
+        if missing {
+            git(&repo.0, &["remote", "remove", "origin"]);
+        }
+        let mut command = support::command();
+        command
+            .current_dir(&repo.0)
+            .env_remove("ADLC_NEXT_BIN")
+            .env("GITHUB_API_URL", "https://api.github.com")
+            .env("GH_TOKEN", &first)
+            .env("PATH", &path)
+            .env("ADLC_NEXT_GH", &gh)
+            .env("CURL_MARKER", &curl_marker)
+            .env("GH_MARKER", &gh_marker)
+            .args([
+                "verify",
+                "--chain",
+                ticket,
+                "--mode",
+                "enforce",
+                "--repo",
+                "example/project",
+            ]);
+        if !missing {
+            command.env("FAIL_ORIGIN", "yes");
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "expected {expected}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!curl_marker.exists() && !gh_marker.exists());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&first));
+    }
 }
 
 #[test]

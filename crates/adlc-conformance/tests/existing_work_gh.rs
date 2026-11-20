@@ -367,7 +367,15 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
         if case.gh_called {
             let args = fs::read_to_string(&log).unwrap();
             let args: Vec<_> = args.lines().collect();
-            assert_eq!(args, ["auth", "token", "--hostname", "127.0.0.1"]);
+            assert_eq!(
+                args,
+                [
+                    "auth",
+                    "token",
+                    "--hostname",
+                    host.url.trim_start_matches("http://")
+                ]
+            );
         } else {
             assert!(
                 !log.exists(),
@@ -480,4 +488,158 @@ fn existing_work_refuses_userless_enterprise_origin_without_api_url() {
     .unwrap();
     assert_eq!(state["existingWork"]["owner"]["kind"], "runner");
     assert_eq!(state["existingWork"]["owner"]["reason"], "no-github-origin");
+}
+
+#[test]
+fn existing_work_binds_rewrites_and_local_origins_before_credential_lookup() {
+    let Some(bin) = core::bin_or_skip(
+        "existing_work_binds_rewrites_and_local_origins_before_credential_lookup",
+    ) else {
+        return;
+    };
+    for (origin, push, global, explicit_api, repository, allowed) in [
+        (
+            "github.com:example/project.git",
+            None,
+            "[url \"https://enterprise.example/\"]\n    insteadOf = github.com:\n",
+            false,
+            false,
+            false,
+        ),
+        (
+            "github.com:example/project.git",
+            None,
+            "[url \"https://enterprise.example/\"]\n    insteadOf = github.com:\n",
+            true,
+            false,
+            true,
+        ),
+        (
+            "https://github.com/example/project.git",
+            Some("https://enterprise.example/example/project.git"),
+            "",
+            true,
+            false,
+            false,
+        ),
+        (
+            "file:///local/name@example/project.git",
+            None,
+            "",
+            true,
+            true,
+            true,
+        ),
+    ] {
+        let repo = fixture::Repo::new();
+        fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+        let base = repo.commit(
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        );
+        fixture::git(&repo.0, &["remote", "add", "origin", origin]);
+        if let Some(push) = push {
+            fixture::git(&repo.0, &["config", "remote.origin.pushurl", push]);
+        }
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        fixture::git(
+            &repo.0,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        fixture::git(&repo.0, &["checkout", "-q", "-b", "topic"]);
+        let head = repo.commit("change.txt", "Synthetic existing change\n");
+        let host = Host::new(&head, 200);
+        let gh = FakeGh::new(&repo.0);
+        let log = repo.0.join(".git/fake-gh-log");
+        let token = ["synthetic", "fallback", "credential"].join("-");
+        let home = repo.0.join(".git/home");
+        fs::create_dir(&home).unwrap();
+        let config = home.join("config");
+        fs::write(&config, global).unwrap();
+        let mut command = core::isolated_command(&bin);
+        command
+            .env_clear()
+            .arg("serve")
+            .current_dir(&repo.0)
+            .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+            .env("HOME", &home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("ADLC_NEXT_SETTINGS", "")
+            .env("ADLC_NEXT_REPOS", "")
+            .env("ADLC_NEXT_STEP_TABLE", "builtin")
+            .env("ADLC_NEXT_GH", &gh.0)
+            .env("FAKE_GH_LOG", &log)
+            .env("FAKE_GH_MODE", "ok")
+            .env("FAKE_GH_VALUE", &token);
+        if explicit_api {
+            command.env("GITHUB_API_URL", &host.url);
+        }
+        if repository {
+            command.env("GITHUB_REPOSITORY", "example/project");
+        }
+        let input = format!(
+            "{}\n{}\n",
+            json!({"op":"start","session":"synthetic","id":"1"}),
+            json!({"op":"done","session":"synthetic","id":"2"})
+        );
+        let output =
+            fixture::run_command(&mut command, input.as_bytes(), Duration::from_secs(45)).unwrap();
+        assert!(output.status.success());
+        for bytes in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(bytes).contains(&token));
+        }
+        let replies: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[1]["ok"], true, "{}", replies[1]);
+        let run = replies[0]["run"].as_str().unwrap();
+        let state: Value = serde_json::from_slice(
+            &fs::read(
+                repo.0
+                    .join(".git/adlc-next/runs")
+                    .join(run)
+                    .join("state.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let requests = host.requests.lock().unwrap();
+        if allowed {
+            assert_eq!(state["existingWork"]["owner"]["kind"], "pr-approvers");
+            assert_eq!(requests.len(), 2);
+            assert!(
+                requests
+                    .iter()
+                    .all(|(_, auth)| auth == &format!("Bearer {token}"))
+            );
+            assert_eq!(
+                fs::read_to_string(&log)
+                    .unwrap()
+                    .lines()
+                    .collect::<Vec<_>>(),
+                [
+                    "auth",
+                    "token",
+                    "--hostname",
+                    host.url.trim_start_matches("http://")
+                ]
+            );
+        } else {
+            assert_eq!(state["existingWork"]["owner"]["kind"], "runner");
+            assert_eq!(state["existingWork"]["owner"]["reason"], "no-github-origin");
+            assert!(requests.is_empty());
+            assert!(
+                !log.exists(),
+                "credential lookup must not run without a bound API and repository"
+            );
+        }
+    }
 }

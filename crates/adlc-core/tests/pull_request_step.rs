@@ -298,6 +298,15 @@ fn missing_token_names_gh_token() {
         return;
     }
     let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
     let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
         .err()
         .expect("missing token refuses");
@@ -430,6 +439,288 @@ fn unknown_network_origin_never_falls_back_to_github_com() {
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures() {
+    const CHILD: &str = "ADLC_BINDING_TEST_CHILD";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let result =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+        if std::env::var_os("EXPECT_SUCCESS").is_some() {
+            assert!(result.is_ok(), "{:?}", result.err());
+        } else {
+            let error = result.err().expect("unbound origin must refuse");
+            assert!(
+                error
+                    .message
+                    .contains(&std::env::var("EXPECT_ERROR").unwrap()),
+                "{error:?}"
+            );
+        }
+        return;
+    }
+    struct Case {
+        origin: Option<&'static str>,
+        push: Option<&'static str>,
+        extra_fetch: Option<&'static str>,
+        global: &'static str,
+        api: Option<&'static str>,
+        repository: Option<&'static str>,
+        expected_host: Option<&'static str>,
+        error: &'static str,
+    }
+    let cases = [
+        Case {
+            origin: None,
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://api.github.com"),
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "No origin",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[broken",
+            api: Some("https://api.github.com"),
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "Cannot read origin",
+        },
+        Case {
+            origin: Some("github.com:example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[url \"https://enterprise.example/\"]\n    insteadOf = github.com:\n",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("github.com:example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[url \"https://enterprise.example/\"]\n    pushInsteadOf = github.com:\n",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: Some("https://enterprise.example/example/project.git"),
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: None,
+            expected_host: None,
+            error: "explicit repository",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: Some("https://enterprise.example/example/project.git"),
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: Some("example/project"),
+            expected_host: Some("enterprise.example"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: Some("https://enterprise.example/example/project.git"),
+            global: "",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("/local/name@example/project"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: None,
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("file:///local/name@example/project"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: Some("example/project"),
+            expected_host: Some("enterprise.example"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://api.github.com:8443"),
+            repository: None,
+            expected_host: Some("api.github.com:8443"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: None,
+            repository: None,
+            expected_host: Some("github.com"),
+            error: "",
+        },
+    ];
+    let token = ["synthetic", "read", "value"].join("-");
+    for case in cases {
+        let repo = Repo::new();
+        if let Some(origin) = case.origin {
+            git(&repo.0, &["remote", "add", "origin", origin]);
+        }
+        if let Some(push) = case.push {
+            git(&repo.0, &["config", "remote.origin.pushurl", push]);
+        }
+        if let Some(fetch) = case.extra_fetch {
+            git(&repo.0, &["config", "--add", "remote.origin.url", fetch]);
+        }
+        let gh = repo.0.with_extension("binding-gh");
+        fixture::write_executable(
+            &gh,
+            "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
+            0o700,
+        );
+        let marker = repo.0.join(".git/gh-host");
+        let config = repo.0.join(".git/test-global-config");
+        std::fs::write(&config, case.global).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env_remove("GITHUB_REPOSITORY")
+            .env("ADLC_NEXT_GH", &gh)
+            .env("TEST_GH_HOST_FILE", &marker)
+            .env("TEST_GH_VALUE", &token)
+            .env("EXPECT_ERROR", case.error);
+        if let Some(api) = case.api {
+            child.env("GITHUB_API_URL", api);
+        }
+        if let Some(repository) = case.repository {
+            child.env("GITHUB_REPOSITORY", repository);
+        }
+        if case.expected_host.is_some() {
+            child.env("EXPECT_SUCCESS", "1");
+        } else {
+            child.env_remove("EXPECT_SUCCESS");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "origin {:?}: {}",
+            case.origin,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        if let Some(host) = case.expected_host {
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), host);
+        } else {
+            assert!(
+                !marker.exists(),
+                "credential lookup must not start on an unbound origin"
+            );
+        }
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+        std::fs::remove_file(gh).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn destination_preflight_never_runs_clone_configured_helpers() {
+    const CHILD: &str = "ADLC_BINDING_HELPER_CHILD";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let error =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
+                .err()
+                .expect("clone-configured helpers must refuse");
+        assert!(error.message.contains("Cannot read origin"), "{error:?}");
+        return;
+    }
+    let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
+    let helper = repo.0.join("helper");
+    let marker = repo.0.join(".git/helper-called");
+    fixture::write_executable(
+        &helper,
+        "#!/bin/sh\nprintf called > \"$TEST_HELPER_MARKER\"\n",
+        0o700,
+    );
+    git(
+        &repo.0,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            helper.to_str().unwrap(),
+        ],
+    );
+    let gh = repo.0.with_extension("helper-test-gh");
+    fixture::write_executable(
+        &gh,
+        "#!/bin/sh\nprintf called > \"$TEST_GH_MARKER\"\n",
+        0o700,
+    );
+    let gh_marker = repo.0.join(".git/gh-called");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "destination_preflight_never_runs_clone_configured_helpers",
+            "--nocapture",
+        ])
+        .env(CHILD, &repo.0)
+        .env("TEST_HELPER_MARKER", &marker)
+        .env("TEST_GH_MARKER", &gh_marker)
+        .env("ADLC_NEXT_GH", &gh)
+        .env("GITHUB_API_URL", "https://api.github.com")
+        .env("GITHUB_REPOSITORY", "example/project")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(!marker.exists() && !gh_marker.exists());
+    std::fs::remove_file(gh).unwrap();
 }
 
 #[test]

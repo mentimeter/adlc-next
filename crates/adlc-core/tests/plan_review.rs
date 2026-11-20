@@ -238,6 +238,25 @@ fn reviewer_request_failure_does_not_log_an_opened_review() {
 }
 
 #[test]
+fn team_review_refuses_unbound_local_origin_before_push_or_host_call() {
+    let host = pull_server::Server::new();
+    let (model, origin) = setup(true, &host);
+    let mut env = host_env(&host);
+    env.push(("GITHUB_API_URL", String::new()));
+    let mut model = model.with_env(env);
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "failed");
+    assert!(
+        packet["planReview"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("GITHUB_API_URL")
+    );
+    assert!(host.requests.lock().unwrap().is_empty());
+    assert!(git(&origin, &["branch", "--list", "change"]).is_empty());
+}
+
+#[test]
 fn team_review_host_failure_names_the_permissions_it_needs() {
     let host = pull_server::Server::new();
     let (model, _) = setup(true, &host);
