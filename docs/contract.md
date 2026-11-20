@@ -1188,6 +1188,9 @@ to the answer. Later planner questions and plan approval keep their normal rules
 each with `step`, `state` (`in-run` or `not-run`) and the saved reason when not run. A present signal
 uses the run's recorded steps and `notRun`, not a fresh derivation. An absent signal returns
 `present: false` and the steps it would add, each with state `would-add`.
+**Proposed (#479).** When the signal selects any reviewers, `reviewers` lists their IDs, even if the signal
+is absent or adds no steps. For example, `why outside-dependency` lists `tests` with an empty `steps` list.
+The field is omitted when the signal selects no reviewers.
 `why <step>` also lists the signals that added it.
 
 A **step packet**, the answer to `start`, `next` and a successful `done`:

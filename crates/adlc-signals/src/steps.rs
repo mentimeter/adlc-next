@@ -90,12 +90,9 @@ pub fn explain(
     not_run: &[NotRun],
     available: &[&str],
 ) -> Explanation {
-    if added_by(id).is_empty() {
-        let reviewers = crate::reviewers::all()
-            .iter()
-            .filter(|spec| spec.signals.iter().any(|signal| signal == id.as_str()))
-            .map(|spec| spec.id.clone())
-            .collect();
+    let reviewers = crate::reviewers::for_signal(id);
+    let added = added_by(id);
+    if added.is_empty() {
         return Explanation {
             steps: vec![],
             reviewers,
@@ -105,7 +102,7 @@ pub fn explain(
         .iter()
         .filter(|step| {
             ["plan", "build"].contains(step)
-                || added_by(id).contains(step)
+                || added.contains(step)
                 || (**step == "static-checks"
                     && (available.contains(step) || recorded.iter().any(|s| s == *step)))
         })
@@ -122,10 +119,7 @@ pub fn explain(
                 .then(|| serde_json::json!({"step":step,"state":"in-run"}))
         })
         .collect();
-    Explanation {
-        steps,
-        reviewers: vec![],
-    }
+    Explanation { steps, reviewers }
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
