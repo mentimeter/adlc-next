@@ -540,6 +540,7 @@ struct Resolved {
     current: Value,
     source: &'static str,
     locked_by: Option<PathBuf>,
+    note: Option<String>,
 }
 struct Context {
     file: Option<PathBuf>,
@@ -630,12 +631,32 @@ impl Context {
                 current = value;
                 source = "personal";
             }
-            let locked_by = if !matches!(definition.key, "planReview.team" | "approval.express")
-                && let Some(value) = policy.get("lock").and_then(|lock| lock.get(definition.key))
-            {
-                current = validate(value, &definition, policy_path.as_deref().unwrap())?;
-                source = "organisation";
-                policy_path.clone()
+            let mut note = None;
+            let key = definition.key;
+            let locked_by = if let Some(value) = policy.get("lock").and_then(|lock| lock.get(key)) {
+                let path = policy_path.as_ref().expect("lock belongs to policy");
+                let value = validate(value, &definition, path)?;
+                let allowed = match key {
+                    "approval.express" => Some(false),
+                    "planReview.team" => Some(true),
+                    _ => None,
+                };
+                if let Some(allowed) = allowed
+                    && value != allowed
+                {
+                    note = Some(format!(
+                        "Organisation policy at {} locks {key} to {value}, which is ignored because a policy can lock this setting only to {allowed}.",
+                        path.display()
+                    ));
+                    None
+                } else {
+                    if key == "approval.express" && current == true {
+                        note = Some("Runs read your personal approval.express, which is true; set it to false to match the organisation policy.".into());
+                    }
+                    current = value;
+                    source = "organisation";
+                    Some(path.clone())
+                }
             } else {
                 None
             };
@@ -644,6 +665,7 @@ impl Context {
                 current,
                 source,
                 locked_by,
+                note,
             });
         }
         Ok(Self { file, values })
@@ -662,6 +684,9 @@ impl Context {
                     .as_ref()
                     .map(|file| json!({"level":"organisation", "file":file}))
                     .unwrap_or(Value::Null);
+                if let Some(note) = &resolved.note {
+                    value["note"] = json!(note);
+                }
                 for (printed, option) in value["options"]
                     .as_array_mut()
                     .expect("options")

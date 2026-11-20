@@ -173,6 +173,177 @@ fn approval_settings_read_repository_team_but_only_personal_express() {
     assert_eq!(reply["settings"][3]["source"], "personal");
     assert_eq!(reply["settings"][4]["current"], true);
     assert_eq!(reply["settings"][4]["source"], "personal");
+    for (key, entry, locked_value) in [
+        ("planReview.team", &reply["settings"][3], false),
+        ("approval.express", &reply["settings"][4], true),
+    ] {
+        assert_eq!(
+            entry["note"],
+            ignored_lock_note(&policy_path(&repo), key, locked_value)
+        );
+    }
+}
+
+fn policy_path(repo: &fixture::Repo) -> std::path::PathBuf {
+    adlc_core::git::discover(&repo.0)
+        .unwrap()
+        .top
+        .join(".adlc/policy.json")
+}
+
+fn policy_lock(repo: &fixture::Repo, key: &str, value: Value) -> std::path::PathBuf {
+    config(repo, json!({"policy":".adlc/policy.json"}));
+    let path = policy_path(repo);
+    std::fs::write(&path, json!({"lock":{key:value}}).to_string()).unwrap();
+    path
+}
+
+fn ignored_lock_note(path: &std::path::Path, key: &str, value: bool) -> String {
+    format!(
+        "Organisation policy at {} locks {key} to {value}, which is ignored because a policy can lock this setting only to {}.",
+        path.display(),
+        !value
+    )
+}
+
+fn setting<'a>(reply: &'a Value, key: &str) -> &'a Value {
+    reply["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == key)
+        .unwrap()
+}
+
+fn check_approval_policy_lock(key: &str, value: bool, honoured: bool) {
+    let repo = fixture::Repo::new();
+    let path = policy_lock(&repo, key, json!(value));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let entry = setting(&reply, key);
+    assert_eq!(entry["current"], honoured && value);
+    if honoured {
+        assert_eq!(entry["source"], "organisation");
+        assert_eq!(
+            entry["lockedBy"],
+            json!({"level":"organisation","file":path})
+        );
+        assert!(entry.get("note").is_none());
+    } else {
+        assert_eq!(entry["source"], "default");
+        assert!(entry["lockedBy"].is_null());
+        assert_eq!(entry["note"], ignored_lock_note(&path, key, value));
+    }
+    assert!(
+        reply["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["key"] != key)
+            .all(|entry| entry.get("note").is_none())
+    );
+    let options = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        options
+            .iter()
+            .any(|option| option["label"] == entry["title"]),
+        !honoured
+    );
+    assert_eq!(reply["questions"]["ask"].get(key).is_some(), !honoured);
+
+    for answer in [value, !value] {
+        let (code, reply) = command(&repo, &["settings", "set", key, &answer.to_string()]);
+        if honoured {
+            assert_eq!(code, 1, "{reply}");
+            assert_eq!(reply["refusal"]["code"], "setting-locked");
+        } else {
+            assert_eq!(code, 0, "{reply}");
+            assert_eq!(reply["to"], answer);
+        }
+    }
+}
+
+#[test]
+fn express_policy_lock_false_is_honoured() {
+    check_approval_policy_lock("approval.express", false, true);
+}
+
+#[test]
+fn express_policy_lock_true_is_ignored() {
+    check_approval_policy_lock("approval.express", true, false);
+}
+
+#[test]
+fn team_policy_lock_true_is_honoured() {
+    check_approval_policy_lock("planReview.team", true, true);
+}
+
+#[test]
+fn team_policy_lock_false_is_ignored() {
+    check_approval_policy_lock("planReview.team", false, false);
+}
+
+#[test]
+fn express_policy_lock_false_notes_personal_true_without_changing_it() {
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings", "set", "approval.express", "true"]);
+    assert_eq!(code, 0, "{reply}");
+    policy_lock(&repo, "approval.express", json!(false));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let entry = setting(&reply, "approval.express");
+    assert_eq!(
+        entry["note"],
+        "Runs read your personal approval.express, which is true; set it to false to match the organisation policy."
+    );
+    assert_eq!(entry["current"], false);
+    assert_eq!(entry["source"], "organisation");
+    assert!(
+        Settings::read(&repo.0.join(".git/personal/settings.json"))
+            .unwrap()
+            .approval_express
+    );
+}
+
+#[test]
+fn express_policy_lock_true_keeps_personal_false() {
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings", "set", "approval.express", "false"]);
+    assert_eq!(code, 0, "{reply}");
+    let path = policy_lock(&repo, "approval.express", json!(true));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let entry = setting(&reply, "approval.express");
+    assert_eq!(entry["current"], false);
+    assert_eq!(entry["source"], "personal");
+    assert_eq!(
+        entry["note"],
+        ignored_lock_note(&path, "approval.express", true)
+    );
+}
+
+fn check_non_boolean_policy_lock(key: &str) {
+    let repo = fixture::Repo::new();
+    let path = policy_lock(&repo, key, json!("true"));
+    for args in [&["settings"][..], &["settings", "set", key, "true"]] {
+        let (code, reply) = command(&repo, args);
+        assert_eq!(code, 1, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "settings-invalid");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains(key) && next.contains(path.to_str().unwrap()));
+    }
+}
+
+#[test]
+fn express_policy_lock_requires_boolean() {
+    check_non_boolean_policy_lock("approval.express");
+}
+
+#[test]
+fn team_policy_lock_requires_boolean() {
+    check_non_boolean_policy_lock("planReview.team");
 }
 
 #[test]
