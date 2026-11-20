@@ -1,7 +1,8 @@
 //! Keep plan files committable using the same ignore sources as a person's git.
 use crate::git::{Repo, git, git_input};
 use crate::refusal::Refusal;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -169,8 +170,113 @@ fn deciding_rule(top: &Path, output: &[u8]) -> Result<Ignored, Refusal> {
     })
 }
 
-pub(crate) fn require_committable(repo: &Repo) -> Result<(), Refusal> {
-    if let Some(ignored) = check(&repo.top)? {
+const REPAIR_MARKER: &[u8] = b"adlc-run-documents-repair/1\n";
+
+fn repair_marker(repo: &Repo) -> Result<PathBuf, Refusal> {
+    let gitdir =
+        crate::existing_work::local::read(&repo.top, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(gitdir).join("adlc-next-run-documents-repair.pending"))
+}
+
+fn pending_repair(path: &Path) -> Result<bool, Refusal> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            let bytes = fs::read(path).map_err(|e| {
+                refused(format!("Cannot read repair state {}: {e}.", path.display()))
+            })?;
+            if bytes != REPAIR_MARKER {
+                return Err(refused(format!(
+                    "Unrecognized repair state in {}. Review it before retrying.",
+                    path.display()
+                )));
+            }
+            Ok(true)
+        }
+        Ok(_) => Err(refused(format!(
+            "Repair state {} is not a regular file. Review it before retrying.",
+            path.display()
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(refused(format!(
+            "Cannot inspect repair state {}: {e}.",
+            path.display()
+        ))),
+    }
+}
+
+fn clear_repair(path: &Path) -> Result<(), Refusal> {
+    fs::remove_file(path).map_err(|e| {
+        refused(format!(
+            "Cannot clear repair state {}: {e}.",
+            path.display()
+        ))
+    })
+}
+
+pub(crate) fn finish_start_repair(repo: &Repo) -> Result<(), Refusal> {
+    let path = repair_marker(repo)?;
+    if !pending_repair(&path)? {
+        return Err(refused(
+            "The pending .gitignore repair state disappeared. Review the repository before retrying.",
+        ));
+    }
+    clear_repair(&path)
+}
+
+pub(crate) fn repair_for_start(
+    repo: &Repo,
+    clean_next: (&str, &str),
+) -> Result<Option<String>, Refusal> {
+    let marker = repair_marker(repo)?;
+    if pending_repair(&marker)? {
+        crate::statements::require_clean_for_start_repair(repo, clean_next).map_err(
+            |mut refusal| {
+                refusal.message = format!(
+                    "A previous .gitignore repair is not yet cleared. {}",
+                    refusal.message
+                );
+                refusal
+            },
+        )?;
+        clear_repair(&marker)?;
+    }
+    if !is_ignored(&probe(&repo.top, None, false, PROBES)?)? {
+        return Ok(None);
+    }
+    // Do not let the simulation follow a link or skip an unreadable nested rule.
+    for (name, directory) in [
+        (".gitignore", false),
+        (".adlc", true),
+        (".adlc/.gitignore", false),
+        (".adlc/changes", true),
+        (".adlc/changes/.gitignore", false),
+    ] {
+        let path = repo.top.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta)
+                if if directory {
+                    meta.is_dir()
+                } else {
+                    meta.is_file()
+                } =>
+            {
+                if !directory {
+                    fs::read(&path).map_err(|e| refused(format!("Cannot read {name}: {e}.")))?;
+                }
+            }
+            Ok(_) => {
+                return Err(refused(format!(
+                    "{name} is a symlink or the wrong file type. Replace it before retrying."
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(refused(format!("Cannot inspect {name}: {e}."))),
+        }
+    }
+    let Some(ignored) = check(&repo.top)? else {
+        return Ok(None);
+    };
+    let Some(lines) = ignored.lines else {
         return Err(Refusal::new(
             "run-documents-ignored",
             format!(
@@ -179,8 +285,238 @@ pub(crate) fn require_committable(repo: &Repo) -> Result<(), Refusal> {
             ),
             start_fix_text(&ignored),
         ));
+    };
+    // The clean-tree reader does not inherit these overrides, but publication does.
+    // Refuse rather than check one index or repository and commit another.
+    for name in [
+        "GIT_INDEX_FILE",
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        if std::env::var_os(name).is_some() {
+            return Err(refused(format!(
+                "{name} overrides the repository or index. Unset it before retrying the repair."
+            )));
+        }
     }
-    Ok(())
+    // A repair commit must never absorb pre-existing work, even for stub tables.
+    crate::statements::require_clean_for_start_repair(repo, clean_next)?;
+    if !crate::existing_work::local::output(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?
+        .status
+        .success()
+    {
+        // Preserve the existing unborn-branch refusal; never create its first commit.
+        crate::existing_work::local::gather(repo)?;
+        return Err(refused("Cannot read HEAD before repairing .gitignore."));
+    }
+    let git = || {
+        adlc_evidence::git_publish_command(&repo.top)
+            .map_err(|e| Refusal::new("run-documents-write", e.message, e.next))
+    };
+    let attributes = git()?
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "check-attr",
+            "-z",
+            "filter",
+            "--",
+            ".gitignore",
+        ])
+        .output()
+        .map_err(|e| refused(format!("Cannot inspect .gitignore attributes: {e}.")))?;
+    let fields: Vec<_> = attributes.stdout.split(|b| *b == 0).collect();
+    if !attributes.status.success()
+        || fields.len() != 4
+        || fields[0] != b".gitignore"
+        || fields[1] != b"filter"
+    {
+        return Err(refused("Cannot inspect .gitignore's filter attribute."));
+    }
+    if !matches!(fields[2], b"unspecified" | b"unset") {
+        return Err(refused(
+            ".gitignore has a Git filter, so the core cannot safely commit its repair. Remove the filter or repair and commit the file yourself, then retry.",
+        ));
+    }
+    let index = crate::existing_work::local::output(
+        &repo.top,
+        &["ls-files", "--stage", "-z", "--", ".gitignore"],
+    )?;
+    if !index.status.success() {
+        return Err(refused("Cannot inspect .gitignore's index mode."));
+    }
+    if index.stdout.starts_with(b"100755 ") {
+        return Err(refused(
+            ".gitignore is executable. Repair and commit it yourself before starting.",
+        ));
+    }
+    let mut add = git()?;
+    let mut commit = git()?;
+    let path = repo.top.join(".gitignore");
+    let original = match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 != 0 {
+                    return Err(refused(
+                        ".gitignore is executable. Repair and commit it yourself before starting.",
+                    ));
+                }
+            }
+            Some(
+                fs::read_to_string(&path)
+                    .map_err(|e| refused(format!("Cannot read .gitignore: {e}.")))?,
+            )
+        }
+        Ok(_) => {
+            return Err(refused(
+                ".gitignore is a symlink or the wrong file type. Replace it before retrying.",
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(refused(format!("Cannot inspect .gitignore: {e}."))),
+    };
+    let repaired = append(original.as_deref().unwrap_or(""), lines);
+    let mut state = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .map_err(|e| {
+            refused(format!(
+                "Cannot create repair state {}: {e}.",
+                marker.display()
+            ))
+        })?;
+    state
+        .write_all(REPAIR_MARKER)
+        .and_then(|()| state.sync_all())
+        .map_err(|e| {
+            refused(format!(
+                "Cannot write repair state {}: {e}. Review it before retrying.",
+                marker.display()
+            ))
+        })?;
+    drop(state);
+    write_repair(&path, original.as_deref(), &repaired)?;
+    let failure = |verb: &str, error: &str| {
+        Refusal::new(
+            "run-documents-write",
+            format!(
+                "Cannot {verb} the .gitignore repair: {error}. The working copy may have changed."
+            ),
+            "Review the .gitignore change and its index entry, commit or restore it, then call start again.",
+        )
+    };
+    for (verb, command) in [
+        (
+            "stage",
+            add.args([
+                "-c",
+                "core.fsmonitor=false",
+                "--literal-pathspecs",
+                "add",
+                "-f",
+                "--",
+                ".gitignore",
+            ]),
+        ),
+        (
+            "commit",
+            commit.args([
+                "-c",
+                "core.fsmonitor=false",
+                "--literal-pathspecs",
+                "commit",
+                "--no-verify",
+                "-m",
+                "chore(adlc): keep run documents committable",
+                "--",
+                ".gitignore",
+            ]),
+        ),
+    ] {
+        let unchanged = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+            && fs::read(&path).is_ok_and(|bytes| bytes == repaired.as_bytes());
+        if !unchanged {
+            return Err(failure(verb, ".gitignore changed during the repair"));
+        }
+        let output = command
+            .output()
+            .map_err(|e| failure(verb, &e.to_string()))?;
+        if !output.status.success() {
+            return Err(failure(
+                verb,
+                String::from_utf8_lossy(&output.stderr).trim(),
+            ));
+        }
+    }
+    Ok(Some(format!(
+        "The core repaired and committed .gitignore so run documents can be committed (previously ignored by {}).",
+        ignored.source
+    )))
+}
+
+fn write_repair(path: &Path, original: Option<&str>, text: &str) -> Result<(), Refusal> {
+    let error = |e| {
+        refused(format!(
+            "Cannot write .gitignore: {e}. Review it before retrying."
+        ))
+    };
+    if original.is_none() {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(error)?;
+        file.write_all(text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(error)?;
+        return Ok(());
+    }
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = path.with_file_name(format!(
+        ".gitignore.{}.{nonce:x}.{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let meta = fs::symlink_metadata(path).map_err(error)?;
+        if !meta.is_file() {
+            return Err(refused(
+                ".gitignore is a symlink or the wrong file type. Replace it before retrying.",
+            ));
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(error)?;
+        file.set_permissions(meta.permissions())
+            .and_then(|()| file.write_all(text.as_bytes()))
+            .and_then(|()| file.sync_all())
+            .map_err(error)?;
+        drop(file);
+        if !fs::symlink_metadata(path).map_err(error)?.is_file()
+            || fs::read(path).map_err(error)? != original.unwrap().as_bytes()
+        {
+            return Err(refused(
+                ".gitignore changed during repair. Review it before retrying.",
+            ));
+        }
+        fs::rename(&temp, path).map_err(error)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
 fn start_fix_text(ignored: &Ignored) -> String {
@@ -324,6 +660,17 @@ mod tests {
         fs::write(top.join("empty-excludes"), "").unwrap();
         fs::write(top.join(".gitignore"), rule).unwrap();
         top
+    }
+
+    #[test]
+    fn repair_block_is_idempotent_and_keeps_crlf() {
+        let original = ".adlc/\r\n!/.adlc/changes/\r\n# keep\r\n";
+        let once = append(original, LONG);
+        assert_eq!(
+            once,
+            ".adlc/\r\n# keep\r\n!/.adlc/\r\n/.adlc/*\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n"
+        );
+        assert_eq!(append(&once, LONG), once);
     }
 
     #[test]

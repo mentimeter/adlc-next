@@ -255,7 +255,7 @@ chains with other intent sources need not have it. Planning refusals say:
 
 > `## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`.
 
-Both name the next action: "Update spec.md, commit the plan files, then call done."
+Both name the next action: "Update spec.md, then call done."
 
 The approval also covers `base`, `head`, `patchId`, `commitCount`, the owner kind and reason, the pull request number,
 sorted approver logins and the intent source.
@@ -1226,7 +1226,7 @@ refusals, in order:
 |---|---|---|
 | `detached-head` | No branch | Check out a branch |
 | `run-open` | This branch has an open run | Call `next` |
-| `run-documents-ignored` | Git ignores `.adlc/changes/` | Add the named lines to `.gitignore` or run `adlc-next init`; commit it |
+| `run-documents-ignored` | Git ignores `.adlc/changes/` and the root ignore file cannot safely fix it | Repair the named ignore rule, commit it if it is in the repository, then call `start` |
 | `uncommitted-changes` | Dirty tree | Ask the owner; commit or stash as above |
 | `no-existing-work` | Unborn HEAD: this branch has no commits | Commit a change, or start with a request for new work |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
@@ -1237,8 +1237,14 @@ refusals, in order:
 | `existing-work-on-default-branch` | Commits with a patch are ahead on origin's default branch | Move the commits with `git switch -c <name>`, then call start again |
 | `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | Resume that run or remove its folder in a commit |
 
-The `run-documents-ignored` check applies to every step table and uses the person's ignore rules, unlike §9.2's
-clean-tree exemption.
+The run-document check applies to every step table and uses the person's ignore rules, unlike §9.2's clean-tree
+exemption. When the same simulation as `init` finds a safe root `.gitignore` repair, `start` first requires a clean tree,
+appends or reorders the needed lines, and commits only `.gitignore` with the person's Git signing settings and hooks
+skipped. It reports the repair in its reply, including a later refusal. It leaves an already effective rule alone.
+When a repair is needed, a symlink, unreadable or executable ignore file, unsafe Git filter, or an ignore rule the root
+file cannot fix is refused. If the repair reveals previously ignored changes, the clean-tree check still refuses them;
+the repair commit stays and is reported. After an incomplete repair, a retry requires a clean tree before clearing the
+worktree-local repair marker, including for fixed step tables.
 
 The default-branch refusal says: "These commits are on `<branch>`, origin's default branch, so a run cannot publish
 them." Its next action is "Move them to a branch with `git switch -c <name>`, then call start again." The local
@@ -1479,13 +1485,21 @@ Rules for `done` (**decided**, spike 6):
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
   `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
   `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
-  repository root, then `done` again. Repeating `done` produces the same ticket and signals bytes. The core rewrites
+  repository root, then `done` again. When the ticket is frozen at approval, it instead asks the owner to commit only
+  `spec.md` and restore any other changed files. Repeating `done` produces the same ticket and signals bytes. The core rewrites
   `ticket.json` only when a run field differs in value from its own; equal values keep the planner's bytes, and the
-  core seals those bytes. The brief's ticket shape holds the core's current run fields.
-  A committed draft that keeps them passes on the first `done`. Two calls are normal when the first writes run fields,
-  such as after the planner adds a signal or a question. Duplicate object keys at any depth in `ticket.json` are
-  refused before the draft is accepted or sealed. The agent commits the planning files; the core commits only the
-  test command when it asked the owner for it (**Proposed #487**). The approval digest covers
+  core seals those bytes. The brief's ticket shape holds the core's current run fields. For a new plan, the planner
+  returns without committing; the coordinator calls `done` first, commits the resulting files on `uncommitted-changes`,
+  then calls `done` again. This lets the coordinator make one initial plan commit even when the core updates run fields;
+  the workflow never amends a pushed or unrelated commit. A later owner decision or plan revision may need its own
+  commit. A committed draft that keeps the supplied fields can still pass on its first `done`. At `done` for any planning
+  step, and before refreshing plan approval on `next`, the core refuses `plan-extra-files` for files not in
+  [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs), symlinks and other non-regular artifacts.
+  It lists the paths, including ignored and nested files, without following symlinks. The next action keeps the three
+  planning documents and points checks to existing unit tests, repository scripts or tracked files. Duplicate object keys
+  at any depth in `ticket.json` are refused before the draft is accepted or sealed. The agent commits the planning files;
+  the core commits the test command when it asked the owner for it (**Proposed #487**) and a safe start ignore repair.
+  The approval digest covers
   the spec's covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
   **Proposed (#324).** The added `existingWork` binding in §4 is covered too.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to

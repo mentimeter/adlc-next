@@ -81,6 +81,184 @@ const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 /// Every vector file of the suite.
 pub const SPECS: &[Spec] = &[
     Spec {
+        file: "planning/run-folder.jsonl",
+        id_prefix: "run-folder.",
+        fields: &[
+            req("files", Ty::List),
+            req("expect", Ty::OneOf(&["accept", "plan-extra-files"])),
+            req("named", Ty::StrList),
+        ],
+        check: |v| {
+            for file in v["files"].as_array().unwrap() {
+                check_fields(
+                    file,
+                    &[
+                        req("path", Ty::NonEmptyStr),
+                        req("source", Ty::OneOf(&["committed", "untracked", "ignored"])),
+                    ],
+                    "files[]",
+                )?;
+                check_path_fixture(&serde_json::json!({"files": [file["path"]]}))?;
+            }
+            for path in v["named"].as_array().unwrap() {
+                check_type(path, Ty::NonEmptyStr)?;
+                if !v["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|file| file["path"] == *path)
+                {
+                    return Err("named paths must appear in files".into());
+                }
+            }
+            if (v["expect"] == "accept") != v["named"].as_array().unwrap().is_empty() {
+                return Err("a refusal must name extras; an acceptance names none".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/stage-hygiene.jsonl",
+        id_prefix: "stage-hygiene.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["questions-done", "approval-done", "approval-next-team"]),
+            ),
+            req("path", Ty::NonEmptyStr),
+            req("source", Ty::OneOf(&["untracked", "committed"])),
+            req("allowed", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_path_fixture(&serde_json::json!({"files": [v["path"]]}))?;
+            if v["allowed"].as_array().unwrap().is_empty() {
+                return Err("allowed must name at least one run artifact".into());
+            }
+            check_path_fixture(&serde_json::json!({"files": v["allowed"]}))?;
+            if v["allowed"].as_array().unwrap().contains(&v["path"]) {
+                return Err("the extra path cannot also be allowed".into());
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("retryStep", Ty::NonEmptyStr),
+                    opt("noFlail", Ty::Bool),
+                    opt("noPublication", Ty::Bool),
+                ],
+                "expect",
+            )?;
+            let team = v["scenario"] == "approval-next-team";
+            if (v["source"] == "untracked") != (v["scenario"] == "questions-done") {
+                return Err("questions uses untracked files; approval uses committed files".into());
+            }
+            if team {
+                if v["expect"]["noFlail"] != true || v["expect"]["noPublication"] != true {
+                    return Err("team next must check noFlail and noPublication".into());
+                }
+            } else if v["expect"].get("noFlail").is_some()
+                || v["expect"].get("noPublication").is_some()
+            {
+                return Err("noFlail and noPublication are only checked by team next".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/frozen-approval.jsonl",
+        id_prefix: "frozen-approval.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["active-revision", "signed-dirty", "team-dirty"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("scoped", DECISION),
+                    req("folder", DECISION),
+                    req("recovery", Ty::OneOf(&["agent", "owner-terminal"])),
+                ],
+                "expect",
+            )?;
+            if (v["scenario"] == "team-dirty") == v["expect"].get("scoped").is_some() {
+                return Err("scoped is checked for active-revision and signed-dirty only".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/validation-retry.jsonl",
+        id_prefix: "validation-retry.",
+        fields: &[
+            req("stage", Ty::OneOf(&["plan", "questions"])),
+            req(
+                "file",
+                Ty::OneOf(&["ticket.json", "spec.md", "questions.json"]),
+            ),
+            req("content", Ty::Str),
+            req("messageIncludes", Ty::NonEmptyStr),
+            req("nextIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            if v["nextIncludes"].as_array().unwrap().is_empty() {
+                return Err("nextIncludes must not be empty".into());
+            }
+            for text in v["nextIncludes"].as_array().unwrap() {
+                check_type(text, Ty::NonEmptyStr)?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/start-ignore.jsonl",
+        id_prefix: "start-ignore.",
+        fields: &[
+            req(
+                "kind",
+                Ty::OneOf(&[
+                    "repair",
+                    "symlink",
+                    "executable",
+                    "commit-retry",
+                    "dirty-retry",
+                ]),
+            ),
+            req("initial", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| match v["kind"].as_str() {
+            Some("repair") => check_fields(
+                &v["expect"],
+                &[
+                    req("contents", Ty::NonEmptyStr),
+                    req("noticeIncludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            ),
+            Some("commit-retry" | "dirty-retry") => check_fields(
+                &v["expect"],
+                &[
+                    req("firstCode", Ty::NonEmptyStr),
+                    req("retryCode", Ty::NonEmptyStr),
+                ],
+                "expect",
+            ),
+            _ => check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("messageIncludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            ),
+        },
+    },
+    Spec {
         file: "existing-work/entry.jsonl",
         id_prefix: "entry.",
         fields: &[
@@ -1421,6 +1599,97 @@ mod tests {
         assert!(!spec.matches_file(unknown));
         assert!(spec_for(unknown).is_none());
         assert!(check_vector(unknown, &json!({})).is_err());
+    }
+
+    #[test]
+    fn run_folder_vectors_validate_files_and_named_refusals() {
+        let file = "planning/run-folder.jsonl";
+        let base = json!({"id":"run-folder.schema","section":"7.2","files":[{"path":"notes.md","source":"ignored"}],"expect":"plan-extra-files","named":["notes.md"]});
+        check_vector(file, &base).unwrap();
+        for (field, bad) in [
+            ("files", json!([{"path":"../outside","source":"ignored"}])),
+            ("files", json!([{"path":"notes.md","source":"other"}])),
+            (
+                "files",
+                json!([{"path":"notes.md","source":"ignored","extra":true}]),
+            ),
+            ("named", json!([])),
+            ("named", json!(["other.md"])),
+            ("expect", json!("accept")),
+        ] {
+            let mut vector = base.clone();
+            vector[field] = bad;
+            assert!(check_vector(file, &vector).is_err(), "{vector}");
+        }
+    }
+
+    #[test]
+    fn stage_hygiene_vectors_validate_scenarios_and_expectations() {
+        let file = "planning/stage-hygiene.jsonl";
+        let base = json!({"id":"stage-hygiene.schema","section":"7.2","scenario":"approval-next-team","path":"extra.txt","source":"committed","allowed":["mutation.json"],"expect":{"code":"plan-extra-files","retryStep":"plan-approval","noFlail":true,"noPublication":true}});
+        check_vector(file, &base).unwrap();
+        for (field, bad) in [
+            ("path", json!("../outside")),
+            ("source", json!("untracked")),
+            ("allowed", json!([])),
+            ("allowed", json!(["../outside"])),
+            ("allowed", json!(["extra.txt"])),
+            ("scenario", json!("other")),
+            (
+                "expect",
+                json!({"code":"plan-extra-files","retryStep":"plan-approval","noFlail":false,"noPublication":true}),
+            ),
+            (
+                "expect",
+                json!({"code":"plan-extra-files","retryStep":"plan-approval","noFlail":true}),
+            ),
+            (
+                "expect",
+                json!({"code":"plan-extra-files","retryStep":"plan-approval","noFlail":true,"noPublication":true,"extra":true}),
+            ),
+        ] {
+            let mut vector = base.clone();
+            vector[field] = bad;
+            assert!(check_vector(file, &vector).is_err(), "{vector}");
+        }
+    }
+
+    #[test]
+    fn frozen_approval_vectors_require_scenario_specific_expectations() {
+        let file = "planning/frozen-approval.jsonl";
+        let mut vector = json!({"id":"frozen-approval.schema","section":"7.2","scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}});
+        check_vector(file, &vector).unwrap();
+        vector["expect"].as_object_mut().unwrap().remove("scoped");
+        assert!(check_vector(file, &vector).is_err());
+        vector["scenario"] = json!("team-dirty");
+        check_vector(file, &vector).unwrap();
+        vector["expect"]["scoped"] = json!("deny");
+        assert!(check_vector(file, &vector).is_err());
+        vector["expect"].as_object_mut().unwrap().remove("scoped");
+        vector["expect"]["folder"] = json!("other");
+        assert!(check_vector(file, &vector).is_err());
+    }
+
+    #[test]
+    fn start_ignore_vectors_require_the_matching_expectation() {
+        let file = "planning/start-ignore.jsonl";
+        let mut vector = json!({"id":"start-ignore.schema","section":"7.2","kind":"repair","initial":"x","expect":{"contents":"x","noticeIncludes":"repair"}});
+        check_vector(file, &vector).unwrap();
+        vector["kind"] = json!("symlink");
+        assert!(check_vector(file, &vector).is_err());
+        vector["expect"] = json!({"code":"run-documents-check","messageIncludes":"symlink"});
+        check_vector(file, &vector).unwrap();
+        vector["kind"] = json!("executable");
+        check_vector(file, &vector).unwrap();
+        for kind in ["commit-retry", "dirty-retry"] {
+            vector["kind"] = json!(kind);
+            assert!(check_vector(file, &vector).is_err());
+            vector["expect"] =
+                json!({"firstCode":"run-documents-write","retryCode":"uncommitted-changes"});
+            check_vector(file, &vector).unwrap();
+            vector["expect"]["retryCode"] = json!("");
+            assert!(check_vector(file, &vector).is_err());
+        }
     }
 
     #[test]

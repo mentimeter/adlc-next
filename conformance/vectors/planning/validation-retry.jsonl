@@ -1,0 +1,5 @@
+{"id":"validation-retry.spec-sections","section":"7.2","issue":504,"stage":"plan","file":"spec.md","content":"# Incomplete\n","messageIncludes":"spec.md","nextIncludes":["Add ## Intent","done"]}
+{"id":"validation-retry.invalid-ticket-json","section":"7.2","issue":504,"stage":"plan","file":"ticket.json","content":"{","messageIncludes":"ticket.json","nextIncludes":["Fix ticket.json","done"]}
+{"id":"validation-retry.duplicate-ticket-key","section":"7.2","issue":504,"stage":"plan","file":"ticket.json","content":"{\"schema\":\"adlc.ticket/1\",\"schema\":\"adlc.ticket/1\"}","messageIncludes":"Duplicate","nextIncludes":["Remove the duplicate","done"]}
+{"id":"validation-retry.invalid-ticket-schema","section":"7.2","issue":504,"stage":"plan","file":"ticket.json","content":"{}","messageIncludes":"ticket.json","nextIncludes":["Fix ticket.json","done"]}
+{"id":"validation-retry.invalid-questions","section":"7.2","issue":504,"stage":"questions","file":"questions.json","content":"{}","messageIncludes":"questions.json","nextIncludes":["Fix questions.json","done"]}

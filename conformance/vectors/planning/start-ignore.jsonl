@@ -1,0 +1,5 @@
+{"id":"start-ignore.repairs-once","section":"7.2","issue":504,"kind":"repair","initial":".adlc/*\n","expect":{"contents":".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n","noticeIncludes":"repaired and committed .gitignore"}}
+{"id":"start-ignore.symlink-refused","section":"7.2","issue":504,"kind":"symlink","initial":"Leave this target unchanged.\n","expect":{"code":"run-documents-check","messageIncludes":"symlink"}}
+{"id":"start-ignore.executable-refused","section":"7.2","issue":504,"kind":"executable","initial":".adlc/*\n","expect":{"code":"run-documents-check","messageIncludes":"executable"}}
+{"id":"start-ignore.commit-failure-retry","section":"7.2","issue":504,"kind":"commit-retry","initial":".adlc/*\n","expect":{"firstCode":"run-documents-write","retryCode":"uncommitted-changes"}}
+{"id":"start-ignore.exposed-dirty-retry","section":"7.2","issue":504,"kind":"dirty-retry","initial":".adlc/*\n","expect":{"firstCode":"uncommitted-changes","retryCode":"uncommitted-changes"}}

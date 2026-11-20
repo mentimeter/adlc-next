@@ -188,6 +188,27 @@ pub(crate) fn require_clean_with_baseline(
     (next, hidden_next): (&str, &str),
 ) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
+    check_clean_with_baseline(repo, step, (next, hidden_next), baseline)
+}
+
+/// A repair must not absorb an untracked root ignore file into its commit.
+pub(crate) fn require_clean_for_start_repair(
+    repo: &Repo,
+    next: (&str, &str),
+) -> Result<(), Refusal> {
+    let mut baseline = crate::ignore_baseline::for_step(repo, "start")?;
+    if let Some(baseline) = &mut baseline {
+        baseline.exclude_root_ignore();
+    }
+    check_clean_with_baseline(repo, "start", next, baseline).map(|_| ())
+}
+
+fn check_clean_with_baseline(
+    repo: &Repo,
+    step: &str,
+    next: (&str, &str),
+    baseline: Option<crate::ignore_baseline::Baseline>,
+) -> Result<Option<crate::ignore_baseline::Baseline>, Refusal> {
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
     collect(
@@ -199,7 +220,7 @@ pub(crate) fn require_clean_with_baseline(
         &mut hidden,
         &mut changed,
     )?;
-    clean_paths(step, hidden, changed, (next, hidden_next))?;
+    clean_paths(step, hidden, changed, next)?;
     Ok(baseline)
 }
 

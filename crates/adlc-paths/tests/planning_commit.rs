@@ -205,6 +205,7 @@ fn planning_commits_accept_only_literal_scoped_forms() {
             "git add -- .adlc/changes/T-x",
             "git add -- .adlc/changes/T-x/ticket.json .adlc/changes/T-x/spec.md",
             "git commit -m 'Plan files' -- .adlc/changes/T-x",
+            "git commit -m 'Plan files' -- .adlc/changes/T-x/ticket.json .adlc/changes/T-x/spec.md",
         ] {
             assert_eq!(
                 decide(&ctx, "bash", &json!({"command":command})),

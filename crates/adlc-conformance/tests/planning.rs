@@ -159,7 +159,7 @@ fn duplicate_ticket_keys_are_refused_before_sealing() {
         assert_eq!(reply["ok"], false, "{reply}");
         assert_eq!(
             reply["refusal"]["next"],
-            "Remove the duplicate `signals` key from ticket.json, commit, then call done.",
+            "Remove the duplicate `signals` key from ticket.json, then call done.",
             "{reply}"
         );
         assert_eq!(std::fs::read(state.join("ticket-seal.json")).ok(), seal);

@@ -270,7 +270,7 @@ pub(crate) fn refresh(
                 review.commit = None;
                 review.error = Some(format!(
                     "Commit the covered plan before opening team review. {}",
-                    planning::commit_next(&st.run)
+                    planning::approval_commit_next(&st.run, &dir)
                 ));
                 Ok(())
             }

@@ -1,0 +1,73 @@
+//! Reject extra worktree files in the current run's planning folder.
+use crate::refusal::Refusal;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
+    let mut relative = PathBuf::new();
+    for component in [".adlc", "changes", run] {
+        relative.push(component);
+        match fs::symlink_metadata(top.join(&relative)) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => return Err(extras(&[relative])),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(&relative, &error)),
+        }
+    }
+
+    let mut paths = Vec::new();
+    collect(top, &relative, &relative, &mut paths)?;
+    paths.sort();
+    if paths.is_empty() {
+        Ok(())
+    } else {
+        Err(extras(&paths))
+    }
+}
+
+fn collect(top: &Path, root: &Path, dir: &Path, extras: &mut Vec<PathBuf>) -> Result<(), Refusal> {
+    let entries = fs::read_dir(top.join(dir)).map_err(|error| unreadable(dir, &error))?;
+    let mut entries = entries
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| unreadable(dir, &error))?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let path = dir.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|error| unreadable(&path, &error))?;
+        let name = path.strip_prefix(root).expect("entry is under run folder");
+        let allowed = name.to_str().is_some_and(adlc_evidence::run_data::listed);
+        if kind.is_dir() {
+            if allowed {
+                extras.push(path.clone());
+            }
+            collect(top, root, &path, extras)?;
+        } else if !kind.is_file() || !allowed {
+            extras.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn extras(paths: &[PathBuf]) -> Refusal {
+    let names = paths
+        .iter()
+        .map(|path| format!("{path:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Refusal::new(
+        "plan-extra-files",
+        format!("The run folder contains extra files or non-regular artifacts: {names}."),
+        "Move the listed extras outside the run folder or remove them. Keep ticket.json, spec.md and questions.json; restore any that are not regular files. For checks, use an existing unit test case, a repository script or a tracked file instead, then call done again.",
+    )
+}
+
+fn unreadable(path: &Path, error: &io::Error) -> Refusal {
+    Refusal::new(
+        "plan-folder-unreadable",
+        format!("Cannot inspect {path:?}: {error}."),
+        "Make the run folder readable, then call done.",
+    )
+}

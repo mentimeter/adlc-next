@@ -280,7 +280,14 @@ impl Engine {
             && self
                 .open_step(&st, &repo)
                 .is_some_and(|s| s.id == "plan-approval");
-        if refresh_approval {
+        // Approval refresh can return a packet without entering done(). Check first,
+        // before probing the revised plan or publishing it for team review.
+        let approval_hygiene = if refresh_approval {
+            crate::plan_hygiene::check(&repo.top, &st.run).err()
+        } else {
+            None
+        };
+        if refresh_approval && approval_hygiene.is_none() {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;
             self.probe(&mut st, &repo);
@@ -289,6 +296,18 @@ impl Engine {
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
         let result = match op {
+            "next" if approval_hygiene.is_some() => Err(approval_hygiene.expect("checked above")),
+            "done" if approval_hygiene.is_some() => {
+                let refusal = approval_hygiene.expect("checked above");
+                Err(self.flail(
+                    &mut st,
+                    &repo,
+                    "plan-approval",
+                    refusal.code,
+                    refusal.message,
+                    refusal.next,
+                ))
+            }
             "next" => self.packet(&st, &repo),
             "done"
                 if self
@@ -334,8 +353,11 @@ impl Engine {
         let judge_timeout = result
             .as_ref()
             .is_err_and(|refusal| refusal.code == "judge-timeout");
+        let hygiene_refusal = result.as_ref().is_err_and(|refusal| {
+            matches!(refusal.code, "plan-extra-files" | "plan-folder-unreadable")
+        });
         let settled = match &self.eval {
-            _ if judge_timeout => false,
+            _ if judge_timeout || hygiene_refusal => false,
             Some(mode) => self.settle_eval(&repo, &mut st, mode, eval_deadline),
             None => false,
         };
@@ -695,22 +717,32 @@ impl Engine {
                 format!("Call next to resume {}.", open.run),
             ));
         }
-        crate::run_documents::require_committable(repo)?;
+        let clean_next = if request.is_none() {
+            (
+                crate::existing_work::entry::DIRTY_NEXT,
+                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, then commit or stash the changes and call start again.",
+            )
+        } else {
+            (
+                "Commit these changes, then call start again.",
+                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
+            )
+        };
+        let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)?;
+        let report_repair = |mut refusal: Refusal| {
+            if let Some(notice) = &repair_notice {
+                refusal.message = format!("{notice} {}", refusal.message);
+            }
+            refusal
+        };
         let mut ignore_baseline = None;
-        if self.table.signal_driven() || request.is_none() {
-            let clean_next = if request.is_none() {
-                (
-                    crate::existing_work::entry::DIRTY_NEXT,
-                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, then commit or stash the changes and call start again.",
-                )
-            } else {
-                (
-                    "Commit these changes, then call start again.",
-                    "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
-                )
-            };
+        if self.table.signal_driven() || request.is_none() || repair_notice.is_some() {
             ignore_baseline =
-                crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)
+                    .map_err(&report_repair)?;
+        }
+        if repair_notice.is_some() {
+            crate::run_documents::finish_start_repair(repo).map_err(&report_repair)?;
         }
         // A start that skips the clean check still saves what it can; without a
         // baseline, later checks use the strict rule (#509).
@@ -731,7 +763,7 @@ impl Engine {
             {
                 None
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(report_repair(error)),
         };
         if request.is_some()
             && let Some(work) = &mut existing_work
@@ -749,7 +781,7 @@ impl Engine {
         } else {
             Settings::load().unwrap_or_default()
         };
-        let (run, dir) = new_run_dir(&repo.common_dir)?;
+        let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
         let mut result: Result<_, Refusal> = (|| {
             let recorded = if let Some(work) = &existing_work {
                 adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
@@ -873,7 +905,7 @@ impl Engine {
                         if std::fs::rename(&spend, &fallback).is_err() {
                             // If the filesystem refuses both moves, don't delete paid evidence.
                             refusal.next.push_str(&format!(" Restore write access and move {} out of runs before retrying start; keep its spend.jsonl.", dir.display()));
-                            return result;
+                            return result.map_err(&report_repair);
                         }
                         fallback
                     };
@@ -888,7 +920,13 @@ impl Engine {
             // A personal-state failure must not refuse a persisted start.
             let _ = crate::dashboard::repos::add_at(path, &repo.common_dir);
         }
-        result
+        if let (Some(notice), Ok(reply)) = (&repair_notice, &mut result) {
+            let combined = reply["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            reply["notice"] = json!(combined);
+        }
+        result.map_err(report_repair)
     }
 
     fn done(
@@ -1053,6 +1091,18 @@ impl Engine {
             answers: &st.answers,
             on_done: true,
         };
+        if matches!(open.id, "plan" | "questions" | "plan-approval")
+            && let Err(refusal) = crate::plan_hygiene::check(ctx.top, ctx.run)
+        {
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
+        }
         let closing = closes_before_tail(&steps, st.open);
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
@@ -1282,15 +1332,15 @@ impl Engine {
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
                     .then(|| format!(".adlc/changes/{}", st.run));
+                let commit_next = if open.id == "plan-approval" {
+                    crate::planning::approval_commit_next(&st.run, ctx.state_dir)
+                } else {
+                    crate::planning::commit_next(&st.run)
+                };
                 // Label only a refusal caused by the core's own run-field write.
                 let plan_clean_before = plan_prefix.as_deref().is_some_and(|prefix| {
-                    crate::statements::require_clean_under(
-                        repo,
-                        open.id,
-                        prefix,
-                        &crate::planning::commit_next(&st.run),
-                    )
-                    .is_ok()
+                    crate::statements::require_clean_under(repo, open.id, prefix, &commit_next)
+                        .is_ok()
                 });
                 timing::phase("signals", || {
                     crate::signals::after_with_eval(
@@ -1305,17 +1355,12 @@ impl Engine {
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
-                    crate::statements::require_clean_under(
-                        repo,
-                        open.id,
-                        &prefix,
-                        &crate::planning::commit_next(&st.run),
-                    )
-                    .inspect_err(|refusal| {
-                        if plan_clean_before && refusal.code == "uncommitted-changes" {
-                            adlc_packs::trace::cause("run-fields-updated");
-                        }
-                    })?;
+                    crate::statements::require_clean_under(repo, open.id, &prefix, &commit_next)
+                        .inspect_err(|refusal| {
+                            if plan_clean_before && refusal.code == "uncommitted-changes" {
+                                adlc_packs::trace::cause("run-fields-updated");
+                            }
+                        })?;
                 }
                 if open.id == "plan"
                     && let Some(question) = crate::test_command::question(

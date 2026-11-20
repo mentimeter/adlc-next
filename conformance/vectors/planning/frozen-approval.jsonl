@@ -1,0 +1,3 @@
+{"id":"frozen-approval.active-revision","section":"7.2","issue":504,"scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}}
+{"id":"frozen-approval.signed-dirty","section":"7.2","issue":504,"scenario":"signed-dirty","expect":{"scoped":"deny","folder":"deny","recovery":"owner-terminal"}}
+{"id":"frozen-approval.team-dirty","section":"7.2","issue":504,"scenario":"team-dirty","expect":{"folder":"deny","recovery":"owner-terminal"}}

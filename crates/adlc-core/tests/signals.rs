@@ -461,6 +461,58 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
 }
 
 #[test]
+fn signal_start_saves_ignore_baseline_after_repair() {
+    if signing_fixture::isolated("signal_start_saves_ignore_baseline_after_repair") {
+        return;
+    }
+    let r = Run::new("signals-repair-ignore-baseline");
+    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+    std::fs::write(r.repo.join(".gitignore"), ".adlc/*\n").unwrap();
+    r.commit_all();
+    std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
+    std::fs::write(
+        r.repo.join(".opencode/.gitignore"),
+        "package.json\n.gitignore\n",
+    )
+    .unwrap();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(
+        started["notice"]
+            .as_str()
+            .unwrap()
+            .contains("repaired and committed .gitignore"),
+        "{started}"
+    );
+    let id = started["run"].as_str().unwrap();
+    assert!(
+        r.repo
+            .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json"))
+            .is_file()
+    );
+    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+    r.commit_all();
+    std::fs::write(r.repo.join(".opencode/package.json"), "{\"edited\":true}\n").unwrap();
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".opencode/package.json"),
+        "{done}"
+    );
+    assert!(
+        !done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".opencode/.gitignore"),
+        "{done}"
+    );
+}
+
+#[test]
 fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
     if signing_fixture::isolated("signal_start_refuses_hidden_index_changes_before_creating_a_run")
     {

@@ -99,6 +99,11 @@ pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
 }
 
 impl Baseline {
+    /// A start repair must not commit an untracked root ignore file as its own work.
+    pub(crate) fn exclude_root_ignore(&mut self) {
+        self.ignore_files.remove(".gitignore");
+    }
+
     /// Drops saved, unchanged ignore files from `untracked`. Adds to `changed` each
     /// file they hide that is new or changed since start.
     pub(crate) fn apply(

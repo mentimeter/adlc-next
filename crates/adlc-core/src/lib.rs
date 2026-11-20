@@ -19,6 +19,9 @@ pub mod init;
 pub mod lookup;
 mod models;
 mod named_issue;
+mod plan_hygiene;
+#[cfg(test)]
+mod plan_hygiene_tests;
 pub mod planning;
 mod publication;
 pub mod pull_request_step;
