@@ -1,0 +1,308 @@
+//! A dispatch offer is not evidence that the harness started a subagent.
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::Path,
+};
+
+const FILE: &str = "dispatch.json";
+const REFRESH_MS: u64 = 30_000;
+const TIMEOUT_MS: u64 = 10 * 60_000;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InFlight {
+    pub(crate) step: String,
+    open: usize,
+    pub(crate) role: String,
+    holder: String,
+    offered_at: u64,
+    started_at: Option<u64>,
+    pub(crate) child: Option<String>,
+    last_seen: Option<u64>,
+}
+
+impl InFlight {
+    fn expired(&self, now: u64) -> bool {
+        self.last_seen
+            .is_some_and(|seen| now.saturating_sub(seen) >= TIMEOUT_MS)
+    }
+
+    pub(crate) fn waiting_packet(&self, packet: &mut Value) {
+        packet["dispatch"] = Value::Null;
+        packet["waitingFor"] = json!("subagent");
+        packet["instruction"] = json!(format!(
+            "A {} is already running for {}. Do not dispatch it again. Wait for it to return, then call next.",
+            self.role, self.step
+        ));
+    }
+
+    pub(crate) fn stale_prefix(&self) -> String {
+        format!(
+            "The earlier {} made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again.",
+            self.role
+        )
+    }
+}
+
+fn read(dir: &Path) -> Option<InFlight> {
+    serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()
+}
+
+// Serialize only dispatch writers. A tool hook must not wait for an engine
+// operation to release state.lock. Readers see the old record or the new one.
+fn lock(dir: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("dispatch.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn write(dir: &Path, record: &InFlight) -> io::Result<()> {
+    crate::state::save_json_atomic(dir, FILE, record)
+}
+
+fn clear(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub(crate) fn record_offer(
+    dir: &Path,
+    step: &str,
+    open: usize,
+    role: &str,
+    holder: &str,
+) -> io::Result<()> {
+    record_offer_at(dir, step, open, role, holder, crate::engine::now_millis())
+}
+
+fn record_offer_at(
+    dir: &Path,
+    step: &str,
+    open: usize,
+    role: &str,
+    holder: &str,
+    now: u64,
+) -> io::Result<()> {
+    if !matches!(role, "planner" | "builder") {
+        return Ok(());
+    }
+    let _lock = lock(dir)?;
+    if read(dir).is_some_and(|old| {
+        old.open == open
+            && old.step == step
+            && old.role == role
+            && !old.expired(now)
+            && (old.holder == holder || old.started_at.is_some())
+    }) {
+        return Ok(());
+    }
+    write(
+        dir,
+        &InFlight {
+            step: step.into(),
+            open,
+            role: role.into(),
+            holder: holder.into(),
+            offered_at: now,
+            started_at: None,
+            child: None,
+            last_seen: None,
+        },
+    )
+}
+
+pub(crate) fn record_start(
+    dir: &Path,
+    session: &str,
+    parent: Option<&str>,
+    tool: &str,
+) -> io::Result<()> {
+    record_start_at(dir, session, parent, tool, crate::engine::now_millis())
+}
+
+fn record_start_at(
+    dir: &Path,
+    session: &str,
+    parent: Option<&str>,
+    tool: &str,
+    now: u64,
+) -> io::Result<()> {
+    if !dir.join(FILE).try_exists()? {
+        return Ok(());
+    }
+    let _lock = lock(dir)?;
+    let Some(mut record) = read(dir).filter(|r| !r.expired(now)) else {
+        return Ok(());
+    };
+    let mut changed = false;
+    if session != record.holder {
+        if let Some(child) = &record.child {
+            if session != child {
+                return Ok(());
+            }
+        } else if parent == Some(record.holder.as_str()) {
+            record.child = Some(session.into());
+            changed = true;
+        } else {
+            return Ok(());
+        }
+    } else if record.started_at.is_some() || !matches!(tool, "task" | "subagent") {
+        return Ok(());
+    }
+    if record.started_at.is_none() {
+        record.started_at = Some(now);
+    }
+    if record
+        .last_seen
+        .is_none_or(|seen| now.saturating_sub(seen) >= REFRESH_MS)
+    {
+        record.last_seen = Some(now);
+        changed = true;
+    }
+    if changed {
+        write(dir, &record)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn in_flight(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
+    read(dir).filter(|r| r.open == open && r.started_at.is_some() && !r.expired(now))
+}
+
+// Keep an expired record only to explain the retry; it cannot be revived by
+// a late heartbeat. The next offer replaces it.
+pub(crate) fn stale(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
+    read(dir).filter(|r| r.open == open && r.expired(now))
+}
+
+pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
+    clear_if(dir, |r| r.open != open)
+}
+
+pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
+    clear_if(dir, |r| r.child.as_deref() == Some(session))
+}
+
+fn clear_if(dir: &Path, matches: impl Fn(&InFlight) -> bool) -> io::Result<()> {
+    if read(dir).as_ref().is_some_and(&matches) {
+        let _lock = lock(dir)?;
+        if read(dir).as_ref().is_some_and(matches) {
+            return clear(dir);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_matching_tool_call_starts_an_offer() {
+        let dir = crate::testutil::temp_dir("dispatch-start");
+        record_offer_at(&dir, "plan", 1, "reviewer", "holder", 100).unwrap();
+        assert!(!dir.join(FILE).exists());
+        record_offer_at(&dir, "plan", 1, "planner", "holder", 100).unwrap();
+        assert!(in_flight(&dir, 1, 100).is_none());
+        assert!(stale(&dir, 1, 100 + TIMEOUT_MS).is_none());
+        record_start_at(&dir, "holder", None, "read", 110).unwrap();
+        record_start_at(&dir, "stranger", None, "task", 120).unwrap();
+        assert!(in_flight(&dir, 1, 120).is_none());
+        record_start_at(&dir, "holder", None, "task", 130).unwrap();
+        let started = in_flight(&dir, 1, 130).unwrap();
+        assert_eq!(started.step, "plan");
+        assert_eq!(started.role, "planner");
+        assert!(started.child.is_none());
+        record_offer_at(&dir, "plan", 1, "planner", "another", 140).unwrap();
+        record_start_at(&dir, "child", Some("holder"), "read", 150).unwrap();
+        let started = in_flight(&dir, 1, 150).unwrap();
+        assert_eq!(started.holder, "holder");
+        assert_eq!(started.offered_at, 100);
+        assert_eq!(started.started_at, Some(130));
+        assert_eq!(started.last_seen, Some(130));
+        assert_eq!(started.child.as_deref(), Some("child"));
+        let record: Value = serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(
+            record,
+            json!({
+                "step":"plan", "open":1, "role":"planner", "holder":"holder",
+                "offeredAt":100, "startedAt":130, "child":"child", "lastSeen":130
+            })
+        );
+        assert!(!dir.join("state.json").exists());
+        assert!(!dir.join("state.lock").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn child_calls_start_and_refresh_but_expire_at_ten_minutes() {
+        let dir = crate::testutil::temp_dir("dispatch-stale");
+        record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
+        record_start_at(&dir, "child", Some("holder"), "write", 10).unwrap();
+        record_start_at(&dir, "child", None, "read", 10 + REFRESH_MS - 1).unwrap();
+        assert_eq!(
+            in_flight(&dir, 2, 10 + REFRESH_MS - 1).unwrap().last_seen,
+            Some(10)
+        );
+        let refreshed = 10 + REFRESH_MS;
+        record_start_at(&dir, "child", None, "read", refreshed).unwrap();
+        assert_eq!(
+            in_flight(&dir, 2, refreshed).unwrap().last_seen,
+            Some(refreshed)
+        );
+        let expires = refreshed + TIMEOUT_MS;
+        record_start_at(&dir, "holder", None, "subagent", expires - 2).unwrap();
+        record_start_at(&dir, "sibling", Some("holder"), "read", expires - 1).unwrap();
+        assert!(in_flight(&dir, 2, expires - 1).is_some());
+        assert!(in_flight(&dir, 2, expires).is_none());
+        record_start_at(&dir, "child", None, "read", expires + 1).unwrap();
+        let expired = stale(&dir, 2, expires + 1).unwrap();
+        assert_eq!(
+            expired.stale_prefix(),
+            "The earlier builder made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again."
+        );
+        record_offer_at(&dir, "build", 2, "builder", "holder", expires + 2).unwrap();
+        assert!(stale(&dir, 2, expires + 2).is_none());
+        assert!(in_flight(&dir, 2, expires + 2).is_none());
+        record_start_at(&dir, "holder", None, "subagent", expires + 3).unwrap();
+        assert!(in_flight(&dir, 2, expires + 3).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn child_turn_end_and_open_index_change_clear_the_record() {
+        let dir = crate::testutil::temp_dir("dispatch-end");
+        record_offer(&dir, "build", 3, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        let active = in_flight(&dir, 3, crate::engine::now_millis()).unwrap();
+        let mut packet = json!({"dispatch":{"brief":"Do work"},"instruction":"Dispatch","waitingFor":"agent","step":"build"});
+        active.waiting_packet(&mut packet);
+        assert_eq!(
+            packet,
+            json!({
+                "dispatch":null,"waitingFor":"subagent","step":"build",
+                "instruction":"A builder is already running for build. Do not dispatch it again. Wait for it to return, then call next."
+            })
+        );
+        record_turn_end(&dir, "holder").unwrap();
+        clear_for_open(&dir, 3).unwrap();
+        assert!(in_flight(&dir, 3, crate::engine::now_millis()).is_some());
+        assert!(in_flight(&dir, 4, crate::engine::now_millis()).is_none());
+        record_turn_end(&dir, "child").unwrap();
+        assert!(!dir.join(FILE).exists());
+        record_offer_at(&dir, "build", 3, "builder", "holder", 150).unwrap();
+        clear_for_open(&dir, 4).unwrap();
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

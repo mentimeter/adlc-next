@@ -21,6 +21,8 @@ pub struct Facts {
     /// The net diff from the merge-base holds only what `init` writes.
     #[serde(default)]
     pub setup_only: bool,
+    #[serde(default)]
+    pub stopped_run: Option<String>,
     pub other_ticket: bool,
 }
 
@@ -87,6 +89,8 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             ),
             "Move them to a branch with `git switch -c <name>`, then call start again.",
         ));
+    } else if let Some(id) = &facts.stopped_run {
+        return Err(crate::restart::refusal(id));
     } else if facts.other_ticket {
         (
             "existing-work-has-ticket",

@@ -8,6 +8,8 @@ pub mod cli;
 pub mod conformance;
 pub mod dashboard;
 pub mod debug;
+#[allow(dead_code, reason = "offer, tool and packet hooks land in phase 2")]
+mod dispatch_state;
 pub mod doctor;
 pub mod engine;
 pub mod existing_work;
@@ -27,6 +29,7 @@ mod publication;
 pub mod pull_request_step;
 pub mod refusal;
 mod report;
+mod restart;
 pub mod review_step;
 mod run_documents;
 pub mod second_opinion_step;

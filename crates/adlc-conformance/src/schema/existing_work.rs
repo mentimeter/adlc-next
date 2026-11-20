@@ -15,6 +15,7 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             req("commitsAhead", Ty::Count),
             req("patchId", Ty::Bool),
             opt("setupOnly", Ty::Bool),
+            opt("stoppedRun", Ty::NonEmptyStr),
             req("otherTicket", Ty::Bool),
         ],
         "facts",
@@ -30,6 +31,7 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             "existing-work-on-default-branch",
             "existing-work-many-bases",
             "no-existing-work",
+            "existing-work-stopped-run",
             "existing-work-has-ticket",
         ]),
     )

@@ -1,6 +1,6 @@
 //! Trusted, local-only reads. Never invoke a checkout's git wrapper or a network read.
 use super::entry::{self, Facts};
-use crate::{git::Repo, refusal::Refusal, state::RunState};
+use crate::{git::Repo, refusal::Refusal, restart, state::RunState};
 use serde_json::{Value, json};
 use std::{path::Path, process::Output};
 
@@ -117,7 +117,17 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     facts.other_ticket = paths
         .split('\0')
         .any(|p| p.starts_with(".adlc/changes/") && p.ends_with("/ticket.json"));
-    entry::decide(&facts)?;
+    if facts.other_ticket {
+        facts.stopped_run = restart::carried_run(repo, base, &head)?;
+    }
+    if let Err(mut refusal) = entry::decide(&facts) {
+        if refusal.code == "existing-work-stopped-run"
+            && let Some(id) = &facts.stopped_run
+        {
+            restart::add_certificate_notice(repo, id, &mut refusal.next);
+        }
+        return Err(refusal);
+    }
     let mut recorded = Vec::new();
     for sha in commits.iter().take(50) {
         let subject = read(&repo.top, &["show", "-s", "--format=%s", sha])?;
