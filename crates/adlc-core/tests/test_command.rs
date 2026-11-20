@@ -103,6 +103,17 @@ impl Run {
         self.ask("tool-before", json!({"tool":tool,"args":args}))
     }
 
+    fn guarded_commit(&self, path: &str) {
+        for command in [
+            format!("git add -- {path}"),
+            format!("git commit -m \"Synthetic fixture\" -- {path}"),
+        ] {
+            let reply = self.guard("bash", json!({"command":command}));
+            assert_eq!(reply["decision"], "allow", "{reply}");
+        }
+        self.commit(path);
+    }
+
     fn open_approval(&self) -> Value {
         let mut packet = self.done();
         if packet["step"] == "questions" {
@@ -201,13 +212,25 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     let repo = git::discover(&run.top).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    let write_test = run.guard("write", json!({"filePath":"new.test.js"}));
+    assert_eq!(write_test["decision"], "allow", "{write_test}");
+    assert_eq!(
+        run.done()["refusal"]["message"],
+        "No test file changed since the run started."
+    );
     fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
-    run.commit("new.test.js");
+    run.guarded_commit("new.test.js");
     let missing = run.ask("next", json!({}));
     assert_eq!(missing["dispatch"]["role"], "builder", "{missing}");
     assert_eq!(
         run.guard("write", json!({"filePath":CONFIG}))["decision"],
         "allow"
+    );
+    let outside = run.guard("write", json!({"filePath":"src/other.js"}));
+    assert_eq!(outside["decision"], "deny", "{outside}");
+    assert!(
+        outside["next"].as_str().unwrap().contains("test.command"),
+        "{outside}"
     );
     let refusal = run.done();
     let next = refusal["refusal"]["next"].as_str().unwrap();
@@ -217,6 +240,7 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
         "git commit -a -m fix",
         "git commit -am fix",
         "echo x > .adlc/config.json",
+        "ln -s .adlc/config.json another.test.js",
     ] {
         assert_eq!(
             run.guard("bash", json!({"command":command}))["decision"],
@@ -224,8 +248,23 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
             "{command}"
         );
     }
+    #[cfg(unix)]
+    {
+        let alias = run.top.join("alias.test.js");
+        std::os::unix::fs::symlink(CONFIG, &alias).unwrap();
+        let args = json!({"filePath":"alias.test.js"});
+        assert_eq!(run.guard("write", args.clone())["decision"], "deny");
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(run.top.join(CONFIG), &alias).unwrap();
+        assert_eq!(run.guard("write", args)["decision"], "deny");
+        fs::remove_file(alias).unwrap();
+    }
     // This committed command becomes green once build creates the named file.
-    run.set_command("git ls-files --error-unmatch result.txt");
+    let path = run.top.join(CONFIG);
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["test"] = json!({"command":"git ls-files --error-unmatch result.txt"});
+    fs::write(path, config.to_string()).unwrap();
+    run.guarded_commit(CONFIG);
     let configured = run.ask("next", json!({}));
     for field in ["instruction", "dispatch", "mayWrite"] {
         assert_eq!(missing[field], configured[field], "{field}");
@@ -268,13 +307,13 @@ fn legacy_build_raises_trust_root_and_reaches_static_checks() {
         &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]]}),
     );
     assert_eq!(run.done()["step"], "test-first");
+    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
+    run.guarded_commit("new.test.js");
     assert_eq!(
         run.done()["refusal"]["message"],
         "The repository has no test.command."
     );
     run.set_command("git ls-files --error-unmatch result.txt");
-    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
-    run.commit("new.test.js");
     let build = run.done();
     assert_eq!(build["step"], "build", "{build}");
     fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
@@ -496,10 +535,10 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
         run.guard("write", json!({"filePath":CONFIG}))["decision"],
         "allow"
     );
-    for path in ["src/other.js", "new.test.js"] {
+    for (path, decision) in [("src/other.js", "deny"), ("new.test.js", "allow")] {
         assert_eq!(
             run.guard("write", json!({"filePath":path}))["decision"],
-            "deny"
+            decision
         );
     }
     for command in [
@@ -514,7 +553,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     assert_eq!(
         run.guard(
             "bash",
-            json!({"command":format!("git add -- {CONFIG} new.test.js")})
+            json!({"command":format!("git add -- {CONFIG} src/other.js")})
         )["decision"],
         "deny"
     );

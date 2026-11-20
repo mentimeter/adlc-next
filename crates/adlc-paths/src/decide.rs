@@ -31,6 +31,23 @@ pub struct StepContext {
     pub harness_owned: Vec<String>,
 }
 
+/// Extra guard permissions that do not change the public step packet.
+pub struct GuardedStep {
+    pub context: StepContext,
+    pub test_config_repair: TestConfigRepair,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum TestConfigRepair {
+    #[default]
+    Inactive,
+    /// The repair is open, but the config is not a safe file to edit.
+    Blocked,
+    Writable,
+}
+
+pub const TEST_CONFIG_PATH: &str = ".adlc/config.json";
+
 /// A configured command, split into literal words and standalone file placeholders.
 pub struct Listed {
     pub words: Vec<ListedWord>,
@@ -150,15 +167,16 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 /// Decides one tool call, with the commands listed for this run.
 pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
-    decide_with_pull_request(ctx, listed, tool, args, None)
+    decide_guarded(ctx, listed, tool, args, None, TestConfigRepair::Inactive)
 }
 
-fn decide_with_pull_request(
+fn decide_guarded(
     ctx: &StepContext,
     listed: &[Listed],
     tool: &str,
     args: &Value,
     number: Option<u64>,
+    test_config_repair: TestConfigRepair,
 ) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
@@ -223,7 +241,7 @@ fn decide_with_pull_request(
         {
             return denial;
         }
-        return decide_scoped_commit(ctx, args, &paths);
+        return decide_scoped_commit(ctx, args, &paths, test_config_repair);
     }
     if ctx.step == "minimal"
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -299,10 +317,10 @@ fn decide_with_pull_request(
         }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-                if ctx.step == "test-first" && ctx.may_write == [".adlc/config.json"] {
+                if test_config_repair != TestConfigRepair::Inactive {
                     return deny(
                         "Only scoped Git commands may write from the shell during test config repair.".into(),
-                        "Use a file edit tool for .adlc/config.json, then stage and commit only that path.".into(),
+                        "Use a file edit tool, then stage and commit the file with scoped Git commands.".into(),
                     );
                 }
                 match shell::read_checked_for_step(
@@ -385,7 +403,7 @@ fn decide_with_pull_request(
                 }
             }
             for target in &targets {
-                if let Some(denial) = check_target(ctx, target) {
+                if let Some(denial) = check_write_target(ctx, target, false, test_config_repair) {
                     return denial;
                 }
             }
@@ -897,7 +915,12 @@ fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool) -> Option<Decision> {
     ))
 }
 
-fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> Decision {
+fn decide_scoped_commit(
+    ctx: &StepContext,
+    args: &Value,
+    paths: &[String],
+    test_config_repair: TestConfigRepair,
+) -> Decision {
     let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths>, separately from the repository root, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
     if !root_workdir(&ctx.root, args) {
         return deny(
@@ -905,10 +928,15 @@ fn decide_scoped_commit(ctx: &StepContext, args: &Value, paths: &[String]) -> De
             next.into(),
         );
     }
-    check_commit_paths(ctx, paths, next)
+    check_commit_paths(ctx, paths, next, test_config_repair)
 }
 
-fn check_commit_paths(ctx: &StepContext, paths: &[String], next: &str) -> Decision {
+fn check_commit_paths(
+    ctx: &StepContext,
+    paths: &[String],
+    next: &str,
+    test_config_repair: TestConfigRepair,
+) -> Decision {
     let frozen = frozen_spellings(ctx, true);
     for path in paths {
         let resolved = match resolve(&ctx.root, None, path) {
@@ -929,6 +957,11 @@ fn check_commit_paths(ctx: &StepContext, paths: &[String], next: &str) -> Decisi
                     next.into(),
                 );
             }
+        }
+        match repair_path(ctx, &resolved, test_config_repair) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(denial) => return denial,
         }
         for path in &resolved.written {
             let is_dir = std::fs::symlink_metadata(std::path::Path::new(&ctx.root).join(path))
@@ -962,7 +995,7 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
     if let Some(commit) = &plan.commit {
         named.extend(commit.paths.iter().cloned());
     }
-    let decision = check_commit_paths(ctx, &named, next);
+    let decision = check_commit_paths(ctx, &named, next, TestConfigRepair::Inactive);
     if decision != Decision::Allow {
         return decision;
     }
@@ -991,7 +1024,7 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
                 }
             }
         }
-        return check_commit_paths(ctx, &included, next);
+        return check_commit_paths(ctx, &included, next, TestConfigRepair::Inactive);
     }
     Decision::Allow
 }
@@ -1116,6 +1149,15 @@ fn frozen_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String>
 }
 
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
+    check_write_target(ctx, target, directory, TestConfigRepair::Inactive)
+}
+
+fn check_write_target(
+    ctx: &StepContext,
+    target: &Target,
+    directory: bool,
+    test_config_repair: TestConfigRepair,
+) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         Err(error) => return Some(resolution_denial(ctx, error)),
@@ -1143,6 +1185,11 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
             next,
         ));
     }
+    match repair_path(ctx, &paths, test_config_repair) {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(denial) => return Some(denial),
+    }
     for path in &paths.written {
         let allowed = |patterns: &[String]| {
             glob::any_match(patterns, path)
@@ -1156,6 +1203,42 @@ fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Opt
         return Some(outside_step(ctx, path));
     }
     None
+}
+
+fn repair_path(
+    ctx: &StepContext,
+    paths: &crate::resolve::Paths,
+    mode: TestConfigRepair,
+) -> Result<bool, Decision> {
+    if mode == TestConfigRepair::Writable
+        && paths.text.as_deref() == Some(TEST_CONFIG_PATH)
+        && paths.written.iter().all(|path| path == TEST_CONFIG_PATH)
+    {
+        return Ok(true);
+    }
+    // Resolution catches symbolic links, not hard links. A permitted test
+    // path must not authorize writes through an existing hard link to config.
+    #[cfg(unix)]
+    if mode == TestConfigRepair::Blocked {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::path::Path::new(&ctx.root);
+        if let Ok(config) = std::fs::symlink_metadata(root.join(TEST_CONFIG_PATH))
+            && config.is_file()
+            && config.nlink() > 1
+            && paths.written.iter().any(|path| {
+                std::fs::metadata(root.join(path))
+                    .is_ok_and(|file| file.dev() == config.dev() && file.ino() == config.ino())
+            })
+        {
+            return Err(deny(
+                "This path is hard-linked to .adlc/config.json.".into(),
+                "Remove the hard link before editing or committing either file.".into(),
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = ctx;
+    Ok(false)
 }
 
 fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
@@ -1346,6 +1429,26 @@ pub trait RunLookup {
     /// Refuses a loop or an overlong caller chain, even if a run was found earlier.
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision>;
 
+    /// Per-run options for the guard, captured with its step context.
+    fn guarded_runs_for_session(
+        &self,
+        session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
+        self.runs_for_session(session).map(|runs| {
+            runs.into_iter()
+                .map(|(run, context)| {
+                    (
+                        run,
+                        GuardedStep {
+                            context,
+                            test_config_repair: TestConfigRepair::Inactive,
+                        },
+                    )
+                })
+                .collect()
+        })
+    }
+
     /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
@@ -1390,24 +1493,35 @@ pub fn decide_for_session(
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
-    let steps = match runs.runs_for_session(session) {
+    let steps = match runs.guarded_runs_for_session(session) {
         Ok(steps) => steps,
         Err(denial) => return denial,
     };
     let multiple = steps.len() > 1;
     let shell = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell");
-    for (run, ctx) in steps {
-        let decision = if shell {
-            let number = if ctx.step == "pull-request" {
-                runs.pull_request_number(&run)
-            } else {
-                None
-            };
-            decide_with_pull_request(&ctx, &runs.listed_commands(&run), tool, args, number)
+    for (
+        run,
+        GuardedStep {
+            context,
+            test_config_repair,
+        },
+    ) in steps
+    {
+        let listed = if shell {
+            runs.listed_commands(&run)
         } else {
-            decide(&ctx, tool, args)
+            Vec::new()
         };
-        if let Decision::Deny { reason, next } = decision {
+        let number = if shell && context.step == "pull-request" {
+            runs.pull_request_number(&run)
+        } else {
+            None
+        };
+        let decision = decide_guarded(&context, &listed, tool, args, number, test_config_repair);
+        if let Decision::Deny { reason, mut next } = decision {
+            if test_config_repair != TestConfigRepair::Inactive {
+                next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
+            }
             return Decision::Deny {
                 reason: if multiple {
                     format!("Run {run}: {reason}")

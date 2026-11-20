@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub(crate) const QUESTION: &str = "test-command";
-pub(crate) const CONFIG: &str = ".adlc/config.json";
+pub(crate) const CONFIG: &str = adlc_paths::decide::TEST_CONFIG_PATH;
 
 pub(crate) fn question(
     repo: &Repo,
@@ -322,18 +322,18 @@ pub(crate) fn is_legacy_handover(q: &Question) -> bool {
         ))
 }
 
-pub(crate) fn repair_paths(top: &Path) -> Vec<String> {
+pub(crate) fn repair_config_writable(top: &Path) -> bool {
     if init::real_config_path(top).is_err() {
-        return vec![];
+        return false;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if std::fs::symlink_metadata(top.join(CONFIG)).is_ok_and(|m| m.nlink() != 1) {
-            return vec![];
+            return false;
         }
     }
-    vec![CONFIG.into()]
+    true
 }
 
 pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {

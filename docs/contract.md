@@ -639,8 +639,8 @@ records a skip. Editing the ticket to waive tests is refused before a cache or s
 show the JSON to add, with the detected command if available. They suggest `init` only when no config exists
 at the freeze base or in the checkout and exactly one command is detected. Commit only `.adlc/config.json`,
 answer `retry` if handed over, then call `done test-first`. If the committed config lacks a command or that handover
-is open, the guard allows file tools and scoped staging and commits for the real `.adlc/config.json` path only
-(no symlinks). Shell writes such as redirects and unscoped commits are refused.
+is open, the guard allows file tools and scoped staging and commits for the normal test paths and the real
+`.adlc/config.json` path (no links to or from the config). Shell writes such as redirects and unscoped commits are refused.
 The repair changes the guard, not the step packet's instruction, dispatch or `mayWrite`.
 On retry, the config may differ from the run's freeze base only by adding the test command. Once the check
 passes, normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command
@@ -1798,7 +1798,7 @@ Name changed files, not a folder that holds a frozen file. These forms require `
 at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
 Ordinary `git commit -m x` stays unknown outside `minimal`; `test-first` gains no other commands and no plan-file write permission.
-Its packet's `mayWrite` holds only test files, including during the test-command repair.
+Its packet's `mayWrite` holds only test files; during repair the guard also allows the exact `.adlc/config.json` path.
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
 A folder path qualifies only when `mayWrite` covers everything below it.
 Build steps need these forms because a narrow step, or one with frozen files, is not broad, so it denies other git commands.

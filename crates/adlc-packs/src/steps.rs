@@ -255,7 +255,6 @@ fn test_first_check(
     }
     let packs = manifest::builtin()?;
     let files = changed(ctx)?;
-    let selected = selected_test(ctx.top, &files)?;
     let tests: Vec<_> = files
         .iter()
         .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
@@ -268,6 +267,7 @@ fn test_first_check(
         )
         .with_cause("no-test-file"));
     }
+    let selected = selected_test(ctx.top, &files)?;
     let mut frozen_paths = tests.clone();
     frozen_paths.extend(config_freeze(ctx));
     frozen_paths.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
