@@ -199,7 +199,7 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     let explanations = |reason: &str| json!({"schema":"adlc.mutation-notes/1","explanations":survivors.iter().map(|m|json!({"mutant":m["id"],"reason":reason})).collect::<Vec<_>>()});
     std::fs::write(&notes, explanations("  ").to_string()).unwrap();
     assert_refusal(&s.done(), "not-ready");
-    let before = std::fs::read(&result).unwrap();
+    let before: Value = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
     let mut accepted = explanations("Any fee below 100 is acceptable for this synthetic case.");
     accepted["explanations"]
         .as_array_mut()
@@ -208,11 +208,10 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     std::fs::write(&notes, accepted.to_string()).unwrap();
     let done = s.done();
     assert!(done["step"].is_null(), "{done}");
-    assert_eq!(
-        std::fs::read(result).unwrap(),
-        before,
-        "notes alone reuse outcomes"
-    );
+    let mut after: Value = serde_json::from_slice(&std::fs::read(result).unwrap()).unwrap();
+    assert!(after["ms"].as_u64().unwrap() >= before["ms"].as_u64().unwrap());
+    after["ms"] = before["ms"].clone();
+    assert_eq!(after, before, "notes alone reuse outcomes");
     let summary: Value =
         serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
             .unwrap();
@@ -262,6 +261,75 @@ fn implementation_edit_is_refused() {
             .unwrap()
             .contains("Restore the implementation"),
         "{reply}"
+    );
+}
+
+#[test]
+fn mutation_reports_status_totals_and_carries_only_kills() {
+    let mut s = prepared("mutation-totals");
+    assert_refusal(&s.done(), "not-ready");
+    let path = s.state().join("mutation/result.json");
+    let mut before: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mutants = before["mutants"].as_array_mut().unwrap();
+    assert!(mutants.iter().any(|m| m["outcome"] == "survived"));
+    assert!(
+        mutants
+            .iter()
+            .all(|mutant| mutant["command"] == "cargo test --offline"
+                && mutant["tests"] == "selected")
+    );
+    // Leave a survivor in the cache and model a separate mutant cut by the
+    // deadline, so both must run again on the new key.
+    mutants
+        .iter_mut()
+        .find(|m| m["outcome"] == "killed")
+        .unwrap()["outcome"] = json!("pending");
+    let killed = before["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "killed")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!killed.is_empty());
+    assert_eq!(before["relatedBaselines"], json!({}));
+    before["ms"] = json!(100_000);
+    std::fs::write(&path, before.to_string()).unwrap();
+    std::fs::write(s.top.join("tests/free_exact.rs"), "use shipping::shipping_fee;\n#[test]\nfn exact() { assert_eq!(shipping_fee(0, false), 0); }\n").unwrap();
+    assert!(s.done()["step"].is_null());
+    let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let status = s.ask("status", json!({}));
+    let totals = &status["mutation"];
+    let mutants = after["mutants"].as_array().unwrap();
+    assert_eq!(totals["selected"], mutants.len(), "{status}");
+    assert_eq!(totals["carriedOver"], killed.len());
+    assert_eq!(totals["run"], mutants.len() - killed.len());
+    assert_eq!(totals["skipped"]["test file"], 2);
+    assert!(totals["ms"].as_u64().unwrap() >= 100_000);
+    assert_eq!(totals["ms"], after["ms"]);
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed");
+        if let Some(old) = killed.iter().find(|m| m["id"] == mutant["id"]) {
+            assert_eq!(mutant["carried"], true);
+            assert_eq!(mutant["ms"], old["ms"]);
+            assert_eq!(mutant["command"], old["command"]);
+        } else {
+            assert_ne!(mutant["carried"], true);
+            assert_eq!(mutant["command"], "cargo test --offline");
+            assert_eq!(mutant["tests"], "selected");
+        }
+    }
+    assert!(after["skipped"].as_array().unwrap().contains(&json!({
+        "file":"tests/free_exact.rs","reason":"test file"
+    })));
+    let summary: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
+            .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .contains("carried over")
     );
 }
 

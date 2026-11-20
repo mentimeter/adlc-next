@@ -316,7 +316,14 @@ pub fn prepare_without_test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "prepare", steps::prepare_without_test_first)
 }
 fn mutation(ctx: &CheckCtx) -> Outcome {
-    check(ctx, "mutation", steps::mutation)
+    check_outcome(
+        ctx,
+        "mutation",
+        |pack| match adlc_packs::mutation::check_with_totals(pack) {
+            Ok(totals) => Outcome::MutationPassed { totals },
+            Err(verdict) => pack_outcome(verdict),
+        },
+    )
 }
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
     let mut dispatch = dispatch(MUTATION_BRIEF)?;
@@ -331,6 +338,9 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
     Some(dispatch)
 }
 fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outcome {
+    check_outcome(ctx, step, |pack| pack_outcome(run(pack)))
+}
+fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {
             message: "The core runs this check on done.".into(),
@@ -437,7 +447,11 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
             intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
         });
     }
-    match run(&pack) {
+    run(&pack)
+}
+
+fn pack_outcome(verdict: Verdict) -> Outcome {
+    match verdict {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
         Verdict::Setup { message, next } => Outcome::Setup { message, next },

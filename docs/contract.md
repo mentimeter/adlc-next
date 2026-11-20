@@ -685,6 +685,55 @@ restores only when the source still matches that mutant. If it already matches t
 the journal. Any other content is refused with a next action so later edits are not overwritten. A restored file's
 last-modified time is the real current time, not the future time used to invalidate build caches for a mutant.
 
+**Proposed (#483).** Three rules make the step cheaper without making a kill easier to get.
+
+- **Related tests.** A mutant runs only the tests that cover its file when the pack can name them, and stops at the
+  first failure the runner reports. The TypeScript pack does this when the selected test command's words end in
+  exactly `vitest run` (it runs `vitest related <file> --run --bail=1` with the same words before `vitest`) or in
+  exactly `jest` (it appends `--findRelatedTests <file> --bail`), when the words before the runner are nothing or
+  one of the pack's `mutation.relatedPrefixes`, such as `npx` or `pnpm exec`. Other packs, including Rust, have no related form
+  yet, so their mutants run the selected command. Before any
+  mutant uses a related command, that command runs once on the unmutated tree under the same deadline; it must pass
+  and, for TypeScript, find a test. Otherwise, and for every other command, the mutant runs the selected test
+  command. The related baselines are saved with `baselineMs` under the cache key. A related run is a subset of the
+  selected command's tests, so a mutant it does not kill is `survived`: this can add survivors. A kill needs a
+  related command that passed on the unmutated tree.
+  Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
+- **Carry-over.** When the cache key changes, a `killed` outcome from the saved result carries over only when all of
+  these hold: the binary version, the selected test command and the pack assets are the same; the snapshot of every
+  Git-visible file except pack test files and the run's `mutation.json`, with the run base and file modes, is the
+  same, so the mutated file is unchanged too; every test file in the saved snapshot still exists with the same bytes
+  (new test files may be added); at least one test file was added; and no test file is a symbolic link or resolves
+  outside the repository. Each added file must be named like a test (for a pack with `mutation.addedTestNames`, a
+  name those globs match, such as the TypeScript pack's `*.test.*` and `*.spec.*`; otherwise any file the pack's
+  `testFiles` match), must not sit under a folder its pack lists in `mutation.addedTestForbiddenDirs` (the
+  TypeScript pack lists `__mocks__`), and
+  must not share its path without the extension, ignoring ASCII case, with another file, because a runner may load
+  it in that file's place. Text appended to an earlier test file can disable the test that made the kill, so any
+  edit to one runs every mutant. A carried mutant keeps its saved outcome,
+  command and time and records `carried: true`. Survivors, `pending`, `invalid`, `unviable` and `timeout` mutants
+  run again. When any condition fails, every mutant runs, as before. The baseline always runs again for a new key.
+  The saved result is run state under the path rules, not a signed record.
+  Packs are data: the TypeScript forms live in the pack's `pack.json` under `mutation.related` (`endsWith`, `args`
+  with `{file}` for the mutated file as one word, `requireTest`), with `mutation.relatedPrefixes`,
+  `mutation.addedTestNames` and `mutation.addedTestForbiddenDirs`. The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
+- **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
+  pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
+  match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
+
+The step-input key now covers every other file in the run folder too; only `mutation.json` is left out, as the
+carry-over check needs. The summary, `status` (`mutation`) and the passing statement's `mutation` evidence record report `selected` (the
+mutants generated), `run` (attempted in this call), `carriedOver`, `skipped` (files, by reason) and `ms` (time
+spent in this step across calls, including a call that only reads a complete saved result). Only a passing
+statement carries the evidence, from this call's totals. The hard deadline, the per-mutant limit and the `not-ready` progress rules above
+are unchanged; a carried mutant counts as finished before the call, not as progress.
+
+**Known limit (#483).** A new test file that changes how other tests run, such as a global setup file a runner's
+config picks up by name or a shared mock in a runner without test isolation, can keep a kill that would not happen
+now. Runner config and setup files that are not pack test files are code: changing them runs every mutant. Inputs
+Git does not see, such as ignored files, installed dependencies, build output, the toolchain and environment
+variables, are not in the comparison, as for the cache key.
+
 **Known limit (#328):** a hanging mutant whose full limit exceeds one step budget cannot be classified. It stays
 pending across calls until the run reaches the owner through the normal try limit.
 

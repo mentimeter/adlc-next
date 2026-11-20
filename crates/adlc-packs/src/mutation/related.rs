@@ -1,0 +1,171 @@
+use super::*;
+use adlc_ticket::program::{Word, words};
+use std::collections::BTreeSet;
+
+fn literal(word: &str) -> Option<String> {
+    if word.contains(['\r', '\n']) {
+        return None;
+    }
+    if words(word).is_ok_and(|parsed| {
+        parsed.len() == 1
+            && parsed[0].unquoted
+            && !parsed[0].assignment_ok
+            && parsed[0].text == word
+    }) {
+        return Some(word.into());
+    }
+    Some(format!("'{}'", word.replace('\'', "'\"'\"'")))
+}
+
+fn render_prefix(words: &[Word], program: usize) -> Option<Vec<String>> {
+    words
+        .iter()
+        .enumerate()
+        .map(|(i, word)| {
+            if i < program {
+                let (name, value) = word.text.split_once('=')?;
+                return Some(format!("{name}={}", literal(value)?));
+            }
+            literal(&word.text)
+        })
+        .collect()
+}
+
+fn program_name(word: &str) -> &str {
+    let name = word.split(['/', '\\']).next_back().unwrap_or(word);
+    name.strip_suffix(".cmd")
+        .or_else(|| name.strip_suffix(".exe"))
+        .unwrap_or(name)
+}
+
+fn matches_words(actual: &[Word], expected: &[String]) -> bool {
+    let Some(((first, tail), (name, args))) = actual.split_first().zip(expected.split_first())
+    else {
+        return false;
+    };
+    program_name(&first.text) == name && tail.iter().map(|word| &word.text).eq(args.iter())
+}
+
+fn form<'a>(pack: &'a Pack, args: &[Word]) -> Option<(usize, &'a manifest::RelatedForm)> {
+    pack.mutation.related.iter().find_map(|rule| {
+        let start = args.len().checked_sub(rule.ends_with.len())?;
+        let (prefix, suffix) = args.split_at(start);
+        (matches_words(suffix, &rule.ends_with)
+            && (prefix.is_empty()
+                || pack
+                    .mutation
+                    .related_prefixes
+                    .iter()
+                    .any(|allowed| matches_words(prefix, allowed))))
+        .then_some((start, rule))
+    })
+}
+
+fn planned(packs: &[Pack], selected: &str, mutants: &[Mutant]) -> BTreeMap<String, (String, bool)> {
+    let Ok(words) = words(selected) else {
+        return BTreeMap::new();
+    };
+    let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
+        return BTreeMap::new();
+    };
+    mutants
+        .iter()
+        .filter(|m| m.outcome == "pending")
+        .map(|m| m.file.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|file| {
+            let pack = packs.iter().find(|pack| pack.owns(file))?;
+            let (start, rule) = form(pack, &words[program..])?;
+            let mut command = render_prefix(&words[..=program + start], program)?;
+            let file_arg = if file.starts_with('-') {
+                format!("./{file}")
+            } else {
+                file.into()
+            };
+            // Keep the matched executable and replace only its trailing arguments.
+            for word in &rule.args {
+                command.push(literal(if word == "{file}" { &file_arg } else { word })?);
+            }
+            Some((file.into(), (command.join(" "), rule.require_test)))
+        })
+        .collect()
+}
+
+pub(crate) struct Baselines<'a> {
+    pub key: &'a str,
+    pub records: &'a mut serde_json::Map<String, Value>,
+}
+
+fn passed(record: &Value, key: &str, command: &str) -> bool {
+    record["passed"] == true
+        && record["key"] == key
+        && record["command"] == command
+        && record["baselineMs"].is_u64()
+}
+
+pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
+    // A carried kill was established under its source key, not this one.
+    mutant["outcome"] != "killed"
+        || mutant["tests"] != "related"
+        || mutant["carried"] == true
+        || result["key"]
+            .as_str()
+            .zip(mutant["command"].as_str())
+            .is_some_and(|(key, command)| {
+                passed(&result["relatedBaselines"][command], key, command)
+            })
+}
+
+pub(crate) fn prepare(
+    top: &Path,
+    packs: &[Pack],
+    selected: &str,
+    mutants: &[Mutant],
+    deadline: Instant,
+    baselines: Baselines<'_>,
+    mut verify: impl FnMut() -> Result<(), PackError>,
+) -> Result<BTreeMap<String, String>, PackError> {
+    let candidates = planned(packs, selected, mutants);
+    // Commands that serve more than one file need the strongest requirement.
+    let require_test: BTreeSet<_> = candidates
+        .values()
+        .filter_map(|(command, require)| require.then_some(command.as_str()))
+        .collect();
+    let mut related = BTreeMap::new();
+    for (file, (command, _)) in &candidates {
+        // A previous call may have run out of time before trying this command.
+        if !baselines.records.contains_key(command) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let started = Instant::now();
+            let passed = crate::trace::without_causes(|| {
+                run_tests(top, command, left, Kind::Baseline, None)
+            })
+            .is_ok_and(|ran| {
+                ran.passed()
+                    && (!require_test.contains(command.as_str())
+                        || test_report::reports_passing_test(&ran.tail))
+            });
+            let ms = started.elapsed().as_millis();
+            verify()?;
+            let mut record = json!({"baselineMs":ms,"passed":passed});
+            // Only a passing run vouches for this key and exact command.
+            if passed {
+                record["key"] = json!(baselines.key);
+                record["command"] = json!(command);
+            }
+            baselines.records.insert(command.clone(), record);
+        }
+        if baselines
+            .records
+            .get(command)
+            .is_some_and(|record| passed(record, baselines.key, command))
+        {
+            related.insert(file.clone(), command.clone());
+        }
+    }
+    Ok(related)
+}

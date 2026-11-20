@@ -50,6 +50,8 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
         .collect::<Vec<_>>();
     files.extend([
         support::root().join("crates/adlc-packs/src/mutation.rs"),
+        support::root().join("crates/adlc-packs/src/mutation/related.rs"),
+        support::root().join("crates/adlc-packs/src/mutation/carry.rs"),
         support::root().join("crates/adlc-packs/build.rs"),
     ]);
     for file in files {
@@ -68,6 +70,11 @@ fn engine_and_pack_loader_have_no_language_specific_code() {
             "tsx",
             "integer_literal",
             "binary_expression",
+            "vitest",
+            "jest",
+            "npx",
+            "node_modules",
+            "__mocks__",
         ] {
             assert!(
                 !text.contains(forbidden),

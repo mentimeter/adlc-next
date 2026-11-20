@@ -35,11 +35,25 @@ pub struct Setup {
     pub fix: String,
 }
 #[derive(Debug, Clone)]
+pub(crate) struct RelatedForm {
+    pub ends_with: Vec<String>,
+    pub args: Vec<String>,
+    pub require_test: bool,
+}
+#[derive(Debug, Clone)]
+pub(crate) struct Mutation {
+    pub related: Vec<RelatedForm>,
+    pub related_prefixes: Vec<Vec<String>>,
+    pub added_test_names: Option<Vec<String>>,
+    pub added_test_forbidden_dirs: Vec<String>,
+}
+#[derive(Debug, Clone)]
 pub struct Pack {
     pub id: String,
     pub files: Vec<String>,
     pub test_files: Vec<String>,
     pub test_focus_skip_markers: Vec<String>,
+    pub(crate) mutation: Mutation,
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
     pub syntax_check: Option<String>,
@@ -140,6 +154,43 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .map_err(|e| error(format!("/{field}: {e}")))?;
         Ok(strings(v))
     };
+    let word_list = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
+        let words = strings(v);
+        if words.iter().any(|word| word.contains(['\0', '\r', '\n'])) {
+            return Err(error(format!(
+                "/mutation/{field} must list literal words without line breaks or NUL."
+            )));
+        }
+        Ok(words)
+    };
+    let mutation = &value["mutation"];
+    let mut related_prefixes = Vec::new();
+    if let Some(prefixes) = mutation["relatedPrefixes"].as_array() {
+        for (index, prefix) in prefixes.iter().enumerate() {
+            related_prefixes.push(word_list(&format!("relatedPrefixes/{index}"), prefix)?);
+        }
+    }
+    let mut related = Vec::new();
+    if let Some(forms) = mutation["related"].as_array() {
+        for (index, form) in forms.iter().enumerate() {
+            let ends_with = word_list(&format!("related/{index}/endsWith"), &form["endsWith"])?;
+            let args = word_list(&format!("related/{index}/args"), &form["args"])?;
+            if args.iter().filter(|word| *word == "{file}").count() != 1
+                || args
+                    .iter()
+                    .any(|word| word != "{file}" && word.contains("{file}"))
+            {
+                return Err(error(format!(
+                    "/mutation/related/{index}/args must contain {{file}} exactly once as its own word."
+                )));
+            }
+            related.push(RelatedForm {
+                ends_with,
+                args,
+                require_test: form["requireTest"].as_bool().unwrap(),
+            });
+        }
+    }
     let mut checks = Vec::<StaticCheck>::new();
     for check in value["staticChecks"].as_array().unwrap() {
         let id = check["id"].as_str().unwrap();
@@ -230,6 +281,30 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .get("testFocusSkipMarkers")
             .map(strings)
             .unwrap_or_default(),
+        mutation: Mutation {
+            related,
+            related_prefixes,
+            added_test_names: mutation
+                .get("addedTestNames")
+                .map(|names| globs("mutation/addedTestNames", names))
+                .transpose()?,
+            added_test_forbidden_dirs: mutation
+                .get("addedTestForbiddenDirs")
+                .map(|dirs| {
+                    let dirs = strings(dirs);
+                    if dirs.iter().any(|dir| {
+                        dir.is_empty() || dir.contains(['/', '\\', '\0', '\r', '\n'])
+                    }) {
+                        return Err(error(
+                            "/mutation/addedTestForbiddenDirs must list folder names without slashes."
+                                .into(),
+                        ));
+                    }
+                    Ok(dirs)
+                })
+                .transpose()?
+                .unwrap_or_default(),
+        },
         test: TestSpec {
             command: None,
             results: value["test"]["results"].as_str().map(String::from),

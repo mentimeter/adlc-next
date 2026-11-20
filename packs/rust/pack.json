@@ -2,7 +2,7 @@
   "schema": "adlc.pack/1",
   "id": "rust",
   "files": ["**/*.rs"],
-  "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs"],
+  "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
   "testFocusSkipMarkers": ["#[ignore"],
   "test": { "command": null, "results": null },
   "staticChecks": [

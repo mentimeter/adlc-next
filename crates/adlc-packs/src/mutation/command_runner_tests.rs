@@ -43,6 +43,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
         let mut runner = CommandRunner {
             top,
             command: "./check",
+            related: BTreeMap::new(),
             packs: &packs,
             log: None,
             setup_error: None,
@@ -105,6 +106,7 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
         let mut runner = CommandRunner {
             top,
             command: "./check",
+            related: BTreeMap::new(),
             packs: std::slice::from_ref(&pack),
             log: None,
             setup_error: None,
@@ -260,6 +262,7 @@ fn main() {
         // The same log is reused: a previous assertion must not classify this run.
         let mut runner = CommandRunner {
             top,
+            related: BTreeMap::new(),
             command: &command,
             packs: &packs,
             log: Some(top.join("test.log")),
@@ -267,7 +270,7 @@ fn main() {
         };
         assert_eq!(
             runner
-                .run_mutant("source.rs", Duration::from_secs(10))
+                .classify("source.rs", &command, Duration::from_secs(10))
                 .unwrap(),
             if proves_assertion {
                 RunResult::Failed
@@ -374,6 +377,7 @@ fn main() {
     assert_eq!(mutants.len(), 1);
     let mut runner = CommandRunner {
         top,
+        related: BTreeMap::new(),
         command: &command,
         packs: &packs,
         log: None,

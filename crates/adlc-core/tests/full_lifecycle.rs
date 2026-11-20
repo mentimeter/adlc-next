@@ -311,12 +311,64 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
     )
     .unwrap();
     commit(&repo.0);
-    for step in ["static-checks", "mutation", "review"] {
+    for step in ["static-checks", "mutation"] {
         let packet = ask(&mut serve, "done");
         assert_eq!(packet["step"], step, "{packet}");
     }
-    let mut reviewed = ask(&mut serve, "done");
     let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    if pack == "rust" && !eval && !held {
+        let mutation = dir.join("mutation");
+        std::fs::create_dir_all(&mutation).unwrap();
+        let stale = json!({"selected":12345,"run":12345,"carriedOver":0,"skipped":{},"ms":12345});
+        std::fs::write(mutation.join("totals.json"), stale.to_string()).unwrap();
+        let broken = repo.0.join("tests/broken.rs");
+        std::fs::write(&broken, "fn broken( {\n").unwrap();
+        commit(&repo.0);
+        let failed = ask(&mut serve, "done");
+        assert_eq!(failed["refusal"]["code"], "not-ready", "{failed}");
+        assert!(
+            failed["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("baseline syntaxCheck"),
+            "{failed}"
+        );
+        assert!(
+            adlc_evidence::read_chain(&repo.0, run)
+                .unwrap()
+                .into_iter()
+                .all(|(_, bytes)| {
+                    serde_json::from_slice::<adlc_evidence::Statement>(&bytes)
+                        .unwrap()
+                        .predicate
+                        .step
+                        != "mutation"
+                })
+        );
+        let status = ask(&mut serve, "status");
+        assert_ne!(
+            status["mutation"], stale,
+            "failed call exposed stale totals"
+        );
+        std::fs::remove_file(broken).unwrap();
+        commit(&repo.0);
+    }
+    let packet = ask(&mut serve, "done");
+    assert_eq!(packet["step"], "review", "{packet}");
+    if pack == "rust" {
+        let report: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("mutation/result.json")).unwrap())
+                .unwrap();
+        let mutants = report["mutants"].as_array().unwrap();
+        assert!(!mutants.is_empty());
+        assert!(
+            mutants
+                .iter()
+                .all(|m| m["tests"] == "selected" && m["command"] == command),
+            "cargo test --test must fall back: {report}"
+        );
+    }
+    let mut reviewed = ask(&mut serve, "done");
     if pack == "rust" {
         assert_eq!(reviewed["dispatch"]["role"], "verifier", "{reviewed}");
         let state: Value =
@@ -374,6 +426,35 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
         .into_iter()
         .map(|(_, b)| serde_json::from_slice(&b).unwrap())
         .collect();
+    let mutation = chain
+        .iter()
+        .find(|s| s.predicate.step == "mutation")
+        .unwrap();
+    assert_eq!(mutation.predicate.result, adlc_evidence::StepResult::Pass);
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .expect("passing mutation records totals");
+    let evidence: Value = serde_json::from_str(&git(
+        &repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{run}:sha256/{}",
+                adlc_evidence::shard(run),
+                entry.digest.strip_prefix("sha256:").unwrap(),
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(evidence, ask(&mut serve, "status")["mutation"]);
+    assert!(evidence["selected"].as_u64().unwrap() > 0);
+    assert_eq!(evidence["run"], evidence["selected"]);
+    assert_eq!(evidence["carriedOver"], 0);
+    assert_eq!(evidence["skipped"]["test file"], 1);
+    assert!(evidence["ms"].is_u64());
     let mut expected_chain = vec![
         "test-first",
         "build",

@@ -231,6 +231,44 @@ fn invalid_manifest_fields_name_the_field_and_next_action() {
 }
 
 #[test]
+fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["mutation"] = json!({
+        "relatedPrefixes":[["wrapper","exec"]],
+        "related":[
+            {"endsWith":["runner","check"],"args":["related","{file}"],"requireTest":true},
+            {"endsWith":["suite"],"args":["--include","{file}"],"requireTest":false}
+        ],
+        "addedTestNames":["*.case.*"],
+        "addedTestForbiddenDirs":["__fakes__"]
+    });
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for (pointer, invalid) in [
+        ("/mutation/unknown", json!(true)),
+        ("/mutation/related/0/unknown", json!(true)),
+        ("/mutation/related/0/endsWith", json!([])),
+        ("/mutation/related/0/args", json!(["related"])),
+        ("/mutation/related/0/args", json!(["{file}", "{file}"])),
+        ("/mutation/related/0/args", json!(["{file}", "a\nb"])),
+        ("/mutation/related/0/requireTest", json!("yes")),
+        ("/mutation/relatedPrefixes/0", json!([])),
+        ("/mutation/addedTestNames", json!(["../*.case.*"])),
+        ("/mutation/addedTestForbiddenDirs", json!(["a/b"])),
+        ("/mutation/addedTestForbiddenDirs", json!([""])),
+    ] {
+        let mut changed = value.clone();
+        if pointer.ends_with("/unknown") {
+            let (parent, _) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()["unknown"] = invalid;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = invalid;
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(pointer), "{error}");
+    }
+}
+
+#[test]
 fn focus_and_skip_markers_match_at_identifier_boundaries() {
     let packs = builtin().unwrap();
     let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();

@@ -1086,13 +1086,14 @@ impl Engine {
             None
         };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
-        let added = if judge_diff && matches!(outcome, Outcome::Pass) {
-            timing::phase("judge", || {
-                crate::signals::after_judgment(repo, st, &self.table, judge)
-            })?
-        } else {
-            vec![]
-        };
+        let added =
+            if judge_diff && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
+                timing::phase("judge", || {
+                    crate::signals::after_judgment(repo, st, &self.table, judge)
+                })?
+            } else {
+                vec![]
+            };
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
         let terminal_review = crate::second_opinion_step::review_like(open.id)
@@ -1107,6 +1108,7 @@ impl Engine {
                     &self.table,
                     clean.as_ref(),
                     self.eval.as_ref(),
+                    None,
                 )
             })?
         } else {
@@ -1194,7 +1196,11 @@ impl Engine {
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
-            Outcome::Pass => {
+            pass @ (Outcome::Pass | Outcome::MutationPassed { .. }) => {
+                let mutation = match &pass {
+                    Outcome::MutationPassed { totals } => Some(totals),
+                    _ => None,
+                };
                 st.setup_refusals.remove(open.id);
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
@@ -1229,6 +1235,7 @@ impl Engine {
                             &self.table,
                             clean.as_ref(),
                             self.eval.as_ref(),
+                            mutation,
                         )
                     })?
                     .notice
@@ -1728,6 +1735,11 @@ impl Engine {
         }
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
+        }
+        if let Some(mutation) =
+            adlc_packs::mutation::totals(&state::run_dir(&repo.common_dir, &st.run))
+        {
+            reply["mutation"] = mutation;
         }
         if !st.eval
             && let Some(review) =

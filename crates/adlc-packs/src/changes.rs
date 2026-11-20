@@ -154,6 +154,19 @@ fn success(out: Output) -> Result<Vec<u8>, PackError> {
         )))
     }
 }
+
+pub(crate) fn visible_paths(top: &Path) -> Result<Vec<u8>, PackError> {
+    success(git(
+        top,
+        &[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?)
+}
 pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     let head = git(top, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?;
     let bytes = if head.status.code() == Some(1) {

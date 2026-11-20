@@ -311,7 +311,11 @@ fn run_inner(
         }
         let start = Instant::now();
         let allowed = timeout.min(left);
-        let ran = runner.run_mutant(&mutant.file, allowed);
+        if let Some((command, tests)) = runner.test_command(&mutant.file) {
+            mutant.command = Some(command.into());
+            mutant.tests = Some(tests);
+        }
+        let ran = runner.run_mutant(mutant, allowed);
         restore.restore()?;
         let ran = ran?;
         let cut = ran == RunResult::TimedOut && allowed < timeout;
