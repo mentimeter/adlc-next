@@ -169,7 +169,7 @@ in the spec is not absence-only. Such a check passes whether or not the behavior
 needs an outcome for that behavior with a check that runs it. The rule reads words, after leading `NAME=value` words,
 and knows these forms: `grep`, `egrep`, `fgrep`, `git grep`, `ag` or `ack` with `-L`, `-v` (also inside a
 group of short flags such as `-rL`), `--files-without-match`, `--files-without-matches` or `--invert-match`; `rg`
-with `--files-without-match`, `-v` or `--invert-match`; `test` or `[` with `!`; and `sh`, `bash`, `zsh` or `dash`
+with `--files-without-match`, `-v` (also grouped) or `--invert-match`; `test` or `[` with `!`; and `sh`, `bash`, `zsh` or `dash`
 with `-c` and a script that is one of those, or a search or `test` after a leading `!` or before a final
 `&& exit 1` or `&& false` (a trailing `;` and spaces are ignored). Other ways to prove absence, such as a repository script, are not recognized. The refusal names the check
 and says: "Check N only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a
@@ -388,7 +388,8 @@ against what it removes, and against the repository's test naming convention. It
 each test file the change adds, up to 20 sorted names of existing test files in the same folder at the run's base,
 by the packs' `testFiles` globs. A test file counts as added when the base lacks it and the reviewed tree has it.
 An added file without neighbors gets an empty list. The field is absent when the change adds no test file, and
-other reviewers' packets and their recorded packet hash never carry it. A reviewer reads names only, not the
+other reviewers' packets and their recorded packet hash never carry it. When the field is present, the round records
+a second `review-packet` evidence entry for the tests reviewer's packet, marked `"reviewer": "tests"`. A reviewer reads names only, not the
 neighbors' contents; a neighbor name that the secret scrubber would change is left out.
 
 **Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
