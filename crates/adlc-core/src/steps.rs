@@ -125,6 +125,8 @@ pub struct CheckCtx<'a> {
 pub enum Outcome {
     Refused(crate::refusal::Refusal),
     Pass,
+    /// The pull request step passed without publication because the run is held.
+    PullRequestHeld,
     MutationPassed {
         totals: serde_json::Value,
     },

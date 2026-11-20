@@ -80,6 +80,12 @@ pub(crate) fn active() -> bool {
     MEMO.with_borrow(|memo| memo.depth > 0)
 }
 
+pub(crate) fn batch_active() -> bool {
+    // The persistent batch waits on pipes without a deadline. Bounded reads
+    // use the ordinary per-command runner and still memoize immutable bytes.
+    active() && crate::git::read_deadline().is_none()
+}
+
 #[cfg(test)]
 pub(crate) fn batch_count() -> usize {
     MEMO.with_borrow(|memo| memo.batches.len())
@@ -134,7 +140,7 @@ fn from_batch<T>(
     oid: &str,
     read: impl FnOnce(&mut crate::batch::Batch) -> Result<T, crate::Error>,
 ) -> Option<Result<T, crate::Error>> {
-    if !active() || !full_oid(oid) {
+    if !batch_active() || !full_oid(oid) {
         return None;
     }
     Some(MEMO.with_borrow_mut(|memo| {

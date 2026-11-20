@@ -1,6 +1,32 @@
 use super::{Engine, Repo, RunState, RunStatus, Settings, WaitingFor, state};
 use crate::session_title::{End, root_title};
+use adlc_evidence::{
+    StepResult, Verify, check_chain, closing, has_signature, local_commit_refs,
+    with_git_read_deadline,
+};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+const CERTIFICATE_BUDGET: Duration = Duration::from_secs(2);
+const PR_RECORD_LIMIT: u64 = 16 * 1024;
+const MEMO_LIMIT: usize = 32;
+
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    repository: PathBuf,
+    run: String,
+    certificate: String,
+    head: String,
+    pull: Option<Vec<u8>>,
+}
+
+/// Cache recent verified snapshots. Never hold the lock across Git reads.
+#[derive(Default)]
+pub(super) struct CertificateMemo(Mutex<VecDeque<(Snapshot, bool)>>);
 
 impl Engine {
     pub(super) fn add_session_title(
@@ -55,7 +81,7 @@ impl Engine {
         };
         let end = match st.status {
             RunStatus::Stopped => Some(End::Stopped),
-            RunStatus::Finished => finished(repo, st),
+            RunStatus::Finished => self.title_certificates.finished(repo, st),
             RunStatus::Open => None,
         };
         reply["sessionTitle"] = json!(root_title(
@@ -84,26 +110,110 @@ fn ticket_title(repo: &Repo, st: &RunState) -> Option<String> {
     ticket["title"].as_str().map(str::to_owned)
 }
 
-fn finished(repo: &Repo, st: &RunState) -> Option<End> {
-    let dir = state::run_dir(&repo.common_dir, &st.run);
-    let pull: Option<Value> = std::fs::read(dir.join("pull-request.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let certificate: Option<adlc_evidence::Statement> =
-        adlc_evidence::read_chain(&repo.top, &st.run)
-            .ok()
-            .and_then(|chain| serde_json::from_slice(&chain.last()?.1).ok())
-            .filter(|statement: &adlc_evidence::Statement| {
-                matches!(statement.predicate.step.as_str(), "certificate" | "minimal")
+impl CertificateMemo {
+    fn finished(&self, repo: &Repo, st: &RunState) -> Option<End> {
+        let path = state::run_dir(&repo.common_dir, &st.run).join("pull-request.json");
+        let unreadable = || {
+            st.pull_request_held
+                .then_some(End::Hold { certified: false })
+        };
+        let Ok(bytes) = read_pull(&path) else {
+            return unreadable();
+        };
+        let Ok(pull) = bytes
+            .as_deref()
+            .map(serde_json::from_slice::<Value>)
+            .transpose()
+        else {
+            return unreadable();
+        };
+        let pull = pull.unwrap_or_default();
+        let number = pull["number"].as_u64();
+        if number.is_none() && !st.pull_request_held {
+            return None;
+        }
+        let certified = !st.eval
+            && with_git_read_deadline(Instant::now() + CERTIFICATE_BUDGET, || {
+                self.certified(repo, st, bytes, &pull, number.is_some())
+                    .unwrap_or(false)
             });
-    if let Some(pull) = pull
-        && let Some(number) = pull["number"].as_u64()
-    {
-        let certified = certificate
-            .and_then(|certificate| certificate.subject.into_iter().next())
-            .is_some_and(|subject| pull["headSha"] == subject.digest.git_commit);
-        Some(End::PullRequest { number, certified })
-    } else {
-        certificate.is_some().then_some(End::HoldCertified)
+        Some(match number {
+            Some(number) => End::PullRequest { number, certified },
+            None => End::Hold { certified },
+        })
     }
+
+    fn certified(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        bytes: Option<Vec<u8>>,
+        pull: &Value,
+        numbered: bool,
+    ) -> Option<bool> {
+        let cert_ref = format!("refs/adlc/cert/{}", st.run);
+        let head_ref = format!("refs/heads/{}", st.branch.as_deref()?);
+        let names = [cert_ref.as_str(), head_ref.as_str()];
+        let mut refs = local_commit_refs(&repo.top, &names).ok()?;
+        let key = Snapshot {
+            repository: repo.common_dir.clone(),
+            run: st.run.clone(),
+            certificate: refs.remove(&cert_ref)?,
+            head: refs.remove(&head_ref)?,
+            pull: bytes,
+        };
+        if let Some((_, certified)) = self.0.lock().ok()?.iter().find(|(saved, _)| *saved == key) {
+            return Some(*certified);
+        }
+        let chain = check_chain(&repo.top, &st.run, &Verify::Unsigned).ok()?;
+        // Ref changes during a check must not be cached against the old snapshot.
+        if chain.commits.last()? != &key.certificate {
+            return None;
+        }
+        let tip = chain.tip?;
+        let mut certified = !tip.predicate.eval
+            && closing(&tip.predicate.step)
+            && tip.predicate.result == StepResult::Pass
+            && tip.subject.first()?.digest.git_commit == key.head
+            && (!numbered || pull["headSha"].as_str() == Some(&key.head));
+        if certified {
+            for commit in &chain.commits {
+                if !has_signature(&repo.top, commit).ok()? {
+                    certified = false;
+                    break;
+                }
+            }
+        }
+        if certified {
+            let current = local_commit_refs(&repo.top, &names).ok()?;
+            if current.get(&cert_ref) != Some(&key.certificate)
+                || current.get(&head_ref) != Some(&key.head)
+            {
+                return None;
+            }
+        }
+        let mut memo = self.0.lock().ok()?;
+        if memo.len() == MEMO_LIMIT {
+            memo.pop_front();
+        }
+        memo.push_back((key, certified));
+        Some(certified)
+    }
+}
+
+fn read_pull(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= PR_RECORD_LIMIT => metadata,
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    std::fs::File::open(path)?
+        .take(PR_RECORD_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > PR_RECORD_LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(bytes))
 }

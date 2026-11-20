@@ -1739,7 +1739,7 @@ pub(crate) fn after_with_eval(
                     "Wait for the dispatched role's output, then call done.",
                 ));
             }
-            Outcome::Ask { .. } | Outcome::Continue => {
+            Outcome::Ask { .. } | Outcome::Continue | Outcome::PullRequestHeld => {
                 return Err(Refusal::new(
                     "not-ready",
                     "The build preparation needs a decision.",

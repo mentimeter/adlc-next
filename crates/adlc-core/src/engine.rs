@@ -1,8 +1,8 @@
 //! The engine: one request in, one reply out. It owns the four verbs, `status`
 //! and `why`, the `tool-before` check, and the flail counter.
 //!
-//! Every request looks up the repository and the run again, so nothing lives
-//! in memory between requests: a killed process loses nothing.
+//! Every request looks up the repository and the run again. In-memory caches
+//! are advisory: a killed process loses no run state.
 
 use crate::git::{self, Repo};
 use crate::ids;
@@ -48,6 +48,7 @@ pub struct Engine {
     table: StepTable,
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
+    title_certificates: session_titles::CertificateMemo,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -116,6 +117,7 @@ impl Engine {
             table,
             repo_list: None,
             eval: None,
+            title_certificates: Default::default(),
         }
     }
 
@@ -877,6 +879,7 @@ impl Engine {
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
+                pull_request_held: false,
                 flail: BTreeMap::new(),
                 setup_refusals: BTreeMap::new(),
                 waits: BTreeMap::new(),
@@ -1375,7 +1378,7 @@ impl Engine {
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
-            pass @ (Outcome::Pass | Outcome::MutationPassed { .. }) => {
+            pass @ (Outcome::Pass | Outcome::PullRequestHeld | Outcome::MutationPassed { .. }) => {
                 let mutation = match &pass {
                     Outcome::MutationPassed { totals } => Some(totals),
                     _ => None,
@@ -1384,6 +1387,7 @@ impl Engine {
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;
+                    st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
                     st.waiting_for = WaitingFor::Owner;
                     st.open += 1;
                     return self.packet(st, repo);
@@ -1527,6 +1531,9 @@ impl Engine {
                     }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;
+                        // A signal-driven table schedules its pull-request tail unless held.
+                        st.pull_request_held = self.table.index_of("pull-request").is_some()
+                            && !remaining.iter().any(|step| step == "pull-request");
                         st.waiting_for = WaitingFor::Owner;
                     }
                     if report.pushed {

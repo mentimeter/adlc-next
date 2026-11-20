@@ -152,6 +152,13 @@ pub struct RunState {
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
+    /// The run finished with the pull request held, not merely without a record.
+    #[serde(
+        default,
+        rename = "pullRequestHeld",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub pull_request_held: bool,
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
     /// Setup refusals, by step id. These are not tries.
@@ -565,6 +572,7 @@ mod tests {
             sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
+            pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),
             waits: BTreeMap::new(),

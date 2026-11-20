@@ -2,6 +2,29 @@ use crate::{Digest, Error};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+thread_local! {
+    static READ_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn read_deadline() -> Option<Instant> {
+    READ_DEADLINE.get()
+}
+
+/// Bound local ref and object reads without changing the normal verification path.
+pub fn with_git_read_deadline<T>(deadline: Instant, read: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            READ_DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(READ_DEADLINE.replace(Some(
+        read_deadline().map_or(deadline, |outer| outer.min(deadline)),
+    )));
+    read()
+}
 
 #[cfg(test)]
 thread_local! {
@@ -11,7 +34,16 @@ thread_local! {
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
     let object_read = matches!(
         args.first().copied(),
-        Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
+        Some(
+            "cat-file"
+                | "ls-tree"
+                | "show"
+                | "rev-parse"
+                | "merge-base"
+                | "diff"
+                | "patch-id"
+                | "for-each-ref"
+        )
     ) || args.first() == Some(&"-c") && args.contains(&"diff");
     let mut command = if object_read {
         crate::git_read_command(repo)?
@@ -43,6 +75,12 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     }
     #[cfg(test)]
     SPAWNS.set(SPAWNS.get() + 1);
+    if object_read && let Some(deadline) = read_deadline() {
+        if !input.is_empty() {
+            return Err(io_error(std::io::ErrorKind::InvalidInput.into()));
+        }
+        return bounded_output(&mut command, deadline).map_err(io_error);
+    }
     let mut child = command.spawn().map_err(io_error)?;
     let written = child.stdin.take().expect("piped stdin").write_all(input);
     let out = child.wait_with_output().map_err(io_error)?;
@@ -51,6 +89,54 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         written.map_err(io_error)?;
     }
     Ok(out)
+}
+
+fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<Output> {
+    use std::io::{self, Read};
+    use std::sync::mpsc;
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let timed_out = || io::Error::from(io::ErrorKind::TimedOut);
+    if Instant::now() >= deadline {
+        return Err(timed_out());
+    }
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (send, receive) = mpsc::channel();
+    let result = (|| {
+        std::thread::Builder::new().spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.take((LIMIT + 1) as u64).read_to_end(&mut bytes);
+            let _ = send.send(read.map(|_| bytes));
+        })?;
+        let stdout = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())??;
+        if stdout.len() > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Git read exceeded its output limit",
+            ));
+        }
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: vec![],
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timed_out());
+            }
+            std::thread::sleep(Duration::from_millis(2).min(remaining));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+    }
+    result
 }
 
 fn io_error(e: std::io::Error) -> Error {
@@ -64,7 +150,7 @@ pub(crate) fn commit(repo: &Path, oid: &str) -> Result<Vec<u8>, Error> {
     match crate::memo::maybe_object(repo, oid, "commit") {
         Some(Ok(Some(bytes))) => Ok(bytes),
         Some(Err(error)) => Err(error),
-        _ => uncached(repo, &["cat-file", "commit", oid], &[]),
+        _ => run(repo, &["cat-file", "commit", oid], &[]),
     }
 }
 
@@ -148,6 +234,29 @@ pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Er
         ),
         "Repair the ref or repository, then retry.",
     ))
+}
+
+/// Read current commit ref IDs in one local Git call; callers look up exact full ref names.
+pub fn local_commit_refs(
+    repo: &Path,
+    names: &[&str],
+) -> Result<std::collections::BTreeMap<String, String>, Error> {
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(refname) %(objecttype) %(objectname)",
+        "--",
+    ];
+    args.extend_from_slice(names);
+    let text = text(repo, &args, &[])?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let (name, commit) = line.split_once(" commit ")?;
+            names
+                .contains(&name)
+                .then(|| (name.to_owned(), commit.to_owned()))
+        })
+        .collect())
 }
 
 pub(crate) fn update(
@@ -300,6 +409,17 @@ pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_git_output_stops_at_the_deadline() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 30"]).stdout(Stdio::piped());
+        let started = Instant::now();
+        let error = bounded_output(&mut command, started + Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
         super::subject(

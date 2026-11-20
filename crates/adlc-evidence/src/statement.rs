@@ -109,6 +109,8 @@ pub enum Verify<'a> {
 pub struct ChainReport {
     pub eval: bool,
     pub commits: Vec<String>,
+    /// The last statement from these checked commits, if the chain is nonempty.
+    pub tip: Option<Statement>,
     pub signed: bool,
     pub signatures: crate::SignatureReport,
 }

@@ -98,6 +98,7 @@ fn check_chain_entries(
 ) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
+    let mut tip = None;
     for (commit, bytes) in entries {
         let st = statement::decode(commit, bytes)?;
         let actor = sign::actor(repo, commit)?;
@@ -127,13 +128,13 @@ fn check_chain_entries(
             sha: commit.clone(),
             outcome,
         });
+        tip = Some(st);
     }
     Ok(ChainReport {
-        eval: entries.first().is_some_and(|(_, bytes)| {
-            statement::decode("", bytes).is_ok_and(|st| st.predicate.eval)
-        }),
+        eval: tip.as_ref().is_some_and(|st| st.predicate.eval),
         signed: !entries.is_empty() && matches!(verify, Verify::AllowedSigners(_)),
         commits: entries.iter().map(|e| e.0.clone()).collect(),
+        tip,
         signatures: crate::SignatureReport::new(signatures),
     })
 }
