@@ -31,11 +31,19 @@ struct Fixture {
 }
 impl Fixture {
     fn new(label: &str, message: &str) -> Self {
+        Self::with_command(label, message, true)
+    }
+
+    fn with_command(label: &str, message: &str, configured: bool) -> Self {
         let repo = support::scratch_repo(label);
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
+            if configured {
+                r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#
+            } else {
+                r#"{"signing":{"mode":"unsigned"}}"#
+            },
         )
         .unwrap();
         git(&repo, &["add", "."]);
@@ -133,6 +141,38 @@ impl Fixture {
         assert_eq!(reply["step"], "plan-approval", "{reply}");
         (run, reply)
     }
+}
+
+#[test]
+fn existing_work_can_configure_its_test_command_before_base_proof() {
+    let mut f = Fixture::with_command(
+        "existing-test-command",
+        "Add CSV export for invoices",
+        false,
+    );
+    let start = f.ask("start", json!({"capabilities":{"approvalPrompt":true}}));
+    let run = start["run"].as_str().unwrap();
+    assert_eq!(f.ask("done", json!({}))["dispatch"]["role"], "planner");
+    f.write_plan(run);
+    let question = f.done_plan();
+    assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
+    let answer = f.ask(
+        "answer",
+        json!({"question":"test-command","text":"git status --short"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let mut packet = f.done_plan();
+    if packet["step"] == "questions" {
+        packet = f.done_plan();
+    }
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let repo = adlc_core::git::discover(&f.repo).unwrap();
+    adlc_core::approve::chat(
+        &repo,
+        &json!({"session":"synthetic","input":packet["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+    );
+    let proof = f.done_plan();
+    assert_eq!(proof["step"], "base-proof", "{proof}");
 }
 fn refused(reply: &Value, code: &str) {
     assert_eq!(reply["refusal"]["code"], code, "{reply}");

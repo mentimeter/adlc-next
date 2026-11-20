@@ -124,6 +124,15 @@ impl Run {
             .map(|(_, b)| serde_json::from_slice(b).unwrap())
             .collect()
     }
+    fn configure_test_command(&self) {
+        std::fs::create_dir(self.repo.join(".adlc")).unwrap();
+        std::fs::write(
+            self.repo.join(".adlc/config.json"),
+            r#"{"test":{"command":"git status --short"}}"#,
+        )
+        .unwrap();
+        self.commit_all();
+    }
     fn commit_all(&self) {
         let status = signing_fixture::git(&self.repo, &["status", "--porcelain"]);
         if status.is_empty() {
@@ -1225,7 +1234,7 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
     std::fs::write(
         r.repo.join(".adlc/config.json"),
-        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}}}"#,
+        r#"{"signals":{"sensitive-code":{"paths":["auth/**"]}},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     r.commit_all();
@@ -2358,6 +2367,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
     let mut r = Run::new("signals-real-build");
     r.table = "builtin";
     r.key.clear();
+    r.configure_test_command();
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
     let saved = r.saved(id);
@@ -2572,6 +2582,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     let mut r = Run::new("signals-core-owned-tests");
     r.table = "builtin";
     r.key.clear();
+    r.configure_test_command();
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
     support::planning::write_plan(&r.repo, id);

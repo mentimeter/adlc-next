@@ -1437,6 +1437,23 @@ pub(crate) fn after_with_eval(
             added.push(adlc_signals::config_unavailable());
         }
     }
+    // Raise the config's ordinary diff signals before approval, even when the
+    // commit that settled the question was not found. Build still sees the full diff.
+    if step == "plan"
+        && crate::test_command::answered(st)
+        && let Some(head) = head(&repo.top)?
+    {
+        let start = adlc_packs::changes::base(&dir)
+            .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
+        let diff = adlc_signals::diff_between_matching(&repo.top, &start, &head, |path| {
+            path == crate::test_command::CONFIG
+        })
+        .map_err(diff_failure)?;
+        let current =
+            repository_rules(config(&repo.top).map_err(config_error)?.as_deref(), st.eval)?;
+        let rules = base_rules(&repo.top, base)?.union(current);
+        added.extend(adlc_signals::diff_rules(&diff, &rules).raised);
+    }
     let questions: Value = std::fs::read(changes.join("questions.json"))
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())

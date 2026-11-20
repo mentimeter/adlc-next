@@ -9,7 +9,7 @@ fn start_shape_plan(name: &str, behavior: bool) -> (std::path::PathBuf, Serve, V
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     git(&repo, &["add", "."]);

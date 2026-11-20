@@ -29,7 +29,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
         )
         .unwrap();
         support::planning::commit(&repo, ".adlc");
