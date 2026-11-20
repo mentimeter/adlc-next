@@ -226,14 +226,14 @@ const PATH_KEYS: &[&str] = &[
 
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
-    classify_for_step(harness, tool, args, false)
+    classify_for_step(harness, tool, args, None)
 }
 
 pub(crate) fn classify_for_step(
     harness: &str,
     tool: &str,
     args: &Value,
-    pull_request: bool,
+    pull_request: Option<shell::PullRequest>,
 ) -> Access {
     if harness != "opencode" {
         return Access::Unknown {
@@ -293,7 +293,7 @@ fn write_access(tool: &str, args: &Value) -> Access {
     }
 }
 
-fn shell_access(tool: &str, args: &Value, pull_request: bool) -> Access {
+fn shell_access(tool: &str, args: &Value, pull_request: Option<shell::PullRequest>) -> Access {
     let Some(command) = text(args, "command") else {
         return unreadable(tool, "command");
     };

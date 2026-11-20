@@ -365,7 +365,7 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
     }
     ctx.step = "pull-request".into();
     ctx.may_write.clear();
-    for command in ["gh pr ready 7", "gh pr edit 7 --body 'Description'"] {
+    for command in ["gh pr ready", "gh pr edit --body 'Description'"] {
         assert!(
             matches!(
                 decide(&ctx, "bash", &serde_json::json!({"command":command})),
@@ -374,12 +374,15 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
             "{command}"
         );
     }
-    assert!(matches!(
-        decide(
-            &ctx,
-            "bash",
-            &serde_json::json!({"command":"gh pr ready 7 --undo"})
-        ),
-        Decision::Deny { .. }
-    ));
+    for command in [
+        "gh pr ready 7",
+        "gh pr edit 7 --body 'Description'",
+        "gh pr ready --undo",
+        "gh pr ready 7 --undo",
+    ] {
+        assert!(matches!(
+            decide(&ctx, "bash", &serde_json::json!({"command":command})),
+            Decision::Deny { .. }
+        ));
+    }
 }

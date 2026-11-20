@@ -1,5 +1,6 @@
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
+mod support;
 use adlc_core::settings::Settings;
 use serde_json::{Value, json};
 
@@ -543,6 +544,138 @@ fn agents_can_only_strengthen_approval_settings() {
             );
         }
     }
+}
+
+#[test]
+fn approval_settings_guard_checks_shell_words() {
+    let exe = std::env::current_exe().unwrap();
+    for open in [false, true] {
+        let repo = fixture::Repo::new();
+        let engine = adlc_core::engine::Engine::new(repo.0.clone(), adlc_core::steps::stubs());
+        if open {
+            assert_eq!(
+                engine.handle(&json!({"op":"start","session":"cli","request":"Export rows"}))["ok"],
+                true
+            );
+        }
+        for (command, decision) in [
+            ("approval.expres's' true", "deny"),
+            (r#""approval"."express" 'Express'"#, "deny"),
+            ("planReview.'team' false", "deny"),
+            ("approval.expres's' false", "allow"),
+            ("planReview.'team' 'Team review'", "allow"),
+        ] {
+            let command = format!("'{}' settings set {command}", exe.display());
+            let reply = engine.handle(&json!({
+                "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
+            }));
+            assert_eq!(reply["decision"], decision, "{command}: {reply}");
+        }
+        let command = format!(
+            "true && command '{}' settings set approval.'express' true",
+            exe.display()
+        );
+        let reply = engine.handle(&json!({
+            "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
+        }));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    }
+}
+
+#[test]
+fn agents_cannot_write_the_personal_settings_file() {
+    use support::model::{Call, Model};
+
+    let mut model = Model::new("guard-personal-settings").with_personal_settings();
+    let file = model.repo.join(".git/personal/settings.json");
+    let path = file.to_str().unwrap().replace('\\', "/");
+    for open in [false, true] {
+        if open {
+            assert_eq!(
+                model.one(Call::send_with("start", json!({"request":"Export rows"})))["ok"],
+                true
+            );
+        }
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath":path,"content":r#"{"approval":{"express":true}}"#}),
+            ),
+            (
+                "edit",
+                json!({"filePath":path,"oldString":"false","newString":"true"}),
+            ),
+            (
+                "bash",
+                json!({"command":format!("printf %s '{{}}' > '{path}'")}),
+            ),
+            ("bash", json!({"command":format!("touch '{path}'")})),
+            (
+                "bash",
+                json!({"command":format!("fixture-command > '{path}'")}),
+            ),
+            (
+                "bash",
+                json!({"command":"cd .git && touch personal/settings.json"}),
+            ),
+        ] {
+            let reply = model.one(Call::send_with(
+                "tool-before",
+                json!({"tool":tool,"args":args}),
+            ));
+            assert_eq!(reply["decision"], "deny", "{tool}: {reply}");
+            assert!(
+                reply["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("personal settings"),
+                "{reply}"
+            );
+        }
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"read","args":{"filePath":path}}),
+        ));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+}
+
+#[test]
+fn agents_cannot_write_the_default_personal_settings_file() {
+    use std::{io::Write, process::Stdio};
+
+    let repo = fixture::Repo::new();
+    let other = fixture::Repo::new();
+    let home = other.0.join("home");
+    let file = home.join(".config/adlc/settings.json");
+    let mut child = support::command()
+        .current_dir(&repo.0)
+        .env_remove("ADLC_NEXT_SETTINGS")
+        .env(if cfg!(unix) { "HOME" } else { "USERPROFILE" }, home)
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "id":"1","session":"cli","op":"tool-before","tool":"write",
+            "args":{"filePath":file,"content":"{}"},
+        })
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert!(
+        reply["reason"]
+            .as_str()
+            .unwrap()
+            .contains("personal settings"),
+        "{reply}"
+    );
 }
 
 #[test]

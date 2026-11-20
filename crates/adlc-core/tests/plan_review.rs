@@ -129,6 +129,46 @@ fn pull_request_packet(model: &Model, run: &str) -> Value {
         .unwrap()
 }
 
+fn pull_request_engine(model: &Model, run: &str) -> adlc_core::engine::Engine {
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
+    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
+    st.open = 0;
+    st.waiting_for = adlc_core::state::WaitingFor::Agent;
+    st.questions.clear();
+    adlc_core::state::save_atomic(&dir, &st).unwrap();
+    let table =
+        adlc_core::steps::StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap();
+    table.bind(&dir).unwrap();
+    adlc_core::engine::Engine::new(model.repo.clone(), table)
+}
+
+#[test]
+fn pull_request_guard_only_allows_the_stored_number_or_current_branch() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let engine = pull_request_engine(&model, run);
+    for (command, decision) in [
+        ("gh pr ready 8", "deny"),
+        ("gh pr edit --body Description 8", "deny"),
+        (
+            "gh pr edit --body Description https://example.org/pr/7",
+            "deny",
+        ),
+        ("gh pr ready 7", "allow"),
+        ("gh pr edit 7 --body Description", "allow"),
+        ("gh pr ready", "allow"),
+        ("gh pr edit --body 8", "allow"),
+    ] {
+        let reply = engine.handle(&json!({
+            "op":"tool-before","session":"s-1","tool":"bash","args":{"command":command},
+        }));
+        assert_eq!(reply["decision"], decision, "{command}: {reply}");
+    }
+}
+
 #[test]
 fn team_review_off_never_contacts_host_or_pushes_run_branch() {
     let host = pull_server::Server::new();

@@ -390,7 +390,7 @@ fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Opt
         None => home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json")),
     }
 }
-fn configured_path() -> Option<PathBuf> {
+pub(crate) fn configured_path() -> Option<PathBuf> {
     personal_path(
         std::env::var_os("ADLC_NEXT_SETTINGS"),
         std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
@@ -749,6 +749,20 @@ pub(crate) fn literal_command(tool: &str, args: &Value) -> Option<LiteralCommand
     }
     let command = args.get("command")?.as_str()?.trim();
     let exe = current_core()?;
+    if let Some(words) = adlc_paths::shell::literal_words(command)
+        && let [program, sub, action, key, answer] = words.as_slice()
+        && program == &exe
+        && sub == "settings"
+        && action == "set"
+        && matches!(
+            key.as_str(),
+            "owner.away" | "approval.express" | "planReview.team"
+        )
+    {
+        let definition = definitions().into_iter().find(|def| def.key == key)?;
+        return match_answer(&definition, answer)
+            .map(|value| LiteralCommand::Set(definition.key, value));
+    }
     let mut prefixes = vec![
         shell_quote(&exe),
         format!("'{}'", exe.replace('\'', "'\\''")),

@@ -483,6 +483,16 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
+        if crate::settings::configured_path()
+            .and_then(|path| std::path::absolute(path).ok())
+            .is_some_and(|path| {
+                adlc_paths::decide::writes_protected_file(&repo.top, &path, tool, args)
+            })
+        {
+            return Ok(
+                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the settings skill or ask the owner to change the setting in a terminal."}),
+            );
+        }
         let setting = match crate::settings::literal_command(tool, args) {
             Some(crate::settings::LiteralCommand::List) => {
                 return Ok(json!({"ok":true,"decision":"allow"}));
@@ -493,11 +503,7 @@ impl Engine {
         let guarded_setting = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
             || !adlc_paths::tools::known_tool(tool)
         {
-            let commands = adlc_paths::tools::command_texts(args)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|command| command.to_ascii_lowercase())
-                .collect::<Vec<_>>();
+            let commands = adlc_paths::tools::command_texts(args).unwrap_or_default();
             [
                 (
                     "owner.away",
@@ -521,7 +527,11 @@ impl Engine {
             .into_iter()
             .find(|(key, spelling, _, _)| {
                 setting.as_ref().map_or_else(
-                    || commands.iter().any(|command| command.contains(spelling)),
+                    || {
+                        commands
+                            .iter()
+                            .any(|command| adlc_paths::shell::mentions_setting(command, spelling))
+                    },
                     |(setting, _)| setting == key,
                 )
             })
