@@ -2560,6 +2560,33 @@ fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
     Ok(commands)
 }
 
+/// The only shell reads admitted during test-config repair.
+pub(crate) fn repair_git_status(command: &str) -> bool {
+    if command.contains(['\0', '\r', '#']) {
+        return false;
+    }
+    let Ok(tokens) = tokenise(command) else {
+        return false;
+    };
+    let Some(words) = tokens
+        .iter()
+        .map(|token| match token {
+            Token::Word(word) if word.plain && !word.assignment => word.literal().ok(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    matches!(
+        words.as_slice(),
+        ["git", "status"]
+            | ["git", "status", "--short"]
+            | ["git", "-C", ".", "status"]
+            | ["git", "-C", ".", "status", "--short"]
+    )
+}
+
 /// Read the words of one literal command, including its leading assignments.
 pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
     if command.contains(['\0', '\r']) || crate::broad::has_glob_markers(command) {

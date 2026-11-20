@@ -111,11 +111,6 @@ mod named_issue {
         ) -> Self {
             let repo = Repo::new("named-issue");
             repo.init();
-            let config_path = repo.0.join(".adlc/config.json");
-            let mut config: Value =
-                serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-            config["test"] = json!({"command":"git --version"});
-            fs::write(config_path, config.to_string()).unwrap();
             repo.git(&["add", "--", ".gitignore", ".adlc/config.json"]);
             repo.git(&["commit", "-m", "Allow plan documents"]);
             if let Some(origin) = origin {
@@ -1283,7 +1278,7 @@ fn dispatch_names_the_configured_planner_model() {
     let mut model = Model::builtin("planning-configured-model");
     model.replay(vec![Call::write(
         ".adlc/config.json",
-        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
+        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}},"test":{"command":"git status --short"}}"#,
     )]);
     let reply = model.one(Call::send_with(
         "start",
@@ -1381,7 +1376,10 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
     assert_eq!(entry["request"]["step"], "plan");
     assert_eq!(entry["request"]["session"], "s-retry");
     assert_eq!(entry["reply"]["refusal"], reply["refusal"]);
-    model.replay(vec![Call::write(".adlc/config.json", "{}")]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"test":{"command":"git status --short"}}"#,
+    )]);
     let reply = model.one(Call::send_with(
         "done",
         json!({"step":"plan", "session":"s-retry"}),
@@ -1448,6 +1446,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     if !support::signing::ssh(&model.repo) {
         return;
     }
+    support::planning::commit(&model.repo, ".adlc/config.json");
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),

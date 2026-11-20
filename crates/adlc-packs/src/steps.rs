@@ -225,7 +225,7 @@ pub(crate) fn selected_test(
     top: &Path,
     files: &[String],
 ) -> Result<config::SelectedTest, PackError> {
-    config::select_test_command(top, files)?.ok_or_else(|| PackError::new("The repository has no test.command.",
+    config::select_test_command(top, files)?.ok_or_else(|| PackError::new(config::MISSING_TEST_COMMAND,
         "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
 }
 

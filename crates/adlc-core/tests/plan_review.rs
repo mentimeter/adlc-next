@@ -28,7 +28,7 @@ fn setup(team: bool, host: &pull_server::Server) -> (Model, PathBuf) {
     let model = Model::builtin("team-review").with_env(host_env(host));
     std::fs::write(
         model.repo.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
+        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
     ).unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");
     let origin = model.repo.join(".git/origin");
@@ -1000,7 +1000,7 @@ fn express_uses_the_run_signer() {
         ),
         Call::write(
             ".adlc/config.json",
-            r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"git status --short"}}"#,
         ),
     ]);
     let packet = approval_packet(&mut model);
@@ -1017,6 +1017,44 @@ fn express_uses_the_run_signer() {
 }
 
 #[test]
+fn test_command_trust_root_falls_back_to_normal_approval_with_express_on() {
+    let mut model = Model::builtin("test-command-express")
+        .with_personal_settings()
+        .with_env(vec![("ADLC_NEXT_STEP_TABLE", "builtin".into())]);
+    model.replay(vec![
+        Call::write(
+            ".git/personal/settings.json",
+            r#"{"approval":{"express":true}}"#,
+        ),
+        Call::write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#),
+    ]);
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    let start = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows","capabilities":{"approvalPrompt":true}}),
+    ));
+    let run = start["run"].as_str().unwrap();
+    support::planning::write_plan(&model.repo, run);
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    let question = model.one(Call::send("done"));
+    assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
+    let answer = model.one(Call::send_with(
+        "answer",
+        json!({"question":"test-command","text":"git status --short"}),
+    ));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let mut approval = model.one(Call::send("done"));
+    if approval["step"] == "questions" {
+        approval = model.one(Call::send("done"));
+    }
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    assert_eq!(approval["waitingFor"], "owner", "{approval}");
+    assert_eq!(approval["approvalPrompt"]["tool"], "question");
+    let signal = model.one(Call::send_with("why", json!({"step":"trust-root-change"})));
+    assert_eq!(signal["present"], true, "{signal}");
+}
+
+#[test]
 fn a_real_run_with_unclear_request_still_asks_a_person() {
     use std::path::Path;
     use std::time::Duration;
@@ -1024,7 +1062,7 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git --version"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".adlc/config.json");
@@ -1096,7 +1134,7 @@ fn eval_keeps_its_own_approval_policy_with_express_on() {
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".adlc/config.json");

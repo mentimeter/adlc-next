@@ -23,7 +23,6 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
 #[test]
 fn binary_table_starts_with_plan() {
     let repo = scratch_repo("cli-builtin");
-    support::configure_test_command(&repo);
     let out = support::command()
         .args(["start", "Export rows"])
         .env_remove("ADLC_NEXT_STEP_TABLE")
@@ -38,7 +37,6 @@ fn binary_table_starts_with_plan() {
 #[test]
 fn stubs_cannot_finish_a_planning_run() {
     let repo = scratch_repo("cli-table-binding");
-    support::configure_test_command(&repo);
     let default = |args: &[&str]| {
         let out = support::command()
             .args(args)
@@ -72,7 +70,6 @@ fn stubs_cannot_finish_a_planning_run() {
 #[test]
 fn table_mismatch_is_refused_for_tool_before() {
     let repo = scratch_repo("cli-tool-table-binding");
-    support::configure_test_command(&repo);
     let out = support::command()
         .args(["start", "Export rows"])
         .env_remove("ADLC_NEXT_STEP_TABLE")

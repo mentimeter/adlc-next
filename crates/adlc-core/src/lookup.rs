@@ -10,7 +10,9 @@ use crate::state;
 use crate::steps::StepTable;
 use adlc_packs::static_commands::{Resolver, Source};
 use adlc_paths::config;
-use adlc_paths::decide::{Decision, Listed, ListedWord, RunLookup, StepContext};
+use adlc_paths::decide::{
+    Decision, GuardedStep, Listed, ListedWord, RunLookup, StepContext, TestConfigRepair,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -98,15 +100,26 @@ impl<'a> StoreLookup<'a> {
     /// A fresh single-run lookup for callers inspecting one run's current phase.
     pub fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
-        self.context(&run)
+        self.context(&run).map(|guarded| guarded.context)
     }
 }
 
 impl RunLookup for StoreLookup<'_> {
     fn runs_for_session(&self, session: &str) -> Result<Vec<(String, StepContext)>, Decision> {
+        self.guarded_runs_for_session(session).map(|runs| {
+            runs.into_iter()
+                .map(|(run, guarded)| (run, guarded.context))
+                .collect()
+        })
+    }
+
+    fn guarded_runs_for_session(
+        &self,
+        session: &str,
+    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
         if session != self.session {
             return StoreLookup::new(self.repo, self.table, session, None)
-                .runs_for_session(session);
+                .guarded_runs_for_session(session);
         }
         self.runs.as_ref().map_err(Clone::clone)?
             .iter()
@@ -191,14 +204,19 @@ fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
 }
 
 impl StoreLookup<'_> {
-    fn context(&self, run: &state::RunState) -> Option<StepContext> {
+    fn context(&self, run: &state::RunState) -> Option<GuardedStep> {
         let step = crate::signals::step_at(
             &state::run_dir(&self.repo.common_dir, &run.run),
             self.table,
             run.open,
         )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
-        let harness_owned = config::load_harness_owned(&self.repo.top).unwrap_or_default();
+        let test_repair = step.id == "test-first" && crate::test_command::repairing(self.repo, run);
+        let harness_owned = if test_repair {
+            Vec::new()
+        } else {
+            config::load_harness_owned(&self.repo.top).unwrap_or_default()
+        };
         let mut frozen =
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
@@ -257,7 +275,7 @@ impl StoreLookup<'_> {
                     .map(|parent| parent.to_string_lossy().replace('\\', "/"))
             })
             .collect();
-        Some(StepContext {
+        let context = StepContext {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
@@ -277,6 +295,17 @@ impl StoreLookup<'_> {
             },
             frozen: frozen.into_iter().collect(),
             harness_owned,
+        };
+        let test_config_repair = if !test_repair {
+            TestConfigRepair::Inactive
+        } else if crate::test_command::repair_config_writable(&self.repo.top) {
+            TestConfigRepair::Writable
+        } else {
+            TestConfigRepair::Blocked
+        };
+        Some(GuardedStep {
+            context,
+            test_config_repair,
         })
     }
 }

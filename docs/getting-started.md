@@ -69,11 +69,15 @@ adlc-next init
 
 Review `.adlc/config.json`. Init reports Rust and TypeScript packs and adds only missing `test`, `signing` and
 `models` sections. It keeps every present value and never commits anything. If it finds both Cargo and package
-tests, choose one and set `test.command`. Add that command yourself if none was found; `test.scopes` still needs a
-fallback `test.command`. Start refuses a missing command when the initial steps need one. If signing was skipped,
+tests, choose one and set `test.command`. Add that command yourself if none was found. If signing was skipped,
 set `signing.emailDomain` to your signing identity's lowercase domain; GitHub noreply domains are not accepted.
 
 Commit `.adlc/config.json` **before starting a run**. It is a trust-root file; changing it during a run adds checks.
+If a run needs tests and has no test command, it asks after you commit the plan and before approval. Pick a
+suggested command or type your own. The core commits only `.adlc/config.json` and shows the command in the
+approval prompt. That commit still counts as a trust-root change.
+If you gave the wrong command, edit and commit `.adlc/config.json` on the run branch in your terminal before
+approving, then call `done` or `next`. The next approval prompt shows the corrected command.
 
 In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected
 packages. The TypeScript pack prefers it to the repo-wide check when its text and root package manager

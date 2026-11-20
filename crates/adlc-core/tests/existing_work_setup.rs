@@ -36,18 +36,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(label: &str) -> Self {
-        Self::with_base_config(label, BASE_CONFIG)
-    }
-    fn with_test_command(label: &str) -> Self {
-        Self::with_base_config(
-            label,
-            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git --version"}}"#,
-        )
-    }
-    fn with_base_config(label: &str, config: &str) -> Self {
         let repo = support::scratch_repo(label);
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-        std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+        std::fs::write(repo.join(".adlc/config.json"), BASE_CONFIG).unwrap();
         std::fs::write(repo.join(".gitignore"), BASE_IGNORE).unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "Base"]);
@@ -177,10 +168,10 @@ fn next_without_run_on_a_setup_only_branch_does_not_offer_existing_work() {
 
 #[test]
 fn an_added_config_key_init_does_not_write_is_not_setup() {
-    let mut f = Fixture::with_test_command("setup-review-key");
+    let mut f = Fixture::new("setup-review-key");
     f.write(
         ".adlc/config.json",
-        "{\"signing\":{\"mode\":\"unsigned\"},\"test\":{\"command\":\"git --version\"},\"review\":{\"reviewers\":{\"spec-diff\":{\"files\":5}}}}\n",
+        "{\"signing\":{\"mode\":\"unsigned\"},\"review\":{\"reviewers\":{\"spec-diff\":{\"files\":5}}}}\n",
     );
     f.commit("Change review settings");
     f.assert_existing_work();
@@ -188,10 +179,10 @@ fn an_added_config_key_init_does_not_write_is_not_setup() {
 
 #[test]
 fn a_changed_config_value_is_not_setup() {
-    let mut f = Fixture::with_test_command("setup-changed-value");
+    let mut f = Fixture::new("setup-changed-value");
     f.write(
         ".adlc/config.json",
-        "{\"signing\":{\"mode\":\"unsigned\",\"emailDomain\":\"example.test\"},\"test\":{\"command\":\"git --version\"}}\n",
+        "{\"signing\":{\"mode\":\"unsigned\",\"emailDomain\":\"example.test\"}}\n",
     );
     f.commit("Change signing");
     f.assert_existing_work();
@@ -256,7 +247,7 @@ fn a_config_symlink_to_an_unchanged_file_is_not_setup() {
 
 #[test]
 fn another_ignore_line_is_not_setup() {
-    let mut f = Fixture::with_test_command("setup-other-line");
+    let mut f = Fixture::new("setup-other-line");
     f.write(
         ".gitignore",
         &format!("{BASE_IGNORE}!/.adlc/changes/\n!/.adlc/changes/**\nsrc/\n"),
@@ -267,7 +258,7 @@ fn another_ignore_line_is_not_setup() {
 
 #[test]
 fn a_mixed_commit_stays_existing_work() {
-    let mut f = Fixture::with_test_command("setup-mixed");
+    let mut f = Fixture::new("setup-mixed");
     f.write(
         ".gitignore",
         &format!("{BASE_IGNORE}!/.adlc/changes/\n!/.adlc/changes/**\n"),

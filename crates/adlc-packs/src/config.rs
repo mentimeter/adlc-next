@@ -3,6 +3,8 @@ use crate::PackError;
 use serde_json::Value;
 use std::path::Path;
 
+pub const MISSING_TEST_COMMAND: &str = "The repository has no test.command.";
+
 pub fn static_checks(
     top: &Path,
     packs: &[crate::manifest::Pack],

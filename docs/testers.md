@@ -96,6 +96,11 @@ The maintainer sets up the monorepo that most testers work in. Do not run `adlc-
 tell the maintainer. Run init only in a repository nobody has set up yet; follow
 [step 3 of getting started](getting-started.md#3-prepare-and-commit-repository-settings).
 
+If a run needs tests and no command resolves, it asks for one before approving the plan. The core commits
+your answer and shows the command for approval. In an older run already at `test-first`, follow the refusal:
+add the missing command and commit only `.adlc/config.json`. If the run handed over, answer `retry`, then call
+`done test-first`.
+
 Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
 A cold first build eats into a step's time budget.
 

@@ -131,7 +131,6 @@ fn debug_log_failure_recovers_paid_reply() {
 
 fn paid_reply_survives_evidence_failure(file: &str) {
     let repo = scratch_repo("provider-evidence-failure");
-    support::configure_test_command(&repo);
     let started = run(&repo, &["start", "Synthetic change"], None, None);
     assert!(started.status.success());
     let start: Value = serde_json::from_slice(&started.stdout).unwrap();
@@ -224,7 +223,6 @@ fn debug_provider_answers_from_stub() {
 #[test]
 fn provider_call_log_matches_engine_shape() {
     let repo = scratch_repo("provider-log-shape");
-    support::configure_test_command(&repo);
     let started = run(&repo, &["start", "Synthetic change"], None, None);
     assert!(started.status.success());
     let start: Value = serde_json::from_slice(&started.stdout).unwrap();
@@ -342,7 +340,6 @@ fn scan(path: &Path, key: &str) {
 #[test]
 fn key_never_appears_in_run_log() {
     let repo = scratch_repo("provider-key-scan");
-    support::configure_test_command(&repo);
     let raw = secret();
     let started = run(&repo, &["start", "Synthetic change"], None, None);
     assert!(started.status.success());

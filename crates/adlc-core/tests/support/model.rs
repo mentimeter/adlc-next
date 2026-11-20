@@ -68,7 +68,11 @@ impl Model {
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            r#"{"signing":{"mode":"unsigned"}}"#,
+            if table == "planning" {
+                r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#
+            } else {
+                r#"{"signing":{"mode":"unsigned"}}"#
+            },
         )
         .unwrap();
         // Person approval statements bind to a real, synthetic commit.

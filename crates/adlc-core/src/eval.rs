@@ -459,10 +459,10 @@ fn moment(q: &Question) -> &'static str {
         "not-run"
     } else if q.id.starts_with("design-loop") {
         "design-loop"
-    } else if q
-        .id
-        .strip_prefix('D')
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    } else if q.id == crate::test_command::QUESTION
+        || q.id
+            .strip_prefix('D')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     {
         "questions"
     } else {
@@ -624,6 +624,9 @@ impl EvalMode {
 }
 
 fn valid_answer(q: &Question, answer: &str) -> bool {
+    if q.id == crate::test_command::QUESTION {
+        return crate::test_command::valid_answer(answer);
+    }
     !answer.trim().is_empty() && (q.options.is_empty() || q.options.iter().any(|o| o == answer))
 }
 

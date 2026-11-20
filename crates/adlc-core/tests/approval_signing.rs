@@ -78,7 +78,7 @@ fn setup_with_start(
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"}}"#,
+        r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"},"test":{"command":"npm test"}}"#,
     )
     .unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

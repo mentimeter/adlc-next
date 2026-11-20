@@ -1,5 +1,6 @@
 use crate::{Grammar, MutatorError, wasm};
 use std::{
+    ops::ControlFlow,
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -35,7 +36,13 @@ impl Loaded {
     }
     pub fn parse(&mut self, bytes: &[u8]) -> Result<Tree, MutatorError> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut progress = |_: &tree_sitter::ParseState| Instant::now() >= deadline;
+        let mut progress = |_: &tree_sitter::ParseState| {
+            if Instant::now() >= deadline {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
         self.parser
             .parse_with_options(
                 &mut |offset, _| &bytes[offset..],

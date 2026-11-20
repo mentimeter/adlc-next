@@ -7,25 +7,6 @@ use support::{BIN, scratch_repo};
 
 fn engine() -> (std::path::PathBuf, Engine) {
     let repo = scratch_repo("adapter-ops");
-    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-    std::fs::write(
-        repo.join(".adlc/config.json"),
-        r#"{"test":{"command":"git --version"}}"#,
-    )
-    .unwrap();
-    for args in [
-        &["add", "-f", ".adlc/config.json"][..],
-        &["commit", "--no-gpg-sign", "-qm", "Synthetic config"],
-    ] {
-        assert!(
-            std::process::Command::new("git")
-                .current_dir(&repo)
-                .args(args)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
     let engine = Engine::new(repo.clone(), steps::builtin());
     (repo, engine)
 }
@@ -358,7 +339,7 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"test":{"command":"git --version"},"policy":".adlc/absent.json","worktree":{"mode":"invalid"}}"#,
+        r#"{"policy":".adlc/absent.json","worktree":{"mode":"invalid"}}"#,
     )
     .unwrap();
     for args in [
@@ -534,6 +515,13 @@ fn turn_ended_nudges_only_the_owner() {
 #[test]
 fn turn_ended_stops_after_three_nudges_per_step() {
     let (repo, e) = engine();
+    std::fs::create_dir(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::planning::commit(&repo, ".adlc/config.json");
     let r = started(&e);
     assert_eq!(r["step"], "plan");
     for _ in 0..3 {

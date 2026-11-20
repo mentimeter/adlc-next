@@ -346,6 +346,21 @@ fn tool_before_reply_shapes() {
 }
 
 #[test]
+fn tool_before_repair_mode_requires_a_boolean() {
+    let mut input = good_input();
+    input["context"]["testConfigRepair"] = json!("true");
+    let reply = tool_before_reply(&input);
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("testConfigRepair"),
+        "{reply}"
+    );
+    assert!(reply.get("decision").is_none(), "{reply}");
+}
+
+#[test]
 fn tool_before_reply_names_the_missing_field() {
     let cases: [(&[&str], &str); 8] = [
         (&["context"], "context"),
