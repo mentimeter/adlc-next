@@ -1009,17 +1009,13 @@ fn owned_files<'a>(
         .filter(move |file| pack.owns(file) && top.join(file).is_file())
 }
 
-pub fn static_check_packet(
-    top: &Path,
-    run_dir: &Path,
-) -> Result<(Vec<serde_json::Value>, Vec<String>), PackError> {
+pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
     let base = changes::base(run_dir)?;
     let files = changes::changed_files(top, &base)?;
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, packs)?;
     let resolver = Resolver::new(top, &base, &overrides);
     let mut entries = Vec::new();
-    let mut notes = Vec::new();
     for pack in packs {
         if owned_files(top, pack, &files).next().is_none() {
             continue;
@@ -1027,20 +1023,19 @@ pub fn static_check_packet(
         for check in &pack.static_checks {
             let key = format!("{}/{}", pack.id, check.id);
             let resolved = resolver.resolve(&key, check);
-            entries.push(serde_json::json!({
-                "check": key,
-                "command": resolved.command,
-                "source": resolved.source.name(),
-            }));
-            if let Some(fallback) = resolved.fallback {
-                notes.push(format!(
-                    "`{key}` uses the pack default: {}.",
-                    fallback.reason()
-                ));
-            }
+            let (action, reason) = match resolved.source {
+                Source::Config => ("runs", ".adlc/config.json staticChecks".into()),
+                Source::Script(name) => ("runs", format!("package.json script {name}").into()),
+                Source::Pack => match resolved.fallback {
+                    Some(fallback) => ("falls back to", fallback.reason()),
+                    None => continue,
+                },
+            };
+            let command = resolved.command.replace(['\r', '\n'], " ");
+            entries.push(format!("{key} {action} `{command}` ({reason})"));
         }
     }
-    Ok((entries, notes))
+    Ok((!entries.is_empty()).then(|| format!("Static checks: {}.", entries.join("; "))))
 }
 
 fn static_check_plan(

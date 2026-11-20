@@ -1159,11 +1159,6 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`.
-- **Proposed (#460).** `test-first`, `build` and `static-checks` packets include `staticChecks`, a list of
-  `{check, command, source}` with `source` equal to `config`, `script` or `pack`. Like the final static check step,
-  the list covers built-in packs that own at least one changed file that still exists. It can be empty before any
-  matching files change. In-process lint is shown as `adlc-lint <file>`. `staticCheckNotes`, when present,
-  explains a script fallback or says why the list is unavailable.
 - When the session that asks is the run's builder, the packet for `test-first`, `build` (when joined, or when the builder
   was named at `build` or later), `static-checks` and `mutation` has `dispatch: null` and an instruction that starts
   `Continue as the builder in this session`. At any other step, with open questions, or while the run waits for a
@@ -2549,7 +2544,10 @@ The manifest:
   selected manager's root lockfiles must be regular files with identical bytes, or absent on both sides.
   For npm, this includes `npm-shrinkwrap.json` and `package-lock.json`; for Bun, it includes both lockfile names.
   The root `package.json` `packageManager` field must also match, including whether it is present.
-  With no eligible script, use the shipped command. The packet explains script or package manager settings drift.
+  With no eligible script, use the shipped command. On `test-first`, `build` and `static-checks`, append one
+  sentence to the packet's `instruction` naming any selected script, config override, or script fallback and
+  its reason. Include only checks from built-in packs that own a changed file that still exists. Leave the
+  instruction unchanged if every applicable check uses its default without a script fallback.
   Only the TypeScript pack's typecheck has a script preference; security lint stays in process unless explicitly
   overridden. A script is only as safe as the files it reads, including nested package scripts, other tool configs
   and lifecycle hooks. Reviewers can inspect tracked changes to those files in the diff.

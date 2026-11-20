@@ -140,17 +140,24 @@ fn at_test_first_with_script(
 
 const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
 const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+const SCOPED_CHECK: &str = "Static checks: typescript/typecheck runs `npm run typecheck:affected` (package.json script typecheck:affected).";
+const PACK_FALLBACK: &str = "Static checks: typescript/typecheck falls back to `node node_modules/typescript/bin/tsc --noEmit`";
+
+fn packet_instruction(packet: &Value) -> &str {
+    assert!(packet.get("staticChecks").is_none(), "{packet}");
+    assert!(packet.get("staticCheckNotes").is_none(), "{packet}");
+    packet["instruction"].as_str().unwrap()
+}
 
 #[test]
-fn scoped_script_absence_shows_the_pack_command() {
+fn scoped_script_absence_leaves_the_instruction_unchanged() {
     let Some((mut model, _)) = at_test_first(false, false) else {
         return;
     };
     model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
     let packet = model.one(Call::send("next"));
-    assert_eq!(
-        packet["staticChecks"][0],
-        json!({"check":"typescript/typecheck","command":"node node_modules/typescript/bin/tsc --noEmit","source":"pack"}),
+    assert!(
+        !packet_instruction(&packet).contains("Static checks:"),
         "{packet}"
     );
 }
@@ -165,17 +172,16 @@ fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
         Call::write("bun.lock", ""),
     ]);
     let packet = model.one(Call::send("next"));
-    assert_eq!(
-        packet["staticChecks"][0]["command"], "npm run typecheck:affected",
+    assert!(
+        packet_instruction(&packet).ends_with(SCOPED_CHECK),
         "{packet}"
     );
     model.replay(vec![Call::write(".npmrc", "fund=false\n")]);
     let fallback = model.one(Call::send("next"));
-    assert_eq!(fallback["staticChecks"][0]["source"], "pack", "{fallback}");
+    let instruction = packet_instruction(&fallback);
+    assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
     assert!(
-        fallback["staticCheckNotes"][0]
-            .as_str()
-            .is_some_and(|note| note.contains("package manager settings changed")),
+        instruction.contains("package manager settings changed"),
         "{fallback}"
     );
 }
@@ -186,32 +192,36 @@ fn scoped_script_is_in_three_step_packets() {
         return;
     };
     let empty = model.one(Call::send("next"));
-    assert_eq!(empty["staticChecks"], json!([]), "{empty}");
+    assert!(
+        !packet_instruction(&empty).contains("Static checks:"),
+        "{empty}"
+    );
     model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
-    let expected = json!([
-        {"check":"typescript/typecheck","command":"npm run typecheck:affected","source":"script"},
-        {"check":"typescript/security-lint","command":"adlc-lint lint.json","source":"pack"}
-    ]);
     let first = model.one(Call::send("next"));
     assert_eq!(first["step"], "test-first");
-    assert_eq!(first["staticChecks"], expected, "{first}");
+    assert!(
+        packet_instruction(&first).ends_with(SCOPED_CHECK),
+        "{first}"
+    );
     let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
     model.replay(vec![Call::write(
         "package.json",
         package.replace("node scoped.mjs", "node changed.mjs"),
     )]);
     let fallback = model.one(Call::send("next"));
-    assert_eq!(fallback["staticChecks"][0]["source"], "pack", "{fallback}");
+    let instruction = packet_instruction(&fallback);
+    assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
     assert!(
-        fallback["staticCheckNotes"][0]
-            .as_str()
-            .is_some_and(|note| note.contains("must exist unchanged from the run base")),
+        instruction.contains("must exist unchanged from the run base"),
         "{fallback}"
     );
     model.replay(vec![Call::write("package.json", package)]);
     let build = model.one(Call::send("done"));
     assert_eq!(build["step"], "build", "{build}");
-    assert_eq!(build["staticChecks"], expected, "{build}");
+    assert!(
+        packet_instruction(&build).ends_with(SCOPED_CHECK),
+        "{build}"
+    );
     let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
     model.replay(vec![Call::write(
         "src/shipping.ts",
@@ -219,14 +229,33 @@ fn scoped_script_is_in_three_step_packets() {
     )]);
     let checks = model.one(Call::send("done"));
     assert_eq!(checks["step"], "static-checks", "{checks}");
-    assert_eq!(checks["staticChecks"], expected, "{checks}");
+    assert!(
+        packet_instruction(&checks).ends_with(SCOPED_CHECK),
+        "{checks}"
+    );
     let done = model.one(Call::send("done"));
     assert_eq!(done["step"], "mutation", "{done}");
-    assert!(done.get("staticChecks").is_none(), "{done}");
+    assert!(
+        !packet_instruction(&done).contains("Static checks:"),
+        "{done}"
+    );
     let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     assert_eq!(
         adlc_packs::steps::replaced_checks(&state).unwrap(),
         [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})]
+    );
+}
+
+#[test]
+fn static_check_config_override_is_named_in_the_instruction() {
+    let Some((mut model, _)) = at_test_first_with_script(false, true, true) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let packet = model.one(Call::send("next"));
+    assert!(
+        packet_instruction(&packet).ends_with("Static checks: typescript/typecheck runs `node node_modules/typescript/bin/tsc --noEmit --pretty` (.adlc/config.json staticChecks)."),
+        "{packet}"
     );
 }
 

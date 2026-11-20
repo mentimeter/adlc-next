@@ -102,7 +102,11 @@ fn base_proof_replaces_test_first_and_freezes_tests_before_build() {
     let packet = run.prove();
     assert_eq!(
         packet["instruction"],
-        "Call done. Only change code to make a failing check pass; never change the frozen tests."
+        concat!(
+            "Call done. Only change code to make a failing check pass; never change the frozen tests.",
+            " Static checks: rust/format runs `git --version` (.adlc/config.json staticChecks);",
+            " rust/clippy runs `git --version` (.adlc/config.json staticChecks)."
+        )
     );
     assert!(run.dir().join("frozen.json").exists());
     assert!(run.dir().join("ticket-lock.json").exists());

@@ -106,16 +106,6 @@ pub enum Source<'a> {
     Pack,
 }
 
-impl Source<'_> {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Config => "config",
-            Self::Script(_) => "script",
-            Self::Pack => "pack",
-        }
-    }
-}
-
 pub struct Resolved<'a> {
     pub command: Cow<'a, str>,
     pub source: Source<'a>,
