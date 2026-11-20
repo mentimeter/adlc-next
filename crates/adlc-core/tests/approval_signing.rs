@@ -1395,6 +1395,50 @@ fn typed_chat_keeps_split_token_fragments_out_of_the_judge_packet() {
 }
 
 #[test]
+fn typed_chat_redacts_indented_secrets_in_the_judge_packet_log_and_reply() {
+    let (_, repo, run, packet) = setup_chat();
+    let prefix = ["gh", "p", "_"].concat();
+    let left = "v".repeat(18);
+    let right = "z".repeat(18);
+    let first = ["opaque", "fixture"].join("-");
+    let second = ["remainder", "value"].join("-");
+    let known = format!("{first}{second}");
+    let references: Vec<_> = ["\n  ", "\n\t", "\r\n  "]
+        .into_iter()
+        .map(|wrap| format!("{prefix}{left}{wrap}{right}, {first}{wrap}{second}"))
+        .collect();
+    let note = format!("References: {}.", references.join("; "));
+    let words = format!("Ordinary line.\n  approve\n\n{note}");
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": note}));
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    let reply = typed_chat_with_env(
+        &repo,
+        &request,
+        Some(&judge),
+        [("GH_TOKEN", known.as_str())],
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let log = std::fs::read_to_string(typed_run_dir(&repo, &run).join("log.jsonl")).unwrap();
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    let text = reply["text"].as_str().unwrap();
+    for output in [&requests[0].body, &log, text] {
+        for fragment in [&prefix, &left, &right, &first, &second] {
+            assert!(
+                !output.contains(fragment),
+                "an indented secret fragment was kept"
+            );
+        }
+    }
+    let clean_note =
+        "References: [redacted], [redacted]; [redacted], [redacted]; [redacted], [redacted].";
+    let clean_answer = format!("Ordinary line. approve {clean_note}");
+    assert!(requests[0].body.contains(&clean_answer));
+    assert_eq!(typed_approval_event(&repo, &run)["words"], clean_answer);
+    assert!(text.contains(&format!("`{clean_note}`")));
+}
+
+#[test]
 fn typed_chat_redacts_a_secret_before_the_300_character_cut() {
     let (_, repo, run, packet) = setup_chat();
     let prefix = format!("Go ahead! {} ", "x".repeat(276));

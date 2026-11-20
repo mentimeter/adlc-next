@@ -15,8 +15,8 @@ pub fn scrub(text: &str, known: &[&str]) -> String {
     scrub_inner(text, known, false)
 }
 
-/// Also treats backticks and line breaks inside known values or tokens as
-/// formatting, not as the end of a secret. Use on text to be flattened.
+/// Also treats backticks and indented line breaks inside known values or tokens
+/// as formatting, not as the end of a secret. Use on text to be flattened.
 pub fn scrub_wrapped(text: &str, known: &[&str]) -> String {
     scrub_inner(text, known, true)
 }
@@ -42,6 +42,15 @@ fn formatting_break(byte: u8) -> bool {
     matches!(byte, b'`' | b'\r' | b'\n')
 }
 
+fn after_formatting_break(bytes: &[u8], at: usize) -> Option<usize> {
+    match bytes.get(at)? {
+        b'\r' if bytes.get(at + 1) == Some(&b'\n') => Some(horizontal(bytes, at + 2)),
+        b'\n' => Some(horizontal(bytes, at + 1)),
+        b'`' | b'\r' => Some(at + 1),
+        _ => None,
+    }
+}
+
 fn prefix_end(text: &str, prefix: &str, split: bool) -> Option<usize> {
     if text.starts_with(prefix) {
         return Some(prefix.len());
@@ -52,14 +61,8 @@ fn prefix_end(text: &str, prefix: &str, split: bool) -> Option<usize> {
     }
     let mut end = 0;
     for expected in prefix.bytes() {
-        while bytes
-            .get(end)
-            .is_some_and(|&byte| byte != expected && formatting_break(byte))
-        {
-            end += 1;
-        }
-        if bytes.get(end) != Some(&expected) {
-            return None;
+        while bytes.get(end) != Some(&expected) {
+            end = after_formatting_break(bytes, end)?;
         }
         end += 1;
     }
@@ -380,13 +383,29 @@ fn token(text: &str, split: bool) -> Option<usize> {
     };
     for prefix in prefixes {
         if let Some(start) = prefix_end(text, prefix, split) {
+            // Fixed-width credentials cannot continue onto the next line once
+            // their payload is complete. Other token shapes vary in length.
+            let complete = match *prefix {
+                "AKIA" => 16,
+                "github_pat_" => 82,
+                _ if prefix.starts_with("gh") => 36,
+                _ => usize::MAX,
+            };
+            let bytes = text.as_bytes();
             let mut count = 0;
             let mut end = start;
-            for (i, byte) in text[start..].bytes().enumerate() {
+            let mut at = start;
+            while let Some(&byte) = bytes.get(at) {
                 if byte.is_ascii_alphanumeric() || extra.contains(&byte) {
-                    end = start + i + 1;
+                    at += 1;
+                    end = at;
                     count += 1;
-                } else if !split || !formatting_break(byte) {
+                } else if split
+                    && (count < complete || byte == b'`')
+                    && let Some(next) = after_formatting_break(bytes, at)
+                {
+                    at = next;
+                } else {
                     break;
                 }
             }

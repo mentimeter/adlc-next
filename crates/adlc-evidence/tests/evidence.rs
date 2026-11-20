@@ -418,3 +418,37 @@ fn scrub_redacts_tokens_split_by_formatting() {
         "Label: [redacted], [redacted]."
     );
 }
+
+#[test]
+fn wrapped_scrub_redacts_indented_continuations_without_joining_prose() {
+    let prefix = ["gh", "p", "_"].concat();
+    let left = "v".repeat(18);
+    let right = "z".repeat(18);
+    let first = ["fixture", "opaque"].join("-");
+    let second = ["tail", "value"].join("-");
+    let known = format!("{first}{second}");
+    for wrap in ["\n  ", "\n\t", "\r\n  "] {
+        let text = format!("{prefix}{left}{wrap}{right}, {first}{wrap}{second}.");
+        assert_eq!(
+            adlc_evidence::scrub_wrapped(&text, &[&known]),
+            "[redacted], [redacted]."
+        );
+        let prose = format!("ordinary line{wrap}approve");
+        assert_eq!(adlc_evidence::scrub_wrapped(&prose, &[&known]), prose);
+        let finished = format!("{prefix}{left}{right}{wrap}approve");
+        assert_eq!(
+            adlc_evidence::scrub_wrapped(&finished, &[&known]),
+            format!("[redacted]{wrap}approve")
+        );
+        // The ordinary scrubber still treats an indented line as a boundary.
+        assert_eq!(
+            adlc_evidence::scrub(&text, &[&known]),
+            format!("[redacted]{wrap}{right}, {first}{wrap}{second}.")
+        );
+    }
+    let same_line = format!("{prefix}{left} {right}, {first} {second}.");
+    assert_eq!(
+        adlc_evidence::scrub_wrapped(&same_line, &[&known]),
+        format!("[redacted] {right}, {first} {second}.")
+    );
+}
