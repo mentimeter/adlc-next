@@ -708,8 +708,8 @@ last-modified time is the real current time, not the future time used to invalid
   (new test files may be added); at least one test file was added; and no test file is a symbolic link or resolves
   outside the repository. Each added file must be named like a test (a TypeScript name with `.test.` or `.spec.`
   before its extension; any Rust file the pack's `testFiles` match), must not sit under a `__mocks__` folder, and
-  must not share its path without the extension with another file, because a runner may load it in that file's
-  place. Text appended to an earlier test file can disable the test that made the kill, so any
+  must not share its path without the extension, ignoring ASCII case, with another file, because a runner may load
+  it in that file's place. Text appended to an earlier test file can disable the test that made the kill, so any
   edit to one runs every mutant. A carried mutant keeps its saved outcome,
   command and time and records `carried: true`. Survivors, `pending`, `invalid`, `unviable` and `timeout` mutants
   run again. When any condition fails, every mutant runs, as before. The baseline always runs again for a new key.

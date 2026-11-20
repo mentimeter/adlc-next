@@ -95,6 +95,13 @@ fn safe_additions<'a>(
     paths: &BTreeSet<&str>,
     added: impl Iterator<Item = &'a str>,
 ) -> bool {
+    // Default macOS and Windows file systems ignore case when a runner resolves a path.
+    let stem = |path: &str| {
+        Path::new(&path.to_ascii_lowercase())
+            .with_extension("")
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut stems = BTreeMap::new();
     for path in added {
         if path
@@ -113,17 +120,15 @@ fn safe_additions<'a>(
         {
             return false;
         }
-        if stems.insert(file.with_extension(""), path).is_some() {
+        if stems.insert(stem(path), path).is_some() {
             return false;
         }
     }
     // Include non-test and unchanged tracked paths: module resolution can
     // choose the added test where a runner used to load one of those files.
-    paths.iter().all(|path| {
-        stems
-            .get(&Path::new(path).with_extension(""))
-            .is_none_or(|added| added == path)
-    })
+    paths
+        .iter()
+        .all(|path| stems.get(&stem(path)).is_none_or(|added| added == path))
 }
 
 #[cfg(test)]
@@ -253,6 +258,11 @@ mod regression {
     fn added_test_with_the_stem_of_a_tracked_file_cancels_carry() {
         assert!(!can_carry_added_test("src/x.test.ts", "src/x.test.js"));
         assert!(!can_carry_added_test("src/x.test.css", "src/x.test.js"));
+    }
+
+    #[test]
+    fn added_test_whose_stem_differs_only_in_case_cancels_carry() {
+        assert!(!can_carry_added_test("src/x.test.ts", "src/X.test.js"));
     }
 
     #[test]
