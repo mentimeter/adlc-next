@@ -690,7 +690,8 @@ last-modified time is the real current time, not the future time used to invalid
 - **Related tests.** A mutant runs only the tests that cover its file when the pack can name them, and stops at the
   first failure the runner reports. The TypeScript pack does this when the selected test command's words end in
   exactly `vitest run` (it runs `vitest related <file> --run --bail=1` with the same words before `vitest`) or in
-  exactly `jest` (it appends `--findRelatedTests <file> --bail`). Other packs, including Rust, have no related form
+  exactly `jest` (it appends `--findRelatedTests <file> --bail`), when the words before the runner are nothing or
+  one of the pack's `mutation.relatedPrefixes`, such as `npx` or `pnpm exec`. Other packs, including Rust, have no related form
   yet, so their mutants run the selected command. Before any
   mutant uses a related command, that command runs once on the unmutated tree under the same deadline; it must pass
   and, for TypeScript, find a test. Otherwise, and for every other command, the mutant runs the selected test
@@ -712,9 +713,9 @@ last-modified time is the real current time, not the future time used to invalid
   command and time and records `carried: true`. Survivors, `pending`, `invalid`, `unviable` and `timeout` mutants
   run again. When any condition fails, every mutant runs, as before. The baseline always runs again for a new key.
   The saved result is run state under the path rules, not a signed record.
-  Packs are data: the TypeScript forms live in the pack's `pack.json` under `mutation.related`, each with the command
-  words it must end in, the words that replace or follow them (with `{file}` for the mutated file) and whether the
-  related baseline must report a test. The mutation code holds no language-specific form.
+  Packs are data: the TypeScript forms live in the pack's `pack.json` under `mutation.related` (`endsWith`, `args`
+  with `{file}` for the mutated file as one word, `requireTest`), with `mutation.relatedPrefixes` and
+  `mutation.addedTestNames`. The manifest loader refuses unknown or malformed keys. The mutation code holds no language-specific form.
 - **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
   pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
   match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
