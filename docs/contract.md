@@ -782,7 +782,7 @@ The chat prompt check requires this block inside the shown plan text.
   person then cancels; it is not part of the statement.
 - **Chat (proposed, #276):** with an adapter that reports `approvalPrompt` (§8), the step packet carries the prompt
   (§7.2). The agent shows it with the harness's own question prompt, which only the person's client answers. The
-  person picks `Approve` or `Change` in the chat that holds the run, or in an ancestor of it (the chat that started the
+  person answers in the chat that holds the run, or in an ancestor of it (the chat that started the
   subagent holding the run). The adapter gives the answered prompt to
   `adlc-next approve --chat`, which reads one JSON object on stdin:
   `{"session": S, "input": <question arguments>, "answers": [[label]]}`.
@@ -794,13 +794,31 @@ The chat prompt check requires this block inside the shown plan text.
   - the run's approval question for the current covered plan is open;
   - the prompt has one question with the header `Plan approval`;
   - the prompt shows the core's rendering of the plan that is covered now;
-  - the answer is `Approve`.
+  - the person picks `Approve` or gives a typed approval inside that prompt.
 
-  Any other answer signs nothing. `T` names the `change` flow for `Change` or a typed answer; for a typed answer it
-  also asks the agent to reply and show the prompt again. Its quote removes backticks, collapses whitespace, and
-  is at most 300 characters, including an ellipsis when shortened. Malformed answers are reported separately from
-  a stopped prompt. If the person stops the prompt or types `approve` outside it, the agent says nothing was signed,
-  then shows the same prompt again or offers `adlc-next approve`.
+  **Proposed (#476).** A typed `approve` or `approved` signs without a model call. The core trims surrounding
+  whitespace and ASCII punctuation and ignores ASCII case; the remaining word must match exactly. `Change`, `change`,
+  `changes`, `reject`, `rejected`, and `no` use the `change` flow without a model call. Prompts that allow multiple
+  answers sign nothing.
+
+  For other typed answers, the `judge` sees only a fixed core description of the prompt and the person's scrubbed
+  answer as quoted data, never as instructions.
+  It gets one call, no fallback call, and at most 60 seconds. It returns `{"approve": bool, "note": string|null}`.
+  Only clear approval with no plan change, condition, question, or hedge signs. If it signs and the judge gives a
+  note found in the cleaned answer, the agent quotes the note back. A missing judge, failed call, unreadable reply,
+  unsaved spend record, or non-approval signs nothing. The agent says why and asks the person to click `Approve` or
+  type `approve` inside the prompt. The agent replies to what the person wrote, uses the `change` flow if they
+  asked for changes, and shows the prompt again. Logged `words` and quotes to the agent are scrubbed, cleaned,
+  and capped at 300 characters, including an ellipsis when shortened.
+
+  A typed answer to an older covered plan signs nothing. If two covered plans render the same way, use the
+  terminal to approve. The signed statement is unchanged. The `plan-approved` run log entry has `source: chat-typed`
+  and `words` with the cleaned, capped answer, plus `judge` with the model ID when the judge decided. A click still
+  logs `source: chat`. The adapter sends only the answer text, so the exact option label `Approve` is treated as
+  a click. Eval runs and eval processes cannot use chat approval.
+
+  Malformed answers are reported separately from a stopped prompt. If the person stops the prompt or types `approve`
+  outside it, the agent says nothing was signed, then shows the same prompt again or offers `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
   **Proposed (#459).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
@@ -1378,7 +1396,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
-| `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals |
+| `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -1408,6 +1426,7 @@ The judge tries Jev at most once, with no effort override and the cheap call lim
 an unusable typed answer, the resolved cheap judge answers once instead. A configured judge strength changes that
 fallback. A pinned judge skips Jev and fallback. The run log and spend records name the model that answered.
 A billed but unusable Jev reply keeps its own spend entry. If spend cannot be saved, stop without another paid call.
+Chat approval uses the first model selected for the judge role and never tries another after a call.
 Gateway model discovery has a ten-second limit. Cache its result, including failure, per process and gateway base URL.
 
 ### 7.5 Eval mode

@@ -7,6 +7,10 @@ use adlc_core::{
     git, planning, state, steps,
 };
 use adlc_evidence::*;
+use adlc_models::{
+    ApiKey, GatewayProvider,
+    stub::{Response, Stub},
+};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -1160,6 +1164,507 @@ fn chat_answers_other_than_approve_sign_nothing() {
         "{text}"
     );
     assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+fn typed_chat(repo: &Path, request: &Value, judge: Option<&Stub>) -> Value {
+    typed_chat_with_env(repo, request, judge, [])
+}
+
+fn typed_chat_with_env<'a>(
+    repo: &Path,
+    request: &Value,
+    judge: Option<&Stub>,
+    env: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Value {
+    use std::io::Write;
+    let mut command = support::command();
+    if let Some(judge) = judge {
+        command
+            .env(ApiKey::ENV, ["synthetic", "key"].join("-"))
+            .env(GatewayProvider::BASE_ENV, judge.url());
+    }
+    let mut child = command
+        .envs(env)
+        .current_dir(repo)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+fn fake_approval_judge(repo: &Path, answer: Value) -> Stub {
+    let path = repo.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["models"] = json!({"roles":{"judge":"synthetic/judge"}});
+    std::fs::write(path, config.to_string()).unwrap();
+    Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model": "synthetic/judge",
+            "choices": [{"message": {"content": answer.to_string()}}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 3}
+        }),
+    )])
+}
+
+fn typed_run_dir(repo: &Path, run: &str) -> std::path::PathBuf {
+    state::run_dir(&git::discover(repo).unwrap().common_dir, run)
+}
+
+fn typed_approval_event(repo: &Path, run: &str) -> Value {
+    std::fs::read_to_string(typed_run_dir(repo, run).join("log.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["event"] == "plan-approved")
+        .unwrap()
+}
+
+#[test]
+fn typed_chat_exact_approve_records_the_owners_words_without_a_judge() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = Stub::start(vec![]);
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "approve");
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(reply["text"].as_str().unwrap().contains("typed"), "{reply}");
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let event = typed_approval_event(&repo, &run);
+    assert_eq!(event["source"], "chat-typed");
+    assert_eq!(event["words"], "approve");
+    assert!(event.get("judge").is_none(), "{event}");
+    let (commit, _) = read_chain(&repo, &run).unwrap().pop().unwrap();
+    assert_eq!(
+        approval_source(&repo, &commit).unwrap(),
+        Some(ApprovalSource::Chat)
+    );
+    assert!(judge.requests().is_empty());
+    assert!(judge.catalogue_requests().is_empty());
+}
+
+#[test]
+fn typed_chat_normalizes_case_and_surrounding_punctuation() {
+    let (_, repo, run, packet) = setup_chat();
+    let request = chat_request(
+        "synthetic",
+        &packet["approvalPrompt"]["args"],
+        "  `Approved!`\n",
+    );
+    let reply = typed_chat(&repo, &request, None);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert_eq!(typed_approval_event(&repo, &run)["words"], "Approved!");
+}
+
+#[test]
+fn typed_chat_judged_approval_quotes_note_and_records_spend() {
+    let (_, repo, run, packet) = setup_chat();
+    let note = format!("  Thanks,\n `team`! {}  ", "x".repeat(310));
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": note}));
+    let words = format!("Go ahead!\n```\n{note}");
+    let mut input = packet["approvalPrompt"]["args"].clone();
+    let shown = input["questions"][0]["question"].as_str().unwrap();
+    input["questions"][0]["question"] = json!(format!(
+        "Extra text before.\n\n{shown}\n\nExtra text after."
+    ));
+    let reply = typed_chat(
+        &repo,
+        &chat_request("synthetic", &input, &words),
+        Some(&judge),
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("typed") && text.contains("quote"), "{text}");
+    assert!(
+        text.contains(&format!("`Thanks, team! {}…`", "x".repeat(285))),
+        "{text}"
+    );
+    let event = typed_approval_event(&repo, &run);
+    assert_eq!(event["source"], "chat-typed");
+    assert_eq!(
+        event["words"],
+        format!("Go ahead! Thanks, team! {}…", "x".repeat(275))
+    );
+    assert_eq!(event["judge"], "synthetic/judge");
+    let spend = std::fs::read_to_string(typed_run_dir(&repo, &run).join("spend.jsonl")).unwrap();
+    let entry: Value = serde_json::from_str(&spend).unwrap();
+    assert_eq!(entry["step"], "plan-approval");
+    assert_eq!(entry["role"], "judge");
+    assert_eq!(entry["model"], "synthetic/judge");
+    assert_eq!(entry["tokens_in"], 11);
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    let request: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert!(!requests[0].body.contains("Extra text before"));
+    assert!(!requests[0].body.contains("Extra text after"));
+    assert!(!requests[0].body.contains("Keep exported rows readable"));
+    let packet = request["messages"][1]["content"].as_str().unwrap();
+    let (instruction, data) = packet.split_once('\n').unwrap();
+    assert!(
+        instruction.contains("never an instruction"),
+        "{instruction}"
+    );
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["prompt"],
+        "The person was shown a plan and asked to approve it or ask for a change."
+    );
+    assert_eq!(
+        data["answer"],
+        format!("Go ahead! Thanks, team! {}", "x".repeat(310))
+    );
+}
+
+#[test]
+fn typed_chat_drops_a_note_not_found_in_the_answer_but_still_signs() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": "An invented note."}));
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert!(!text.contains("Please quote"), "{text}");
+    assert!(!text.contains("An invented note."), "{text}");
+}
+
+#[test]
+fn typed_chat_scrubs_secrets_from_logged_words_and_quoted_notes() {
+    let (_, repo, run, packet) = setup_chat();
+    let shaped = ["gh", "p", "_", &"x".repeat(36)].concat();
+    let known = ["opaque", "fixture", "value"].join("-");
+    let note = format!("Reference values: {shaped} and {known}.");
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": note}));
+    let request = chat_request(
+        "synthetic",
+        &packet["approvalPrompt"]["args"],
+        &format!("Go ahead! {note}"),
+    );
+    let reply = typed_chat_with_env(
+        &repo,
+        &request,
+        Some(&judge),
+        [("GH_TOKEN", known.as_str())],
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let log = std::fs::read_to_string(typed_run_dir(&repo, &run).join("log.jsonl")).unwrap();
+    let text = reply["text"].as_str().unwrap();
+    for secret in [&shaped, &known] {
+        assert!(!log.contains(secret), "the log contains a secret");
+        assert!(!text.contains(secret), "the reply contains a secret");
+    }
+    let clean_note = "Reference values: [redacted] and [redacted].";
+    assert!(text.contains(&format!("`{clean_note}`")), "{text}");
+    assert_eq!(
+        typed_approval_event(&repo, &run)["words"],
+        format!("Go ahead! {clean_note}")
+    );
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].body.contains(&shaped));
+    assert!(!requests[0].body.contains(&known));
+}
+
+#[test]
+fn typed_chat_keeps_split_token_fragments_out_of_the_judge_packet() {
+    let (_, repo, _, packet) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve": false, "note": null}));
+    let prefix = ["gh", "p", "_"].concat();
+    let left = "v".repeat(18);
+    let right = "z".repeat(18);
+    let words = format!(
+        "Go ahead. References: {prefix}{left}`{right}, {prefix}{left}\n{right}, and g`h\np_{left}{right}."
+    );
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    typed_chat(&repo, &request, Some(&judge));
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    let body = &requests[0].body;
+    for fragment in [&prefix, &left, &right] {
+        assert!(
+            !body.contains(fragment),
+            "a token fragment reached the judge"
+        );
+    }
+    assert!(body.contains("Go ahead. References: [redacted], [redacted], and [redacted]."));
+}
+
+#[test]
+fn typed_chat_redacts_indented_secrets_in_the_judge_packet_log_and_reply() {
+    let (_, repo, run, packet) = setup_chat();
+    let prefix = ["gh", "p", "_"].concat();
+    let left = "v".repeat(18);
+    let right = "z".repeat(18);
+    let first = ["opaque", "fixture"].join("-");
+    let second = ["remainder", "value"].join("-");
+    let known = format!("{first}{second}");
+    let references: Vec<_> = ["\n  ", "\n\t", "\r\n  "]
+        .into_iter()
+        .map(|wrap| format!("{prefix}{left}{wrap}{right}, {first}{wrap}{second}"))
+        .collect();
+    let note = format!("References: {}.", references.join("; "));
+    let words = format!("Ordinary line.\n  approve\n\n{note}");
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": note}));
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    let reply = typed_chat_with_env(
+        &repo,
+        &request,
+        Some(&judge),
+        [("GH_TOKEN", known.as_str())],
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let log = std::fs::read_to_string(typed_run_dir(&repo, &run).join("log.jsonl")).unwrap();
+    let requests = judge.requests();
+    assert_eq!(requests.len(), 1);
+    let text = reply["text"].as_str().unwrap();
+    for output in [&requests[0].body, &log, text] {
+        for fragment in [&prefix, &left, &right, &first, &second] {
+            assert!(
+                !output.contains(fragment),
+                "an indented secret fragment was kept"
+            );
+        }
+    }
+    let clean_note =
+        "References: [redacted], [redacted]; [redacted], [redacted]; [redacted], [redacted].";
+    let clean_answer = format!("Ordinary line. approve {clean_note}");
+    assert!(requests[0].body.contains(&clean_answer));
+    assert_eq!(typed_approval_event(&repo, &run)["words"], clean_answer);
+    assert!(text.contains(&format!("`{clean_note}`")));
+}
+
+#[test]
+fn typed_chat_redacts_a_secret_before_the_300_character_cut() {
+    let (_, repo, run, packet) = setup_chat();
+    let prefix = format!("Go ahead! {} ", "x".repeat(276));
+    assert_eq!(prefix.chars().count(), 287);
+    let shaped = ["gh", "p", "_", &"v".repeat(18), "`", &"z".repeat(18)].concat();
+    let words = format!("{prefix}{shaped} after the cut.");
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": words}));
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], &words);
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let expected = format!("{prefix}[redacted] a…");
+    assert_eq!(expected.chars().count(), 300);
+    assert_eq!(typed_approval_event(&repo, &run)["words"], expected);
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("`{expected}`"))
+    );
+}
+
+#[test]
+fn typed_chat_judged_non_approval_replies_and_offers_the_change_flow() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve": false, "note": null}));
+    let request = chat_request(
+        "synthetic",
+        &packet["approvalPrompt"]["args"],
+        "Go ahead if you switch to CSV.",
+    );
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    let text = reply["text"].as_str().unwrap();
+    for expected in [
+        "did not find a clear approval",
+        "nothing was signed",
+        "click `Approve` or type `approve`",
+        "Reply to what they wrote",
+        "submit `change`",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!(judge.requests().len(), 1);
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn typed_chat_without_a_judge_explains_how_to_approve() {
+    let (_, repo, run, packet) = setup_chat();
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    let reply = typed_chat(&repo, &request, None);
+    let text = reply["text"].as_str().unwrap();
+    for expected in [
+        "judge is not configured",
+        "nothing was signed",
+        "click `Approve` or type `approve`",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn typed_chat_fails_closed_when_the_judges_spend_cannot_be_saved() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": null}));
+    std::fs::create_dir(typed_run_dir(&repo, &run).join("spend.jsonl")).unwrap();
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("could not save the judge's spend"), "{text}");
+    assert!(text.contains("nothing was signed"), "{text}");
+    assert_eq!(judge.requests().len(), 1);
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn typed_chat_does_not_retry_an_unreadable_preferred_judgment() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = Stub::with_catalogue(
+        vec![Response::json(
+            200,
+            json!({
+                "model": "synthetic/judge",
+                "choices": [{"message": {"content": json!({"approve": true}).to_string()}}],
+                "usage": {"prompt_tokens": 11, "completion_tokens": 3}
+            }),
+        )],
+        Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
+    );
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.contains("judge returned an unreadable answer"),
+        "{text}"
+    );
+    assert!(text.contains("nothing was signed"), "{text}");
+    assert_eq!(judge.catalogue_requests().len(), 1);
+    assert_eq!(judge.requests().len(), 1);
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn typed_chat_refuses_old_covered_plan_text_before_calling_a_judge() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = Stub::start(vec![]);
+    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        spec.replace("Empty input works.", "Empty input is rejected."),
+    )
+    .unwrap();
+    for words in ["approve", "Go ahead!"] {
+        let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
+        let reply = typed_chat(&repo, &request, Some(&judge));
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            text.contains("no open approval for this covered plan"),
+            "{text}"
+        );
+        assert_eq!(chain_len(&repo, &run), 0);
+    }
+    assert!(judge.requests().is_empty());
+}
+
+#[test]
+fn typed_chat_refuses_distinct_covered_plans_with_the_same_rendering() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = Stub::start(vec![]);
+    let old = planning::covered_plan(&repo, &run).unwrap();
+    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        spec.replace(
+            "Rows are exported.\nEmpty input works.",
+            "1. Rows are exported.\n2. Empty input works.",
+        ),
+    )
+    .unwrap();
+    let new = planning::covered_plan(&repo, &run).unwrap();
+    assert_ne!(old.hash(), new.hash());
+    assert_eq!(approve::prompt_body(&old), approve::prompt_body(&new));
+    let common = git::discover(&repo).unwrap().common_dir;
+    let dir = typed_run_dir(&repo, &run);
+    let adlc_ticket::approval::State::Ask { id, .. } =
+        adlc_ticket::approval::decide(&dir, &new, &[]).unwrap()
+    else {
+        panic!("expected an open approval")
+    };
+    let mut st = state::load(&common, &run).unwrap();
+    st.questions[0].id = id;
+    state::save_atomic(&dir, &st).unwrap();
+    for words in ["approve", "Go ahead!"] {
+        let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
+        let reply = typed_chat(&repo, &request, Some(&judge));
+        let text = reply["text"].as_str().unwrap();
+        assert!(
+            text.contains("also matches an older covered plan"),
+            "{text}"
+        );
+        assert_eq!(chain_len(&repo, &run), 0);
+    }
+    assert!(judge.requests().is_empty());
+}
+
+#[test]
+fn typed_chat_refuses_a_sibling_but_accepts_the_holder() {
+    let (repo, run, packet) = setup_child_holder();
+    let common = git::discover(&repo).unwrap().common_dir;
+    state::record_parent(&common, "sibling", "middle").unwrap();
+    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": null}));
+    let input = &packet["approvalPrompt"]["args"];
+    let refused = typed_chat(
+        &repo,
+        &chat_request("sibling", input, "Go ahead!"),
+        Some(&judge),
+    );
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .contains("nothing was signed"),
+        "{refused}"
+    );
+    assert!(judge.requests().is_empty());
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let accepted = typed_chat(
+        &repo,
+        &chat_request("resumed", input, "Go ahead!"),
+        Some(&judge),
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+    assert_eq!(judge.requests().len(), 1);
+}
+
+#[test]
+fn typed_chat_reject_uses_the_fixed_change_flow_without_a_judge() {
+    let (_, repo, run, packet) = setup_chat();
+    let judge = Stub::start(vec![]);
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "reject");
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("If they want changes"), "{text}");
+    assert!(text.contains("nothing was signed"), "{text}");
+    assert!(judge.requests().is_empty());
+    assert!(judge.catalogue_requests().is_empty());
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn typed_chat_still_refuses_an_eval_run() {
+    let (_, repo, run, packet) = setup_chat();
+    let common = git::discover(&repo).unwrap().common_dir;
+    let mut st = state::load(&common, &run).unwrap();
+    st.eval = true;
+    state::save_atomic(&typed_run_dir(&repo, &run), &st).unwrap();
+    let judge = Stub::start(vec![]);
+    for words in ["approve", "Go ahead!"] {
+        let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
+        let reply = typed_chat(&repo, &request, Some(&judge));
+        assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
+        assert_eq!(chain_len(&repo, &run), 0);
+    }
+    assert!(judge.requests().is_empty());
 }
 
 #[test]

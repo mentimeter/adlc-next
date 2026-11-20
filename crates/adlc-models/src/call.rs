@@ -56,42 +56,19 @@ pub fn call_judge(
     spend: Option<&Path>,
     usable: &dyn Fn(&Value) -> bool,
 ) -> JudgeAnswer {
-    let (model, source, mut note) = judge_source(cfg, provider);
-    let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
-    if source == JudgeSource::Jev {
-        resolution.model = model.clone();
-        resolution.family = model.family().into();
-        resolution.strength = None;
-        if provider.lists_as_non_language(&model) {
-            let fallback = crate::resolve(cfg, &crate::Role::Judge);
-            return JudgeAnswer {
-                reply: call_role(provider, &fallback, step, packet, schema, spend),
-                model: fallback.model,
-                source: JudgeSource::Fallback,
-                note: None,
-            };
-        }
-        resolution.effort = None;
-        resolution.timeout = crate::Strength::Cheap.timeout();
-    }
-    let reply = call_role(provider, &resolution, step, packet, schema.clone(), spend);
-    if source != JudgeSource::Jev
-        || reply.as_ref().is_ok_and(|r| usable(&r.answer))
-        || matches!(&reply, Err(ProviderError::Spend { .. }))
+    let first = call_judge_once(provider, cfg, step, packet, schema.clone(), spend);
+    if first.source != JudgeSource::Jev
+        || first.reply.as_ref().is_ok_and(|r| usable(&r.answer))
+        || matches!(&first.reply, Err(ProviderError::Spend { .. }))
     {
-        return JudgeAnswer {
-            reply,
-            model,
-            source,
-            note,
-        };
+        return first;
     }
-    let reason = match reply {
+    let reason = match first.reply {
         Ok(_) => "Jev returned an unusable reply".into(),
         Err(error) => format!("Jev failed: {error}"),
     };
     let fallback = crate::resolve(cfg, &crate::Role::Judge);
-    note = Some(format!(
+    let note = Some(format!(
         "{reason}; fallback {} answers.",
         fallback.model.as_str()
     ));
@@ -99,6 +76,37 @@ pub fn call_judge(
         reply: call_role(provider, &fallback, step, packet, schema, spend),
         model: fallback.model,
         source: JudgeSource::Fallback,
+        note,
+    }
+}
+
+/// Select the judge as usual, but make at most one model call.
+pub fn call_judge_once(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+) -> JudgeAnswer {
+    let (model, mut source, mut note) = judge_source(cfg, provider);
+    let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
+    if source == JudgeSource::Jev {
+        if provider.lists_as_non_language(&model) {
+            source = JudgeSource::Fallback;
+            note = None;
+        } else {
+            resolution.family = model.family().into();
+            resolution.model = model;
+            resolution.strength = None;
+            resolution.effort = None;
+            resolution.timeout = crate::Strength::Cheap.timeout();
+        }
+    }
+    JudgeAnswer {
+        reply: call_role(provider, &resolution, step, packet, schema, spend),
+        model: resolution.model,
+        source,
         note,
     }
 }

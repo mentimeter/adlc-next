@@ -384,6 +384,29 @@ fn request(state_dir: &Path, id: &str) -> io::Result<Covered> {
     Ok(covered)
 }
 
+/// An older request may have the same chat rendering as the current request.
+/// Let the caller rule out that ambiguity without changing the covered digest.
+pub fn any_other_request(
+    state_dir: &Path,
+    current_id: &str,
+    matches: impl Fn(&Covered) -> bool,
+) -> io::Result<bool> {
+    for entry in std::fs::read_dir(state_dir.join("approvals"))? {
+        let name = entry?.file_name();
+        let Some(suffix) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
+            continue;
+        };
+        let id = format!("approval-{suffix}");
+        if id != current_id
+            && request_path(state_dir, &id).is_some()
+            && matches(&request(state_dir, &id)?)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn holds(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> bool {
     let id = id(now);
     answers
