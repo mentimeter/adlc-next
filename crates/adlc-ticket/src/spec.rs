@@ -446,4 +446,128 @@ impl Spec {
         }
         problems
     }
+
+    pub(crate) fn check_absence_only(&self) -> Vec<Problem> {
+        let checks = self.checks();
+        if checks.iter().any(|check| !absence_only(&check.command)) {
+            return Vec::new();
+        }
+        checks.into_iter().map(|check| problem(
+            Some(check.line),
+            format!("Check {} only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a check that runs it.", check.number),
+            "Update spec.md, commit the plan files, then call done.".into(),
+        )).collect()
+    }
+}
+
+fn search_args<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
+    match words {
+        ["grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack", args @ ..]
+        | ["git", "grep", args @ ..] => Some(args),
+        _ => None,
+    }
+}
+
+fn absence_only(command: &str) -> bool {
+    let Ok(words) = program::words(command) else {
+        return false;
+    };
+    let words: Vec<_> = words
+        .iter()
+        .skip_while(|word| word.assignment_ok)
+        .map(|word| word.text.as_str())
+        .collect();
+    if let Some(args) = search_args(&words) {
+        let mut args = args.iter().copied();
+        while let Some(arg) = args.next() {
+            match arg {
+                "--" => break,
+                "-L" | "--files-without-match" | "--invert-match" | "-v" => return true,
+                "-e" | "--regexp" | "-f" | "--file" => {
+                    args.next();
+                }
+                _ => {}
+            }
+        }
+        return false;
+    }
+    match words.as_slice() {
+        ["test" | "[", "!", ..] => true,
+        ["sh" | "bash" | "zsh" | "dash", args @ ..] => {
+            let script = args
+                .iter()
+                .take_while(|arg| arg.starts_with('-') && **arg != "--")
+                .position(|arg| *arg == "-c")
+                .and_then(|index| args.get(index + 1));
+            script.is_some_and(|script| absence_script(script))
+        }
+        _ => false,
+    }
+}
+
+fn absence_script(script: &str) -> bool {
+    if script.split_whitespace().next() == Some("!") {
+        return true;
+    }
+    ["&&", ";"].into_iter().any(|separator| {
+        let Some((prefix, tail)) = script.rsplit_once(separator) else {
+            return false;
+        };
+        let tail = tail.split_whitespace();
+        if !(tail.clone().eq(["exit", "1"]) || separator == "&&" && tail.eq(["false"])) {
+            return false;
+        }
+        let mut prefix = prefix.split_whitespace();
+        let command = [prefix.next().unwrap_or(""), prefix.next().unwrap_or("")];
+        search_args(&command).is_some() || matches!(command[0], "test" | "[")
+    })
+}
+
+#[cfg(test)]
+mod absence_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_only_listed_absence_checks() {
+        let original = include_str!("../tests/fixtures/specs/good.md")
+            .replace(
+                "Rows are exported.\nEmpty input works.",
+                "The old output is gone.",
+            )
+            .replace("Check 2: `cargo test`\n", "");
+        for (command, absent) in [
+            ("grep -L pattern file", true),
+            ("egrep --files-without-match pattern file", true),
+            ("fgrep --invert-match pattern file", true),
+            ("rg -v pattern file", true),
+            ("ag -L pattern file", true),
+            ("ack -v pattern file", true),
+            ("A=x B='two words' git grep -L pattern", true),
+            ("test ! -e x", true),
+            ("[ ! -f x ]", true),
+            ("sh -c '! grep pattern file'", true),
+            ("bash -c 'grep pattern file && exit 1'", true),
+            ("zsh -c 'git grep pattern && false'", true),
+            ("dash -c 'test -f x; exit 1'", true),
+            ("grep pattern file", false),
+            ("rg pattern", false),
+            ("test -f x", false),
+            ("grep -- -v file", false),
+            ("tool -L pattern file", false),
+            ("git show -v path", false),
+            ("sh -c 'build && false'", false),
+            ("sh -c 'grep pattern file; exit 0'", false),
+            ("sh -c '!named-command'", false),
+        ] {
+            let text = original.replace("Check 1: `cargo test`", &format!("Check 1: `{command}`"));
+            let problems = parse(&text).unwrap().check_absence_only();
+            assert_eq!(
+                problems
+                    .iter()
+                    .any(|p| p.message.starts_with("Check 1 only proves")),
+                absent,
+                "{command}: {problems:?}"
+            );
+        }
+    }
 }

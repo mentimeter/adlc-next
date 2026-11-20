@@ -1175,6 +1175,43 @@ fn plan_accepts_a_check_that_is_not_a_test_command() {
 }
 
 #[test]
+#[cfg(unix)]
+fn removal_plan_needs_a_check_that_runs_retained_behavior() {
+    let (mut model, run) = start("planning-removal-check");
+    valid_files(&mut model, &run);
+    let removal = SPEC
+        .replace(
+            "Rows are exported.\nEmpty input works.",
+            "The old output is gone.",
+        )
+        .replace(
+            "Check 1: `cargo test`\nCheck 2: `cargo test`",
+            "Check 1: `grep -L old src/output.txt`",
+        );
+    write(&mut model, &run, "spec.md", &removal);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().ends_with(
+            "Check 1 only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a check that runs it."
+        ),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("call done")
+    );
+    let retained = removal.replace(
+        "The old output is gone.",
+        "The old output is gone.\nEmpty input still works.",
+    ) + "Check 2: `cargo test empty_input`\n";
+    write(&mut model, &run, "spec.md", &retained);
+    assert_packet(&model.one(Call::send("done")), "questions", [2, 7]);
+}
+
+#[test]
 fn questions_refuses_a_check_that_repeats_the_test_command() {
     let (mut model, run) = start("planning-questions-repeated-test");
     questions(&mut model, &run);
