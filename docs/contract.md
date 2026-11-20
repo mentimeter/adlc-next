@@ -415,8 +415,11 @@ other reviewers' packets and their recorded packet hash never carry it. When the
 a second `review-packet` evidence entry for the tests reviewer's packet, marked `"reviewer": "tests"`. A reviewer reads names only, not the
 neighbors' contents; a neighbor name that the secret scrubber would change is left out.
 
-**Proposed (#478).** When the approved spec has `## Changed tests`, the `tests` reviewer's packet also carries
-`changedTests`: one `{path, reason}` entry per listed file, in spec order, with the reason as written. The reviewer
+**Proposed (#478).** When the current covered plan has `## Changed tests` and a person's approval covers its
+digest, the `tests` reviewer's packet also carries `changedTests`: one `{path, reason}` entry per listed file, in
+spec order, with the reason scrubbed like other packet text. An entry whose path the scrubber would change is left
+out. A plan or approval that cannot be read leaves the field out and does not stop review. The field adds the tests
+reviewer's second `review-packet` evidence entry, as `testNeighbors` does. The reviewer
 compares each listed file's diff in the packet with its reason and flags a change that goes beyond it, such as a
 removed or weakened assertion when the reason is a rename. It cites the test file and a new-side line of the
 change. The field is absent without that section, and other reviewers' packets and their recorded hash never carry
