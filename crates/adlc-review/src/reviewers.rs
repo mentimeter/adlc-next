@@ -23,18 +23,20 @@ pub fn prompt(spec: &ReviewerSpec) -> &'static str {
         .1
 }
 pub fn instructions(spec: &ReviewerSpec) -> String {
-    instructions_for(spec, false, false)
+    instructions_for(spec, false, false, false)
 }
 pub(crate) fn instructions_for(
     spec: &ReviewerSpec,
     new_tests: bool,
     changed_tests: bool,
+    move_candidates: bool,
 ) -> String {
     let mut text = if spec.id == "tests" {
         prompt(spec)
             .split_inclusive('\n')
             .filter(|line| new_tests || !line.starts_with("- Judge each new test "))
             .filter(|line| changed_tests || !line.starts_with("- Compare each `changedTests` "))
+            .filter(|line| move_candidates || !line.starts_with("- Treat `testMoveCandidates` "))
             .collect()
     } else {
         prompt(spec).to_string()

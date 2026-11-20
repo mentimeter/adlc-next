@@ -64,6 +64,7 @@ pub(crate) fn system_bytes(
     ids: &[String],
     new_tests: bool,
     changed_tests: bool,
+    move_candidates: bool,
 ) -> Result<usize> {
     let mut largest = 0;
     for id in ids {
@@ -78,7 +79,7 @@ pub(crate) fn system_bytes(
                 })?;
             (
                 Role::Reviewer(id.clone()),
-                reviewers::instructions_for(spec, new_tests, changed_tests),
+                reviewers::instructions_for(spec, new_tests, changed_tests, move_candidates),
             )
         };
         let resolution = adlc_models::resolve(config, &role);
@@ -116,7 +117,12 @@ pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Resul
 }
 
 fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> String {
-    reviewers::instructions_for(spec, packet.has_new_tests(), packet.has_changed_tests())
+    reviewers::instructions_for(
+        spec,
+        packet.has_new_tests(),
+        packet.has_changed_tests(),
+        packet.has_test_move_candidates(),
+    )
 }
 impl Provider for PromptProvider<'_> {
     fn send(

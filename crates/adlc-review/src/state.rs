@@ -29,6 +29,9 @@ pub struct State {
     pub chosen: Vec<crate::choose::Choice>,
     pub may_write: Vec<String>,
     pub frozen: Vec<String>,
+    /// Approved sources missing in a reviewed tree, retained for later fixes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approved_missing_tests: Vec<String>,
     pub results: Vec<ReviewResult>,
     pub history: Vec<ReviewResult>,
     pub verdicts: Vec<Decision>,

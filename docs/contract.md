@@ -399,9 +399,11 @@ the working tree only. The step's instruction says the same. Passing
 writes no statement and finishes the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
-reviewers and each choice's reasons in `review.json`. Later rounds run reviewers that raised confirmed findings, on
-the fix's diff. **Proposed (#478).** When a fix changes a test listed in the current approved `## Changed tests`, the
-`tests` reviewer also runs on that fix, even if it raised no confirmed findings. A later-round packet also lists, as
+reviewers and each choice's reasons in `review.json`. **Proposed (#478).** If the initial diff changes a test named in
+the current approved `## Changed tests`, or a possible moved destination described below, include the `tests` reviewer
+even when no signal chose it. The choice and `why` preview name `approved-test` as a reason. Later rounds run reviewers that raised confirmed findings, on
+the fix's diff. When a fix changes a listed test or a possible moved destination described below, the `tests` reviewer
+also runs on that fix, even if it raised no confirmed findings. A later-round packet also lists, as
 read-only context, the paths the run changed since its base before the fix. It carries the earlier diff of each file
 the fix changes again and of the run's frozen tests, in that order of
 priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
@@ -426,7 +428,13 @@ tests reviewer's second `review-packet` evidence entry, as `testNeighbors` does.
 compares each listed file's diff in the packet with its reason and flags a change that goes beyond it, such as a
 removed or weakened assertion when the reason is a rename. It cites the test file and a new-side line of the
 change. The field is absent without that section, and other reviewers' packets and their recorded hash never carry
-it.
+it. Git does not prove a rename: when an approved source is absent from the reviewed tree or was absent in an earlier
+round, each changed test path added since the base is a possible destination. This includes a source that existed when
+the run started but was not in the review base. The tests packet lists those paths in `testMoveCandidates`, with the
+missing approved source paths in spec order. The reviewer uses their reasons from `changedTests` and treats these as
+candidates, not proof that a destination was approved. An unrelated new test may be included when a source is missing.
+In later rounds, earlier context includes a candidate source's earlier diff only when it fits after fixed and frozen
+context; the same size and scrubbing limits apply. No candidates are added when every approved source has remained present.
 
 **Proposed (#479).** The `tests` reviewer reads `## Outside states` against the diff. It flags each state with no
 test and no reason, and flags a missing section if the diff touches an outside dependency.

@@ -291,7 +291,20 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         None => {
             let tree = crate::snapshot::tree(ctx.top)?;
             let chosen = if ctx.kind == Kind::Review {
-                crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?
+                let mut choices =
+                    crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
+                if let Some(plan) = ctx.approved_plan {
+                    let paths = crate::snapshot::paths(ctx.top, ctx.base, &tree)?;
+                    crate::choose::include_approved_tests(
+                        ctx.top,
+                        ctx.base,
+                        &tree,
+                        &mut choices,
+                        &paths,
+                        plan,
+                    )?;
+                }
+                choices
             } else {
                 vec![]
             };
@@ -312,6 +325,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
                 chosen,
                 may_write: ctx.may_write.clone(),
                 frozen: ctx.frozen.clone(),
+                approved_missing_tests: vec![],
                 results: vec![],
                 history: vec![],
                 verdicts: vec![],
@@ -387,15 +401,26 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.round,
         &state.documents_from,
     )?;
-    // A fix can change an approved test even when another reviewer found the
-    // issue. Re-run tests on that fix without widening other reviewer choices.
+    let mut approved_packet = if let Some(plan) = ctx.approved_plan {
+        let mut variant = packet.clone();
+        variant.add_changed_tests(plan);
+        state.approved_missing_tests =
+            variant.add_test_move_candidates(ctx.top, ctx.base, &state.approved_missing_tests)?;
+        Some(variant)
+    } else {
+        None
+    };
+    // Recheck a listed path or a possible moved destination on a fix.
     if ctx.kind == Kind::Review
         && state.round > 1
         && let Some(plan) = ctx.approved_plan
-        && packet
+        && (packet
             .files
             .iter()
             .any(|file| plan.changed_test_paths().any(|path| path == file.path))
+            || approved_packet
+                .as_ref()
+                .is_some_and(Packet::has_test_move_candidates))
         && !state.reviewers.iter().any(|id| id == "tests")
     {
         state.reviewers.push("tests".into());
@@ -475,11 +500,8 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let ids = waiting_reviewers(state);
     let tests_id = ids.iter().find(|id| *id == "tests");
     let mut tests_packet = if tests_id.is_some() {
-        let mut variant = packet.clone();
+        let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
-        if let Some(plan) = ctx.approved_plan {
-            variant.add_changed_tests(plan);
-        }
         (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
     } else {
         None
@@ -491,7 +513,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids, false, false)?,
+            run::system_bytes(ctx.config, &ids, false, false, false)?,
         )?;
         if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
             variant.add_earlier(
@@ -504,6 +526,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                     std::slice::from_ref(id),
                     variant.has_new_tests(),
                     variant.has_changed_tests(),
+                    variant.has_test_move_candidates(),
                 )?,
             )?;
         }

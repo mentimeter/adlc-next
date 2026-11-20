@@ -198,6 +198,79 @@ fn review_changed_tests_ignores_an_unreadable_plan() {
 }
 
 #[test]
+fn why_and_review_select_tests_for_an_approved_fixture_edit() {
+    let mut repo = Repo::default();
+    repo.write("__tests__/cases.txt", "before\n");
+    commit(&repo);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    let started = ask(&engine, "start");
+    let run = started["run"].as_str().unwrap();
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    review_signals(&repo, run, &["review"]);
+    let mut signals: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
+    signals["signals"] =
+        json!([{"id":"sensitive-code","from":"request","reason":"Synthetic risk"}]);
+    signals["reviewers"] = json!(["security"]);
+    std::fs::write(dir.join("signals.json"), signals.to_string()).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    repo.write(
+        &format!(".adlc/changes/{run}/ticket.json"),
+        &ticket.to_string(),
+    );
+    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
+    commit(&repo);
+    let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
+    let statement = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
+    adlc_evidence::append_person(&repo.top, run, statement, &adlc_evidence::Signer::Unsigned)
+        .unwrap();
+    repo.write("__tests__/cases.txt", "before\nafter\n");
+    commit(&repo);
+    let head = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let diff = adlc_signals::diff_between(&repo.top, &repo.base, &head).unwrap();
+    let result = adlc_signals::diff_rules(&diff, &adlc_signals::RepoRules::default());
+    assert!(
+        !result
+            .raised
+            .iter()
+            .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange)
+    );
+    assert!(
+        !result
+            .undecided
+            .iter()
+            .any(|signal| signal.id == adlc_signals::SignalId::BehaviorChange)
+    );
+    let why =
+        || engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.tests"}));
+    let before = why();
+    assert_eq!(before["state"], "would-run", "{before}");
+    assert_eq!(before["reasons"], json!([{"by":"approved-test"}]));
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let after = why();
+    assert_eq!(after["state"], "chosen", "{after}");
+    assert_eq!(after["reasons"], before["reasons"]);
+    let packet = std::fs::read_to_string(dir.join("review-packet-tests.txt")).unwrap();
+    assert!(packet.contains("Add a case."));
+}
+
+#[test]
 fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let repo = Repo::default();
     let policy = json!({"signing":{"mode":"unsigned"},"models":{"strengths":{"mid":["acme/mid","other/mid"]}}});

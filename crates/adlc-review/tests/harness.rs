@@ -140,6 +140,375 @@ fn changed_tests_omit_redacted_paths_and_scrub_reasons() {
 }
 
 #[test]
+fn approved_fixture_edit_selects_tests_even_without_test_signals() {
+    for changed in [false, true] {
+        let mut repo = Repo::default();
+        repo.write("__tests__/cases.txt", "before\n");
+        support::git(&repo.top, &["add", "--", "__tests__"]);
+        support::git(
+            &repo.top,
+            &["commit", "--no-gpg-sign", "-qm", "Base fixture"],
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+        let approved =
+            adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+        if changed {
+            repo.write("__tests__/cases.txt", "before\nafter\n");
+        }
+        let config = ModelsConfig::builtin();
+        let mut ctx = context(&repo, &config);
+        ctx.reviewers = vec!["security".into()];
+        ctx.signals = vec!["sensitive-code".into()];
+        assert_eq!(
+            step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+            Action::Continue
+        );
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(state.reviewers.contains(&"tests".to_string()), changed);
+        if changed {
+            let choice = state
+                .chosen
+                .iter()
+                .find(|choice| choice.reviewer == "tests")
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&choice.reasons).unwrap(),
+                json!([{"by":"approved-test"}])
+            );
+            let tests = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+            assert!(tests.contains("__tests__/cases.txt"));
+            assert!(tests.contains("Add a case."));
+        }
+    }
+}
+
+#[test]
+fn renamed_test_destination_is_rechecked_with_the_approved_source_reason() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    std::fs::rename(repo.top.join("tests/z.rs"), repo.top.join("tests/new.rs")).unwrap();
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    let advance = || step::advance_with_approved_plan(&ctx, &approved);
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write("tests/new.rs", "fix changes destination\n");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.reviewers, ["correctness", "tests"]);
+    let tests = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (instructions, data) = tests.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["testMoveCandidates"]["tests/new.rs"],
+        json!(["tests/z.rs"])
+    );
+    assert_eq!(
+        data["changedTests"][0]["reason"],
+        "Rename `ready` to `active`: keep  the check."
+    );
+    let source = data["earlier"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "tests/z.rs")
+        .unwrap();
+    assert!(source["diff"].as_str().unwrap().contains("-fn ready()"));
+    assert!(instructions.contains("possible destinations"));
+    let common = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
+    assert!(!common.contains("testMoveCandidates"));
+}
+
+#[test]
+fn moved_source_added_after_review_base_still_selects_tests() {
+    let (mut repo, approved) =
+        existing_test_edit("## Changed tests\n- `tests/z.rs`: Rename the test.\n\n");
+    repo.base = support::git(&repo.top, &["rev-parse", &format!("{}^", repo.base)]);
+    std::fs::rename(repo.top.join("tests/z.rs"), repo.top.join("tests/new.rs")).unwrap();
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    ctx.reviewers = vec!["security".into()];
+    ctx.signals = vec!["sensitive-code".into()];
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.reviewers, ["security", "tests"]);
+    let text = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (_, data) = text.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["testMoveCandidates"]["tests/new.rs"],
+        json!(["tests/z.rs"])
+    );
+    answer(
+        &repo,
+        1,
+        "security",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    support::confirm(&repo, "confirmed");
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    repo.write("tests/new.rs", "fix changes destination\n");
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.reviewers, ["security", "tests"]);
+}
+
+#[test]
+fn provider_receives_moved_test_candidates_and_reasons() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    std::fs::rename(repo.top.join("tests/z.rs"), repo.top.join("tests/new.rs")).unwrap();
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let first = StandIn {
+        finding: true,
+        ..Default::default()
+    };
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    ctx.provider = Some(&first);
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    support::confirm(&repo, "confirmed");
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Continue
+    );
+    repo.write("tests/new.rs", "fix changes destination\n");
+    let retry = StandIn::default();
+    ctx.provider = Some(&retry);
+    assert_eq!(
+        step::advance_with_approved_plan(&ctx, &approved).unwrap(),
+        Action::Pass
+    );
+    let requests = retry.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let tests = requests
+        .iter()
+        .find(|request| request.system.contains("reviewer.tests"))
+        .unwrap();
+    assert!(tests.system.contains("not proven renames"));
+    let data: serde_json::Value =
+        serde_json::from_str(tests.packet.split_once('\n').unwrap().1).unwrap();
+    assert_eq!(
+        data["testMoveCandidates"]["tests/new.rs"],
+        json!(["tests/z.rs"])
+    );
+    assert_eq!(
+        data["changedTests"][0]["reason"],
+        "Rename `ready` to `active`: keep  the check."
+    );
+    let other = requests
+        .iter()
+        .find(|request| request.system.contains("reviewer.correctness"))
+        .unwrap();
+    assert!(!other.packet.contains("testMoveCandidates"));
+}
+
+#[test]
+fn restored_source_still_keeps_a_previous_move_candidate() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    std::fs::rename(repo.top.join("tests/z.rs"), repo.top.join("tests/new.rs")).unwrap();
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    let advance = || step::advance_with_approved_plan(&ctx, &approved);
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write(
+        "tests/z.rs",
+        "#[test]\nfn ready() {\n    assert!(true);\n}\n",
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        2,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"tests/z.rs","line":1,"text":"Synthetic follow-up."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 2, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write("tests/new.rs", "fix changes destination later\n");
+    assert!(matches!(advance().unwrap(), Action::Owner(_)));
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.reviewers, ["correctness", "tests"]);
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["testMoveCandidates"]["tests/new.rs"],
+        json!(["tests/z.rs"])
+    );
+}
+
+#[test]
+fn ambiguous_moves_are_candidates_not_claims_of_approval() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    std::fs::remove_file(repo.top.join("tests/z.rs")).unwrap();
+    std::fs::remove_file(repo.top.join("tests/a.rs")).unwrap();
+    repo.write("tests/new.rs", "new test\n");
+    repo.write("tests/other.rs", "other test\n");
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    let advance = || step::advance_with_approved_plan(&ctx, &approved);
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write("tests/other.rs", "fixed candidate\n");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let text = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (instructions, data) = text.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(
+        data["testMoveCandidates"]["tests/other.rs"],
+        json!(["tests/z.rs", "tests/a.rs"])
+    );
+    assert!(instructions.contains("not proven renames"));
+    assert!(instructions.contains("Do not assume the candidate was approved"));
+}
+
+#[test]
+fn moved_source_context_never_displaces_frozen_test_context() {
+    let (mut repo, approved) = existing_test_edit(CHANGED_TESTS);
+    repo.write("tests/z.rs", &format!("{}\n", "source ".repeat(15000)));
+    repo.write("tests/frozen.rs", "base\n");
+    support::git(&repo.top, &["add", "--", "tests"]);
+    support::git(
+        &repo.top,
+        &["commit", "--no-gpg-sign", "-qm", "Base large tests"],
+    );
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    std::fs::remove_file(repo.top.join("tests/z.rs")).unwrap();
+    repo.write("tests/new.rs", "new test\n");
+    repo.write("tests/frozen.rs", &format!("{}\n", "frozen ".repeat(15000)));
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    ctx.frozen = vec!["tests/frozen.rs".into()];
+    let advance = || step::advance_with_approved_plan(&ctx, &approved);
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write("tests/new.rs", "fix changes destination\n");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    let text = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (_, data) = text.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    let earlier = data["earlier"].as_array().unwrap();
+    let frozen = earlier
+        .iter()
+        .find(|entry| entry["path"] == "tests/frozen.rs")
+        .unwrap();
+    let source = earlier
+        .iter()
+        .find(|entry| entry["path"] == "tests/z.rs")
+        .unwrap();
+    assert!(frozen["diff"].as_str().is_some());
+    assert!(source.get("diff").is_none());
+    assert_eq!(
+        data["testMoveCandidates"]["tests/new.rs"],
+        json!(["tests/z.rs"])
+    );
+}
+
+#[test]
+fn renamed_destination_stays_frozen_during_a_fix() {
+    let (repo, approved) = existing_test_edit(CHANGED_TESTS);
+    std::fs::rename(repo.top.join("tests/z.rs"), repo.top.join("tests/new.rs")).unwrap();
+    repo.write("src/a.rs", "initial change\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.may_write = vec!["**".into()];
+    ctx.frozen = vec!["tests/new.rs".into()];
+    let advance = || step::advance_with_approved_plan(&ctx, &approved);
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(
+        &repo,
+        1,
+        "correctness",
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
+    );
+    assert_eq!(advance().unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(advance().unwrap(), Action::Continue);
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance().unwrap(), Action::Continue);
+    repo.write("tests/new.rs", "attempted frozen change\n");
+    let error = advance().unwrap_err();
+    assert!(error.contains("Fix refused"), "{error}");
+}
+
+#[test]
 fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
     for (changed, operation, has_plan, expect_tests) in [
         ("tests/z.rs", "edit", true, true),
@@ -193,6 +562,12 @@ fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
             assert!(packet.contains("Compare each `changedTests` file's diff with its reason"));
             let (_, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
             let data: serde_json::Value = serde_json::from_str(data).unwrap();
+            if operation == "rename" {
+                assert_eq!(
+                    data["testMoveCandidates"]["tests/renamed.rs"],
+                    json!(["tests/z.rs"])
+                );
+            }
             assert_eq!(data["changedTests"][0]["path"], "tests/z.rs");
             assert_eq!(
                 data["changedTests"][0]["reason"],
