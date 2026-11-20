@@ -404,9 +404,10 @@ fn open(
     if needs_comment {
         host.post_plan_comment(pull.number, &body)?;
     }
+    host.request_plan_reviewers(pull.number, &review.reviewers)?;
     review.opened_at = Some(now_millis());
     review.error = None;
-    host.request_plan_reviewers(pull.number, &review.reviewers)
+    Ok(())
 }
 
 fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> {

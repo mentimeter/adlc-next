@@ -221,6 +221,23 @@ fn team_review_ignores_the_token_user_and_bots() {
 }
 
 #[test]
+fn reviewer_request_failure_does_not_log_an_opened_review() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    host.respond_path(
+        "POST /repos/example/project/pulls/7/requested_reviewers",
+        403,
+        json!({}),
+    );
+    let packet = open_approval(&mut model, true);
+    waiting(&packet, "failed");
+    let events = model.log(packet["run"].as_str().unwrap());
+    assert!(!events.iter().any(|e| e["event"] == "plan-review-opened"));
+    assert!(events.iter().any(|e| e["event"] == "plan-review-failed"));
+    assert!(model.one(Call::send("status"))["planReview"]["openedAt"].is_null());
+}
+
+#[test]
 fn team_review_host_failure_names_the_permissions_it_needs() {
     let host = pull_server::Server::new();
     let (model, _) = setup(true, &host);
