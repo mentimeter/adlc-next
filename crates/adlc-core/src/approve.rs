@@ -241,7 +241,9 @@ fn approve_person(
         check_team_review(repo, &current, &covered, skip)?;
     }
     let text = covered_text(&covered);
-    let text = text + &prompt_notices(&st);
+    crate::test_command::require_clean_for_approval(repo, &st)?;
+    let notices = prompt_notices(repo, &st)?;
+    let text = text + &notices;
     if !confirm.confirm(&text, &digest) {
         return Err(match source.signed() {
             ApprovalSource::Terminal => Refusal::new(
@@ -259,6 +261,10 @@ fn approve_person(
     let _lock = lock_for_approval(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
     let current = recheck_open(repo, &st, &id, &digest, source)?;
+    crate::test_command::require_clean_for_approval(repo, &st)?;
+    if crate::test_command::answered(&st) && prompt_notices(repo, &st)? != notices {
+        return Err(prompt_mismatch());
+    }
     confirm.recheck(&st, &current)?;
     check_plan_and_answers(repo, &st)?;
     check_team_review(repo, &st, &covered, skip)?;
@@ -389,16 +395,20 @@ struct ChatConfirm<'a> {
 
 impl ChatConfirm<'_> {
     fn shows(&self, covered: &Covered, st: &state::RunState) -> bool {
-        self.shown.contains(&required_prompt_body(covered, st))
+        required_prompt_body(covered, self.repo, st).is_ok_and(|body| self.shown.contains(&body))
     }
 }
 
-pub(crate) fn required_prompt_body(covered: &Covered, st: &state::RunState) -> String {
-    prompt_body(covered) + &prompt_notices(st)
+pub(crate) fn required_prompt_body(
+    covered: &Covered,
+    repo: &Repo,
+    st: &state::RunState,
+) -> Result<String, Refusal> {
+    Ok(prompt_body(covered) + &prompt_notices(repo, st)?)
 }
 
-fn prompt_notices(st: &state::RunState) -> String {
-    crate::test_command::notice(st) + &crate::away::notice(st)
+fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
+    Ok(crate::test_command::notice(repo, st)? + &crate::away::notice(st))
 }
 
 impl Confirm for ChatConfirm<'_> {

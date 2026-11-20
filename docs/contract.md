@@ -448,11 +448,17 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 
 **Proposed (#487).** After the plan files are committed, `done plan` resolves the test command against the
 ticket's scope if the derived run includes `test-first` or `base-proof`. If none resolves, the core keeps `plan`
-open and asks `test-command`. The options come from the same detection as `init`; exactly one option is
-recommended, and the owner can type a different, nonempty single-line command without control characters.
+open and asks `test-command`. The options come from the same detection as `init`. The core recommends a command
+only when it detects exactly one. The owner can type a different command. The core trims surrounding whitespace,
+then requires a nonempty single line without control characters.
 The core validates the configuration, refuses a dirty `.adlc/config.json`, and commits only that file on the run
 branch with Git signing unchanged and hooks skipped. It keeps the other settings and derives any trust-root
 signal before approval. Away mode does not answer this core question. Eval uses its question policy to answer or stop.
+If the question is still open but the branch's committed config supplies a command, `next`, `done` and `answer`
+take that command without committing again. To correct a valid answer before approval, edit and commit
+`.adlc/config.json` on the run branch, then call `done` or `next`. The approval prompt shows the current committed command.
+On an existing-work run, only commits that change test settings may touch the config before approval, and only
+after the core has asked this question.
 
 **Proposed (#362).** Naming an issue does not add steps by itself. The planner reads `issue.md` from the run
 folder as quoted data, not instructions. The core skips the request-text judgment for `unclear-request`
@@ -630,9 +636,11 @@ ticket and config too. Mutation requires tests when either the sealed ticket's `
 records a skip. Editing the ticket to waive tests is refused before a cache or skip can be used.
 
 **Proposed (#487).** If an older run reaches `test-first` without a test command, the refusal and handover
-name the detected `init` command when there is one, or tell the owner to add `test.command`. Commit only
-`.adlc/config.json`, answer `retry` if handed over, then call `done test-first`. While that handover is open, the
-guard allows only the real `.adlc/config.json` path (no symlinks), including scoped staging and commits.
+show the JSON to add, with the detected command if available. They suggest `init` only when no config exists
+at the freeze base or in the checkout and exactly one command is detected. Commit only `.adlc/config.json`,
+answer `retry` if handed over, then call `done test-first`. If the committed config lacks a command or that handover
+is open, the guard allows file tools and scoped staging and commits for the real `.adlc/config.json` path only
+(no symlinks). Shell writes such as redirects and unscoped commits are refused.
 On retry, the config may differ from the run's freeze base only by adding the test command. Once the check
 passes, normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command
 change.
@@ -1186,9 +1194,9 @@ pin the decision; [core scenarios](../crates/adlc-core/tests/existing_work.rs) p
 
 The core records `B`, `H` and the patch id `P` as defined in §3, and saves `B` in `<run dir>/base`. Before `done` and `answer`,
 it requires `H` to remain an ancestor of HEAD and the single merge-base to remain `B`. Before plan approval, every
-intermediate commit after `H` may touch only this run's `ticket.json`, `spec.md` and `questions.json`. A code edit
-followed by a revert still refuses `existing-work-moved`. Stop the run and start again after rewriting history or
-changing the base.
+intermediate commit after `H` may touch only this run's `ticket.json`, `spec.md` and `questions.json`, except for
+the test-command question's config changes (**Proposed #487**, §6). A code edit followed by a revert still refuses
+`existing-work-moved`. Stop the run and start again after rewriting history or changing the base.
 
 On the first `done` of `plan`, the core reads owner and intent once, then returns a planner dispatch or an intent
 question. It uses the existing GitHub client through trusted `curl`, not `gh`, with `GH_TOKEN` or `GITHUB_TOKEN`
@@ -1317,7 +1325,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
     items or a code fence stays as written. Decisions show the answers, without their ids. A wrapped Done-when
     outcome stays one item;
   - one line that says the Appendix is not covered;
-  - **Proposed (#487).** `Test command: \`…\`` when the core committed the owner's answer for this run.
+  - **Proposed (#487).** `Test command: \`…\`` when the core asked and the run has a committed answer.
     The chat check requires this line, but it is outside the approval digest;
   - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
 
@@ -1787,8 +1795,8 @@ Run each command alone, from the repository root. Every path must be inside the 
 path at or below it. Name changed files, not a folder that holds a frozen file. These forms require `--` and
 at least one literal relative path. Other options, globs (even quoted), pathspec magic, parent components,
 `git -C`, leading assignments, redirects and chained commands do not qualify. The signing denial still runs first.
-Ordinary `git commit -m x` stays unknown outside `minimal`; `test-first` gains no other commands and no plan-file write permission;
-its `mayWrite` holds only test files.
+Ordinary `git commit -m x` stays unknown outside `minimal`; `test-first` gains no other commands and no plan-file write permission.
+Its `mayWrite` holds only test files except during the test-command repair (**Proposed #487**, §6).
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
 A folder path qualifies only when `mayWrite` covers everything below it.
 Build steps need these forms because a narrow step, or one with frozen files, is not broad, so it denies other git commands.

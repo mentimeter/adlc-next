@@ -23,13 +23,23 @@ impl Run {
     }
 
     fn with_engine(test: Option<Value>, engine: impl FnOnce(&Path) -> Engine) -> Self {
+        Self::with_config(test, true, engine)
+    }
+
+    fn with_config(
+        test: Option<Value>,
+        has_config: bool,
+        engine: impl FnOnce(&Path) -> Engine,
+    ) -> Self {
         let top = support::scratch_repo("test-command");
         fs::create_dir(top.join(".adlc")).unwrap();
         let mut config = json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true}});
         if let Some(test) = test {
             config["test"] = test;
         }
-        fs::write(top.join(CONFIG), config.to_string()).unwrap();
+        if has_config {
+            fs::write(top.join(CONFIG), config.to_string()).unwrap();
+        }
         fs::write(
             top.join("package.json"),
             r#"{"scripts":{"test":"node --test"}}"#,
@@ -92,6 +102,196 @@ impl Run {
     fn guard(&self, tool: &str, args: Value) -> Value {
         self.ask("tool-before", json!({"tool":tool,"args":args}))
     }
+
+    fn open_approval(&self) -> Value {
+        let mut packet = self.done();
+        if packet["step"] == "questions" {
+            packet = self.done();
+        }
+        assert_eq!(packet["step"], "plan-approval", "{packet}");
+        packet
+    }
+
+    fn set_command(&self, command: &str) {
+        let path = self.top.join(CONFIG);
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["test"] = json!({"command":command});
+        fs::write(path, config.to_string()).unwrap();
+        self.commit(CONFIG);
+    }
+}
+
+#[test]
+fn committed_answer_is_recovered_after_state_rollback() {
+    let run = Run::new(steps::planning(), None);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    let repo = git::discover(&run.top).unwrap();
+    let state = adlc_core::state::run_dir(&repo.common_dir, &run.id).join("state.json");
+    let original = fs::read(&state).unwrap();
+    assert_eq!(run.answer("test-command", "npm test")["ok"], true);
+    let commit = run.git(&["rev-parse", "HEAD"]);
+    fs::write(&state, original).unwrap();
+    let next = run.ask("next", json!({}));
+    assert!(next["questions"].is_null(), "{next}");
+    assert_eq!(run.git(&["rev-parse", "HEAD"]), commit);
+    let approval = run.open_approval();
+    assert!(
+        approval["approvalPrompt"]["args"]["questions"][0]["question"]
+            .as_str()
+            .unwrap()
+            .contains("Test command: `npm test`")
+    );
+}
+
+#[test]
+fn a_manual_commit_settles_the_pending_question_on_answer_or_done() {
+    for op in ["answer", "done"] {
+        let run = Run::new(steps::planning(), None);
+        assert_eq!(run.done()["questions"][0]["id"], "test-command");
+        run.set_command("node --test");
+        let commit = run.git(&["rev-parse", "HEAD"]);
+        let reply = run.ask(op, json!({"question":"test-command","text":"npm test"}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["questions"].is_null(), "{reply}");
+        assert_eq!(run.git(&["rev-parse", "HEAD"]), commit);
+        let repo = git::discover(&run.top).unwrap();
+        assert_eq!(
+            adlc_core::state::load(&repo.common_dir, &run.id)
+                .unwrap()
+                .test_command_commit
+                .as_deref(),
+            Some(commit.as_str())
+        );
+    }
+}
+
+#[test]
+fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
+    let run = Run::new(steps::planning(), None);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    let answer = run.answer("test-command", " \t npm test \t ");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(run.top.join(CONFIG)).unwrap()).unwrap()["test"]
+            ["command"],
+        "npm test"
+    );
+    let first = run.open_approval();
+    run.set_command("node --test");
+    let second = run.ask("next", json!({}));
+    assert!(
+        second["approvalPrompt"]["args"]["questions"][0]["question"]
+            .as_str()
+            .unwrap()
+            .contains("Test command: `node --test`")
+    );
+    let repo = git::discover(&run.top).unwrap();
+    for (packet, expected) in [(first, false), (second, true)] {
+        approve::chat(
+            &repo,
+            &json!({"session":SESSION,"input":packet["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+        );
+        assert_eq!(planning::has_approval(&run.top, &run.id).unwrap(), expected);
+    }
+}
+
+#[test]
+fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
+    let run = Run::new(steps::build_steps(), None);
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
+    run.commit("new.test.js");
+    assert_eq!(
+        run.guard("write", json!({"filePath":CONFIG}))["decision"],
+        "allow"
+    );
+    let refusal = run.done();
+    let next = refusal["refusal"]["next"].as_str().unwrap();
+    assert!(!next.contains("adlc-next init"), "{next}");
+    assert!(next.contains(r#""test":{"command":"npm test"}"#), "{next}");
+    for command in [
+        "git commit -a -m fix",
+        "git commit -am fix",
+        "echo x > .adlc/config.json",
+    ] {
+        assert_eq!(
+            run.guard("bash", json!({"command":command}))["decision"],
+            "deny",
+            "{command}"
+        );
+    }
+    // This committed command becomes green once build creates the named file.
+    run.set_command("git ls-files --error-unmatch result.txt");
+    assert_eq!(run.done()["step"], "build");
+    fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
+    let spec = run.top.join(format!(".adlc/changes/{}/spec.md", run.id));
+    fs::write(
+        spec,
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
+    run.commit(".");
+    let reply = run.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+}
+
+#[test]
+fn legacy_build_raises_trust_root_and_reaches_static_checks() {
+    let run = Run::new(steps::builtin(), None);
+    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    fs::write(
+        run.top.join(&spec),
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
+    run.commit(&spec);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    // Resume the state an older binary would have left after completing plan.
+    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    state.questions.clear();
+    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    state.open += 1;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let approval = run.open_approval();
+    approve::chat(
+        &repo,
+        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+    );
+    assert_eq!(run.done()["step"], "test-first");
+    assert_eq!(
+        run.done()["refusal"]["message"],
+        "The repository has no test.command."
+    );
+    run.set_command("git ls-files --error-unmatch result.txt");
+    fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
+    run.commit("new.test.js");
+    let build = run.done();
+    assert_eq!(build["step"], "build", "{build}");
+    fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
+    run.commit("result.txt");
+    let checks = run.done();
+    assert_eq!(checks["step"], "static-checks", "{checks}");
+    let signal = run.ask("why", json!({"step":"trust-root-change"}));
+    assert_eq!(signal["present"], true, "{signal}");
+    assert!(planning::has_approval(&run.top, &run.id).unwrap());
+    let after_checks = run.done();
+    assert_eq!(after_checks["step"], "mutation", "{after_checks}");
+}
+
+#[test]
+fn filling_an_empty_test_section_preserves_crlf() {
+    let run = Run::new(steps::planning(), None);
+    fs::write(run.top.join(CONFIG), "{\r\n  \"test\": {}\r\n}\r\n").unwrap();
+    run.commit(CONFIG);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    assert_eq!(run.answer("test-command", "npm test")["ok"], true);
+    let config = fs::read_to_string(run.top.join(CONFIG)).unwrap();
+    assert!(config.contains("\r\n"));
+    assert!(!config.replace("\r\n", "").contains('\n'));
 }
 
 #[test]
@@ -201,7 +401,7 @@ fn test_command_answer_rejects_empty_multiline_and_dirty_config() {
     let question = run.done();
     assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
     let before = run.git(&["rev-parse", "HEAD"]);
-    for bad in ["", "   ", "npm test\n", "npm\ttest"] {
+    for bad in ["", "   ", "npm test\nnode --test", "npm\ttest"] {
         assert_eq!(
             run.answer("test-command", bad)["refusal"]["code"],
             "not-an-answer"
@@ -246,16 +446,22 @@ fn eval_answers_the_test_command_through_its_question_policy() {
 
 #[test]
 fn legacy_test_first_handover_allows_only_the_test_config_fix() {
-    let run = Run::new(steps::build_steps(), None);
+    // No config at the freeze base: this scenario pins the init suggestion.
+    let run = Run::with_config(None, false, |top| {
+        Engine::new(top.into(), steps::build_steps())
+    });
     let repo = git::discover(&run.top).unwrap();
     let state_dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
     adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &state_dir).unwrap();
     fs::write(run.top.join("new.test.js"), "// Synthetic failing test\n").unwrap();
     run.commit("new.test.js");
+    // A directory is denied even while a missing config can be created.
+    fs::create_dir(run.top.join(CONFIG)).unwrap();
     assert_eq!(
         run.guard("write", json!({"filePath":CONFIG}))["decision"],
         "deny"
     );
+    fs::remove_dir(run.top.join(CONFIG)).unwrap();
     for _ in 0..3 {
         let refusal = run.done();
         let next = refusal["refusal"]["next"].as_str().unwrap();
@@ -307,6 +513,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     {
         let path = run.top.join(CONFIG);
         let backup = run.top.join(".adlc/config-backup.json");
+        fs::write(&path, "{}").unwrap();
         fs::rename(&path, &backup).unwrap();
         std::os::unix::fs::symlink(&backup, &path).unwrap();
         assert_eq!(
@@ -316,6 +523,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
         fs::remove_file(&path).unwrap();
         fs::rename(backup, path).unwrap();
     }
+    fs::write(run.top.join(CONFIG), "{}").unwrap();
     let original: Value = serde_json::from_slice(&fs::read(run.top.join(CONFIG)).unwrap()).unwrap();
     let mut config = original.clone();
     config["test"] = json!({"command":"git rev-parse --verify refs/heads/nonexistent"});
@@ -326,6 +534,9 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     let refused = run.done();
     assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     config["unrelated"] = original["unrelated"].clone();
+    if original.get("unrelated").is_none() {
+        config.as_object_mut().unwrap().remove("unrelated");
+    }
     fs::write(run.top.join(CONFIG), config.to_string()).unwrap();
     run.commit(CONFIG);
     let next = run.done();

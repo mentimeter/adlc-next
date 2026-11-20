@@ -242,6 +242,8 @@ impl Engine {
                 return Err(error);
             }
         }
+        let recovered = matches!(op, "next" | "done" | "answer")
+            && crate::test_command::recover(&repo, &mut st)?;
         let original = st.clone();
         if let Some(harness) = harness {
             st.harness = Some(harness);
@@ -318,6 +320,13 @@ impl Engine {
                 }
             }
             "done" => self.done(&mut st, &repo, obj, announce, true),
+            "answer"
+                if recovered
+                    && obj.get("question").and_then(Value::as_str)
+                        == Some(crate::test_command::QUESTION) =>
+            {
+                self.packet(&st, &repo)
+            }
             "answer" => self.answer(&mut st, &repo, obj),
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
@@ -333,7 +342,12 @@ impl Engine {
         if st.open != original.open {
             st.counted_refusal = None;
         }
+        // The answer's Git commit cannot roll back with a failed packet.
+        let committed_test_answer = crate::test_command::pending(&original)
+            && crate::test_command::answered(&st)
+            && !crate::test_command::pending(&st);
         if !settled
+            && !committed_test_answer
             && result
                 .as_ref()
                 .is_err_and(|refusal| matches!(refusal.code, "config" | "judge-timeout"))
@@ -994,7 +1008,7 @@ impl Engine {
                 refusal.next,
             ));
         }
-        if open.id == "test-first" && st.test_command_recovery {
+        if open.id == "test-first" {
             crate::test_command::verify_repair(repo, st)?;
         }
         if open.id == "test-first"
@@ -1424,7 +1438,8 @@ impl Engine {
         next: String,
     ) -> Refusal {
         let next = if step == "test-first" && crate::test_command::missing(&message) {
-            crate::test_command::repair_text(&repo.top)
+            st.test_command_recovery = true;
+            crate::test_command::repair_text(repo, st)
         } else {
             next
         };
@@ -1591,7 +1606,12 @@ impl Engine {
         st.counted_refusal = None;
         st.answers.push(Answer {
             question: id.to_string(),
-            text: text.to_string(),
+            text: if id == crate::test_command::QUESTION {
+                text.trim()
+            } else {
+                text
+            }
+            .to_string(),
             by,
             at: now_millis(),
         });
@@ -1617,6 +1637,9 @@ impl Engine {
         }
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
+        }
+        if id == crate::test_command::QUESTION {
+            crate::test_command::persist(repo, st)?;
         }
         // Check the tentative answer's dispatch before the probe records it in ticket.json.
         // At plan approval, the probe's change file is rewritten on retry and used only
@@ -1872,7 +1895,7 @@ impl Engine {
                             question.text.push('\n');
                             question
                                 .text
-                                .push_str(&crate::test_command::repair_text(&repo.top));
+                                .push_str(&crate::test_command::repair_text(repo, st));
                         }
                         question
                     })
@@ -1891,12 +1914,8 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
-        if step == "test-first"
-            && st
-                .questions
-                .iter()
-                .any(crate::test_command::is_legacy_handover)
-        {
+        let test_repair = step == "test-first" && crate::test_command::repairing(repo, st);
+        if test_repair {
             may_write = crate::test_command::repair_paths(&repo.top);
         }
         if step == "plan-approval"
@@ -1945,10 +1964,7 @@ impl Engine {
         if step == "questions" && !st.questions.is_empty() {
             instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
-        let test_command_question = st
-            .questions
-            .iter()
-            .any(|q| q.id == crate::test_command::QUESTION);
+        let test_command_question = crate::test_command::pending(st);
         if test_command_question {
             instruction = "Ask the owner which command runs the tests. Show any suggestions and recommendation, and allow a different command. Submit the owner's reply word for word with answer test-command, then call done plan.".into();
         }
@@ -1979,7 +1995,7 @@ impl Engine {
         }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question)
+            .filter(|_| !pending_existing_read && !test_command_question && !test_repair)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -1992,7 +2008,8 @@ impl Engine {
                 dispatch.brief = existing_build_brief;
                 dispatch
             })
-        } else if matches!(step.as_str(), Some("plan" | "questions"))
+        } else if !test_command_question
+            && matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work
         {
             crate::existing_work::planner::for_work(&ctx, work, &st.request)
@@ -2017,6 +2034,9 @@ impl Engine {
         } else {
             dispatch
         };
+        if test_repair && st.questions.is_empty() {
+            instruction = crate::test_command::repair_text(repo, st);
+        }
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)
@@ -2215,7 +2235,7 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     // Keep the notice inside the exact body checked by approve --chat.
     args["questions"][0]["question"] = json!(text.replacen(
         &crate::approve::prompt_body(&covered),
-        &crate::approve::required_prompt_body(&covered, st),
+        &crate::approve::required_prompt_body(&covered, repo, st).ok()?,
         1
     ));
     Some(json!({"tool": "question", "args": args}))

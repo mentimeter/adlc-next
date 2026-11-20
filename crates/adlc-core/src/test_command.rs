@@ -3,7 +3,7 @@ use crate::{
     git::Repo,
     init,
     refusal::Refusal,
-    state::{self, Question, RunState},
+    state::{self, Answer, AnswerBy, Question, RunState, WaitingFor},
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -54,7 +54,8 @@ pub(crate) fn question(
 }
 
 pub(crate) fn valid_answer(text: &str) -> bool {
-    !text.trim().is_empty()
+    let text = text.trim();
+    !text.is_empty()
         && !text
             .chars()
             .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
@@ -91,6 +92,7 @@ fn clean_head(repo: &Repo, step: &str) -> Result<String, Refusal> {
 }
 
 pub(crate) fn answer(repo: &Repo, st: &mut RunState, text: &str) -> Result<(), Refusal> {
+    let text = text.trim();
     validate_answer(text)?;
     if repo.branch.is_none() || repo.branch != st.branch {
         return Err(Refusal::new(
@@ -149,16 +151,93 @@ pub(crate) fn answer(repo: &Repo, st: &mut RunState, text: &str) -> Result<(), R
     Ok(())
 }
 
-pub(crate) fn notice(st: &RunState) -> String {
-    let Some(answer) = st.test_command_commit.as_ref().and_then(|_| {
-        st.answers
-            .iter()
-            .rev()
-            .find(|answer| answer.question == QUESTION)
-    }) else {
-        return String::new();
+pub(crate) fn committed_command(top: &Path, commit: &str) -> Result<Option<String>, Refusal> {
+    let Some(bytes) = crate::signals::base_config(top, Some(commit))? else {
+        return Ok(None);
     };
-    format!("\n\nTest command: {}", code_span(&answer.text))
+    // A changed config selects the default even if a scope covers the code.
+    adlc_packs::config::test_commands_from(std::str::from_utf8(&bytes).map_err(|_| {
+        Refusal::new(
+            "test-command-config",
+            "The committed config is not UTF-8.",
+            CLEAN_NEXT,
+        )
+    })?)
+    .map(|commands| commands.into_iter().next())
+    .map_err(|e| Refusal::new("test-command-config", e.message, e.next))
+}
+
+pub(crate) fn pending(st: &RunState) -> bool {
+    st.questions.iter().any(|q| q.id == QUESTION)
+}
+
+pub(crate) fn answered(st: &RunState) -> bool {
+    st.answers.iter().any(|a| a.question == QUESTION)
+}
+
+pub(crate) fn persist(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    state::save_atomic(&dir, st).map_err(|e| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot save the test-command answer: {e}."),
+            "Make the run folder writable, then call next to recover the committed command.",
+        )
+    })
+}
+
+/// A committed command wins over a pending reply, even after a failed state save.
+pub(crate) fn recover(repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
+    if !pending(st) || repo.branch != st.branch {
+        return Ok(false);
+    }
+    let head = crate::statements::head(repo)?;
+    let Some(text) = committed_command(&repo.top, &head)? else {
+        return Ok(false);
+    };
+    // Walk just the config history on this branch. The last configured snapshot
+    // before a missing one introduced the currently configured command.
+    if let Ok(mut git) = adlc_evidence::git_read_command(&repo.top)
+        && let Ok(output) = git
+            .args(["log", "--first-parent", "--format=%H", &head, "--", CONFIG])
+            .output()
+        && output.status.success()
+    {
+        for commit in String::from_utf8_lossy(&output.stdout).lines() {
+            if !committed_command(&repo.top, commit).is_ok_and(|command| command.is_some()) {
+                break;
+            }
+            st.test_command_commit = Some(commit.into());
+        }
+    }
+    st.answers.push(Answer {
+        question: QUESTION.into(),
+        text,
+        by: AnswerBy::Owner,
+        at: crate::engine::now_millis(),
+    });
+    st.questions.retain(|q| q.id != QUESTION);
+    st.counted_refusal = None;
+    if st.questions.is_empty() {
+        st.waiting_for = WaitingFor::Agent;
+    }
+    persist(repo, st)?;
+    Ok(true)
+}
+
+pub(crate) fn notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    if !answered(st) {
+        return Ok(String::new());
+    }
+    let head = crate::statements::head(repo)?;
+    let command = committed_command(&repo.top, &head)?.ok_or_else(|| {
+        Refusal::new(
+            "test-command-config",
+            "The committed test command is missing.",
+            "Set test.command in .adlc/config.json, commit it on the run branch, then call next.",
+        )
+    })?;
+    Ok(format!("\n\nTest command: {}", code_span(&command)))
 }
 
 fn code_span(text: &str) -> String {
@@ -175,24 +254,64 @@ pub(crate) fn missing(message: &str) -> bool {
     message == adlc_packs::config::MISSING_TEST_COMMAND
 }
 
-pub(crate) fn repair_text(top: &Path) -> String {
-    let suggestions = init::test_suggestions(top);
-    let fix = format!("`\"test\":{{\"command\":\"…\"}}` to {CONFIG}");
-    let action = match suggestions.as_slice() {
-        [command] => format!(
-            "Run `adlc-next init` to write the detected command ({}), or add {fix}",
-            code_span(command)
-        ),
-        _ => format!("Add {fix}"),
+fn freeze_base(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    adlc_packs::changes::base(&dir).map_err(|e| Refusal::new("not-ready", e.message, e.next))
+}
+
+fn freeze_base_config(repo: &Repo, base: &str) -> Result<Option<Vec<u8>>, Refusal> {
+    let empty = adlc_packs::changes::empty_tree(&repo.top)
+        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
+    crate::signals::base_config(&repo.top, (base != empty).then_some(base))
+}
+
+pub(crate) fn repair_text(repo: &Repo, st: &RunState) -> String {
+    let suggestions = init::test_suggestions(&repo.top);
+    let detected = match suggestions.as_slice() {
+        [command] => command.as_str(),
+        _ => "…",
+    };
+    let fix = format!(
+        "{} to {CONFIG}",
+        code_span(&format!("\"test\":{}", json!({"command":detected})))
+    );
+    let missing_at_base = freeze_base(repo, st)
+        .and_then(|base| freeze_base_config(repo, &base))
+        .is_ok_and(|config| config.is_none());
+    let use_init = missing_at_base
+        && suggestions.len() == 1
+        && matches!(init::real_config_path(&repo.top), Ok(false));
+    let action = if use_init {
+        format!(
+            "Ask the owner to run `adlc-next init` to write the detected command ({}), or add {fix}",
+            code_span(detected)
+        )
+    } else {
+        format!("Add {fix}")
     };
     let mut text = format!(
         "{} {action}. Commit only that file, then call done test-first.",
         adlc_packs::config::MISSING_TEST_COMMAND
     );
-    if suggestions.len() == 1 {
+    if use_init {
         text.push_str(" If init adds other settings or changes .gitignore, keep only the test command change.");
     }
     text
+}
+
+pub(crate) fn repairing(repo: &Repo, st: &RunState) -> bool {
+    repo.branch == st.branch
+        && (st.questions.iter().any(is_legacy_handover)
+            || crate::statements::head(repo)
+                .is_ok_and(|head| matches!(committed_command(&repo.top, &head), Ok(None))))
+}
+
+pub(crate) fn require_clean_for_approval(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+    if answered(st) {
+        crate::existing_work::local::check_moved(repo, st)?;
+        clean_head(repo, "plan-approval")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn is_legacy_handover(q: &Question) -> bool {
@@ -218,13 +337,20 @@ pub(crate) fn repair_paths(top: &Path) -> Vec<String> {
 }
 
 pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+    if !st.test_command_recovery && answered(st) {
+        return Ok(());
+    }
+    let base = freeze_base(repo, st)?;
+    let old = freeze_base_config(repo, &base)?;
+    if !st.test_command_recovery
+        && old.as_deref().is_some_and(|bytes| {
+            !std::str::from_utf8(bytes)
+                .is_ok_and(|text| matches!(adlc_packs::config::test_commands_from(text), Ok(commands) if commands.is_empty()))
+        })
+    {
+        return Ok(());
+    }
     let head = clean_head(repo, "test-first")?;
-    let dir = state::run_dir(&repo.common_dir, &st.run);
-    let base = adlc_packs::changes::base(&dir)
-        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-    let empty = adlc_packs::changes::empty_tree(&repo.top)
-        .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-    let old = crate::signals::base_config(&repo.top, (base != empty).then_some(&base))?;
     let new = crate::signals::base_config(&repo.top, Some(&head))?;
     let diff = adlc_signals::diff_between_matching(&repo.top, &base, &head, |path| path == CONFIG)
         .map_err(|e| {
@@ -263,4 +389,54 @@ pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
         "The test-first recovery changed more than test.command since the freeze base.",
         "Restore the other .adlc/config.json settings from the run's base, commit only the test command fix, then call done test-first.",
     ))
+}
+
+/// Permit only valid test-setting changes in an existing-work branch's
+/// otherwise plan-only history. Inspect every commit, not just the final diff.
+pub(crate) fn planning_config_history(repo: &Repo, st: &RunState, head: &str) -> bool {
+    if !pending(st) && !answered(st) {
+        return false;
+    }
+    let Ok(mut git) = adlc_evidence::git_read_command(&repo.top) else {
+        return false;
+    };
+    let Ok(output) = git
+        .args([
+            "log",
+            "--full-history",
+            "--format=%H %P",
+            &format!("{head}..HEAD"),
+            "--",
+            CONFIG,
+        ])
+        .output()
+    else {
+        return false;
+    };
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout).lines().all(|line| {
+            let fields = line.split_whitespace().collect::<Vec<_>>();
+            let [commit, parent] = fields.as_slice() else {
+                return false;
+            };
+            let read = |id| {
+                let bytes = crate::signals::base_config(&repo.top, Some(id)).ok()?;
+                let mut value: Value =
+                    serde_json::from_slice(bytes.as_deref().unwrap_or(b"{}")).ok()?;
+                value.as_object_mut()?.remove("test");
+                Some(value)
+            };
+            committed_command(&repo.top, commit).is_ok_and(|command| command.is_some())
+                && read(commit)
+                    .zip(read(parent))
+                    .is_some_and(|(new, old)| new == old)
+                && adlc_signals::diff_between_matching(&repo.top, parent, commit, |path| {
+                    path == CONFIG
+                })
+                .is_ok_and(|diff| {
+                    diff.files
+                        .iter()
+                        .all(|file| !file.mode_changed && !file.symlink_changed)
+                })
+        })
 }

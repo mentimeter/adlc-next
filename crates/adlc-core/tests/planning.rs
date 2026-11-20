@@ -1446,6 +1446,7 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     if !support::signing::ssh(&model.repo) {
         return;
     }
+    support::planning::commit(&model.repo, ".adlc/config.json");
     let reply = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),

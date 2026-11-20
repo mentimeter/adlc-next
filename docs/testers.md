@@ -98,7 +98,8 @@ tell the maintainer. Run init only in a repository nobody has set up yet; follow
 
 If a run needs tests and no command resolves, it asks for one before approving the plan. The core commits
 your answer and shows the command for approval. In an older run already at `test-first`, follow the refusal:
-add the missing command, commit only `.adlc/config.json`, and retry `done test-first`.
+add the missing command and commit only `.adlc/config.json`. If the run handed over, answer `retry`, then call
+`done test-first`.
 
 Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
 A cold first build eats into a step's time budget.

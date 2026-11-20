@@ -198,11 +198,7 @@ impl StoreLookup<'_> {
             run.open,
         )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
-        let test_repair = step.id == "test-first"
-            && run
-                .questions
-                .iter()
-                .any(crate::test_command::is_legacy_handover);
+        let test_repair = step.id == "test-first" && crate::test_command::repairing(self.repo, run);
         let harness_owned = if test_repair {
             Vec::new()
         } else {

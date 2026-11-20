@@ -155,7 +155,7 @@ pub struct RunState {
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
-    /// Commit made by the core in response to the test-command question.
+    /// Commit that introduced the command settling the test-command question, if found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command_commit: Option<String>,
     /// A missing-command test-first handover opened a narrowly scoped recovery.

@@ -236,10 +236,15 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
     }
     let merged = if object.contains_key("test") {
         value["test"]["command"] = json!(command);
-        format!(
+        let rewritten = format!(
             "{}\n",
             serde_json::to_string_pretty(&value).expect("JSON values serialize")
-        )
+        );
+        if text.contains("\r\n") {
+            rewritten.replace('\n', "\r\n")
+        } else {
+            rewritten
+        }
     } else {
         append(
             text,

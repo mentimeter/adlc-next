@@ -200,11 +200,19 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
             ],
         )?;
         let prefix = format!(".adlc/changes/{}/", st.run);
+        let config_allowed = paths
+            .split('\0')
+            .chain(merged_paths.split('\0'))
+            .any(|part| part == crate::test_command::CONFIG)
+            && crate::test_command::planning_config_history(repo, st, head);
         if paths
-            .split(['\0', '\n'])
+            .split('\0')
             .chain(merged_paths.split('\0'))
             .filter(|p| !p.is_empty())
             .any(|p| {
+                if p == crate::test_command::CONFIG {
+                    return !config_allowed;
+                }
                 !p.starts_with(&prefix)
                     || !["ticket.json", "spec.md", "questions.json"]
                         .contains(&p.strip_prefix(&prefix).unwrap_or(""))

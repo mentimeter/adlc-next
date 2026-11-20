@@ -1437,16 +1437,18 @@ pub(crate) fn after_with_eval(
             added.push(adlc_signals::config_unavailable());
         }
     }
-    // Raise the ordinary diff signals for the core's config commit before
-    // opening approval. Build still classifies the full run diff normally.
+    // Raise the config's ordinary diff signals before approval, even when the
+    // commit that settled the question was not found. Build still sees the full diff.
     if step == "plan"
-        && let Some(commit) = &st.test_command_commit
+        && crate::test_command::answered(st)
+        && let Some(head) = head(&repo.top)?
     {
-        let diff =
-            adlc_signals::diff_between_matching(&repo.top, &format!("{commit}^"), commit, |path| {
-                path == crate::test_command::CONFIG
-            })
-            .map_err(diff_failure)?;
+        let start = adlc_packs::changes::base(&dir)
+            .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
+        let diff = adlc_signals::diff_between_matching(&repo.top, &start, &head, |path| {
+            path == crate::test_command::CONFIG
+        })
+        .map_err(diff_failure)?;
         let current =
             repository_rules(config(&repo.top).map_err(config_error)?.as_deref(), st.eval)?;
         let rules = base_rules(&repo.top, base)?.union(current);

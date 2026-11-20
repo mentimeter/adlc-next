@@ -299,6 +299,12 @@ fn decide_with_pull_request(
         }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+                if ctx.step == "test-first" && ctx.may_write == [".adlc/config.json"] {
+                    return deny(
+                        "Only scoped Git commands may write from the shell during test config repair.".into(),
+                        "Use a file edit tool for .adlc/config.json, then stage and commit only that path.".into(),
+                    );
+                }
                 match shell::read_checked_for_step(
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),

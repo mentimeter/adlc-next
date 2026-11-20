@@ -76,6 +76,8 @@ Commit `.adlc/config.json` **before starting a run**. It is a trust-root file; c
 If a run needs tests and has no test command, it asks after you commit the plan and before approval. Pick a
 suggested command or type your own. The core commits only `.adlc/config.json` and shows the command in the
 approval prompt. That commit still counts as a trust-root change.
+If you gave the wrong command, edit and commit `.adlc/config.json` on the run branch in your terminal before
+approving, then call `done` or `next`. The next approval prompt shows the corrected command.
 
 In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected
 packages. The TypeScript pack prefers it to the repo-wide check when its text and root package manager
