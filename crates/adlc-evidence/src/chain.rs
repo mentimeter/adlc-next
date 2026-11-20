@@ -11,7 +11,8 @@ fn invalid(commit: &str, reason: &str) -> Error {
     )
 }
 
-pub(crate) fn closing(step: &str) -> bool {
+/// Whether a statement closes a run's certificate chain.
+pub fn closing(step: &str) -> bool {
     matches!(step, "minimal" | "certificate")
 }
 

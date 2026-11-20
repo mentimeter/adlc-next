@@ -97,7 +97,8 @@ fn stop_confirmed(
         json!({"by":"owner","moment":step,"policy":"stop","question":null,"reason":"The owner stopped this run."}),
     );
     st.questions.clear();
-    let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions});
+    let notice = crate::restart::stop_notice(repo, run);
+    let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
     let request = json!({"op":"stop","session":"cli","run":st.run,"source":"terminal"});
     persist(dir, &st, &request, &reply, None)?;
     Ok(reply)

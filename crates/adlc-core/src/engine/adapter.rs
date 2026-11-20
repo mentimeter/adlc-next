@@ -93,6 +93,17 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
+        if obj.get("wake").and_then(Value::as_bool) != Some(true) {
+            // A child can return without adopting the run. Read dispatch
+            // records without a second scan of run state before the nudge path.
+            let runs_dir = state::runs_dir(&repo.common_dir);
+            if let Ok(entries) = std::fs::read_dir(&runs_dir) {
+                for entry in entries.flatten() {
+                    let dir = entry.path();
+                    let _ = crate::dispatch_state::record_turn_end(&dir, session);
+                }
+            }
+        }
         let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
             return Ok(silent);
         };
