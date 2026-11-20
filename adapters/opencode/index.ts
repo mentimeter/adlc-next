@@ -1,10 +1,9 @@
-import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path"; import { createInterface } from "node:readline";
 export default { id: "adlc-next", async setup(ctx) {
   const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call.";
   const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor; the plugin retries on a later call. If it persists, restart OpenCode.";
+  const slow = op => `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false });
   const bin = () => { try { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => {
     const p = JSON.parse(text(new URL("./binary.json", import.meta.url))); return isAbsolute(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && p; };
@@ -12,38 +11,39 @@ export default { id: "adlc-next", async setup(ctx) {
   const directory = (base, path) => { if (!path) throw new Error("Missing Git directory"); const dir = realpathSync(resolve(base, path));
     if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory"); return dir; };
   const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
-    let dir = realpathSync(cwd), dot = join(dir, ".git");
+    let dir = realpathSync(cwd), dot = join(dir, ".git"), branch = git => /^ref: refs\/heads\/(.+)$/.exec(text(join(git, "HEAD")))?.[1];
     while (!present(dot)) { const parent = dirname(dir); if (parent === dir) return false; dir = parent; dot = join(dir, ".git"); }
-    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
+    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]), common = join(git, "commondir");
+    const runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs"), head = branch(git); // Another branch's run passes.
+    const blocks = s => !["finished", "stopped"].includes(s?.status) && (head === undefined || typeof s?.branch !== "string" || s.branch === head);
     return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name) && // ids::is_ticket_id
-      !["finished", "stopped"].includes(JSON.parse(text(join(runs, name, "state.json")))?.status)); } catch { return true; } };
+      blocks(JSON.parse(text(join(runs, name, "state.json"))))); } catch { return true; } };
   const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices = new Set();
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const callID = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool);
   const prune = () => { for (const [id, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); };
   const finish = e => { if (!tracked(e)) return; const id = callID(e), c = calls.get(id); if (c && --c.count === 0) calls.delete(id); };
   const abort = new AbortController(); let serial = 0, core; const start = () => { const pending = new Map(), c = core = { pending };
-    let child, lines, timer, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure) return;
-      c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now();
-      clearTimeout(timer); for (const t of wakes.values()) clearTimeout(t); wakes.clear();
-      for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
+    let child, lines, timer, stall, late, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure) return;
+      c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now(); for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
+      wakes.clear(); for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); };
     try { child = c.child = spawn(bin(), ["serve"], opts); } catch { stop(); return; }
     c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error", done); });
     lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
-    c.arm = () => { clearTimeout(timer); const p = pending.values().next().value; if (p) timer = setTimeout(stop, p.timeout); };
+    c.arm = () => { clearTimeout(timer); const [id, p] = pending.entries().next().value ?? []; if (p && late === undefined) timer = setTimeout(() => {
+      pending.delete(id); late = id; stall = setTimeout(stop, 60000); p.reject(Object.assign(new Error(slow(p.op)), { late: true })); }, p.timeout); };
     lines.on("line", line => { if (c !== core || c.failure) return;
-      try { const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value; if (!p) return stop();
-        if ("replyTimeoutMs" in r || "phase" in r) { const ms = r.replyTimeoutMs, phase = +("phase" in r);
+      try { const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value; if (late !== undefined && r?.id === late) {
+          clearTimeout(stall); if ("replyTimeoutMs" in r || "phase" in r) stall = setTimeout(stop, 60000); else { late = undefined; c.arm(); } return; }
+        if (!p || late !== undefined) return stop(); if ("replyTimeoutMs" in r || "phase" in r) { const ms = r.replyTimeoutMs, phase = +("phase" in r);
           if (!head || phase < p.budgetPhase || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647) return stop();
           if (phase && !(r.phase === "publication" && p.canPublish)) return stop(); p.budgetPhase = phase + 1; p.timeout = ms; return c.arm(); }
         notices.clear(); pending.delete(r.id); if (head) c.arm(); p.resolve(r); } catch { stop(); } }); }; start();
   const connection = async () => { if (core.failure && !abort.signal.aborted && Date.now() - core.failedAt >= 5000) start(); const c = core;
     await c.ready; return c; };
   const ask = async (session, op, args = {}, c) => { c ??= await connection(); if (c.failure) throw c.failure; const id = ++serial, { pending } = c;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: op === "start" || op === "done" }); if (pending.size === 1) c.arm();
-      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true }) + "\n"); }); };
+    return new Promise((resolve, reject) => { pending.set(id, { op, resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op) });
+      if (pending.size === 1) c.arm(); c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true }) + "\n"); }); };
   await ctx.tool.hook("execute.before", async e => {
     prune(); const id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
     if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure;
@@ -52,7 +52,7 @@ export default { id: "adlc-next", async setup(ctx) {
       if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
         r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" "));
     } catch (error) { const read = isRead(e.tool);
-      if (!c?.failure || error !== c.failure || (!read && (e.tool === "adlc_next" || openRun()))) { finish(e); throw error; }
+      if (!((c?.failure && error === c.failure) || error?.late) || (!read && (e.tool === "adlc_next" || openRun()))) { finish(e); throw error; }
       const sessionID = e.sessionID, text = `${error.message} Tools still work because no adlc-next run is open here.`;
       if (!read && !notices.has(sessionID)) { notices.add(sessionID); void Promise.resolve().then(() =>
         ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); }

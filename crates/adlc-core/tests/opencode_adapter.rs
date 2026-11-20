@@ -675,6 +675,13 @@ fn broken_core(mode: &str) {
         assert_recovery_message(&r[i]);
     }
     assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    if mode == "silent" {
+        // The missed limit keeps the core; 60 s of silence then stops it (#510).
+        let first = r[1]["message"].as_str().unwrap();
+        let later = r[4]["message"].as_str().unwrap();
+        assert!(first.contains("still running"), "{r:?}");
+        assert!(later.contains("stopped"), "{r:?}");
+    }
     if matches!(mode, "unknown-id" | "null-id") {
         assert!(
             r[2].as_u64().unwrap() - r[0].as_u64().unwrap() < 10000,
@@ -921,6 +928,46 @@ fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
 }
 
 #[test]
+fn opencode_outage_blocks_only_the_run_of_this_checkouts_branch() {
+    // scratch_repo starts on `master`; a linked worktree on `other` has its own HEAD.
+    let repo = scratch_repo("shim-run-branch");
+    let other = repo.join("other");
+    let other_arg = other.to_str().unwrap();
+    for args in [
+        vec!["commit", "--allow-empty", "--quiet", "-m", "base"],
+        vec!["worktree", "add", "--quiet", "-b", "other", other_arg],
+    ] {
+        let output = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let state = run_state(&repo);
+    write_state(&repo, r#"{"status":"open","branch":"master"}"#);
+    let Some(r) = drive(
+        "run-branch",
+        &repo.join("missing"),
+        &other,
+        &[
+            json!({"tool":"write"}),
+            json!({"kind":"write-file","path":state,"content":r#"{"status":"open","branch":"other"}"#}),
+            json!({"tool":"write"}),
+            json!({"kind":"write-file","path":state,"content":r#"{"status":"open","branch":7}"#}),
+            json!({"tool":"write"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "another branch's run: {r:?}");
+    for i in [2, 4] {
+        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_install_message(&r[i]["message"]);
+    }
+}
+
+#[test]
 fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
     let repo = scratch_repo("shim-missing-core");
     let Some(r) = drive(
@@ -1028,6 +1075,73 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
 }
 
 #[test]
+fn opencode_slow_check_is_refused_without_stopping_the_core() {
+    // The first reply comes 2.5 s late, after the scaled 10 s limit (1 s) and before the 60 s stall (6 s).
+    let Some(r) = fake_scaled_in(
+        "valid",
+        0.1,
+        json!({"firstReplyLatency":2500}),
+        &open_run_repo(),
+        &[
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":5000}),
+            json!({"kind":"serve-spawns"}),
+            json!({"kind":"core"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "deny", "{r:?}");
+    let message = r[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("still running") && message.contains("tool-before"),
+        "{message}"
+    );
+    assert_recovery_message(&r[0]);
+    assert_eq!(
+        r[1]["decision"], "allow",
+        "the late reply must not stop the core: {r:?}"
+    );
+    assert_eq!(r[2], 1, "{r:?}");
+    let core = r[3].as_array().unwrap();
+    assert_eq!(core.len(), 2, "{r:?}");
+    assert!(core.iter().all(|r| r["answered"].is_number()), "{r:?}");
+    assert!(
+        core[1]["sent"].as_u64() < core[0]["answered"].as_u64(),
+        "the second check was sent while the first was late: {r:?}"
+    );
+}
+
+#[test]
+fn opencode_slow_check_without_a_run_passes_with_a_notice() {
+    let Some(r) = fake_scaled_with(
+        "valid",
+        0.1,
+        json!({"firstReplyLatency":2500}),
+        &[
+            json!({"tool":"write"}),
+            json!({"kind":"prompts"}),
+            json!({"tool":"write","deadline":5000}),
+            json!({"kind":"serve-spawns"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    let notices = r[1].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{r:?}");
+    assert_outage_notice(&notices[0], "s-1");
+    assert!(
+        notices[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("still running")
+    );
+    assert_eq!(r[2]["decision"], "allow", "{r:?}");
+    assert_eq!(r[3], 1, "{r:?}");
+}
+
+#[test]
 fn opencode_core_that_prints_junk_blocks_writes() {
     broken_core("junk");
 }
@@ -1064,7 +1178,8 @@ fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
     }
     let elapsed = r[0]["elapsed"].as_u64().unwrap();
     assert!((9900..14000).contains(&elapsed), "{r:?}");
-    assert_eq!(r[1], json!([10000]), "{r:?}");
+    // The missed limit keeps the core and starts its 60 s stall timer (#510).
+    assert_eq!(r[1], json!([10000, 60000]), "{r:?}");
 }
 #[test]
 fn opencode_requires_an_explicit_allow() {
@@ -1195,7 +1310,7 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
         return;
     };
     assert_recovery_message(&r[0]);
-    assert_eq!(r[1], json!([10000, 0, 10000]), "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 10000, 60000]), "{r:?}");
 }
 
 #[test]
@@ -1212,7 +1327,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    assert_eq!(r[1], json!([10000, 0, 10000, 600000]), "{r:?}");
+    assert_eq!(r[1], json!([10000, 0, 10000, 600000, 60000]), "{r:?}");
 }
 
 #[test]

@@ -1480,6 +1480,14 @@ final reply. Before publication to `origin`, `start` or `done` may send one line
 `"phase": "publication"`. No other operation may send this phase, and a phase without `replyTimeoutMs` is invalid.
 The adapter starts a new timer when it receives a limit. A check limit cannot follow a publication limit. Only the oldest
 pending request runs a timer. Short operations and requests without opt-in send only the final reply.
+
+**Proposed (#510).** When the oldest request misses its limit, the adapter rejects only that request and keeps the
+core. The rejection says the core is still running and names the operation, a retry, `adlc-next doctor` and an
+OpenCode restart. A `tool-before` rejected this way follows the outage rule of §8. Because the core answers in order,
+no other request runs a timer until the late reply arrives. The adapter drops that reply, and a limit line for it
+restarts the wait. A line for another request before it means the core skipped the late request, so the adapter stops
+the core. If the core sends nothing for the late request for 60 s, the adapter also stops it. Then the outage rule
+applies, as for any failed core.
 For an unknown or missing `op`, the refusal's `next` lists every op, including `command` and `turn-ended`.
 
 ### 7.4 Handoffs
@@ -2194,7 +2202,11 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   `GIT_COMMON_DIR` is set, it blocks other tools rather than guessing which Git directory the core would use.
   It does not read `GIT_CEILING_DIRECTORIES`. A run's status is `open`, `finished`, or `stopped`; anything other
   than `finished` or `stopped` blocks other tools, as does an unreadable ticket-id entry or state. An unresolved
-  project path or `.git` entry, or an unreadable runs directory, also blocks them. Otherwise those tools pass, with
+  project path or `.git` entry, or an unreadable runs directory, also blocks them. **Proposed (#510).** The adapter
+  also reads the checkout's branch from `HEAD` in its Git folder, and each run's `branch` in `state.json`. A run that
+  is not finished or stopped blocks other tools only when its `branch` is that branch. It still blocks when the
+  checkout's branch is unknown (detached or unreadable `HEAD`) or the run has no `branch` text. Git checks out a
+  branch in at most one worktree, so a run on another branch is not this checkout's run. Otherwise those tools pass, with
   one repair notice per session per outage. The `adlc_next` tool and `/adlc-next` commands still need the core. The
   adapter retries on a later call, at least five seconds after the failure (**decided**, #367).
 - **Proposed (#276).** `approvalPrompt` means the adapter gives every completed `question` call, with its arguments
