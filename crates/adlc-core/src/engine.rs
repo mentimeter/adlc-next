@@ -1914,10 +1914,6 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
-        let test_repair = step == "test-first" && crate::test_command::repairing(repo, st);
-        if test_repair {
-            may_write = crate::test_command::repair_paths(&repo.top);
-        }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
         {
@@ -1995,7 +1991,7 @@ impl Engine {
         }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question && !test_repair)
+            .filter(|_| !pending_existing_read && !test_command_question)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -2034,9 +2030,6 @@ impl Engine {
         } else {
             dispatch
         };
-        if test_repair && st.questions.is_empty() {
-            instruction = crate::test_command::repair_text(repo, st);
-        }
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)

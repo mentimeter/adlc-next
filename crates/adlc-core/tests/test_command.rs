@@ -203,6 +203,8 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
     fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
     run.commit("new.test.js");
+    let missing = run.ask("next", json!({}));
+    assert_eq!(missing["dispatch"]["role"], "builder", "{missing}");
     assert_eq!(
         run.guard("write", json!({"filePath":CONFIG}))["decision"],
         "allow"
@@ -224,6 +226,10 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     }
     // This committed command becomes green once build creates the named file.
     run.set_command("git ls-files --error-unmatch result.txt");
+    let configured = run.ask("next", json!({}));
+    for field in ["instruction", "dispatch", "mayWrite"] {
+        assert_eq!(missing[field], configured[field], "{field}");
+    }
     assert_eq!(run.done()["step"], "build");
     fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
     let spec = run.top.join(format!(".adlc/changes/{}/spec.md", run.id));
@@ -482,7 +488,10 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
             .contains("`npm test`"),
         "{handover}"
     );
-    assert_eq!(handover["mayWrite"], json!([CONFIG]));
+    assert_eq!(
+        handover["mayWrite"],
+        json!(adlc_packs::steps::may_write_test_first())
+    );
     assert_eq!(
         run.guard("write", json!({"filePath":CONFIG}))["decision"],
         "allow"
