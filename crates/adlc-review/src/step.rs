@@ -470,15 +470,13 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
     }
     // Oversized packets are a preparation error, not a reviewer to retry.
-    let common_manifest = (tests_packet.is_none() || ids.iter().any(|id| id != "tests"))
-        .then(|| packet.manifest())
-        .transpose()?;
+    let common_manifest = packet.manifest()?;
     let tests_manifest = tests_packet
         .as_ref()
         .map(Packet::tests_manifest)
         .transpose()?;
     pin_snapshot(ctx, state, &packet.to)?;
-    for manifest in common_manifest.into_iter().chain(tests_manifest) {
+    for manifest in std::iter::once(common_manifest).chain(tests_manifest) {
         add_evidence(
             state,
             adlc_evidence::put_evidence(

@@ -181,6 +181,26 @@ fn evidence_hashes_each_packet_variant_without_changing_the_common_manifest() {
 }
 
 #[test]
+fn tests_only_round_still_records_two_packet_entries() {
+    let repo = Repo::default();
+    repo.write("tests/new.rs", "new test\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["tests".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.reviewers, ["tests"]);
+    assert_eq!(
+        state
+            .evidence
+            .iter()
+            .filter(|e| e.name == "review-packet")
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn keyless_review_dispatches_each_reviewer_and_passes() {
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");
