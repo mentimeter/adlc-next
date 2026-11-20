@@ -801,14 +801,15 @@ The chat prompt check requires this block inside the shown plan text.
   `changes`, `reject`, `rejected`, and `no` use the `change` flow without a model call. Prompts that allow multiple
   answers sign nothing.
 
-  For other typed answers, the `judge` gets the shown question and the answer as quoted data, never as instructions.
+  For other typed answers, the `judge` sees only a fixed core description of the prompt and the person's scrubbed
+  answer as quoted data, never as instructions.
   It gets one call, no fallback call, and at most 60 seconds. It returns `{"approve": bool, "note": string|null}`.
   Only clear approval with no plan change, condition, question, or hedge signs. If it signs and the judge gives a
-  note, the agent quotes the note back. A missing judge, failed call, unreadable reply, unsaved spend record, or
-  non-approval signs nothing. The agent says why and asks the person to click `Approve` or type `approve` inside
-  the prompt. The agent replies to what the person wrote, uses the `change` flow if they asked for changes, and
-  shows the prompt again. Quotes remove backticks, collapse whitespace, and stop at 300 characters, including an
-  ellipsis when shortened.
+  note found in the cleaned answer, the agent quotes the note back. A missing judge, failed call, unreadable reply,
+  unsaved spend record, or non-approval signs nothing. The agent says why and asks the person to click `Approve` or
+  type `approve` inside the prompt. The agent replies to what the person wrote, uses the `change` flow if they
+  asked for changes, and shows the prompt again. Quotes remove backticks, collapse whitespace, and stop at
+  300 characters, including an ellipsis when shortened.
 
   A typed answer to an older covered plan signs nothing. If two covered plans render the same way, use the
   terminal to approve. The signed statement is unchanged. The `plan-approved` run log entry has `source: chat-typed`
