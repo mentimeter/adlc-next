@@ -641,6 +641,9 @@ at the freeze base or in the checkout and exactly one command is detected. Commi
 answer `retry` if handed over, then call `done test-first`. If the committed config lacks a command or that handover
 is open, the guard allows file tools and scoped staging and commits for the normal test paths and the real
 `.adlc/config.json` path (no links to or from the config). Shell writes such as redirects and unscoped commits are refused.
+During repair, a shell may also run `git status` or `git -C . status`, with optional `--short`, as one literal command
+from the repository root. Assignments, redirects, chaining, wrappers, other options and other Git folders do not qualify.
+Git config may run helpers, and an inherited Git environment may select a different repository. This check is not a sandbox.
 The repair changes the guard, not the step packet's instruction, dispatch or `mayWrite`.
 On retry, the config may differ from the run's freeze base only by adding the test command. Once the check
 passes, normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command
@@ -1982,7 +1985,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   A wrapped `mv` is denied too. `command -v cp` and `command -V mv` stay allowed.
   The next action is "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
   Plain copies and moves on their own line get the ordinary path and carried-link checks. A line with an unknown command
-  gets only the broad text scan. Copy link-option checks stop at the next command separator.
+  gets only the broad text scan, except for the `git -C` folder check below. Copy link-option checks stop at the next
+  command separator.
   A workdir outside the worktree is also denied. Only `/dev/null`, `/dev/stdout` and `/dev/stderr` are exempt from the
   absolute-path check; temp folders are not. `$1` and `$?` are not named variables, and `HEAD..main` is not a path segment
   named `..`. The next action is "Run the commands separately, or without bash -c." Narrow steps, frozen files and
@@ -2067,6 +2071,28 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   checks each carried link like an `ln -s` link made there. A write through that place in the same call is denied with
   the next action "Run the commands separately: copy or move the link in one command, then write through it in the next,
   so the core can follow the link." Archives stay unknown commands (**decided**, issue #51, issue #69, issue #89).
+- Git commands may use literal `-C <folder>` before the subcommand, including repeated `-C` options. A relative folder
+  is resolved from the previous one; an absolute folder replaces it, and an empty folder changes nothing.
+  `-P`, `--no-pager` and `--no-optional-locks` are also
+  recognized before the subcommand. Attached `-Cfolder`, `-c` and other global options stay unknown, apart from the
+  existing scoped commit forms. The shell opens redirects in its own folder, not Git's `-C` folder.
+  Known read-only Git commands can read from another directory, including outside the worktree. Their redirects still
+  get normal write checks. Git can run programs from its configuration, so this read classification is not a sandbox.
+  For `git rm`, `mv`, `restore` and `checkout`, every `-C` folder must resolve inside the worktree, outside its `.git`
+  folder and any nested or bare repository. When the root exists on disk, each folder must also exist and be readable.
+  If an earlier command in the line has known writes, runs a known runner, or is unknown, these `-C` write commands are
+  denied: the earlier command could change the selected repository after the check. This denial also applies when a
+  later command is unknown, including in broad steps. A `-C` writer is also denied when a pipeline or background `&&`/`||`
+  list may run another writer or unknown command concurrently, in either order. Read-only companions stay allowed.
+  If shell analysis cannot parse or classify the whole line, and a literal or opaque view shows a recognized `git -C`
+  writer, the call is denied even in broad steps. Run the Git command separately.
+  On Windows roots, a `-C` folder beginning with `/` or `\` without a drive is denied; use a drive-qualified or
+  relative path. For the personal-settings scan, even without an open run, a whole-worktree Git operation in another
+  or uncertain repository is conservatively treated as a possible write to the settings file. A named `git -C` write
+  whose folder is outside the worktree, missing, unreadable, or inside a nested or bare repository is treated the same
+  way, even if its named target differs from the settings file. A prior or concurrent writer or unknown command with a
+  `git -C` writer, an unreadable line containing one, or an ambiguous Windows folder, also makes that scan conservative.
+  These checks may deny a command that would not actually touch the settings file.
 - `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. A glob pathspec
   counts from its folder before the first glob segment, including backslash escapes (`\`) as well as `*`, `?` and `[`;
   a `..` segment after a glob or leading `:` pathspec magic counts as the whole worktree. `git checkout` with one operand

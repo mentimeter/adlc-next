@@ -63,6 +63,9 @@ written before the core, so a core change can be checked against it from the fir
 
 ## Run it
 
+A `tool-before` vector may set `context.testConfigRepair` to `true` to exercise the writable test-command repair guard.
+Omitting it uses the normal step guard.
+
 Dashboard review regressions in the linked Rust tests also pin fixed finish/wait clocks, warnings and corrupt-index
 repair, bounded registration locks, skipped closed-run logs, native path encoding, full-path lock suffixes, relative
 overrides and lenient stop summaries. Windows-only path tests cover drive and UNC verbatim prefixes.

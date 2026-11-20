@@ -123,32 +123,34 @@ pub fn writes_protected_file(
             return false;
         };
         return shell::known_writes(command, args["workdir"].as_str(), root).is_some_and(|line| {
-            line.commands.iter().any(|cmd| {
-                cmd.targets.iter().any(|target| matches(target, false))
-                    || cmd.links.iter().any(|link| {
-                        link.places.iter().any(|place| {
-                            matches(&place.path, false)
-                                || (!link.symbolic && matches(&place.target, false))
+            line.protected_worktree_unknown
+                || line.commands.iter().any(|cmd| {
+                    cmd.protected_worktree_unknown
+                        || cmd.targets.iter().any(|target| matches(target, false))
+                        || cmd.links.iter().any(|link| {
+                            link.places.iter().any(|place| {
+                                matches(&place.path, false)
+                                    || (!link.symbolic && matches(&place.target, false))
+                            })
                         })
-                    })
-                    || cmd
-                        .subtrees
-                        .iter()
-                        .chain(&cmd.bsd_subtrees)
-                        .chain(&cmd.removed)
-                        .chain(&cmd.restored_below)
-                        .chain(&cmd.hard_link_sources)
-                        .any(|target| matches(target, true))
-                    || cmd.restored.iter().any(|target| matches(target, false))
-                    || (cmd.restores_worktree
-                        && matches(
-                            &Target {
-                                raw: ".".into(),
-                                cwd: None,
-                            },
-                            true,
-                        ))
-            })
+                        || cmd
+                            .subtrees
+                            .iter()
+                            .chain(&cmd.bsd_subtrees)
+                            .chain(&cmd.removed)
+                            .chain(&cmd.restored_below)
+                            .chain(&cmd.hard_link_sources)
+                            .any(|target| matches(target, true))
+                        || cmd.restored.iter().any(|target| matches(target, false))
+                        || (cmd.restores_worktree
+                            && matches(
+                                &Target {
+                                    raw: ".".into(),
+                                    cwd: None,
+                                },
+                                true,
+                            ))
+                })
         });
     }
     matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)
@@ -170,7 +172,7 @@ pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Valu
     decide_guarded(ctx, listed, tool, args, None, TestConfigRepair::Inactive)
 }
 
-fn decide_guarded(
+pub(crate) fn decide_guarded(
     ctx: &StepContext,
     listed: &[Listed],
     tool: &str,
@@ -318,6 +320,23 @@ fn decide_guarded(
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
                 if test_config_repair != TestConfigRepair::Inactive {
+                    if ctx.step == "test-first"
+                        && targets.is_empty()
+                        && root_workdir(&ctx.root, args)
+                        && let Some(command) = args["command"].as_str()
+                        && shell::repair_git_status(command)
+                        && let Ok(line) = shell::read_checked_for_step(
+                            command,
+                            args["workdir"].as_str(),
+                            Some(&ctx.root),
+                            pull_request,
+                        )
+                        && line.commands.len() == 1
+                        && line.targets().is_empty()
+                        && line.commands[0].runner.is_none()
+                    {
+                        return Decision::Allow;
+                    }
                     return deny(
                         "Only scoped Git commands may write from the shell during test config repair.".into(),
                         "Use a file edit tool, then stage and commit the file with scoped Git commands.".into(),
