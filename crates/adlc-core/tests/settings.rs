@@ -546,6 +546,27 @@ fn agents_can_only_strengthen_approval_settings() {
 }
 
 #[test]
+fn waiting_notification_settings_describe_when_notifications_arrive() {
+    let (_, reply) = command(&fixture::Repo::new(), &["settings"]);
+    let notify = reply["settings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setting| setting["key"] == "notify.waiting")
+        .unwrap();
+    for text in [
+        notify["meaning"].as_str().unwrap(),
+        notify["options"][1]["description"].as_str().unwrap(),
+    ] {
+        assert!(
+            text.contains("when the run starts waiting for you"),
+            "{text}"
+        );
+        assert!(text.contains("when it finishes"), "{text}");
+    }
+}
+
+#[test]
 fn personal_settings_are_validated_before_writing() {
     for text in [
         "[]",

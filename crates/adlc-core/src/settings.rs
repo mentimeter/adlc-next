@@ -252,14 +252,14 @@ fn definitions() -> Vec<Definition> {
         Definition {
             key: "notify.waiting",
             title: "Waiting notifications",
-            meaning: "Save a preference for notifications when the run waits or finishes.",
+            meaning: "Get one notification when the run starts waiting for you and one when it finishes.",
             default: json!(false),
             options: vec![
                 option(json!(false), "Off", "Do not send waiting notifications."),
                 option(
                     json!(true),
                     "On",
-                    "Send waiting notifications once supported.",
+                    "Send one notification when the run starts waiting for you and one when it finishes.",
                 ),
             ],
         },
