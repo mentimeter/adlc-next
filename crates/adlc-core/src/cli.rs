@@ -456,7 +456,7 @@ impl crate::approve::Confirm for TerminalConfirm {
 }
 
 fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> Result<i32, Usage> {
-    use adlc_evidence::{GitHub, HostVerification, HostVerifier, Secret, Verify};
+    use adlc_evidence::{GitHub, HostVerification, HostVerifier, Verify};
     let mut chain = None;
     let mut mode = "warn";
     let mut repository = None;
@@ -489,21 +489,22 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
     // repository, or domain setting and never make a network request.
     struct Host {
         repository: Option<String>,
+        top: std::path::PathBuf,
     }
     impl HostVerifier for Host {
         fn verify(&self, sha: &str) -> Result<HostVerification, adlc_evidence::Error> {
             let error = |message: &str| {
-                adlc_evidence::Error { message: message.into(), next: "Set signing.emailDomain, pass --repo owner/name, and set GITHUB_TOKEN with contents: read, then retry.".into() }
+                adlc_evidence::Error { message: message.into(), next: "Set signing.emailDomain, pass --repo owner/name, and set GITHUB_TOKEN with contents: read or run `gh auth login`, then retry.".into() }
             };
             let repo = self
                 .repository
                 .clone()
                 .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
                 .ok_or_else(|| error("No GitHub repository configured."))?;
-            let token = std::env::var("GITHUB_TOKEN")
-                .or_else(|_| std::env::var("GH_TOKEN"))
-                .map_err(|_| error("No GitHub read token configured."))?;
-            GitHub::new("https://api.github.com".into(), repo, Secret::new(token))?.verify(sha)
+            let token = crate::github_token::lookup("github.com", &self.top).map_err(|reason| {
+                error(&format!("No GH_TOKEN or GITHUB_TOKEN, and `gh auth token --hostname github.com` failed: {reason}."))
+            })?;
+            GitHub::new("https://api.github.com".into(), repo, token)?.verify(sha)
         }
     }
     let result = (|| {
@@ -529,7 +530,10 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 adlc_evidence::has_signature(&repo.top, sha).map(|signed| found || signed)
             })
             .map_err(|e| usage(&e.to_string()))?;
-        let host = Host { repository };
+        let host = Host {
+            repository,
+            top: repo.top.clone(),
+        };
         let verify = if eval {
             eval_mode.ok_or_else(|| usage("Set ADLC_NEXT_EVAL to the original eval config before verifying eval evidence."))?.verification()
         } else if signed {

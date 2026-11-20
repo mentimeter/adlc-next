@@ -56,7 +56,11 @@ Read those lines even when the exit code is zero. Curl and config-folder checks 
 Set `AI_GATEWAY_API_KEY` securely in the environment of the shell or app that starts OpenCode.
 Without it, the judge falls back: every change asks questions and needs plan approval.
 A GUI launch can have a different PATH and environment from your terminal. Set `ADLC_NEXT_BIN` to the absolute
-binary path if needed. Installing in one OpenCode config folder does not install in a different server's folder.
+binary path if needed. For existing-work reads and the core's pull-request client, `GH_TOKEN` takes priority over
+`GITHUB_TOKEN`; if neither is set, the core can use your `gh` login. Set `ADLC_NEXT_GH` to the absolute `gh`
+executable path if the server cannot find it on PATH. For a GitHub Enterprise origin, set `GITHUB_API_URL` to its
+API URL. The pull-request gate uses its own token rules below. Installing in one OpenCode config folder does not install
+in a different server's folder.
 
 ## 3. Prepare and commit repository settings
 

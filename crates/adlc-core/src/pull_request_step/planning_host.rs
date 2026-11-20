@@ -3,20 +3,30 @@ use super::*;
 
 impl GitHubPullRequests {
     pub fn for_existing_work(top: &Path) -> Result<Self, &'static str> {
-        let token = std::env::var("GH_TOKEN")
+        let origin = crate::existing_work::local::read(top, &["remote", "get-url", "origin"])
             .ok()
-            .filter(|s| !s.is_empty())
-            .or_else(|| std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.is_empty()))
-            .ok_or("no-token")?;
-        let origin = crate::existing_work::local::read(top, &["remote", "get-url", "origin"]).ok();
+            .and_then(|url| origin_parts(&url));
+        let api = std::env::var("GITHUB_API_URL").ok();
+        if origin
+            .as_ref()
+            .is_some_and(|(host, _)| host != "github.com")
+            && api.is_none()
+        {
+            return Err("no-github-origin");
+        }
+        let host = token_host(
+            origin.as_ref().map(|(host, _)| host.as_str()),
+            api.as_deref(),
+        )
+        .ok_or("host-error")?;
+        let token = crate::github_token::lookup(&host, top).map_err(|_| "no-token")?;
         let repository = origin
-            .as_deref()
-            .and_then(repository_from_origin)
+            .map(|(_, repository)| repository)
             .ok_or("no-github-origin")?;
         GitHub::new(
-            std::env::var("GITHUB_API_URL").unwrap_or_else(|_| "https://api.github.com".into()),
+            api.unwrap_or_else(|| "https://api.github.com".into()),
             repository,
-            Secret::new(token),
+            token,
         )
         .map(Self)
         .map_err(|_| "host-error")

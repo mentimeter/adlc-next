@@ -11,6 +11,7 @@ pub mod doctor;
 pub mod engine;
 pub mod existing_work;
 pub mod git;
+mod github_token;
 pub mod ids;
 pub mod init;
 pub mod lookup;

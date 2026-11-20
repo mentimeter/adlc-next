@@ -243,6 +243,14 @@ fn team_review_host_failure_names_the_permissions_it_needs() {
     let (model, _) = setup(true, &host);
     let mut env = host_env(&host);
     env.extend([("GH_TOKEN", String::new()), ("GITHUB_TOKEN", String::new())]);
+    env.push((
+        "ADLC_NEXT_GH",
+        model
+            .repo
+            .join(".git/missing-gh")
+            .to_string_lossy()
+            .into_owned(),
+    ));
     let mut model = model.with_env(env);
     let packet = open_approval(&mut model, true);
     waiting(&packet, "failed");

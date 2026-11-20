@@ -1200,11 +1200,19 @@ the test-command question's config changes (**Proposed #487**, §6). A code edit
 `existing-work-moved`. Stop the run and start again after rewriting history or changing the base.
 
 On the first `done` of `plan`, the core reads owner and intent once, then returns a planner dispatch or an intent
-question. It uses the existing GitHub client through trusted `curl`, not `gh`, with `GH_TOKEN` or `GITHUB_TOKEN`
-and the repository from origin. It reads pull requests for `H`, keeping open requests whose head repository matches
-this repository without case and whose head branch matches the run's branch. A draft counts. A full 100-entry pull
-request response is incomplete and becomes `host-error`. One matching request supplies title and description,
-whether or not anyone approved it. Reviews use at most three pages of 100.
+question. It uses the existing GitHub client through trusted `curl` for API calls, with the repository from origin.
+**Proposed (#511).** For this read, the core's pull-request client and signed-chain verification, the first non-empty
+`GH_TOKEN`, then `GITHUB_TOKEN`, supplies the credential. If neither is set, a non-interactive `gh auth token` lookup may supply it
+for the GitHub host of the API destination; GitHub.com uses `github.com`. An Enterprise origin requires an explicit
+`GITHUB_API_URL` so its credential is not sent to GitHub.com. The lookup has a three-second deadline and caps stdout at
+8 KiB. `ADLC_NEXT_GH` selects the `gh` executable when it is not on the harness's PATH. A failed,
+empty or timed-out lookup is a missing token, not an approval; a rejected environment token does not trigger a
+fallback. Never put the token or `gh` output in errors or logs. The gate's separate credential rules do not change.
+
+The core reads pull requests for `H`, keeping open requests whose head repository matches this repository without
+case and whose head branch matches the run's branch. A draft counts. A full 100-entry pull request response is
+incomplete and becomes `host-error`. One matching request supplies title and description, whether or not anyone
+approved it. Reviews use at most three pages of 100.
 
 For each login, take the latest `APPROVED`, `CHANGES_REQUESTED` or `DISMISSED` review. Compare timestamps, then
 order and review id for ties; login comparison ignores ASCII case. Ignore bots and the pull request author.

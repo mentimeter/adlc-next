@@ -29,3 +29,4 @@ here says why. A newer record replaces an older one where they disagree.
 - [Lean CI while the repository is private](0414-lean-private-ci.md)
 - [A run for existing work](0324-existing-work.md)
 - [The planner's model finds concerns in a request](0440-request-concerns.md)
+- [GitHub CLI as a credential source](0511-gh-credential-lookup.md)

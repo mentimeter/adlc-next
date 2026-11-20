@@ -1,0 +1,387 @@
+//! Find a GitHub credential without exposing it in diagnostics.
+use adlc_evidence::Secret;
+use std::{
+    io::{self, Read},
+    path::Path,
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(3);
+const OUTPUT_LIMIT: usize = 8 * 1024;
+
+pub(crate) fn lookup(host: &str, repo: &Path) -> Result<Secret, &'static str> {
+    lookup_with_timeout(host, repo, TIMEOUT)
+}
+
+fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Secret, &'static str> {
+    for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        if let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+        {
+            return Ok(Secret::new(value));
+        }
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut command = match std::env::var_os("ADLC_NEXT_GH").filter(|value| !value.is_empty()) {
+        Some(program) => {
+            if !Path::new(&program).is_absolute() {
+                return Err("ADLC_NEXT_GH must be an absolute path; set it and retry");
+            }
+            let mut command = Command::new(program);
+            command.current_dir(repo);
+            command
+        }
+        None => adlc_evidence::gh_read_command(repo)
+            .map_err(|_| "gh is not installed; install gh or set a GitHub token")?,
+    };
+    let mut child = command
+        .args(["auth", "token", "--hostname", host])
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                "gh is not installed; install gh or set a GitHub token"
+            } else {
+                "gh could not start; check its executable and retry"
+            }
+        })?;
+
+    let (send, receive) = mpsc::channel();
+    let stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout
+            .take((OUTPUT_LIMIT + 1) as u64)
+            .read_to_end(&mut bytes);
+        let _ = send.send(result.map(|_| bytes));
+    });
+    let result = (|| {
+        reader.map_err(|_| "gh output reader could not start; retry")?;
+        let mut output = None;
+        let mut exited = false;
+        loop {
+            if output.is_none() {
+                match receive.try_recv() {
+                    Ok(Ok(bytes)) if bytes.len() > OUTPUT_LIMIT => {
+                        return Err("gh output exceeded the limit; check gh and retry");
+                    }
+                    Ok(Ok(bytes)) => output = Some(bytes),
+                    Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                        return Err("gh output could not be read; retry");
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if !exited {
+                match child.try_wait() {
+                    Ok(Some(status)) if !status.success() => {
+                        return Err("gh auth token failed; check gh authentication");
+                    }
+                    Ok(Some(_)) => exited = true,
+                    Ok(None) => {}
+                    Err(_) => return Err("gh could not be checked; retry"),
+                }
+            }
+            if exited && let Some(bytes) = output.take() {
+                let text = std::str::from_utf8(&bytes)
+                    .map_err(|_| "gh returned invalid output; check gh and retry")?
+                    .trim();
+                if text.is_empty() {
+                    return Err("gh returned an empty token; check gh authentication");
+                }
+                return Ok(Secret::new(text.to_owned()));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("gh timed out; check gh authentication and retry");
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{OUTPUT_LIMIT, lookup, lookup_with_timeout};
+    use crate::testutil::write_executable;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::PathBuf,
+        process::Command,
+        sync::atomic::{AtomicU64, Ordering},
+        time::{Duration, Instant},
+    };
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "adlc-gh-lookup-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(path.join("repo")).unwrap();
+            fs::create_dir(path.join("repo/.git")).unwrap();
+            fs::create_dir(path.join("bin")).unwrap();
+            let gh = path.join("bin/gh");
+            write_executable(
+                &gh,
+                r##"#!/bin/sh
+if [ "$1" != auth ] || [ "$2" != token ] || [ "$3" != --hostname ] || [ "$4" != example.test ] || [ "$#" != 4 ]; then
+  exit 11
+fi
+if IFS= read -r ignored; then exit 12; fi
+case "$FIXTURE_MODE" in
+  success) printf ' \n%s\t\n' "$FIXTURE_VALUE" ;;
+  empty) printf ' \n\t' ;;
+  fail) printf '%s' "$FIXTURE_VALUE"; printf '%s' "$FIXTURE_VALUE" >&2; exit 13 ;;
+  slow) exec /bin/sleep 10 ;;
+  descendant) /bin/sleep 2 & exit 0 ;;
+  large) printf '%s' "$FIXTURE_VALUE" ;;
+  invalid) printf '\377' ;;
+  *) exit 14 ;;
+esac
+"##,
+                0o700,
+            );
+            Self(path)
+        }
+
+        fn run(&self, env: &[(&str, &str)]) {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "github_token::tests::lookup_child",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .current_dir(self.0.join("repo"))
+                .env_clear()
+                .env("PATH", self.0.join("bin"))
+                .env("TMPDIR", &self.0)
+                .env("LOOKUP_TEST_CHILD", "1")
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "child test failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Run the real environment lookup in a child so tests never mutate process-wide environment.
+    #[test]
+    fn lookup_child() {
+        if std::env::var_os("LOOKUP_TEST_CHILD").is_none() {
+            return;
+        }
+        let started = Instant::now();
+        let repo = std::env::current_dir().unwrap();
+        let result = if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
+            lookup_with_timeout("example.test", &repo, Duration::from_millis(150))
+        } else {
+            lookup("example.test", &repo)
+        };
+        if let Ok(expected) = std::env::var("LOOKUP_TEST_EXPECT") {
+            let secret = result.expect("expected a credential");
+            assert_eq!(secret.scrub(&expected), "***");
+            assert_eq!(format!("{secret:?}"), "***");
+        } else {
+            let error = result.expect_err("expected a fixed error");
+            assert_eq!(error, std::env::var("LOOKUP_TEST_ERROR").unwrap());
+            if let Ok(value) = std::env::var("FIXTURE_VALUE") {
+                assert!(!error.contains(&value));
+            }
+        }
+        if std::env::var_os("LOOKUP_TEST_SHORT").is_some() {
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+        if std::env::var_os("LOOKUP_TEST_REAL_TIMEOUT").is_some() {
+            assert!(started.elapsed() >= Duration::from_millis(2_500));
+            assert!(started.elapsed() < Duration::from_secs(8));
+        }
+    }
+
+    #[test]
+    fn environment_precedence_and_empty_values() {
+        let fixture = Fixture::new();
+        let first = ["synthetic", "first"].join("-");
+        let second = ["synthetic", "second"].join("-");
+        fixture.run(&[
+            ("GH_TOKEN", &first),
+            ("GITHUB_TOKEN", &second),
+            ("LOOKUP_TEST_EXPECT", &first),
+        ]);
+        fixture.run(&[
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", &second),
+            ("LOOKUP_TEST_EXPECT", &second),
+        ]);
+        fixture.run(&[
+            ("GH_TOKEN", " "),
+            ("GITHUB_TOKEN", &second),
+            ("LOOKUP_TEST_EXPECT", " "),
+        ]);
+        fixture.run(&[
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", ""),
+            ("ADLC_NEXT_GH", ""),
+            ("FIXTURE_MODE", "success"),
+            ("FIXTURE_VALUE", &first),
+            ("LOOKUP_TEST_EXPECT", &first),
+        ]);
+    }
+
+    #[test]
+    fn gh_override_and_path_use_the_host_and_trim_output() {
+        let fixture = Fixture::new();
+        let value = ["synthetic", "output"].join("-");
+        let gh = fixture.0.join("bin/gh");
+        fixture.run(&[
+            ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+            ("PATH", ""),
+            ("FIXTURE_MODE", "success"),
+            ("FIXTURE_VALUE", &value),
+            ("LOOKUP_TEST_EXPECT", &value),
+        ]);
+        fixture.run(&[
+            ("FIXTURE_MODE", "success"),
+            ("FIXTURE_VALUE", &value),
+            ("LOOKUP_TEST_EXPECT", &value),
+        ]);
+    }
+
+    #[test]
+    fn default_path_skips_checkout_and_untrusted_executables() {
+        let fixture = Fixture::new();
+        let checkout = fixture.0.join("repo");
+        let untrusted = fixture.0.join("untrusted");
+        fs::create_dir(&untrusted).unwrap();
+        fs::set_permissions(&untrusted, fs::Permissions::from_mode(0o777)).unwrap();
+        for folder in [&checkout, &untrusted] {
+            write_executable(&folder.join("gh"), "#!/bin/sh\nexit 37\n", 0o700);
+        }
+        let path = std::env::join_paths([&checkout, &untrusted, &fixture.0.join("bin")]).unwrap();
+        let value = ["synthetic", "trusted"].join("-");
+        fixture.run(&[
+            ("PATH", path.to_str().unwrap()),
+            ("FIXTURE_MODE", "success"),
+            ("FIXTURE_VALUE", &value),
+            ("LOOKUP_TEST_EXPECT", &value),
+        ]);
+        let path = std::env::join_paths([&checkout, &untrusted]).unwrap();
+        fixture.run(&[
+            ("PATH", path.to_str().unwrap()),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh is not installed; install gh or set a GitHub token",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn relative_override_is_rejected_without_echoing_it() {
+        let fixture = Fixture::new();
+        fixture.run(&[
+            ("ADLC_NEXT_GH", "bin/gh"),
+            ("FIXTURE_VALUE", "bin/gh"),
+            (
+                "LOOKUP_TEST_ERROR",
+                "ADLC_NEXT_GH must be an absolute path; set it and retry",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn failures_are_static_and_do_not_expose_stderr() {
+        let fixture = Fixture::new();
+        let value = ["synthetic", "private"].join("-");
+        let large = "x".repeat(OUTPUT_LIMIT + 1);
+        for (mode, error) in [
+            ("fail", "gh auth token failed; check gh authentication"),
+            (
+                "empty",
+                "gh returned an empty token; check gh authentication",
+            ),
+            ("invalid", "gh returned invalid output; check gh and retry"),
+            ("large", "gh output exceeded the limit; check gh and retry"),
+        ] {
+            fixture.run(&[
+                ("FIXTURE_MODE", mode),
+                (
+                    "FIXTURE_VALUE",
+                    if mode == "large" { &large } else { &value },
+                ),
+                ("LOOKUP_TEST_ERROR", error),
+            ]);
+        }
+        fixture.run(&[
+            ("ADLC_NEXT_GH", "/not-present/adlc-gh"),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh is not installed; install gh or set a GitHub token",
+            ),
+        ]);
+        let no_exec = fixture.0.join("not-executable");
+        write_executable(&no_exec, "not an executable", 0o600);
+        fixture.run(&[
+            ("ADLC_NEXT_GH", no_exec.to_str().unwrap()),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh could not start; check its executable and retry",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn public_lookup_uses_the_three_second_timeout() {
+        let fixture = Fixture::new();
+        fixture.run(&[
+            ("FIXTURE_MODE", "slow"),
+            ("LOOKUP_TEST_REAL_TIMEOUT", "1"),
+            (
+                "LOOKUP_TEST_ERROR",
+                "gh timed out; check gh authentication and retry",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn timeout_also_covers_descendants_holding_stdout() {
+        let fixture = Fixture::new();
+        for mode in ["slow", "descendant"] {
+            fixture.run(&[
+                ("FIXTURE_MODE", mode),
+                ("LOOKUP_TEST_SHORT", "1"),
+                (
+                    "LOOKUP_TEST_ERROR",
+                    "gh timed out; check gh authentication and retry",
+                ),
+            ]);
+        }
+    }
+}

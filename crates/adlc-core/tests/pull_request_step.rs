@@ -283,6 +283,11 @@ fn missing_token_names_gh_token() {
             .env(CHILD, "1")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env(
+                "ADLC_NEXT_GH",
+                std::env::temp_dir().join(format!("missing-gh-{}", std::process::id())),
+            )
             .output()
             .unwrap();
         assert!(
@@ -296,8 +301,85 @@ fn missing_token_names_gh_token() {
     let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
         .err()
         .expect("missing token refuses");
+    assert_eq!(error.code, "pull-request-host");
+    assert!(error.message.contains("No GH_TOKEN or GITHUB_TOKEN"));
+    assert!(
+        error
+            .message
+            .contains("gh auth token --hostname github.com")
+    );
     assert!(error.next.contains("GH_TOKEN"));
     assert!(error.next.contains("gh auth token"));
+    assert!(error.next.contains("gh auth login"));
+}
+
+#[cfg(unix)]
+#[test]
+fn token_lookup_uses_origin_and_api_hosts() {
+    const CHILD: &str = "ADLC_PULL_REQUEST_GH_HOST_TEST";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let result =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+        assert!(result.is_ok(), "{:?}", result.err());
+        return;
+    }
+    let repo = Repo::new();
+    let gh = repo.0.with_extension("fake-gh");
+    fixture::write_executable(
+        &gh,
+        "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
+        0o700,
+    );
+    let marker = repo.0.join(".git/gh-host");
+    let token = ["synthetic", "read", "value"].join("-");
+    for (origin, api, expected) in [
+        ("https://github.com/example/project.git", None, "github.com"),
+        (
+            "git@enterprise.example:example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            "enterprise.example",
+        ),
+        (
+            "git@enterprise.example:example/project.git",
+            Some("https://other.example/api/v3"),
+            "other.example",
+        ),
+    ] {
+        if repo.0.join(".git/config").exists() {
+            let _ = std::process::Command::new("git")
+                .current_dir(&repo.0)
+                .args(["remote", "remove", "origin"])
+                .output();
+        }
+        git(&repo.0, &["remote", "add", "origin", origin]);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "token_lookup_uses_origin_and_api_hosts",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env("ADLC_NEXT_GH", &gh)
+            .env("TEST_GH_HOST_FILE", &marker)
+            .env("TEST_GH_VALUE", &token);
+        if let Some(api) = api {
+            child.env("GITHUB_API_URL", api);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+    }
+    std::fs::remove_file(gh).unwrap();
 }
 
 #[test]
