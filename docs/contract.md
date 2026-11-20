@@ -79,6 +79,8 @@ published JSON Schema.
   are shown the steps and the reasons, not the size (**decided**).
 - `decisions` holds each owner question with the answer word for word, and the spec section it changed, or `null` with
   `"noChange": true`. Planning cannot finish while an answer has neither (**decided**).
+  **Proposed (#501).** When the owner picks a planner option by its number, the answer is that option's text, byte for
+  byte, and the run state keeps the owner's words as the answer's `reply` (§7.2).
   `by` is `owner`, `away` or `eval`; `away` records a recommendation taken under personal `owner.away` (§7.2),
   and `eval` records a process-owned simulated answer (§7.5).
 - `tests.skipReason` is filled when no failing test is required (styling, copy, config, a dependency bump, generated
@@ -1102,10 +1104,29 @@ the core takes due recommendations through the same answer path as the owner, wi
 An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
 run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
-While questions are open, the packet tells the agent to show them in chat and end its turn, not call a blocking
-question tool. That turn end arms the wake. Irrelevant questions do not load settings; a broken settings file never
+While questions are open and away answers are on, the packet tells the agent to show them in chat and end its turn,
+not call a blocking question tool. That turn end arms the wake. **Proposed (#502).** Otherwise it may offer the
+harness form described under `questionPrompt` below. Irrelevant questions do not load settings; a broken settings file never
 blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
+
+**Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring
+surrounding whitespace and case, and records the text as sent. For a planner question (`D<n>`), it also accepts an
+option's number, counted from 1 in the packet's order: `2`, `2.`, `2)`, `(2)`, `#2` or `option 2`. One reply may
+number several questions, such as `D1 2, D2 1` or `Answers: D1: 2; D2: 1`. Items are `D<n>` and a number, joined
+by `,`, `;`, `and` or a new line, optionally after a lead-in ending in `:`. The agent submits that reply word for
+word once for each question it names. A number records the option's text as the answer, and the state keeps the
+owner's words as `reply`. These replies are refused, and the question stays open:
+
+- `unclear-answer` when any option's text starts with a digit, so a number could be a label;
+  when the reply names the question twice with different numbers;
+  or when the reply only agrees or disagrees (`yes`, `ok`, `no`, `sure`, `both` and the like) without naming an option.
+  Its next action lists the options numbered and tells the agent not to choose for the owner.
+- `not-an-answer` for a number with no option, a list that does not name this question, or any other reply.
+
+Handovers, `not-run-*`, `pull-request-merged`, the test-command question and plan approval keep their own rules:
+a number never retries, stops or approves. Free-text questions record any reply as written. Eval answers are
+unchanged (§7.5).
 
 Before a person approves the plan, a late `answer <id> <text>` replaces an away answer, sets `by: owner`
 and resets its spec link. It must match the original options, using the normal answer check. A failed replacement
@@ -1318,6 +1339,17 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   person, it has `dispatch: null` and tells the builder to return to the main agent.
 - (#407) When another session receives a builder dispatch for a step the named builder still serves or continues into,
   the instruction first says to wait if that builder is still running; the dispatch stays available if it ended without finishing.
+- `questionPrompt` (**proposed**, #502) is present only in `questions`, while planner questions are open, when the
+  adapter reported `questions` at `start`, outside eval mode, and when personal settings load with away answers off.
+  An open handover or approval question leaves it out. It is
+  `{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple": false}]}}`, one entry per
+  open question in packet order. The header is the question id, never `Plan approval`. Each option's label is the
+  option text, byte for byte, and its description is `Option <n>`, with `, recommended: <reason>` on the recommended
+  one. A free-text question offers its recommendation as the one option; the harness adds a typed answer. The
+  instruction tells the agent to call it exactly, submit each form answer for the question in its header, and fall
+  back to chat when the owner dismisses the form or replies there. The form notifies the owner because the client
+  shows the session as waiting. `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
+  Without `questionPrompt`, the instruction keeps the chat path.
 - `approvalPrompt` (**proposed**, #276) is present only in `plan-approval`, only while the approval question of the
   current covered plan is open, and only when the adapter reported `approvalPrompt` at `start`. It is
   `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`. The header is `Plan approval`;
@@ -2244,7 +2276,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   the adapter uses the built-in `question` tool. The client shows the session as waiting for that form.
 
 At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
-`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs. The certificate lists
+`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs.
+**Proposed (#502).** `questions` means the harness has a `question` form that only the person's client answers;
+the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
 **Proposed (#468, #469).** When a `start` reply carries `sessionTitle`, the adapter sets the session's title to it and
@@ -3084,6 +3118,8 @@ eval mark; append and normal evidence checks still reject mixed chains.
   `harness-question` and `deny` for tool denials. `owner-model` answers also record `cause` (null on
   success); fallback stops name the cause in `stopped.reason`.
   `planning_questions` retains each original planner question, including the options checked for a late answer.
+  **Proposed (#501).** An answer whose number picked an option also has `reply`, the owner's words as submitted;
+  older state without it stays readable.
 
 - **Proposed (#324).** `state.json` stores `existingWork` for these runs. Before the first `done` of `plan`, it has
   only the local binding and commit list; that `done` adds owner and intent. State also keeps the starting `tree`,
