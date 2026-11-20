@@ -82,7 +82,68 @@ fn literal_argument(code: &str) -> Option<Value> {
     let after = rest[values.byte_offset()..].trim_start_matches(json_whitespace);
     let after = after.strip_prefix(')')?.trim();
     let after = after.strip_prefix(';').unwrap_or(after).trim();
-    (value.is_object() && after.is_empty()).then_some(value)
+    let unique = serde_json::from_str::<UniqueKeys>(&rest[..values.byte_offset()]).is_ok();
+    (value.is_object() && after.is_empty() && unique).then_some(value)
+}
+
+/// Any JSON value whose objects never repeat a key, at any depth. Parsing
+/// keeps one value per key, so a repeated key could hide an action.
+struct UniqueKeys;
+
+impl<'de> serde::Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueKeysVisitor)
+    }
+}
+
+struct UniqueKeysVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueKeysVisitor {
+    type Value = UniqueKeys;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("JSON without repeated object keys")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_unit<E>(self) -> Result<UniqueKeys, E> {
+        Ok(UniqueKeys)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueKeys, A::Error> {
+        while seq.next_element::<UniqueKeys>()?.is_some() {}
+        Ok(UniqueKeys)
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+        let mut keys = std::collections::BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("a key is repeated"));
+            }
+            map.next_value::<UniqueKeys>()?;
+        }
+        Ok(UniqueKeys)
+    }
 }
 
 fn json_whitespace(c: char) -> bool {
@@ -164,6 +225,21 @@ mod tests {
         ] {
             assert_eq!(code(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn rejects_repeated_keys_at_any_depth() {
+        for text in [
+            r#"tools.openchamber({"action":"session.list","action":"session.create"})"#,
+            r#"tools.openchamber({"action":"session.list","\u0061ction":"session.create"})"#,
+            r#"tools.openchamber({"action":"session.list","parameters":{},"parameters":{}})"#,
+            r#"tools.openchamber({"action":"session.list","parameters":{"id":"a","id":"b"}})"#,
+            r#"tools.openchamber({"action":"session.list","parameters":{"x":[{"k":1,"k":2}]}})"#,
+        ] {
+            assert_eq!(code(text), None, "{text}");
+        }
+        let distinct = r#"tools.openchamber({"action":"session.list","parameters":{"a":{"id":1},"b":{"id":2}}})"#;
+        assert_eq!(code(distinct), Some(SessionCall::ReadOnly));
     }
 
     #[test]

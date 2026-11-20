@@ -236,10 +236,10 @@ fn decide_guarded(
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
             return deny(
                 format!(
-                    "Step `{}` cannot start or message other sessions: a new session is outside this run's guard, and the plan is not approved yet.",
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages and projects.list. Starting, messaging or changing sessions waits until the plan is approved, because a new session is outside this run's guard.",
                     ctx.step
                 ),
-                "Tell the owner what session.list found. If they want a new session now, they can start it from OpenChamber themselves; the agent can start one once the plan is approved.".into(),
+                "Tell the owner what you found. If they want a new session or another session action now, they can do it in OpenChamber themselves; the agent can do it once the plan is approved.".into(),
             );
         }
     }
