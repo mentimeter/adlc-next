@@ -810,7 +810,7 @@ fn status_shows_latest_review_test_scope() {
     assert_eq!(ask(&engine, "done")["ok"], true);
     let status = ask(&engine, "status");
     assert_eq!(
-        status["reviewTestScope"],
+        status["reviewRerun"],
         json!({"step":"review","round":1,"commands":[SRC_TESTS],"full":false}),
         "{status}"
     );

@@ -1873,7 +1873,7 @@ impl Engine {
                 .iter()
                 .rfind(|entry| entry["event"] == "review-test-scope")
         }) {
-            reply["reviewTestScope"] = json!({
+            reply["reviewRerun"] = json!({
                 "step":scope["step"], "round":scope["round"],
                 "commands":scope["commands"], "full":scope["full"],
             });

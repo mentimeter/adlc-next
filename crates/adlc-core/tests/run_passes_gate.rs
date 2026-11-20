@@ -2580,7 +2580,7 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
     assert_eq!(recorded().lines().count(), before + 1);
     let status = run.call(&["status"]);
     assert_eq!(
-        status["reviewTestScope"],
+        status["reviewRerun"],
         json!({
             "step":"second-opinion","round":1,"commands":[command],"full":false
         }),

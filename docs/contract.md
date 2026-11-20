@@ -1096,7 +1096,7 @@ commands by kind, derived from the log. `wallMs` runs from the first accepted pa
 accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
 `stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
 
-**Proposed (#480).** `status` shows `reviewTestScope` from the latest `review-test-scope` log event, with `step`,
+**Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
 `round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
 
 Each step check's commands share the hard 540 s step budget. The core allows 600 s for a command-only `done`,
