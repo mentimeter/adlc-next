@@ -311,14 +311,14 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
         ctx,
         "static-checks",
         steps::static_checks,
-        steps::static_checks_full,
+        steps::static_checks_after_review,
     )
 }
 fn check_build_mode(
     ctx: &CheckCtx,
     step: &str,
     scoped: fn(&Ctx) -> Verdict,
-    full: fn(&Ctx) -> Verdict,
+    after_review: fn(&Ctx) -> Verdict,
 ) -> Outcome {
     check_outcome(ctx, step, |pack| {
         let scheduled_full = crate::signals::load(ctx.state_dir).and_then(|signals| {
@@ -332,7 +332,7 @@ fn check_build_mode(
             ))
         });
         match scheduled_full {
-            Ok(true) => pack_outcome(full(pack)),
+            Ok(true) => pack_outcome(after_review(pack)),
             Ok(false) => pack_outcome(scoped(pack)),
             Err(refusal) => Outcome::Refused(refusal),
         }

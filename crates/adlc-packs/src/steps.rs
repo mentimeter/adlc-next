@@ -996,7 +996,7 @@ pub fn static_checks(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx, false))
 }
 
-pub fn static_checks_full(ctx: &Ctx) -> Verdict {
+pub fn static_checks_after_review(ctx: &Ctx) -> Verdict {
     verdict(static_check(ctx, true))
 }
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
@@ -1112,7 +1112,7 @@ fn static_check_plan(
     })
 }
 
-fn static_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
+fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     match std::fs::remove_file(ctx.run_dir.join("lint.json")) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -1140,8 +1140,9 @@ fn static_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
     let base = changes::base(ctx.run_dir)?;
-    let (built, mut changed) = if built_snapshot_moved(ctx)? {
-        let (built, changed) = build_checked(ctx, full)?;
+    // After review, a changed tree must get an explicit build statement.
+    let (built, mut changed) = if !after_review && built_snapshot_moved(ctx)? {
+        let (built, changed) = build_checked(ctx, false)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {

@@ -2638,6 +2638,40 @@ fn review_reopens_on_only_the_diff_since_its_pass() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn review_reopens_build_if_rechecks_restore_the_reviewed_tree() {
+    if fixture::isolated("review_reopens_build_if_rechecks_restore_the_reviewed_tree") {
+        return;
+    }
+    let (run, _) = scoped_review_fixed();
+    let path = "src/lib.rs";
+    let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
+    let intermediate = run.repo.commit(path, &format!("// An extra change.\n{reviewed}"));
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let final_head = run.repo.commit(path, &reviewed);
+    assert_eq!(run.call(&["done"])["step"], "mutation");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{intermediate}\n{final_head}\n")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 #[test]
 fn review_without_code_change_does_not_reopen_build() {
     if fixture::isolated("review_without_code_change_does_not_reopen_build") {

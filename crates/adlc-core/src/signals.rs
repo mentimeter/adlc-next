@@ -1391,6 +1391,13 @@ fn review_rebuild_needed(
     {
         return Ok(false);
     }
+    match checked_build_tree(repo, st)? {
+        Some(tree) => review_trees_differ(repo, st, &tree, &review.to),
+        None => Ok(false),
+    }
+}
+
+fn checked_build_tree(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     for (_, bytes) in adlc_evidence::read_chain(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?
         .into_iter()
@@ -1401,15 +1408,14 @@ fn review_rebuild_needed(
         if statement.predicate.step == "build"
             && statement.predicate.result == adlc_evidence::StepResult::Pass
         {
-            return review_trees_differ(
-                repo,
-                st,
-                &statement.subject[0].digest.git_tree,
-                &review.to,
-            );
+            return Ok(statement
+                .subject
+                .into_iter()
+                .next()
+                .map(|subject| subject.digest.git_tree));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 fn review_trees_differ(
@@ -1422,17 +1428,19 @@ fn review_trees_differ(
         .map_err(|e| Refusal::new("evidence", e.message, e.next))
 }
 
+/// Drop queued reviews that already cover HEAD, or request a build if its statement is stale.
 fn skip_current_reviews(
     repo: &Repo,
     st: &RunState,
     dir: &Path,
     steps: &mut Vec<String>,
-) -> Result<(), Refusal> {
+) -> Result<bool, Refusal> {
     if !build_after_review(steps, st.open) {
-        return Ok(());
+        return Ok(false);
     }
     let next = st.open + 1;
     let mut current = None;
+    let mut checked_build = false;
     // Keep a repeat review pending until every earlier recheck has passed.
     while let Some(step) = steps.get(next) {
         if !crate::second_opinion_step::review_like(step) || !steps[..next].contains(step) {
@@ -1451,9 +1459,18 @@ fn skip_current_reviews(
         if review_trees_differ(repo, st, &review.to, current)? {
             break;
         }
+        if !checked_build {
+            // A recheck can restore an already-reviewed tree without restoring its build statement.
+            if let Some(built) = checked_build_tree(repo, st)?
+                && review_trees_differ(repo, st, &built, current)?
+            {
+                return Ok(true);
+            }
+            checked_build = true;
+        }
         steps.remove(next);
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn after_with_eval(
@@ -1612,7 +1629,14 @@ pub(crate) fn after_with_eval(
         &derived.steps,
         rebuild,
     );
-    skip_current_reviews(repo, st, &dir, &mut run.derived.steps)?;
+    if skip_current_reviews(repo, st, &dir, &mut run.derived.steps)? {
+        run.derived.steps = adlc_signals::steps::reschedule_with_build(
+            &run.derived.steps,
+            st.open,
+            &derived.steps,
+            true,
+        );
+    }
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
