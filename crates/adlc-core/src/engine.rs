@@ -748,6 +748,8 @@ impl Engine {
                 setup_refusals: BTreeMap::new(),
                 waits: BTreeMap::new(),
                 counted_refusal: None,
+                test_command_commit: None,
+                test_command_recovery: false,
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
@@ -991,6 +993,9 @@ impl Engine {
                 refusal.message,
                 refusal.next,
             ));
+        }
+        if open.id == "test-first" && st.test_command_recovery {
+            crate::test_command::verify_repair(repo, st)?;
         }
         if open.id == "test-first"
             && self.table.signal_driven()
@@ -1279,6 +1284,16 @@ impl Engine {
                         }
                     })?;
                 }
+                if open.id == "plan"
+                    && let Some(question) = crate::test_command::question(
+                        repo,
+                        st,
+                        &crate::signals::ids(&dir, &self.table)?,
+                    )?
+                {
+                    self.apply_questions(st, vec![question]);
+                    return self.packet(st, repo);
+                }
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;
                     if let Some(notice) = &notice {
@@ -1408,6 +1423,11 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
+        let next = if step == "test-first" && crate::test_command::missing(&message) {
+            crate::test_command::repair_text(&repo.top)
+        } else {
+            next
+        };
         let failure = state::CountedRefusal {
             step: step.into(),
             message: message.clone(),
@@ -1450,6 +1470,9 @@ impl Engine {
         let text = format!(
             "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
         );
+        if step == "test-first" && crate::test_command::missing(message) {
+            st.test_command_recovery = true;
+        }
         Some(Self::open_handover(st, step, text))
     }
 
@@ -1527,6 +1550,9 @@ impl Engine {
     }
 
     pub(crate) fn check_answer_options(question: &Question, text: &str) -> Result<(), Refusal> {
+        if question.id == crate::test_command::QUESTION {
+            return crate::test_command::validate_answer(text);
+        }
         let options = &question.options;
         let choice = text.trim().to_lowercase();
         if !options.is_empty() && !options.iter().any(|o| o.to_lowercase() == choice) {
@@ -1551,9 +1577,16 @@ impl Engine {
         text: &str,
         by: AnswerBy,
     ) -> Result<Value, Refusal> {
-        let question = st.questions.remove(index);
+        let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
+        if id == crate::test_command::QUESTION {
+            crate::test_command::answer(repo, st, text)?;
+        }
+        if crate::test_command::is_legacy_handover(&question) && choice == "retry" {
+            st.test_command_recovery = true;
+        }
+        st.questions.remove(index);
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.counted_refusal = None;
         st.answers.push(Answer {
@@ -1640,7 +1673,7 @@ impl Engine {
 
     fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
         for question in questions {
-            if question.recommended.is_some() {
+            if question.recommended.is_some() && question.id != crate::test_command::QUESTION {
                 st.planning_questions
                     .entry(question.id.clone())
                     .or_insert_with(|| question.clone());
@@ -1833,6 +1866,14 @@ impl Engine {
                         if question.id.starts_with("approval-") {
                             question.text.push_str(&crate::away::notice(st));
                         }
+                        if crate::test_command::is_legacy_handover(&question)
+                            && !st.test_command_recovery
+                        {
+                            question.text.push('\n');
+                            question
+                                .text
+                                .push_str(&crate::test_command::repair_text(&repo.top));
+                        }
                         question
                     })
                     .collect::<Vec<_>>()
@@ -1849,6 +1890,14 @@ impl Engine {
         if crate::second_opinion_step::review_like(step.as_str().unwrap_or_default()) {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
+        }
+        if step == "test-first"
+            && st
+                .questions
+                .iter()
+                .any(crate::test_command::is_legacy_handover)
+        {
+            may_write = crate::test_command::repair_paths(&repo.top);
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
@@ -1896,6 +1945,13 @@ impl Engine {
         if step == "questions" && !st.questions.is_empty() {
             instruction = "Show the questions, recommended answer and reason in chat. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. Submit the owner's reply word for word with answer, then follow the next packet.".into();
         }
+        let test_command_question = st
+            .questions
+            .iter()
+            .any(|q| q.id == crate::test_command::QUESTION);
+        if test_command_question {
+            instruction = "Ask the owner which command runs the tests. Show any suggestions and recommendation, and allow a different command. Submit the owner's reply word for word with answer test-command, then call done plan.".into();
+        }
         if step == "minimal"
             && let Err(refusal) = crate::statements::require_clean(
                 repo,
@@ -1923,7 +1979,7 @@ impl Engine {
         }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read)
+            .filter(|_| !pending_existing_read && !test_command_question)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -2159,7 +2215,7 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     // Keep the notice inside the exact body checked by approve --chat.
     args["questions"][0]["question"] = json!(text.replacen(
         &crate::approve::prompt_body(&covered),
-        &(crate::approve::prompt_body(&covered) + &crate::away::notice(st)),
+        &crate::approve::required_prompt_body(&covered, st),
         1
     ));
     Some(json!({"tool": "question", "args": args}))

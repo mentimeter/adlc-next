@@ -1278,7 +1278,7 @@ fn dispatch_names_the_configured_planner_model() {
     let mut model = Model::builtin("planning-configured-model");
     model.replay(vec![Call::write(
         ".adlc/config.json",
-        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}}}"#,
+        r#"{"models":{"roles":{"planner":{"model":"acme/planner","effort":"high"}}},"test":{"command":"git status --short"}}"#,
     )]);
     let reply = model.one(Call::send_with(
         "start",
@@ -1376,7 +1376,10 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
     assert_eq!(entry["request"]["step"], "plan");
     assert_eq!(entry["request"]["session"], "s-retry");
     assert_eq!(entry["reply"]["refusal"], reply["refusal"]);
-    model.replay(vec![Call::write(".adlc/config.json", "{}")]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"test":{"command":"git status --short"}}"#,
+    )]);
     let reply = model.one(Call::send_with(
         "done",
         json!({"step":"plan", "session":"s-retry"}),

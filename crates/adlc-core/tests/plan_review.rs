@@ -28,7 +28,7 @@ fn setup(team: bool, host: &pull_server::Server) -> (Model, PathBuf) {
     let model = Model::builtin("team-review").with_env(host_env(host));
     std::fs::write(
         model.repo.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
+        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":["reader","owner"]}}).to_string(),
     ).unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");
     let origin = model.repo.join(".git/origin");
@@ -1000,7 +1000,7 @@ fn express_uses_the_run_signer() {
         ),
         Call::write(
             ".adlc/config.json",
-            r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"git status --short"}}"#,
         ),
     ]);
     let packet = approval_packet(&mut model);
@@ -1024,7 +1024,7 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".adlc/config.json");
@@ -1096,7 +1096,7 @@ fn eval_keeps_its_own_approval_policy_with_express_on() {
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     )
     .unwrap();
     support::planning::commit(&repo, ".adlc/config.json");

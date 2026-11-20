@@ -198,7 +198,16 @@ impl StoreLookup<'_> {
             run.open,
         )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
-        let harness_owned = config::load_harness_owned(&self.repo.top).unwrap_or_default();
+        let test_repair = step.id == "test-first"
+            && run
+                .questions
+                .iter()
+                .any(crate::test_command::is_legacy_handover);
+        let harness_owned = if test_repair {
+            Vec::new()
+        } else {
+            config::load_harness_owned(&self.repo.top).unwrap_or_default()
+        };
         let mut frozen =
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
@@ -261,7 +270,9 @@ impl StoreLookup<'_> {
             harness: HARNESS.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
-            may_write: if crate::second_opinion_step::review_like(step.id) {
+            may_write: if test_repair {
+                crate::test_command::repair_paths(&self.repo.top)
+            } else if crate::second_opinion_step::review_like(step.id) {
                 adlc_review::step::may_write_kind(
                     &state::run_dir(&self.repo.common_dir, &run.run),
                     &run.run,

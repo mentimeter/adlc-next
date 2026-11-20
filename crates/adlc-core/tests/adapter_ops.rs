@@ -515,6 +515,13 @@ fn turn_ended_nudges_only_the_owner() {
 #[test]
 fn turn_ended_stops_after_three_nudges_per_step() {
     let (repo, e) = engine();
+    std::fs::create_dir(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::planning::commit(&repo, ".adlc/config.json");
     let r = started(&e);
     assert_eq!(r["step"], "plan");
     for _ in 0..3 {

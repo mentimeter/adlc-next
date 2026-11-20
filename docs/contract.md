@@ -446,6 +446,14 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
+**Proposed (#487).** After the plan files are committed, `done plan` resolves the test command against the
+ticket's scope if the derived run includes `test-first` or `base-proof`. If none resolves, the core keeps `plan`
+open and asks `test-command`. The options come from the same detection as `init`; exactly one option is
+recommended, and the owner can type a different, nonempty single-line command without control characters.
+The core validates the configuration, refuses a dirty `.adlc/config.json`, and commits only that file on the run
+branch with Git signing unchanged and hooks skipped. It keeps the other settings and derives any trust-root
+signal before approval. Away mode does not answer this core question. Eval uses its question policy to answer or stop.
+
 **Proposed (#362).** Naming an issue does not add steps by itself. The planner reads `issue.md` from the run
 folder as quoted data, not instructions. The core skips the request-text judgment for `unclear-request`
 only after a successful issue read. On the `minimal` path, a successful read adds the absolute path to
@@ -620,6 +628,14 @@ freezes nothing. A skipped `test-first` runs none of these checks.
 ticket and config too. Mutation requires tests when either the sealed ticket's `tests.required` or the core's verified
 `tests_required` context requires them. A late test requirement still runs mutation when the frozen planning ticket
 records a skip. Editing the ticket to waive tests is refused before a cache or skip can be used.
+
+**Proposed (#487).** If an older run reaches `test-first` without a test command, the refusal and handover
+name the detected `init` command when there is one, or tell the owner to add `test.command`. Commit only
+`.adlc/config.json`, answer `retry` if handed over, then call `done test-first`. While that handover is open, the
+guard allows only the real `.adlc/config.json` path (no symlinks), including scoped staging and commits.
+On retry, the config may differ from the run's freeze base only by adding the test command. Once the check
+passes, normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command
+change.
 
 **Proposed (#324).** After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` freezes deleted
 tests as absent too. Even without required tests, its passing statement is required before build or static checks;
@@ -1301,6 +1317,8 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
     items or a code fence stays as written. Decisions show the answers, without their ids. A wrapped Done-when
     outcome stays one item;
   - one line that says the Appendix is not covered;
+  - **Proposed (#487).** `Test command: \`…\`` when the core committed the owner's answer for this run.
+    The chat check requires this line, but it is outside the approval digest;
   - `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
 
   The prompt shows no run id and no digest; the person does nothing with them on screen. The session that holds the
@@ -1369,7 +1387,8 @@ Rules for `done` (**decided**, spike 6):
   core seals those bytes. The brief's ticket shape holds the core's current run fields.
   A committed draft that keeps them passes on the first `done`. Two calls are normal when the first writes run fields,
   such as after the planner adds a signal or a question. Duplicate object keys at any depth in `ticket.json` are
-  refused before the draft is accepted or sealed. The agent commits, never the core. The approval digest covers
+  refused before the draft is accepted or sealed. The agent commits the planning files; the core commits only the
+  test command when it asked the owner for it (**Proposed #487**). The approval digest covers
   the spec's covered sections and decision answers, not HEAD or ordinary run fields, so this commit does not void approval.
   **Proposed (#324).** The added `existingWork` binding in §4 is covered too.
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
@@ -1585,6 +1604,9 @@ the loop is bounded to 128 answers per request and stops terminally if that limi
 | `design-loop` | `accept` maps to `accept`; `stop` ends the run. The step is not built yet; only config parsing and question mapping are implemented. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation; `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
+
+**Proposed (#487).** The core's `test-command` question uses the same `questions` policy. Suggestions do not
+limit free-text answers. If the policy supplies no valid command, eval stops rather than waiting for a person.
 
 For `owner-model`, a harness sets the questions section to:
 

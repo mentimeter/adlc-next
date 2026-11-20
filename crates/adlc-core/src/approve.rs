@@ -241,7 +241,7 @@ fn approve_person(
         check_team_review(repo, &current, &covered, skip)?;
     }
     let text = covered_text(&covered);
-    let text = text + &crate::away::notice(&st);
+    let text = text + &prompt_notices(&st);
     if !confirm.confirm(&text, &digest) {
         return Err(match source.signed() {
             ApprovalSource::Terminal => Refusal::new(
@@ -389,9 +389,16 @@ struct ChatConfirm<'a> {
 
 impl ChatConfirm<'_> {
     fn shows(&self, covered: &Covered, st: &state::RunState) -> bool {
-        self.shown
-            .contains(&(prompt_body(covered) + &crate::away::notice(st)))
+        self.shown.contains(&required_prompt_body(covered, st))
     }
+}
+
+pub(crate) fn required_prompt_body(covered: &Covered, st: &state::RunState) -> String {
+    prompt_body(covered) + &prompt_notices(st)
+}
+
+fn prompt_notices(st: &state::RunState) -> String {
+    crate::test_command::notice(st) + &crate::away::notice(st)
 }
 
 impl Confirm for ChatConfirm<'_> {

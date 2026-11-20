@@ -473,6 +473,13 @@ fn opencode_shim_drives_a_run() {
 #[test]
 fn opencode_done_waits_for_the_turns_other_calls() {
     let repo = scratch_repo("shim-done");
+    std::fs::create_dir(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::planning::commit(&repo, ".adlc/config.json");
     // Start first to learn the synthetic run id; keep the same run across plugin processes.
     let Some(r) = drive(
         "done-start",

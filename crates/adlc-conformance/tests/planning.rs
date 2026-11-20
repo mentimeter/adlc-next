@@ -40,7 +40,10 @@ pub fn recommendation_rule_and_status(bin: &Path) {
     for (mut question, refusal) in cases {
         let repo = fixture::Repo::new();
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
-        repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
+        repo.commit(
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        );
         let settings = repo.0.join(".git/personal.json");
         std::fs::write(&settings, r#"{"owner":{"away":"5m"}}"#).unwrap();
         let mut serve = Serve::start_with_env(

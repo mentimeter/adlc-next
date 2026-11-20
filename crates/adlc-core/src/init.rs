@@ -133,6 +133,10 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
     Ok(found)
 }
 
+pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
+    detect(top).map_or_else(|_| Vec::new(), |found| found.tests)
+}
+
 /// Run from any folder in the working tree. Never stage or commit settings.
 pub fn run(out: &mut impl Write) -> i32 {
     let result = std::env::current_dir()
@@ -197,6 +201,64 @@ fn validate(text: &str) -> Result<(), Refusal> {
     })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
     Ok(())
+}
+
+pub(crate) fn real_config_path(top: &Path) -> Result<bool, Refusal> {
+    check_type(&top.join(".adlc"), true)?;
+    check_type(&top.join(".adlc/config.json"), false)
+}
+
+/// Add the owner's test command without importing init's other defaults.
+pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusal> {
+    let folder = top.join(".adlc");
+    let path = folder.join("config.json");
+    let original = if real_config_path(top)? {
+        Some(
+            fs::read_to_string(&path)
+                .map_err(|e| refused(format!("Cannot read .adlc/config.json: {e}.")))?,
+        )
+    } else {
+        None
+    };
+    let text = original.as_deref().unwrap_or("{\n}\n");
+    validate(text)?;
+    let mut value: Value = serde_json::from_str(text)
+        .map_err(|e| refused(format!("Invalid JSON in .adlc/config.json: {e}.")))?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| refused(".adlc/config.json must be an object."))?;
+    if object
+        .get("test")
+        .and_then(|test| test["command"].as_str())
+        .is_some()
+    {
+        return Err(refused("A test.command is already configured."));
+    }
+    let merged = if object.contains_key("test") {
+        value["test"]["command"] = json!(command);
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&value).expect("JSON values serialize")
+        )
+    } else {
+        append(
+            text,
+            !object.is_empty(),
+            &[("test", json!({"command": command}))],
+        )
+    };
+    validate(&merged)?;
+    crate::settings::repository_plan_review(&value)?;
+    adlc_signals::RepoRules::from_config_json(Some(&merged)).map_err(|e| refused(e.to_string()))?;
+    let packs = adlc_packs::manifest::builtin().map_err(|e| refused(e.message))?;
+    adlc_packs::config::static_checks_from(&merged, packs).map_err(|e| refused(e.message))?;
+    write_file(
+        &folder,
+        &path,
+        ".adlc/config.json",
+        original.as_deref(),
+        &merged,
+    )
 }
 
 fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {

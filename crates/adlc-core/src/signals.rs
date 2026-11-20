@@ -1437,6 +1437,21 @@ pub(crate) fn after_with_eval(
             added.push(adlc_signals::config_unavailable());
         }
     }
+    // Raise the ordinary diff signals for the core's config commit before
+    // opening approval. Build still classifies the full run diff normally.
+    if step == "plan"
+        && let Some(commit) = &st.test_command_commit
+    {
+        let diff =
+            adlc_signals::diff_between_matching(&repo.top, &format!("{commit}^"), commit, |path| {
+                path == crate::test_command::CONFIG
+            })
+            .map_err(diff_failure)?;
+        let current =
+            repository_rules(config(&repo.top).map_err(config_error)?.as_deref(), st.eval)?;
+        let rules = base_rules(&repo.top, base)?.union(current);
+        added.extend(adlc_signals::diff_rules(&diff, &rules).raised);
+    }
     let questions: Value = std::fs::read(changes.join("questions.json"))
         .ok()
         .and_then(|s| serde_json::from_slice(&s).ok())

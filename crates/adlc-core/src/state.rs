@@ -155,6 +155,12 @@ pub struct RunState {
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
+    /// Commit made by the core in response to the test-command question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_command_commit: Option<String>,
+    /// A missing-command test-first handover opened a narrowly scoped recovery.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_command_recovery: bool,
     pub waiting_for: WaitingFor,
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
@@ -544,6 +550,8 @@ mod tests {
             setup_refusals: BTreeMap::new(),
             waits: BTreeMap::new(),
             counted_refusal: None,
+            test_command_commit: None,
+            test_command_recovery: false,
             waiting_for: WaitingFor::Agent,
             questions: vec![Question {
                 id: "q-1".into(),
