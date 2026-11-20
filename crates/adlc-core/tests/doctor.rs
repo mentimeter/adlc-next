@@ -39,6 +39,10 @@ fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Outpu
         .env_remove("USERPROFILE")
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("GH_CONFIG_DIR")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
         .env_remove("ADLC_NEXT_BIN")
         .env_remove("AI_GATEWAY_API_KEY")
         .env("ADLC_AI_GATEWAY_URL", stub.url())
@@ -93,15 +97,13 @@ fn doctor_reports_judge_endpoint_and_missing_key() {
             .env("HOME", root.join("home"))
             .env("XDG_CONFIG_HOME", root.join("home/config"))
             .env_remove("GH_CONFIG_DIR")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_ENTERPRISE_TOKEN")
+            .env_remove("GITHUB_ENTERPRISE_TOKEN")
             .env_remove("OPENCODE_CONFIG_DIR")
             .env_remove("AI_GATEWAY_API_KEY")
-            .env(
-                "PATH",
-                std::env::join_paths(std::iter::once(binary_dir().to_path_buf()).chain(
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-                ))
-                .unwrap(),
-            )
+            .env("PATH", binary_dir())
             .env("ADLC_JUDGE_URL", stub.url())
             .env("ADLC_JUDGE_MODEL", "acme/endpoint");
         if with_key {

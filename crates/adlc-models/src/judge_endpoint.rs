@@ -8,6 +8,12 @@ pub const URL_ENV: &str = "ADLC_JUDGE_URL";
 pub const KEY_ENV: &str = "ADLC_JUDGE_API_KEY";
 pub const MODEL_ENV: &str = "ADLC_JUDGE_MODEL";
 
+fn valid_endpoint_url(url: &str, allow_loopback: bool) -> bool {
+    url.trim_end_matches('/').ends_with("/v1")
+        && crate::curl::validate_base(url).is_ok()
+        && (url.starts_with("https://") || allow_loopback && url.starts_with("http://"))
+}
+
 struct Endpoint {
     provider: Result<GatewayProvider, ProviderError>,
     model: ModelId,
@@ -48,7 +54,7 @@ impl JudgeProvider {
         let endpoint = url.zip(key).map(|(url, key)| {
             let model_text = std::env::var(MODEL_ENV).ok().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| crate::JEV.into());
             let model = ModelId::parse(&model_text);
-            let valid_url = url.trim_end_matches('/').ends_with("/v1");
+            let valid_url = valid_endpoint_url(&url, cfg!(feature = "stub"));
             let invalid = || ProviderError::Transport {
                 message: "The judge endpoint settings are invalid.".into(),
                 next: "Set ADLC_JUDGE_URL to an HTTPS base ending in /v1 and ADLC_JUDGE_MODEL to a model id.",
@@ -205,5 +211,22 @@ impl Provider for JudgeProvider {
                 .as_ref()
                 .map_or(Err(ProviderError::NoKey), |provider| provider.send(request)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn endpoint_requires_https_except_in_stub_tests() {
+        assert!(!super::valid_endpoint_url(
+            "http://127.0.0.1:12345/v1",
+            false
+        ));
+        assert!(super::valid_endpoint_url("http://127.0.0.1:12345/v1", true));
+        assert!(super::valid_endpoint_url("https://example.test/v1", false));
+        assert!(!super::valid_endpoint_url(
+            "https://example.test/other",
+            false
+        ));
     }
 }

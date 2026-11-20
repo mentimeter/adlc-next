@@ -837,14 +837,20 @@ When run documents are not ignored, it leaves the root ignore file alone.
 `adlc-next doctor` also checks git signing configuration, `AI_GATEWAY_API_KEY` and `gh auth status`, without showing
 the key or authentication output. Each prerequisite prints `<name>: ok` or `<name>: missing: <what>. Fix: <command>`.
 `gh auth status` gets five seconds; a stall prints `gh-auth: missing` (**decided**, #260).
+**Proposed (#400).** When authentication fails and `GH_CONFIG_DIR` is set, the line names that folder and suggests
+pointing it at the login or running `gh auth login`. Otherwise, when `XDG_CONFIG_HOME` is set, it names
+`$XDG_CONFIG_HOME/gh` and suggests setting `GH_CONFIG_DIR` or signing in. Empty variables count as unset.
 Missing prerequisites exit zero; plugin, config-folder and
 PATH failures still exit one. New checks appear before the signing-key limit note; `OK`, when printed, stays last.
 `run-documents` reports whether `.adlc/changes/` can be committed in the current repository, using git's own ignore
 sources, including `.git/info/exclude` and `core.excludesFile`.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
 Doctor also lists each supported role and configured reviewer: its model, strength or pin, effort, and any family
-advice. The judge line names Jev or the fallback and its reason. Without a key, Jev is unknown and the fallback
-answers. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
+advice. **Proposed (#363).** When discovery says the first strength model is not listed and another candidate is
+available, the role line names that fallback. The judge line names its selection and reason.
+**Proposed (#361).** An unpinned judge with `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` shows the endpoint host,
+selected model and gateway fallback. A URL without a key prints a missing line naming `ADLC_JUDGE_API_KEY`.
+Doctor never prints either key. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
 
 - **Proposed (#404).** In a repository, doctor uses the same root markers as `init` and prints `pack-tools <id>: ok`
   or `pack-tools <id>: missing: <what>. Fix: <fix>` before the signing-key limit note. It looks for `setup.tools`
@@ -945,7 +951,8 @@ The chat prompt check requires this block inside the shown plan text.
 
   For other typed answers, the `judge` sees only a fixed core description of the prompt and the person's scrubbed
   answer as quoted data, never as instructions.
-  It gets one call, no fallback call, and at most 60 seconds. It returns `{"approve": bool, "note": string|null}`.
+  It gets one call, no fallback call, and at most 60 seconds, including when it uses a configured judge endpoint.
+  It returns `{"approve": bool, "note": string|null}`.
   Only clear approval with no plan change, condition, question, or hedge signs. If it signs and the judge gives a
   note found in the cleaned answer, the agent quotes the note back. A missing judge, failed call, unreadable reply,
   unsaved spend record, or non-approval signs nothing. The agent says why and asks the person to click `Approve` or
@@ -1639,7 +1646,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
-| `judge` | Direct call | Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
+| `judge` | Direct call | Configured endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -1664,13 +1671,30 @@ tools. The core calls it, not the main agent, at three points:
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   is kept; the run output and doctor show an advisory note. When only one family is available, the statement says so.
 - The policy maps each role to a strength or a model, and may change any row above.
+- **Proposed (#363).** For packet-only roles resolved from a strength, walk the remaining models of that strength in
+  order. Skip models the catalogue reports missing or non-language. Reviewers prefer a family other than the builder's;
+  second-opinion keeps its family rule. A pinned second-opinion keeps its model, with advice if it shares a reviewer's
+  family; it refuses a pin in the builder's family. After a call fails, make at most one fallback call. HTTP 400, 404, 408, 429
+  and 5xx, transport failures and bad replies can fall back. HTTP 401 or 403, no key, spend failures, harness roles and
+  non-judge timeouts hand over without another call. The judge keeps its preferred-attempt rule below. Pinned roles never
+  fall back. This does not change harness dispatch.
+  Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `role`, `from`, `to` and `reason`.
+  Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 
-The judge tries Jev at most once, with no effort override and the cheap call limit. If that call fails or returns
-an unusable typed answer, the resolved cheap judge answers once instead. A configured judge strength changes that
-fallback. A pinned judge skips Jev and fallback. The run log and spend records name the model that answered.
-A billed but unusable Jev reply keeps its own spend entry. If spend cannot be saved, stop without another paid call.
-Chat approval uses the first model selected for the judge role and never tries another after a call.
-Gateway model discovery has a ten-second limit. Cache its result, including failure, per process and gateway base URL.
+**Proposed (#361).** A pinned judge uses the gateway. Otherwise, when both `ADLC_JUDGE_URL` and
+`ADLC_JUDGE_API_KEY` are set, the judge calls that compatible chat-completions endpoint directly, without a catalogue check.
+The URL is an HTTPS base ending in `/v1`; loopback HTTP is for test fixtures only. `ADLC_JUDGE_MODEL` selects its model;
+unset or empty uses Jev. Without both settings, use Jev when the gateway lists it, otherwise the resolved cheap model.
+
+The judge tries its preferred model at most once, with no effort override and the cheap call limit. If that call fails
+or returns an unusable typed answer, the resolved cheap judge answers once through the gateway instead. If discovery
+reports that model missing or non-language, use the next available model of that strength. A configured judge strength
+changes that fallback. A pinned judge skips the preferred model and fallback. When no preferred call is made, the
+resolved judge can use the strength fallback rule above. The run log and spend records name the model that
+answered; a preferred endpoint note names its host. A billed but unusable reply keeps its own spend entry. If spend
+cannot be saved, stop without another paid call. Chat approval uses the first model selected for the judge role and
+never tries another after a call. Gateway model discovery has a ten-second limit. Cache its result, including failure,
+per process and gateway base URL.
 
 ### 7.5 Eval mode
 
@@ -2688,8 +2712,9 @@ A real run accepts only a `person` plan approval, or an express approval where i
 - Content-addressed files in the evidence ref: review packets, reviewer answers, transcripts, screenshots, test output
   summaries, lesson records.
 - **Never stored:** a copy of a diff. A statement names the commits; the reviewed commit is pinned by its ref (**decided**).
-- Before writing text evidence, the core replaces known secret values from `AI_GATEWAY_API_KEY`, `GITHUB_TOKEN` and
-  `GH_TOKEN` with `[redacted]` before matching secret patterns, so a pattern cannot leave a fragment of a known value.
+- Before writing text evidence, the core replaces known secret values from `AI_GATEWAY_API_KEY`, `ADLC_JUDGE_API_KEY`,
+  `GITHUB_TOKEN` and `GH_TOKEN` with `[redacted]` before matching secret patterns, so a pattern cannot leave a fragment
+  of a known value.
   It also redacts PEM private-key and PGP private-key blocks (including an unterminated block),
   `Authorization:` header values, `Bearer` values, GitHub token prefixes (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
   `github_pat_`) with a value, `AKIA` followed by at least 16 alphanumeric characters, and Slack tokens beginning

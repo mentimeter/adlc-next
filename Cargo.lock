@@ -15,6 +15,7 @@ dependencies = [
 name = "adlc-conformance"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "adlc-models",
  "serde_json",
  "sha2",
 ]

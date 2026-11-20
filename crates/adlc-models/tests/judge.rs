@@ -138,13 +138,37 @@ fn falls_back_when_missing_or_catalogue_unknown() {
 }
 
 #[test]
+fn preferred_failure_skips_unlisted_cheap_model_before_fallback_call() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(200, json!({"data":[{"id":JEV},{"id":"globex/small"}]})),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    assert_eq!(stub.requests().len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests()[1].body).unwrap()["model"],
+        "globex/small"
+    );
+}
+
+#[test]
 fn preferred_judge_failure_records_the_model_switch() {
     let stub = Stub::with_catalogue(
         vec![
             Response::text(404, "unavailable".into()),
             Response::json(200, support::completion()),
         ],
-        Response::json(200, json!({"data":[{"id":JEV}]})),
+        Response::json(200, json!({"data":[{"id":JEV},{"id":"acme/small"}]})),
     );
     let spend = support::spend_path();
     let answer = ask(&provider(&stub), &support::config(), Some(&spend));
@@ -172,7 +196,7 @@ fn falls_back_once_on_jev_decision_model_400() {
             ),
             Response::json(200, support::completion()),
         ],
-        Response::json(200, json!({"data":[{"id":JEV}]})),
+        Response::json(200, json!({"data":[{"id":JEV},{"id":"acme/small"}]})),
     );
     let answer = ask(&provider(&stub), &support::config(), None);
     assert!(answer.reply.is_ok());
@@ -199,7 +223,7 @@ fn unusable_jev_reply_records_both_billed_models() {
     let mut unusable = support::reply(Some(0.01));
     unusable.answer = json!({"wrong":true});
     let provider = ScriptedProvider::new(vec![Ok(unusable), Ok(support::reply(Some(0.02)))])
-        .with_catalogue(vec![jev()]);
+        .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
     let path = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
@@ -228,7 +252,7 @@ fn malformed_billed_jev_reply_falls_back_and_records_unknown_usage() {
         }),
         Ok(support::reply(None)),
     ])
-    .with_catalogue(vec![jev()]);
+    .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
     let path = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
@@ -319,7 +343,7 @@ fn judge_source_only_discovers_and_does_not_call_a_model() {
 fn fallback_failure_is_returned_without_a_third_call() {
     let provider =
         ScriptedProvider::new(vec![Err(ProviderError::NoKey), Err(ProviderError::NoKey)])
-            .with_catalogue(vec![jev()]);
+            .with_catalogue(vec![jev(), ModelId::parse("acme/small").unwrap()]);
     let answer = ask(&provider, &support::config(), None);
     assert!(matches!(answer.reply, Err(ProviderError::NoKey)));
     assert_eq!(answer.source, JudgeSource::Fallback);

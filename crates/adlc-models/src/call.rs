@@ -137,7 +137,25 @@ pub fn call_judge(
         ),
         Err(error) => (format!("{label} failed: {error}"), error.to_string()),
     };
-    let fallback = crate::resolve(cfg, &crate::Role::Judge);
+    let mut fallback = crate::resolve(cfg, &crate::Role::Judge);
+    if !usable_candidate(provider, &fallback.model) {
+        if let Some(candidate) = fallback_candidates(cfg, &fallback, None, &[])
+            .into_iter()
+            .find(|candidate| usable_candidate(provider, &candidate.model))
+        {
+            fallback = candidate;
+        } else {
+            return JudgeAnswer {
+                reply: Err(ProviderError::Transport {
+                    message: "No listed model is available for the judge fallback.".into(),
+                    next: "Configure a listed judge fallback, then retry.",
+                }),
+                model: first.model,
+                source: JudgeSource::Jev,
+                note: first.note,
+            };
+        }
+    }
     let mut from = fallback.clone();
     from.family = first.model.family().into();
     from.model = first.model.clone();
