@@ -3,6 +3,8 @@ const nativeTimeout = setTimeout;
 const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
   const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], updates = [], parents = new Map();
+  const titles = new Map(), stored = new Map();
+  let rejectTitle;
   let wake, stopped = false;
   let onPrompt;
   const events = [];
@@ -17,12 +19,20 @@ export function fakeContext(directory, options = {}) {
       transform: async callback => { callback({ add: tool => tools.set(tool.name, tool) }); return registration; },
     },
     command: { transform: async callback => { callback({ add: command => commands.set(command.name, command) }); return registration; } },
+    storage: {
+      get: async key => structuredClone(stored.get(key)),
+      set: async (key, value) => { stored.set(key, structuredClone(value)); },
+    },
     session: {
       get: async ({ sessionID }) => {
         if (options.unreadableSessions?.includes(sessionID)) throw new Error("session unavailable");
-        return { id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel };
+        return { id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel, title: titles.get(sessionID) ?? "Initial title" };
       },
-      update: async input => { updates.push(input); },
+      update: async input => {
+        updates.push(input);
+        if (options.holdTitleUpdate) await new Promise((_, reject) => { rejectTitle = reject; });
+        titles.set(input.sessionID, input.title);
+      },
       prompt: async input => { prompts.push({ kind: "prompt", ...input }); onPrompt?.(); },
       synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); onPrompt?.(); },
     },
@@ -62,6 +72,9 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "prompts") return prompts.splice(0);
     if (action.kind === "session-updates") return updates.splice(0);
+    if (action.kind === "set-title") { titles.set(action.session ?? "s-1", action.title); return null; }
+    if (action.kind === "current-title") return titles.get(action.session ?? "s-1");
+    if (action.kind === "reject-title-update") { rejectTitle?.(new Error("Title write failed")); return !!rejectTitle; }
     if (action.kind === "copy") { const { copyFile } = await import("node:fs/promises"); await copyFile(action.from, action.to); return null; }
     if (action.kind === "write-file") {
       const { mkdir, writeFile } = await import("node:fs/promises"), { dirname } = await import("node:path");

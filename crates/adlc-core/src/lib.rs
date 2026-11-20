@@ -33,6 +33,7 @@ pub mod review_step;
 mod run_documents;
 pub mod second_opinion_step;
 pub mod serve;
+mod session_title;
 pub mod settings;
 pub mod signing;
 pub mod state;

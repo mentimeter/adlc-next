@@ -537,6 +537,127 @@ fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
 }
 
 #[test]
+fn opencode_session_titles_follow_tool_replies_and_skip_unchanged_titles() {
+    let Some(replies) = fake(
+        "session-titles",
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"args":{"action":"next"}}),
+            json!({"args":{"action":"status"}}),
+            json!({"args":{"action":"done"}}),
+            json!({"args":{"action":"answer"}}),
+            json!({"args":{"action":"why"}}),
+            json!({"kind":"session-updates"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        replies[6],
+        json!([
+            {"sessionID":"s-1","title":"#123 · plan"},
+            {"sessionID":"s-1","title":"#123 · build"},
+            {"sessionID":"s-1","title":"#123 · review"},
+            {"sessionID":"s-1","title":"#123 · verify"}
+        ]),
+        "{replies:?}"
+    );
+}
+
+#[test]
+fn opencode_session_titles_keep_hand_set_titles_after_the_grace_period() {
+    let Some(replies) = fake_scaled_with(
+        "session-titles",
+        1.0,
+        json!({"manualClock":true}),
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"advance-clock","ms":30000}),
+            json!({"kind":"set-title","title":"My title"}),
+            json!({"args":{"action":"next"}}),
+            json!({"kind":"current-title"}),
+            json!({"kind":"set-title","title":"#123 · plan"}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"session-updates"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[4], "My title", "{replies:?}");
+    assert_eq!(
+        replies[7],
+        json!([{"sessionID":"s-1","title":"#123 · plan"}])
+    );
+}
+
+#[test]
+fn opencode_session_titles_overwrite_the_auto_title_only_once() {
+    let Some(replies) = fake_scaled_with(
+        "session-titles",
+        1.0,
+        json!({"manualClock":true}),
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"advance-clock","ms":29000}),
+            json!({"kind":"set-title","title":"Auto title"}),
+            json!({"args":{"action":"next"}}),
+            json!({"kind":"current-title"}),
+            json!({"kind":"set-title","title":"My title"}),
+            json!({"args":{"action":"done"}}),
+            json!({"kind":"current-title"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[4], "#123 · build", "{replies:?}");
+    assert_eq!(replies[7], "My title", "{replies:?}");
+}
+
+#[test]
+fn opencode_session_titles_do_not_wait_for_a_failing_update() {
+    let Some(replies) = fake_scaled_with(
+        "session-titles",
+        1.0,
+        json!({"holdTitleUpdate":true}),
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"reject-title-update"}),
+            json!({"kind":"session-updates"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
+    assert_eq!(replies[1], true, "{replies:?}");
+    assert_eq!(
+        replies[2],
+        json!([{"sessionID":"s-1","title":"#123 · plan"}])
+    );
+}
+
+#[test]
+fn opencode_session_titles_apply_turn_ended_replies() {
+    let Some(replies) = fake(
+        "session-titles",
+        &[
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"turn"}),
+            json!({"kind":"session-updates"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        replies[2],
+        json!([
+            {"sessionID":"s-1","title":"#123 · plan"},
+            {"sessionID":"s-1","title":"#123 · PR #470 · certified"}
+        ]),
+        "{replies:?}"
+    );
+}
+
+#[test]
 fn opencode_calls_turn_ended_again_after_the_wake_time() {
     for fallback in [false, true] {
         let Some(replies) = fake_scaled_with(
