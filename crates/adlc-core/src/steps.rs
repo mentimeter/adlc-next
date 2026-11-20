@@ -125,6 +125,9 @@ pub struct CheckCtx<'a> {
 pub enum Outcome {
     Refused(crate::refusal::Refusal),
     Pass,
+    MutationPassed {
+        totals: serde_json::Value,
+    },
     Continue,
     /// A dispatched role has not written its output yet. Adds no try.
     Waiting {

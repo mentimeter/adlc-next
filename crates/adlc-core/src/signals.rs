@@ -1569,7 +1569,7 @@ pub(crate) fn after_with_eval(
             on_done: true,
         };
         match crate::build_steps::prepare_without_test_first(&ctx) {
-            Outcome::Pass => {}
+            Outcome::Pass | Outcome::MutationPassed { .. } => {}
             Outcome::Refused(refusal) => return Err(refusal),
             Outcome::Setup { message, next } => return Err(Refusal::new("setup", message, next)),
             Outcome::NotReady { message, next }

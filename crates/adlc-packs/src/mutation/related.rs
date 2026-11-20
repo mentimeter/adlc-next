@@ -218,13 +218,39 @@ fn planned(
     (commands, packages.is_some())
 }
 
+pub(super) struct Baselines<'a> {
+    pub key: &'a str,
+    pub reuse: bool,
+    pub records: &'a mut serde_json::Map<String, Value>,
+}
+
+fn passed(record: &Value, key: &str, command: &str) -> bool {
+    record["passed"] == true
+        && record["key"] == key
+        && record["command"] == command
+        && record["baselineMs"].is_u64()
+}
+
+pub(super) fn verified_kill(result: &Value, mutant: &Value) -> bool {
+    // A carried kill was established under its source key, not this one.
+    mutant["outcome"] != "killed"
+        || mutant["tests"] != "related"
+        || mutant["carried"] == true
+        || result["key"]
+            .as_str()
+            .zip(mutant["command"].as_str())
+            .is_some_and(|(key, command)| {
+                passed(&result["relatedBaselines"][command], key, command)
+            })
+}
+
 pub(super) fn prepare(
     top: &Path,
     packs: &[Pack],
     selected: &str,
     mutants: &[Mutant],
     deadline: Instant,
-    results: &mut serde_json::Map<String, Value>,
+    baselines: Baselines<'_>,
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<BTreeMap<String, String>, PackError> {
     let (candidates, checked_workspace) =
@@ -234,7 +260,7 @@ pub(super) fn prepare(
     }
     let mut related = BTreeMap::new();
     for (file, command) in candidates {
-        if !results.contains_key(&command) {
+        if !baselines.reuse && !baselines.records.contains_key(&command) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -252,11 +278,88 @@ pub(super) fn prepare(
             });
             let ms = started.elapsed().as_millis();
             verify()?;
-            results.insert(command.clone(), json!({"baselineMs":ms,"passed":passed}));
+            let mut record = json!({"baselineMs":ms,"passed":passed});
+            // Only a passing run vouches for this key and exact command.
+            if passed {
+                record["key"] = json!(baselines.key);
+                record["command"] = json!(command);
+            }
+            baselines.records.insert(command.clone(), record);
         }
-        if results[&command]["passed"] == true {
+        if baselines
+            .records
+            .get(&command)
+            .is_some_and(|record| passed(record, baselines.key, &command))
+        {
             related.insert(file, command);
         }
     }
     Ok(related)
+}
+
+#[cfg(all(test, unix))]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn resumed_related_baseline_must_belong_to_this_key_and_command() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch = adlc_conformance::fixture::Scratch::new(&root, "related-baseline").unwrap();
+        let top = &scratch.path;
+        // A baseline that ran would pass and enable the related command.
+        let runner = top.join("vitest");
+        fs::write(&runner, "#!/bin/sh\nprintf 'Tests  1 passed (1)\\n'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+        let mutants = builtin("typescript")
+            .unwrap()
+            .generate(vec![Input {
+                file: "src.ts".into(),
+                bytes: b"export const answer = 42;\n".to_vec(),
+                lines: None,
+            }])
+            .unwrap()
+            .mutants;
+        assert!(!mutants.is_empty());
+        let packs = manifest::builtin().unwrap();
+        let command = "./vitest related src.ts --run --bail=1";
+        let key = "this-key";
+        let prepare = |results: &mut serde_json::Map<String, Value>| {
+            prepare(
+                top,
+                packs,
+                "./vitest run",
+                &mutants,
+                Instant::now() + Duration::from_secs(15),
+                Baselines {
+                    key,
+                    reuse: true,
+                    records: results,
+                },
+                || Ok(()),
+            )
+            .unwrap()
+        };
+        let valid = json!({"baselineMs":10,"passed":true,"key":key,"command":command});
+        assert_eq!(
+            prepare(&mut [(command.into(), valid.clone())].into_iter().collect())["src.ts"],
+            command
+        );
+        let mut wrong_key = valid.clone();
+        wrong_key["key"] = json!("old-key");
+        let mut wrong_command = valid.clone();
+        wrong_command["command"] = json!("another command");
+        let mut malformed = valid;
+        malformed["baselineMs"] = Value::Null;
+        for record in [Some(wrong_key), Some(wrong_command), Some(malformed), None] {
+            let mut results: serde_json::Map<_, _> =
+                record.map(|v| (command.into(), v)).into_iter().collect();
+            assert!(prepare(&mut results).is_empty(), "{results:?}");
+            let saved = json!({"key":key,"relatedBaselines":results});
+            assert!(!verified_kill(
+                &saved,
+                &json!({"outcome":"killed","tests":"related","command":command})
+            ));
+        }
+    }
 }

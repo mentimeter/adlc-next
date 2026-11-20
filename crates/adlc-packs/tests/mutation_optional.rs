@@ -232,9 +232,8 @@ fn explain_and_reuse(top: &Path, state: &Path, report: &Value) {
     )
     .unwrap();
     assert_eq!(steps::mutation(&ctx(top, state)), Verdict::Pass);
-    assert_eq!(
-        result(state),
-        *report,
-        "explanations reuse the supported outcomes"
-    );
+    let mut after = result(state);
+    assert!(after["ms"].as_u64().unwrap() >= report["ms"].as_u64().unwrap());
+    after["ms"] = report["ms"].clone();
+    assert_eq!(after, *report, "explanations reuse the supported outcomes");
 }

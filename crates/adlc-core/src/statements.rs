@@ -8,6 +8,7 @@ use crate::{
 use adlc_evidence::{
     PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult, Subject, Tool,
 };
+use serde_json::Value;
 use std::path::Path;
 use std::{io::Write, process::Stdio};
 
@@ -606,6 +607,7 @@ pub(crate) fn record(
     table: &StepTable,
     proof: Option<&CleanHead<'_>>,
     mode: Option<&crate::eval::EvalMode>,
+    mutation: Option<&Value>,
 ) -> Result<Recorded, Refusal> {
     if !checked(step) {
         return Ok(Recorded::default());
@@ -758,9 +760,7 @@ pub(crate) fn record(
         }
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
-    let mutation = (step == "mutation")
-        .then(|| adlc_packs::mutation::totals(&state::run_dir(&repo.common_dir, &st.run)))
-        .flatten();
+    let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
     if let Some((_, bytes)) = entries.last() {
         let last: Statement = serde_json::from_slice(bytes).map_err(|error| {

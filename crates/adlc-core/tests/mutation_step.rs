@@ -199,7 +199,7 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     let explanations = |reason: &str| json!({"schema":"adlc.mutation-notes/1","explanations":survivors.iter().map(|m|json!({"mutant":m["id"],"reason":reason})).collect::<Vec<_>>()});
     std::fs::write(&notes, explanations("  ").to_string()).unwrap();
     assert_refusal(&s.done(), "not-ready");
-    let before = std::fs::read(&result).unwrap();
+    let before: Value = serde_json::from_slice(&std::fs::read(&result).unwrap()).unwrap();
     let mut accepted = explanations("Any fee below 100 is acceptable for this synthetic case.");
     accepted["explanations"]
         .as_array_mut()
@@ -208,11 +208,10 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     std::fs::write(&notes, accepted.to_string()).unwrap();
     let done = s.done();
     assert!(done["step"].is_null(), "{done}");
-    assert_eq!(
-        std::fs::read(result).unwrap(),
-        before,
-        "notes alone reuse outcomes"
-    );
+    let mut after: Value = serde_json::from_slice(&std::fs::read(result).unwrap()).unwrap();
+    assert!(after["ms"].as_u64().unwrap() >= before["ms"].as_u64().unwrap());
+    after["ms"] = before["ms"].clone();
+    assert_eq!(after, before, "notes alone reuse outcomes");
     let summary: Value =
         serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
             .unwrap();

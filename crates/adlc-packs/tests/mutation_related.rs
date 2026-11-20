@@ -34,6 +34,11 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
         ("MODE=fail ./vitest run", "MODE=fail ./vitest run", 2),
         ("MODE=empty ./vitest run", "MODE=empty ./vitest run", 3),
         ("./unknown vitest run", "./unknown vitest run", 3),
+        (
+            "./vitest run --reporter=dot",
+            "./vitest run --reporter=dot",
+            3,
+        ),
     ] {
         let result = mutate_reply(
             &json!({"repo":top,"pack":"typescript","testCommand":command,

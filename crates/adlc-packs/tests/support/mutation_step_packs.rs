@@ -235,7 +235,7 @@ fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
         panic!("supported mutants still require tests or explanations");
     };
     assert!(message.contains("Surviving mutants"), "{message}");
-    let report = scenario.report();
+    let mut report = scenario.report();
     assert_eq!(report["unmatched"], json!(["src/value.unit"]));
     let mutants = report["mutants"].as_array().unwrap();
     assert!(!mutants.is_empty());
@@ -256,11 +256,10 @@ fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
     )
     .unwrap();
     assert_eq!(scenario.check(true), Verdict::Pass);
-    assert_eq!(
-        scenario.report(),
-        report,
-        "notes reuse the supported outcomes"
-    );
+    let after = scenario.report();
+    assert!(after["ms"].as_u64().unwrap() >= report["ms"].as_u64().unwrap());
+    report["ms"] = after["ms"].clone();
+    assert_eq!(after, report, "notes reuse the supported outcomes");
     scenario.assert_summary_names_unmatched();
 }
 
@@ -408,9 +407,18 @@ fn main() {
 }
 
 #[test]
-fn carry_requires_unchanged_inputs_and_only_safe_appends_to_earlier_tests() {
+fn carry_requires_unchanged_inputs_and_an_added_test_file() {
     for change in [
-        "code", "edit", "delete", "skip", "command", "version", "assets", "append",
+        "code",
+        "edit",
+        "delete",
+        "skip",
+        "command",
+        "version",
+        "assets",
+        "append",
+        "unchanged",
+        "no addition",
     ] {
         let fixture = DeadlineScenario::new();
         let top = &fixture.scenario.scratch.path;
@@ -429,14 +437,14 @@ fn carry_requires_unchanged_inputs_and_only_safe_appends_to_earlier_tests() {
             "command" => cached["testCommand"] = json!("another-command"),
             "version" => cached["binaryVersion"] = json!("another-version"),
             "assets" => cached["packAssets"] = json!("different-assets"),
-            "append" => fs::write(
-                earlier_path,
-                format!("{}\n\n// a safe append\n", earlier.trim_end_matches('\n')),
-            )
-            .unwrap(),
+            "append" => fs::write(earlier_path, format!("{earlier}\n// a comment\n")).unwrap(),
+            "unchanged" => {}
+            "no addition" => cached["key"] = json!("stale-key"),
             _ => unreachable!(),
         }
-        fs::write(top.join("tests/added.rs"), "// freshly added\n").unwrap();
+        if change != "no addition" {
+            fs::write(top.join("tests/added.rs"), "// freshly added\n").unwrap();
+        }
         // Model a new checked build, so mutation's separate frozen-input and
         // build-snapshot checks need not accept edits during mutation.
         changes::save_built(
@@ -461,15 +469,87 @@ fn carry_requires_unchanged_inputs_and_only_safe_appends_to_earlier_tests() {
         assert_eq!(mutant["outcome"], "killed", "{change}");
         assert_eq!(
             mutant["carried"] == true,
-            change == "append",
+            change == "unchanged",
             "{change}: {mutant}"
         );
         assert_eq!(
             mutant["ms"] == 543_210,
-            change == "append",
+            change == "unchanged",
             "{change}: {mutant}"
         );
     }
+}
+
+#[test]
+fn rust_helper_in_typescript_test_directory_is_mutated_and_part_of_code_hash() {
+    let scenario = Scenario::new(false);
+    let top = &scenario.scratch.path;
+    let helper = "__tests__/helper.rs";
+    fs::create_dir(top.join("__tests__")).unwrap();
+    fs::write(top.join(helper), "pub fn answer() -> u32 { 42 }\n").unwrap();
+    let record_build = || {
+        changes::save_built(
+            &scenario.state,
+            &changes::snapshot(top, &scenario.state).unwrap(),
+        )
+        .unwrap();
+    };
+    record_build();
+    let mut packs = manifest::builtin().unwrap().to_vec();
+    let rust = packs.iter_mut().find(|p| p.id == "rust").unwrap();
+    rust.syntax_check = Some("git --version".into());
+    let check = || {
+        check_with_packs(&scenario.ctx(), &packs, |pack, name| {
+            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        })
+    };
+    let verdict = check();
+    let first = scenario.report();
+    assert!(matches!(verdict, Verdict::NotReady { .. }), "{verdict:?}");
+    assert!(
+        first["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["file"] == helper),
+        "{first}"
+    );
+    assert!(
+        !first["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["file"] == helper),
+        "{first}"
+    );
+    fs::write(top.join(helper), "pub fn answer() -> u32 { 43 }\n").unwrap();
+    record_build();
+    assert!(matches!(check(), Verdict::NotReady { .. }));
+    assert_ne!(
+        first["carry"]["codeSha256"],
+        scenario.report()["carry"]["codeSha256"]
+    );
+}
+
+#[test]
+fn a_cached_mutation_call_adds_time_without_attempting_mutants() {
+    let scenario = Scenario::new(false);
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    let mut result = scenario.report();
+    result["ms"] = json!(100_000);
+    fs::write(
+        scenario.state.join("mutation/result.json"),
+        result.to_string(),
+    )
+    .unwrap();
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    let saved = scenario.report();
+    let totals = crate::mutation::totals(&scenario.state).unwrap();
+    assert_eq!(totals["run"], 0);
+    assert!(totals["ms"].as_u64().unwrap() > 100_000, "{totals}");
+    assert_eq!(totals["ms"], saved["ms"]);
+    result["ms"] = saved["ms"].clone();
+    assert_eq!(saved, result);
 }
 
 // Use the full minimum per-mutant limit, not the two-second setup window above.

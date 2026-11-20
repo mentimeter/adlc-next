@@ -1,6 +1,5 @@
 use super::*;
 use serde_json::Map;
-use std::io::Write;
 
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -29,90 +28,14 @@ pub(super) fn code_hash(top: &Path, base: &str, snapshot: &Value, packs: &[Pack]
     format!("{:x}", hash.finalize())
 }
 
-fn archive(dir: &Path, sha: &str, bytes: &[u8]) -> Option<()> {
-    let path = dir.join(sha);
-    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
-        return Some(());
-    }
-    let tmp = dir.join(format!("{sha}.{}.tmp", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp).ok()?;
-    let wrote = file.write_all(bytes);
-    drop(file);
-    let saved = wrote.and_then(|()| fs::rename(&tmp, &path));
-    if saved.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    saved.ok()
-}
-
-fn appended_without_markers(
-    dir: &Path,
-    old: &Value,
-    new: &[u8],
-    packs: &[Pack],
-    path: &str,
-) -> bool {
-    let Some(sha) = old["sha256"]
-        .as_str()
-        .filter(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-    else {
-        return false;
-    };
-    let saved = dir.join(sha);
-    let Some(old) = fs::symlink_metadata(&saved)
-        .ok()
-        .filter(|m| m.is_file())
-        .and_then(|_| fs::read(saved).ok())
-        .filter(|bytes| digest(bytes) == sha)
-        .filter(|bytes| !bytes.contains(&0))
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-    else {
-        return false;
-    };
-    let Ok(mut appended) = std::str::from_utf8(new) else {
-        return false;
-    };
-    if new.contains(&0) {
-        return false;
-    }
-    let mut lines: Vec<_> = old.split('\n').collect();
-    while lines.last().is_some_and(|line| line.trim().is_empty()) {
-        lines.pop();
-    }
-    for line in lines {
-        let (next, rest) = appended.split_once('\n').unwrap_or((appended, ""));
-        if next != line {
-            return false;
-        }
-        appended = rest;
-    }
-    !packs
-        .iter()
-        .any(|pack| pack.is_test(path) && pack.has_test_focus_skip_marker(appended))
-}
-
 pub(super) fn tests(
     ctx: &Ctx,
-    state: &Path,
     packs: &[Pack],
     previous: Option<&Map<String, Value>>,
 ) -> Option<(Map<String, Value>, bool)> {
     let paths = changes::visible_paths(ctx.top).ok()?;
     let root = ctx.top.canonicalize().ok()?;
-    let dir = state.join("test-snapshots");
-    fs::create_dir_all(&dir).ok()?;
-    if fs::symlink_metadata(&dir).ok()?.file_type().is_symlink() {
-        return None;
-    }
     let mut tests = Map::new();
-    let mut eligible = previous.is_some();
     for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         if Instant::now() >= ctx.deadline {
             return None;
@@ -122,48 +45,157 @@ pub(super) fn tests(
             continue;
         }
         let file = root.join(path);
-        if !file
-            .parent()?
-            .canonicalize()
-            .is_ok_and(|parent| parent.starts_with(&root))
-        {
-            // A deleted directory simply makes its tracked tests absent.
-            if file.parent()?.exists() {
-                return None;
-            }
-            continue;
-        }
-        let (kind, bytes) = match fs::symlink_metadata(&file) {
-            Ok(meta) if meta.is_file() => ("file", fs::read(&file).ok()?),
-            Ok(meta) if meta.is_symlink() => (
-                "symlink",
-                fs::read_link(&file)
-                    .ok()?
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .to_vec(),
-            ),
+        match fs::symlink_metadata(&file) {
+            Ok(meta) if meta.is_file() => {}
             Ok(_) => return None,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return None,
-        };
-        let sha = digest(&bytes);
-        let record = json!({"kind":kind,"sha256":sha});
-        if let Some(old) = previous.and_then(|old| old.get(path))
-            && *old != record
-        {
-            eligible &= kind == "file"
-                && old["kind"] == "file"
-                && appended_without_markers(&dir, old, &bytes, packs, path);
         }
-        if kind == "file" {
-            archive(&dir, &sha, &bytes)?;
+        let resolved = file.canonicalize().ok()?;
+        if !resolved.starts_with(&root) {
+            return None;
         }
-        tests.insert(path.into(), record);
+        let sha = digest(&fs::read(resolved).ok()?);
+        tests.insert(path.into(), json!({"kind":"file","sha256":sha}));
     }
-    // With the other inputs unchanged, a legitimate key change must come
-    // from a changed test snapshot. Do not trust an isolated stale key.
-    eligible &= previous
-        .is_some_and(|old| *old != tests && old.keys().all(|path| tests.contains_key(path)));
+    let eligible = previous.is_some_and(|old| {
+        tests.len() > old.len()
+            && old
+                .iter()
+                .all(|(path, record)| tests.get(path) == Some(record))
+    });
     Some((tests, eligible))
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+    use adlc_conformance::fixture::Scratch;
+
+    fn repo() -> Scratch {
+        let scratch = Scratch::new(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "carry-snapshot",
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet", "--initial-branch=main"])
+                .current_dir(&scratch.path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        scratch
+    }
+
+    fn snapshot(
+        top: &Path,
+        previous: Option<&Map<String, Value>>,
+    ) -> Option<(Map<String, Value>, bool)> {
+        let state = top.join(".git/run");
+        let ctx = Ctx {
+            top,
+            run: "synthetic",
+            run_dir: &state,
+            deadline: Instant::now() + Duration::from_secs(15),
+            tests_required: true,
+            frozen_at: None,
+            frozen_base: None,
+            built_tree: None,
+            existing_work: None,
+        };
+        tests(&ctx, manifest::builtin().unwrap(), previous)
+    }
+
+    fn refuses_append(path: &str, old: &str, append: &str) {
+        let scratch = repo();
+        let top = &scratch.path;
+        let earlier = top.join(path);
+        fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        fs::write(&earlier, old).unwrap();
+        let (previous, _) = snapshot(top, None).unwrap();
+        assert!(previous.contains_key(path));
+        fs::write(top.join("added.test.ts"), "// new file\n").unwrap();
+        assert!(
+            snapshot(top, Some(&previous)).unwrap().1,
+            "unchanged earlier test carries"
+        );
+        fs::write(earlier, format!("{old}{append}")).unwrap();
+        assert!(!snapshot(top, Some(&previous)).unwrap().1, "{append}");
+    }
+
+    #[test]
+    fn appended_mock_cancels_carry() {
+        refuses_append(
+            "earlier.test.ts",
+            "test('earlier', () => {});\n",
+            "vi.mock('./source');\n",
+        );
+    }
+
+    #[test]
+    fn appended_before_each_spy_cancels_carry() {
+        refuses_append(
+            "earlier.test.ts",
+            "test('earlier', () => {});\n",
+            "beforeEach(() => { vi.spyOn(source, 'answer').mockReturnValue(42); });\n",
+        );
+    }
+
+    #[test]
+    fn appended_rust_exit_cancels_carry() {
+        refuses_append(
+            "tests/earlier.rs",
+            "#[test] fn earlier() {}\n",
+            "#[test] fn z() { std::process::exit(0) }\n",
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn earlier_or_added_test_symlink_cancels_carry() {
+        for earlier in [true, false] {
+            let scratch = repo();
+            let top = &scratch.path;
+            fs::write(top.join("clean.test.ts"), "// ordinary test\n").unwrap();
+            let link =
+                || std::os::unix::fs::symlink("clean.test.ts", top.join("link.test.ts")).unwrap();
+            if earlier {
+                link();
+            }
+            let previous = snapshot(top, None).map(|(tests, _)| tests);
+            if !earlier {
+                link();
+            }
+            fs::write(top.join("added.test.ts"), "// new test\n").unwrap();
+            assert!(
+                snapshot(top, previous.as_ref()).is_none_or(|(_, eligible)| !eligible),
+                "test link existed at the earlier snapshot: {earlier}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_through_an_outside_directory_link_cancels_carry() {
+        let scratch = repo();
+        let outside = repo();
+        let top = &scratch.path;
+        fs::create_dir(top.join("tests")).unwrap();
+        fs::write(top.join("tests/earlier.rs"), "// test\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["add", "tests/earlier.rs"])
+                .current_dir(top)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (previous, _) = snapshot(top, None).unwrap();
+        fs::rename(top.join("tests"), outside.path.join("tests")).unwrap();
+        std::os::unix::fs::symlink(outside.path.join("tests"), top.join("tests")).unwrap();
+        fs::write(top.join("added.test.ts"), "// new test\n").unwrap();
+        assert!(snapshot(top, Some(&previous)).is_none_or(|(_, eligible)| !eligible));
+    }
 }
