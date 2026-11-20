@@ -164,6 +164,16 @@ likely run the same tests again. The rule compares words only: it also refuses a
 and it does not catch extra words such as `-- --nocapture`. A test config that cannot be read skips this rule; build
 refuses that config.
 
+**Proposed (#462).** At the same steps, a check that only proves something is absent is refused unless another check
+in the spec is not absence-only. Such a check passes whether or not the behavior that stays still works, so the spec
+needs an outcome for that behavior with a check that runs it. The rule reads words, after leading `NAME=value` words,
+and knows these forms: a text search (`grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`) with `-L`,
+`--files-without-match` or `--invert-match`/`-v`; `test` or `[` with `!`; and `sh`, `bash`, `zsh` or `dash` with
+`-c` and a script that starts with `!` or ends with `&& exit 1`, `&& false` or `; exit 1` after a search or a
+`test`. Other ways to prove absence, such as a repository script, are not recognized. The refusal names the check
+and says: "Check N only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a
+check that runs it." The planner brief says the same.
+
 A check runs without a shell. The core splits it into words with POSIX shell quoting rules. Single quotes keep
 their contents literal. Double quotes keep their contents literal but refuse `$`, a backtick and `\`. Parts next to
 each other join into one word. `""` is an empty word. Unquoted `[` and `]` pass as written; the core never expands
@@ -353,8 +363,14 @@ request, including a draft, whose head repository matches the selected repositor
 is the run's branch, whose head commit is the certified commit, and whose description is not blank. HEAD and the run
 branch must still name that commit. Pass the title and description inline; the step may write no file. A stale or
 empty pull request names the command to fix it. Without an open match, a merged match asks the owner to stop;
-otherwise the core names `gh pr create`. Passing writes no statement and finishes
-the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
+otherwise the core names `gh pr create`. **Proposed (#461).** The check also reads the title and refuses a
+title or description that holds a CI-skip marker anywhere, including code spans, fences, comments and folded blocks:
+`[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, `***NO_CI***`, a `skip-checks: true`
+line, and each token in the repository's `pullRequest.skipTokens` (§12). Matching ignores ASCII case and treats any
+run of whitespace as one space. A squash merge can make the description the merge commit message, so the marker
+would skip CI or deploys for that merge. The refusal never repeats the marker; it asks the agent to describe it in
+words, for example "the skip-CI marker", and names `gh pr edit`. The step's instruction says the same. Passing
+writes no statement and finishes the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
 reviewers and each choice's reasons in `review.json`. Later rounds run only reviewers that raised confirmed findings, on
@@ -363,6 +379,12 @@ the fix. It carries the earlier diff of each file the fix changes again and of t
 priority; findings still cite only the fix's diff. These diffs are capped at 128 KiB of serialized entries. Entries drop
 their diff, then are dropped, before context would exceed the packet's size cap, including its system prompt. Omit
 `earlier` when empty. The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
+
+**Proposed (#462).** The `tests` reviewer judges each new test against the behavior the change keeps, not only
+against what it removes, and against the repository's test naming convention. Its packet adds `testNeighbors`: for
+each test file the change adds, up to 20 sorted names of existing test files in the same folder at the run's base,
+by the packs' `testFiles` globs. The field is absent when the change adds no test file, and other reviewers' packets
+never carry it. A reviewer reads names only, not the neighbors' contents.
 
 **Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
 at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits
@@ -2736,6 +2758,11 @@ and its next action. Patterns must be nonempty relative paths with no empty, dot
 Union built-in, base and working paths. Take the lower base and working limits; omitted limits use the built-in
 20 files and 3 modules. Settings only add coverage. An absent base config uses defaults; unreadable or invalid base
 config refuses rather than falling back. `review.rounds` keeps its existing meaning.
+
+**Proposed (#461).** `.adlc/config.json` may hold `{"pullRequest":{"skipTokens":["<token>",…]}}`: at most 20
+distinct tokens, each 3 to 64 characters on one line without control characters. They only add to the built-in
+markers (§6); the core uses both the run base's config and the working tree's. Other keys under `pullRequest`
+refuse `config` with the key and its fix.
 
 **Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
 "trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
