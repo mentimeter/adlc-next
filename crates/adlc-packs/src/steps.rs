@@ -441,7 +441,6 @@ fn check_test_file_output(
     let Some(ran) = ran.filter(|ran| !ran.passed()) else {
         return Ok(());
     };
-    setup::failed_output(ctx.top, &ran, limit, &format!("Static check `{key}`"), true)?;
     let log = limit.log.as_ref().expect("step limits always set a log");
     let label = if check.format {
         "format check"

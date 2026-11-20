@@ -554,10 +554,10 @@ lint rules still decide whether they apply to tests. The refusal shows the check
 the builder to fix the tests, commit only the test files and call done.
 
 Failures in static checks only outside changed test files and static check programs that cannot start or are not found
-pass through to `static-checks`. At `test-first`, failing commands run in the working checkout can return `setup`
-for missing pack tools (§11.1); a missing test program there also returns `setup`. Neither freezes files or proves a
-failing test. Test commands in exported base trees, including the base runs at `test-first` and `base-proof`, do not
-use setup detection.
+pass through to `static-checks`. At `test-first`, setup detection applies only to the test command run in the working
+checkout: a missing test program or missing pack tool in its failure output (§11.1) returns `setup` without freezing
+files or proving a failing test. Static checks at `test-first` get no setup preflight or output scan. Test commands
+in exported base trees, including the base runs at `test-first` and `base-proof`, do not use setup detection.
 Changing the tree, changing frozen inputs during a check, or running out of the step budget refuses the step and
 freezes nothing. A skipped `test-first` runs none of these checks.
 
@@ -2554,12 +2554,13 @@ The manifest:
   overridden. A script is only as safe as the files it reads, including nested package scripts, other tool configs
   and lifecycle hooks. Reviewers can inspect tracked changes to those files in the diff.
 - **Proposed (#404).** A pack may supply `setup: {tools, missing, fix}`. `tools` lists repository-relative tool file
-  paths, `missing` lists literal error strings, and `fix` tells the reader how to install the tools. Before running a
-  shipped static check or mutation `syntaxCheck`, a missing tool used as a command word refuses as `setup`. Repository
-  overrides and package scripts are not preflighted. The output scan covers `test-first` commands in the working
-  checkout, `build` test and Appendix commands, `static-checks` commands, and the `mutation` baseline test and
-  `syntaxCheck`. It does not scan exported base trees or individual mutants. It uses every built-in pack's `setup`
-  data, even in repositories that do not use that pack. A failing command matches if one output line contains both
+  paths, `missing` lists literal error strings, and `fix` tells the reader how to install the tools. At `static-checks`
+  and during mutation `syntaxCheck`, a missing tool used as a word of a shipped command refuses as `setup` before
+  it runs. Repository overrides and package scripts are not preflighted. The output scan covers the `test-first`
+  test command in the working checkout, `build` test and Appendix commands, `static-checks` commands, and the
+  `mutation` baseline test and `syntaxCheck`. It does not scan `test-first` static checks, exported base trees,
+  or individual mutants. It uses every built-in pack's `setup` data, even in repositories that do not use that
+  pack. A failing command matches if one output line contains both
   a `missing` string and a `tools` path from the same pack, with either slash, and the reported path is missing.
   Use the quoted path after the `missing` string, resolving relative paths from the repository root. Without a
   quoted path, check the `tools` path under the root. A program that cannot start or is not found refuses as `setup`
