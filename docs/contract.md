@@ -2389,6 +2389,16 @@ the core checks each indexed gitlink itself. A missing folder is a status change
 a nonempty folder without `.git`, or a non-directory at a gitlink, refuses `uncommitted-changes` and names removal or
 `git submodule update --init -- <path>`. Prefix nested paths with their submodule path. Nesting beyond eight levels
 refuses `evidence` and names flattening the submodules.
+**Proposed (#509).** A harness can write a self-ignoring ignore file before any run, for example OpenCode's
+`.opencode/.gitignore`. So `start` saves a baseline in the run folder, as `ignore-baseline.json`. It holds each untracked
+ignore file at the top level and each untracked file those files hide, with a hash of its kind, execute bit and bytes.
+`start` accepts what it saves. A later check of the run's branch exempts a saved ignore file only while its hash is
+unchanged. Each file it hides still counts when it is new or its hash changed. A new or changed untracked ignore file
+counts as today. A file whose deciding rule is in a committed ignore file is not saved and does not count; git's last
+matching rule decides, so a deeper untracked file can still claim it. More than 20,000 hidden files
+refuse `uncommitted-changes` and name the ignore files. A run without the file, or with an unreadable one, exempts
+nothing. Submodules keep the strict rule. Known limit: any ignore file that exists before `start` passes, including one
+an agent wrote before the run began.
 Run state under `.git/adlc-next` does not count. Files under `.adlc/changes/<run>/` are not exempt.
 The core tests exercise this working-tree rule; the statement vectors check the stored bytes without a repository.
 Every clean-check read pins `core.checkStat=default`, `core.trustctime=true` and `core.ignoreStat=false`; Unix also

@@ -473,6 +473,10 @@ pub(crate) fn bundled_ssh_keygen(repo: &Path, git: &Path) -> Option<TrustedProgr
 
 // Common restrictions for object reads and filter-safe working-tree readers.
 fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
+    base_read_command_with(repo, trusted, true)
+}
+
+fn base_read_command_with(repo: &Path, trusted: &TrustedProgram, literal: bool) -> Command {
     let TrustedProgram {
         executable: git,
         path,
@@ -496,30 +500,32 @@ fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
         )
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args([
-            "--literal-pathspecs",
-            "-c",
-            &format!("safe.directory={}", top.display()),
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "diff.external=",
-            "-c",
-            "log.showSignature=false",
-            "-c",
-            "advice.graftFileDeprecated=false",
-            "-c",
-            "maintenance.auto=false",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "protocol.allow=never",
-        ]);
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if literal {
+        command.arg("--literal-pathspecs");
+    }
+    command.args([
+        "-c",
+        &format!("safe.directory={}", top.display()),
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.attributesFile=/dev/null",
+        "-c",
+        "diff.external=",
+        "-c",
+        "log.showSignature=false",
+        "-c",
+        "advice.graftFileDeprecated=false",
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "protocol.allow=never",
+    ]);
     if let Some(trace) = std::env::var_os("GIT_TRACE2_EVENT") {
         command.env("GIT_TRACE2_EVENT", trace);
     }
@@ -673,6 +679,15 @@ impl GitReader {
 
     pub fn command(&self) -> Command {
         let mut command = base_read_command(&self.repo, &self.trusted);
+        append_config(&mut command, &self.filters);
+        command
+    }
+
+    /// Like [`Self::command`], but without `--literal-pathspecs`, which
+    /// `git check-ignore` refuses. That command also refuses every other pathspec
+    /// magic, so a path still cannot act as a pattern.
+    pub fn check_ignore_command(&self) -> Command {
+        let mut command = base_read_command_with(&self.repo, &self.trusted, false);
         append_config(&mut command, &self.filters);
         command
     }

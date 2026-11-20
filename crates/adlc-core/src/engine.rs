@@ -686,6 +686,7 @@ impl Engine {
             ));
         }
         crate::run_documents::require_committable(repo)?;
+        let mut ignore_baseline = None;
         if self.table.signal_driven() || request.is_none() {
             let clean_next = if request.is_none() {
                 (
@@ -698,8 +699,13 @@ impl Engine {
                     "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
                 )
             };
-            crate::statements::require_clean(repo, "start", clean_next)?;
+            ignore_baseline =
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
         }
+        // A start that skips the clean check still saves what it can; without a
+        // baseline, later checks use the strict rule (#509).
+        let ignore_baseline =
+            ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
         let mut existing_work = match crate::existing_work::local::gather(repo) {
             Ok(work) => Some(work),
             Err(error)
@@ -741,6 +747,9 @@ impl Engine {
                 adlc_packs::changes::record_base(&repo.top, &dir)
             };
             recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            if let Some(baseline) = &ignore_baseline {
+                crate::ignore_baseline::save(&dir, baseline)?;
+            }
             self.table.bind(&dir).map_err(|e| state_io(&dir, &e))?;
             let mut st = RunState {
                 eval: self.eval.is_some(),
