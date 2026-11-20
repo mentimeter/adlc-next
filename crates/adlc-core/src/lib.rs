@@ -12,6 +12,7 @@ pub mod engine;
 pub mod existing_work;
 pub mod git;
 pub mod ids;
+mod ignore_baseline;
 pub mod init;
 pub mod lookup;
 mod models;

@@ -43,7 +43,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (mode === "publication-budget") {
       sendBudget(r.id, 205000);
       sendBudget(r.id, 600000, "publication");
-    } else sendBudget(r.id, 600000);
+    } else if (mode === "late-budget" || mode === "late-invalid-budget") {
+      await new Promise(resolve => setTimeout(resolve, 200));
+      sendBudget(r.id, mode === "late-budget" ? 600000 : 0);
+      if (mode === "late-budget") await new Promise(resolve => setTimeout(resolve, 800));
+    } else if (mode !== "late-done") sendBudget(r.id, 600000);
+    if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (mode.startsWith("slow-done") && r.op === "done") {
@@ -52,9 +57,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
-  if (mode === "away-wake" && r.op === "turn-ended") {
+  if ((mode === "away-wake" || mode === "late-away-wake") && r.op === "turn-ended") {
     if (!awayAsked) { reply.wakeAfterMs = 5000; awayAsked = true; }
     else reply.nudge = "Answered while you were away: D1: CSV. Call adlc_next with action next.";
+    if (mode === "late-away-wake") await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (mode === "null-id") reply.id = null;
   if (mode === "unknown-id") reply.id += 999;
