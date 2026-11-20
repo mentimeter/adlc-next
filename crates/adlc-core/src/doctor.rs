@@ -310,9 +310,8 @@ fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-fn install_settings_skill(config_dir: &Path, pin: &Path) -> io::Result<(PathBuf, PluginState)> {
-    let path = config_dir.join("skills/adlc-next-user-config/SKILL.md");
-    if !safe_config(&path) {
+fn install_settings_skill(target: &Path, pin: &Path) -> io::Result<PluginState> {
+    if !safe_config(target) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
     // The plugin install has already encoded the pinned path.
@@ -338,21 +337,21 @@ description: Change your adlc-next personal settings and see which choices are a
 5. Give one summary line per setting asked, saying what changed or why it did not.
 "#
     );
-    let previous = std::fs::read(&path);
+    let previous = std::fs::read(target);
     if previous
         .as_ref()
         .is_ok_and(|bytes| *bytes == content.as_bytes())
     {
-        return Ok((path, PluginState::UpToDate));
+        return Ok(PluginState::UpToDate);
     }
-    let state = if path.exists() {
+    let state = if target.exists() {
         PluginState::Updated
     } else {
         PluginState::Installed
     };
-    std::fs::create_dir_all(path.parent().expect("skill folder"))?;
-    write_plugin_file(&path, &content, &temp_name(&path))?;
-    Ok((path, state))
+    std::fs::create_dir_all(target.parent().expect("skill folder"))?;
+    write_plugin_file(target, &content, &temp_name(target))?;
+    Ok(state)
 }
 
 fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()> {
@@ -416,10 +415,11 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         ))
     })?;
     writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
-    let (settings_skill, settings_state) = install_settings_skill(&config, pin).map_err(|e| {
+    let settings_skill = config.join("skills/adlc-next-user-config/SKILL.md");
+    let settings_state = install_settings_skill(&settings_skill, pin).map_err(|e| {
         io::Error::other(format!(
-            "Cannot install the settings skill in {}: {e}. Check that the folder is writable",
-            config.display()
+            "Cannot install the settings skill at {}: {e}. Check that its folder is writable",
+            settings_skill.display()
         ))
     })?;
     writeln!(
@@ -803,8 +803,11 @@ mod tests {
     #[test]
     fn settings_skill_install_rejects_relative_and_parent_components_before_writing() {
         let root = crate::testutil::temp_dir("doctor-invalid-settings-skill");
-        for config in [PathBuf::from("relative-config"), root.join("nested/..")] {
-            let error = install_settings_skill(&config, Path::new("/bin/adlc-next"))
+        for path in [
+            PathBuf::from("relative-config/skills/adlc-next-user-config/SKILL.md"),
+            root.join("nested/../skills/adlc-next-user-config/SKILL.md"),
+        ] {
+            let error = install_settings_skill(&path, Path::new("/bin/adlc-next"))
                 .expect_err("unsafe settings skill path must be refused");
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
