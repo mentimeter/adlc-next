@@ -177,6 +177,7 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     );
     let next = s.ask("next", json!({}));
     assert_eq!(next["dispatch"]["role"], "builder");
+    assert_eq!(next["dispatch"]["title"], "mutation · builder");
     assert!(
         next["dispatch"]["brief"]
             .as_str()

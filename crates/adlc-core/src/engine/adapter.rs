@@ -104,22 +104,46 @@ impl Engine {
                 }
             }
         }
+        let titled = |st: &RunState, mut reply| {
+            self.add_session_title(&mut reply, st, &repo, session);
+            reply
+        };
         let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+            if let Some(st) = repo
+                .branch
+                .as_deref()
+                .and_then(|branch| state::find_run(&repo.common_dir, branch))
+                .filter(|st| {
+                    st.status != RunStatus::Open && st.root_session.as_deref() == Some(session)
+                })
+                && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
+            {
+                return Ok(titled(&st, silent));
+            }
             return Ok(silent);
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = state::lock(&dir)?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         if st.session != session {
-            return Ok(silent);
+            return Ok(
+                if st.root_session.as_deref() == Some(session)
+                    && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
+                {
+                    titled(&st, silent)
+                } else {
+                    silent
+                },
+            );
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
         if let Some(reply) = self.eval_turn_reply(&repo, &mut st) {
+            let reply = titled(&st, reply);
             persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
             return Ok(reply);
         }
         if st.status != RunStatus::Open {
-            return Ok(silent);
+            return Ok(titled(&st, silent));
         }
         let notifications =
             notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
@@ -146,6 +170,7 @@ impl Engine {
             if let Some(wake) = wake {
                 reply["wakeAfterMs"] = json!(wake);
             }
+            let mut reply = titled(&st, reply);
             notifications.persist(
                 &repo,
                 &dir,
@@ -157,10 +182,10 @@ impl Engine {
             return Ok(reply);
         }
         if scheduled || st.waiting_for != WaitingFor::Agent {
-            return Ok(silent);
+            return Ok(titled(&st, silent));
         }
         let Some(step) = self.open_step(&st, &repo) else {
-            return Ok(silent);
+            return Ok(titled(&st, silent));
         };
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
@@ -176,9 +201,10 @@ impl Engine {
             } else if current.is_some() {
                 let failure = st.counted_refusal.take().expect("matched refusal");
                 if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
-                    let mut reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
+                    let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
+                    let mut reply = titled(&st, reply);
                     notifications.persist(
                         &repo,
                         &dir,
@@ -193,6 +219,7 @@ impl Engine {
         }
         let count = st.nudges.entry(step.id.to_string()).or_default();
         if *count >= NUDGE_LIMIT {
+            let silent = titled(&st, silent);
             if fingerprint_changed {
                 persist(&dir, &st, &Value::Object(obj.clone()), &silent, None)?;
             }
@@ -216,7 +243,7 @@ impl Engine {
         if let Some(settings) = &settings {
             crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
         }
-        let reply = json!({"ok":true,"nudge":nudge});
+        let reply = titled(&st, json!({"ok":true,"nudge":nudge}));
         persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }

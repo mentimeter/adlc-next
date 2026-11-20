@@ -1,5 +1,3 @@
-#![allow(dead_code)] // The engine wires these helpers into replies in the next phase.
-
 use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 
 const WIDTH: usize = 80;
@@ -11,6 +9,7 @@ pub(crate) enum End {
     Stopped,
 }
 
+#[allow(dead_code)] // Used once settings can fill the {label} placeholder.
 pub(crate) fn request_label(request: &str, ticket_title: Option<&str>) -> String {
     let request = scrub_title(request);
     if let Some(number) = issue_number(&request) {

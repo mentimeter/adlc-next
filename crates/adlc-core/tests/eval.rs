@@ -1254,7 +1254,10 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             assert_eq!(answers[0].by, state::AnswerBy::Eval);
         } else {
             assert_eq!(reply["waitingFor"], "owner", "{reply}");
-            assert_eq!(reply["questions"], json!([question]), "{reply}");
+            let mut expected = question.clone();
+            expected["dispatch"] =
+                json!({"title":"question: In src/rows.rs, empty input returns None,"});
+            assert_eq!(reply["questions"], json!([expected]), "{reply}");
         }
     }
 }
@@ -2344,7 +2347,10 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     let reply = ask(&e, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["dispatch"]["model"].is_null(), "{reply}");
-    assert_eq!(reply["instruction"], "Continue with the builder.");
+    assert_eq!(
+        reply["instruction"],
+        "Continue with the builder. Pass dispatch.title as the subagent tool's description."
+    );
     assert_eq!(reply["dispatch"]["role"], "builder");
     assert_eq!(reply["step"], "questions");
     assert_eq!(reply["position"], json!([1, 1]));

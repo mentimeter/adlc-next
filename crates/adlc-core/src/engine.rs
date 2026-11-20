@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
 mod notifier;
+mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
@@ -40,6 +41,7 @@ pub const OPS: [&str; 7] = [
 
 const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
+const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
 pub struct Engine {
     cwd: PathBuf,
@@ -257,9 +259,15 @@ impl Engine {
         if let Some(harness) = harness {
             st.harness = Some(harness);
         }
-        let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
-            .then(|| (st.session.clone(), session.clone()));
-        if let Some((old, new)) = &adopted {
+        let mut adopted =
+            (matches!(op, "next" | "done" | "answer") && st.session != session).then(|| {
+                let step = self.open_step(&st, &repo).map(|s| s.id);
+                Adoption::new(&dir, &st.session, &session, step)
+            });
+        if let Some(Adoption {
+            from: old, to: new, ..
+        }) = &adopted
+        {
             if !crate::dispatch_state::in_flight(&dir, st.open, now_millis())
                 .is_some_and(|flight| flight.held_by(new))
                 && st.builder.as_deref() != Some(old.as_str())
@@ -281,7 +289,7 @@ impl Engine {
             // Add the old holder too: older states lack it, and its ancestors may be newly known.
             st.include_session(&repo.common_dir, &st.session.clone());
             st.include_session(&repo.common_dir, &session);
-            st.session = session;
+            st.session.clone_from(&session);
         }
         let refresh_approval = matches!(op, "next" | "done")
             && !st
@@ -430,6 +438,9 @@ impl Engine {
                 reply["notice"] = json!(notice);
             }
             crate::eval::update_reply(&mut reply, &st);
+        }
+        if op != "why" {
+            self.add_session_title(&mut reply, &st, &repo, &session);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         let _ = record_dispatch(&dir, &st, &reply);
@@ -844,6 +855,7 @@ impl Engine {
                 request,
                 branch: Some(branch.clone()),
                 session: session.to_string(),
+                root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
                 sessions: Default::default(),
@@ -919,9 +931,7 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            if let Some(title) = settings.session_title(&st.request, &repo.top, &st.run) {
-                reply["sessionTitle"] = json!(title);
-            }
+            self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
@@ -1305,7 +1315,9 @@ impl Engine {
                     );
                     let prefix = stale
                         .map_or_else(String::new, |flight| format!("{} ", flight.stale_prefix()));
-                    packet["instruction"] = json!(format!("{prefix}{message} {WAIT_FOR_DISPATCH}"));
+                    packet["instruction"] = json!(format!(
+                        "{prefix}{message}{DISPATCH_DESCRIPTION} {WAIT_FOR_DISPATCH}"
+                    ));
                 }
                 Ok(packet)
             }
@@ -2040,7 +2052,13 @@ impl Engine {
                                 .text
                                 .push_str(&crate::test_command::repair_text(repo, st));
                         }
-                        question
+                        let mut value = json!(question);
+                        if !st.eval {
+                            value["dispatch"] = json!({
+                                "title": crate::session_title::question_title(&question.text)
+                            });
+                        }
+                        value
                     })
                     .collect::<Vec<_>>()
             )
@@ -2218,7 +2236,7 @@ impl Engine {
         if let Some(stale) = stale {
             instruction = format!("{} {instruction}", stale.stale_prefix());
         }
-        let dispatch = dispatch
+        let mut dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
                 let harness = adapter::parse_harness(st.harness.as_ref())?;
@@ -2310,6 +2328,14 @@ impl Engine {
                 }
             })
             .transpose()?;
+        if let Some(dispatch) = dispatch.as_mut() {
+            let role = dispatch["role"].as_str().expect("dispatch role");
+            let role = role.strip_prefix("reviewer.").unwrap_or(role);
+            dispatch["title"] = json!(crate::session_title::dispatch_title(
+                step.as_str().expect("dispatch step"),
+                role
+            ));
+        }
         if let Some(dispatch) = &dispatch
             && let Some(id) = dispatch["role"]
                 .as_str()
@@ -2388,6 +2414,19 @@ impl Engine {
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
+        }
+        if !packet["dispatch"].is_null() || (!st.eval && !st.questions.is_empty()) {
+            let mut instruction = packet["instruction"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if !packet["dispatch"].is_null() {
+                instruction.push_str(DISPATCH_DESCRIPTION);
+            }
+            if !st.eval && !st.questions.is_empty() {
+                instruction.push_str(" If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner.");
+            }
+            packet["instruction"] = json!(instruction);
         }
         Ok(packet)
     }
@@ -2547,6 +2586,41 @@ pub(crate) fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+pub(crate) struct Adoption {
+    from: String,
+    to: String,
+    role: Option<String>,
+    step: Option<&'static str>,
+}
+
+impl Adoption {
+    fn new(dir: &Path, from: &str, to: &str, step: Option<&'static str>) -> Self {
+        // Use the packet the holder was given, before an adopting verb can
+        // advance the step or select a different reviewer.
+        let role = step.and_then(|step| {
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).ok()?;
+            let packet = log
+                .lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| {
+                    entry["request"]["session"] == from
+                        && entry["reply"]["step"] == step
+                        && entry["reply"].get("dispatch").is_some()
+                })?;
+            packet["reply"]["dispatch"]["role"]
+                .as_str()
+                .map(str::to_owned)
+        });
+        Self {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            role,
+            step,
+        }
+    }
+}
+
 /// Saves the state, then logs the request and its reply. The reply goes out
 /// only after both are on disk.
 pub(crate) fn persist(
@@ -2554,14 +2628,20 @@ pub(crate) fn persist(
     st: &RunState,
     request: &Value,
     reply: &Value,
-    adopted: Option<(String, String)>,
+    adopted: Option<Adoption>,
 ) -> Result<(), Refusal> {
     let write = || -> io::Result<()> {
         state::save_atomic(dir, st)?;
-        if let Some((from, to)) = &adopted {
+        if let Some(Adoption {
+            from,
+            to,
+            role,
+            step,
+        }) = &adopted
+        {
             state::append_log(
                 dir,
-                &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to }),
+                &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to, "role": role, "step": step }),
             )?;
         }
         let mut line = json!({ "ts": now_millis(), "request": request, "reply": reply });

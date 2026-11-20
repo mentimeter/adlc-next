@@ -254,7 +254,7 @@ fn settings_command_points_to_the_skill_without_starting_a_run() {
     assert_eq!(replies[1]["result"]["refusal"]["code"], "no-run");
 }
 #[test]
-fn opencode_sets_only_the_session_title_from_start() {
+fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     let repo = scratch_repo("shim-session-title");
     let settings = repo.join(".git/settings.json");
     std::fs::write(
@@ -276,11 +276,17 @@ fn opencode_sets_only_the_session_title_from_start() {
     ) else {
         return;
     };
-    assert_eq!(replies[0]["result"]["sessionTitle"], "Change: Export rows");
-    assert!(replies[1]["result"].get("sessionTitle").is_none());
+    assert_eq!(
+        replies[0]["result"]["sessionTitle"],
+        "Change: Export rows · plan"
+    );
+    assert_eq!(
+        replies[1]["result"]["sessionTitle"],
+        replies[0]["result"]["sessionTitle"]
+    );
     assert_eq!(
         replies[2],
-        json!([{"sessionID":"title-session","title":"Change: Export rows"}])
+        json!([{"sessionID":"title-session","title":"Change: Export rows · plan"}])
     );
     assert_eq!(replies[3], json!([]));
 }

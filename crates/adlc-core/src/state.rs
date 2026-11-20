@@ -134,6 +134,9 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// The session that started the run, unchanged when another session adopts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session: Option<String>,
     /// The direct child that adopted the run during a builder step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<String>,
@@ -546,6 +549,7 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            root_session: None,
             builder: None,
             builder_step: None,
             sessions: BTreeSet::new(),
