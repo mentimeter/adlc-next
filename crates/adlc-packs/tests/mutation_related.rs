@@ -5,13 +5,16 @@ mod support;
 use {
     adlc_packs::{command, mutation::mutate_reply},
     serde_json::json,
-    std::{fs, path::Path, os::unix::fs::PermissionsExt},
+    std::{fs, os::unix::fs::PermissionsExt, path::Path},
 };
 
 #[cfg(unix)]
 #[test]
 fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
-    if !support::needs_node("related_vitest_command_runs_only_after_a_passing_baseline_with_tests", false) {
+    if !support::needs_node(
+        "related_vitest_command_runs_only_after_a_passing_baseline_with_tests",
+        false,
+    ) {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -44,7 +47,11 @@ fn related_vitest_command_runs_only_after_a_passing_baseline_with_tests() {
             assert_eq!(m["command"], expected, "{result}");
             assert_eq!(
                 m["tests"],
-                if expected == command { "selected" } else { "related" }
+                if expected == command {
+                    "selected"
+                } else {
+                    "related"
+                }
             );
         }
         assert_eq!(

@@ -102,7 +102,10 @@ fn cargo_packages(
         .iter()
         .filter(|p| members.contains(&p["id"]))
         .map(|p| {
-            let dir = Path::new(p["manifest_path"].as_str()?).parent()?.canonicalize().ok()?;
+            let dir = Path::new(p["manifest_path"].as_str()?)
+                .parent()?
+                .canonicalize()
+                .ok()?;
             Some((dir, p["name"].as_str()?.into()))
         })
         .collect()
@@ -249,10 +252,7 @@ pub(super) fn prepare(
             });
             let ms = started.elapsed().as_millis();
             verify()?;
-            results.insert(
-                command.clone(),
-                json!({"baselineMs":ms,"passed":passed}),
-            );
+            results.insert(command.clone(), json!({"baselineMs":ms,"passed":passed}));
         }
         if results[&command]["passed"] == true {
             related.insert(file, command);
