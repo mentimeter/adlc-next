@@ -422,8 +422,8 @@ packet byte for byte.
   the publication rules of §9.3. It then posts a comment on the open pull request of that branch, or opens a draft
   pull request against origin's default branch when there is none. The text shows the covered plan as the chat prompt
   renders it, its digest and the plan commit, and asks the named reviewers to read it; it requests their review on the
-  host. A reviewer approves by submitting an approving review of that commit. It counts when its author is not the pull
-  request's author, is one of the named reviewers when any are named, and the author's latest decisive review of that
+  host. A reviewer approves by submitting an approving review of that commit. It counts when its author is a `User` account, is neither the pull
+  request's author nor the user of the core's token, is one of the named reviewers when any are named, and the author's latest decisive review of that
   commit is still the approval. While no review counts, the approval question stays open but neither approval source
   signs: both refuse `team-review-pending`, naming the pull request and
   `adlc-next approve --without-team-review`. The packet carries `planReview` (§7.2) and no `approvalPrompt`.
@@ -433,7 +433,8 @@ packet byte for byte.
   forces the branch. A run on origin's default branch, a detached HEAD, a missing token or a failed push or host call
   records the failure in the review state and leaves only `--without-team-review` to continue. When the core opened
   a draft pull request, the `pull-request` step names it: update its description with `gh pr edit` and mark it ready
-  with `gh pr ready`, instead of `gh pr create`. The covered plan
+  with `gh pr ready`, instead of `gh pr create`; in that step the guard allows both commands only with no target or
+  that pull request's number. The covered plan
   becomes visible on the host before the code; a repository that must not show it keeps the setting off.
 - **Express lane (#465).** With personal `approval.express` on and team review off, the core approves the plan itself in
   the `done` that would open the approval request, and moves on without a `plan-approval` packet. It does so only when
@@ -713,7 +714,10 @@ answer only, and their `apply.args` end with the placeholder `<text>`, which the
 answer as one shell-quoted word. The guard allows a text setting for any single quoted value, with the same
 open-run rule as `pullRequest.hold`. Settings that weaken a check are a person's: like `owner.away`, the guard denies
 an agent's `settings set approval.express` to any value but `false`, and `settings set planReview.team` to any
-value but `true`, with or without an open run; the denial names the person's terminal command.
+value but `true`, with or without an open run; the denial names the person's terminal command. The guard reads
+the unquoted shell words of a `settings set` command, and denies agent writes to the resolved personal settings
+file, with or without an open run. It is still not a trust boundary: the gate's `gate.allowExpress` (§10) and the
+`by: express` record are.
 
 A person approves the open plan in one of two places. Both show the same covered plan, and both write the same
 signed `plan-approval` statement. Both work only while `plan-approval` is open.
@@ -2711,7 +2715,9 @@ The repository value can only turn it on: a repository `false` or a missing key 
 and a personal `false` does not turn off a repository `true`. The engine reads the repository section and its
 reviewers from the config at the run's base commit, so a run cannot change them for itself. `settings` shows source
 `repository` when the working tree's config turns it on and no personal value is set. `approval.express` is personal
-only; no repository or policy key turns it on.
+only; no repository or policy key turns it on. An invalid personal settings file counts as both keys off where
+they are read, and keeps the refusals that `start` and `settings` already had; without recorded team review state,
+an unreadable base config does not block a person's approval.
 
 **Proposed (#468, #469).** More personal keys, each listed in the settings JSON after those above, each with a
 default that keeps today's behaviour, and each ignored by eval runs, which use their own policies (§7.5):
