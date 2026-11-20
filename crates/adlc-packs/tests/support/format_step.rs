@@ -41,7 +41,13 @@ fn static_output_matches_plain_and_pretty_typescript_diagnostics() {
     let pretty = "\x1b[96msrc/a.test.ts\x1b[0m:\x1b[93m3\x1b[0m:5 - \x1b[91merror\x1b[0m TS2345: Wrong argument.";
     let output = format!("{plain}\n{pretty}\n");
     assert_eq!(
-        static_output_failures(&output, Path::new("/repo"), &["src/a.test.ts".into()], &[]),
+        static_output_failures(
+            &output,
+            Path::new("/repo"),
+            &["src/a.test.ts".into()],
+            &[],
+            &[]
+        ),
         [plain, "src/a.test.ts:3:5 - error TS2345: Wrong argument."]
     );
 }
@@ -65,6 +71,7 @@ fn static_output_ignores_typescript_continuations_and_filters_each_diagnostic() 
                 "error TS2305:".into(),
                 "error TS2307: Cannot find module '.".into()
             ],
+            &[],
         ),
         [refused]
     );
@@ -77,7 +84,13 @@ fn static_output_matches_generic_paths_and_bounds_the_refusal() {
         "error in src/a.test.ts.bak: ignored\n{}",
         format!("{line}\n").repeat(51)
     );
-    let lines = static_output_failures(&output, Path::new("/repo"), &["src/a.test.ts".into()], &[]);
+    let lines = static_output_failures(
+        &output,
+        Path::new("/repo"),
+        &["src/a.test.ts".into()],
+        &[],
+        &[],
+    );
     assert_eq!(lines.len(), 51);
     assert_eq!(lines.first().unwrap(), line);
     assert_eq!(lines.last().unwrap(), "and 1 more");
@@ -95,6 +108,7 @@ fn static_output_only_allows_a_prefix_of_the_diagnostic() {
             Path::new("/repo"),
             &["test/new.test.ts".into()],
             &["error TS2339:".into()],
+            &[],
         ),
         [refused]
     );
@@ -108,12 +122,87 @@ fn static_output_caps_total_bytes_and_counts_omitted_lines() {
         Path::new("/repo"),
         &["test/new.test.ts".into()],
         &[],
+        &[],
     );
     assert!(lines.join("\n").len() <= 4096);
     assert!(lines[0].starts_with("test/new.test.ts(5,7): error TS2322:"));
     assert_eq!(
         lines.last().unwrap(),
         &format!("and {} more", 21 - lines.len())
+    );
+}
+
+#[test]
+fn static_output_groups_errors_by_primary_location() {
+    let refused = concat!(
+        "error[E0308]: Wrong type\n",
+        "  --> C:\\repo\\tests\\a.rs:5:7\n",
+        "   |\n",
+        "   | expected number\n",
+        "note: detail\n",
+        "help: fix this test\n",
+    );
+    let output = format!(
+        concat!(
+            "warning: advice\n  --> tests/a.rs:1:1\n",
+            "error[E0425]: Missing function\n  --> ./tests/a.rs:3:5\n",
+            "error[E0308]: Wrong source type\n",
+            "  --> src/lib.rs:1:1\n  ::: tests/a.rs:2:2\n  --> tests/a.rs:3:3\n",
+            "{refused}",
+            "error: could not compile `fixture` (test \"a\")\n",
+        ),
+        refused = refused
+    );
+    assert_eq!(
+        static_output_failures(
+            &output,
+            Path::new(r"C:\repo"),
+            &["tests/a.rs".into()],
+            &["error[E0425]".into()],
+            &[],
+        ),
+        refused.lines().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn static_output_counts_grouped_diagnostic_lines_toward_the_cap() {
+    let output = format!(
+        "error: Invalid test\n  --> tests/a.rs:1:1\n{}",
+        "help: more context\n".repeat(50)
+    );
+    let lines = static_output_failures(
+        &output,
+        Path::new("/repo"),
+        &["tests/a.rs".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(lines.len(), 51);
+    assert_eq!(lines.first().unwrap(), "error: Invalid test");
+    assert_eq!(lines.last().unwrap(), "and 2 more");
+}
+
+#[test]
+fn static_output_refuse_overrides_an_allowed_grouped_header() {
+    let refused = concat!(
+        "error[E0433]: failed to resolve\n",
+        "  --> tests/a.rs:1:5\n",
+        "help: undeclared crate\n",
+    );
+    let output = format!(
+        "{refused}error[E0433]: missing module\n  --> tests/a.rs:2:5\n\
+         error: could not compile `fixture`\n"
+    );
+    assert_eq!(
+        static_output_failures(
+            &output,
+            Path::new("/repo"),
+            &["tests/a.rs".into()],
+            &["error[E0433]".into()],
+            &["undeclared crate".into()],
+        ),
+        refused.lines().collect::<Vec<_>>()
     );
 }
 

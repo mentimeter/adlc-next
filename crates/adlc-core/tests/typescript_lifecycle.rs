@@ -4,6 +4,14 @@ use std::path::Path;
 use support::model::{Call, Model, assert_refusal};
 
 fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
+    at_test_first_with_script(source_error, pretty, false)
+}
+
+fn at_test_first_with_script(
+    source_error: bool,
+    pretty: bool,
+    scoped: bool,
+) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
         return None;
     }
@@ -39,7 +47,18 @@ fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
         if source_error && file == "src/shipping.ts" {
             contents.push_str("\nconst bad: number = 'x';\n");
         }
+        if scoped && file == "package.json" {
+            let mut package: Value = serde_json::from_str(&contents).unwrap();
+            package["scripts"] = json!({"typecheck:affected":"node scoped.mjs"});
+            contents = package.to_string();
+        }
         calls.push(Call::write(file, contents));
+    }
+    if scoped {
+        calls.push(Call::write(
+            "scoped.mjs",
+            "console.log('synthetic scoped check ran');\n",
+        ));
     }
     model.replay(calls);
     for args in [
@@ -121,6 +140,124 @@ fn at_test_first(source_error: bool, pretty: bool) -> Option<(Model, String)> {
 
 const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
 const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
+const SCOPED_CHECK: &str = "Static checks: typescript/typecheck runs `npm run typecheck:affected` (package.json script typecheck:affected).";
+const PACK_FALLBACK: &str = "Static checks: typescript/typecheck falls back to `node node_modules/typescript/bin/tsc --noEmit`";
+
+fn packet_instruction(packet: &Value) -> &str {
+    assert!(packet.get("staticChecks").is_none(), "{packet}");
+    assert!(packet.get("staticCheckNotes").is_none(), "{packet}");
+    packet["instruction"].as_str().unwrap()
+}
+
+#[test]
+fn scoped_script_absence_leaves_the_instruction_unchanged() {
+    let Some((mut model, _)) = at_test_first(false, false) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let packet = model.one(Call::send("next"));
+    assert!(
+        !packet_instruction(&packet).contains("Static checks:"),
+        "{packet}"
+    );
+}
+
+#[test]
+fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
+    let Some((mut model, _)) = at_test_first_with_script(false, false, true) else {
+        return;
+    };
+    model.replay(vec![
+        Call::write("test/new.test.ts", RED_TEST),
+        Call::write("bun.lock", ""),
+    ]);
+    let packet = model.one(Call::send("next"));
+    assert!(
+        packet_instruction(&packet).ends_with(SCOPED_CHECK),
+        "{packet}"
+    );
+    model.replay(vec![Call::write(".npmrc", "fund=false\n")]);
+    let fallback = model.one(Call::send("next"));
+    let instruction = packet_instruction(&fallback);
+    assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
+    assert!(
+        instruction.contains("package manager settings changed"),
+        "{fallback}"
+    );
+}
+
+#[test]
+fn scoped_script_is_in_three_step_packets() {
+    let Some((mut model, run)) = at_test_first_with_script(false, false, true) else {
+        return;
+    };
+    let empty = model.one(Call::send("next"));
+    assert!(
+        !packet_instruction(&empty).contains("Static checks:"),
+        "{empty}"
+    );
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let first = model.one(Call::send("next"));
+    assert_eq!(first["step"], "test-first");
+    assert!(
+        packet_instruction(&first).ends_with(SCOPED_CHECK),
+        "{first}"
+    );
+    let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
+    model.replay(vec![Call::write(
+        "package.json",
+        package.replace("node scoped.mjs", "node changed.mjs"),
+    )]);
+    let fallback = model.one(Call::send("next"));
+    let instruction = packet_instruction(&fallback);
+    assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
+    assert!(
+        instruction.contains("must exist unchanged from the run base"),
+        "{fallback}"
+    );
+    model.replay(vec![Call::write("package.json", package)]);
+    let build = model.one(Call::send("done"));
+    assert_eq!(build["step"], "build", "{build}");
+    assert!(
+        packet_instruction(&build).ends_with(SCOPED_CHECK),
+        "{build}"
+    );
+    let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
+    model.replay(vec![Call::write(
+        "src/shipping.ts",
+        source.replace("weightKg > 30", "weightKg >= 30"),
+    )]);
+    let checks = model.one(Call::send("done"));
+    assert_eq!(checks["step"], "static-checks", "{checks}");
+    assert!(
+        packet_instruction(&checks).ends_with(SCOPED_CHECK),
+        "{checks}"
+    );
+    let done = model.one(Call::send("done"));
+    assert_eq!(done["step"], "mutation", "{done}");
+    assert!(
+        !packet_instruction(&done).contains("Static checks:"),
+        "{done}"
+    );
+    let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    assert_eq!(
+        adlc_packs::steps::replaced_checks(&state).unwrap(),
+        [json!({"check":"typescript/typecheck","command":"npm run typecheck:affected"})]
+    );
+}
+
+#[test]
+fn static_check_config_override_is_named_in_the_instruction() {
+    let Some((mut model, _)) = at_test_first_with_script(false, true, true) else {
+        return;
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    let packet = model.one(Call::send("next"));
+    assert!(
+        packet_instruction(&packet).ends_with("Static checks: typescript/typecheck runs `node node_modules/typescript/bin/tsc --noEmit --pretty` (.adlc/config.json staticChecks)."),
+        "{packet}"
+    );
+}
 
 fn missing_export_test() -> String {
     RED_TEST.replace("shippingFee", "freightFee")

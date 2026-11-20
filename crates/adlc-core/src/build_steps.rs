@@ -297,6 +297,7 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
             return match steps::static_checks(&pack) {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+                Verdict::Setup { message, next } => Outcome::Setup { message, next },
                 Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
                 Verdict::Refused {
                     code,
@@ -439,6 +440,7 @@ fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outco
     match run(&pack) {
         Verdict::Pass => Outcome::Pass,
         Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
+        Verdict::Setup { message, next } => Outcome::Setup { message, next },
         Verdict::Progressed { message, next } => Outcome::Progressed { message, next },
         Verdict::Refused {
             code,

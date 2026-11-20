@@ -4,7 +4,8 @@ use crate::{
     command::{self, Exit, Kind, Limits},
     config,
     freeze::{self, Record},
-    manifest,
+    manifest, setup,
+    static_commands::{Resolver, Source},
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
 use std::{
@@ -46,6 +47,10 @@ pub enum Verdict {
         message: String,
         next: String,
     },
+    Setup {
+        message: String,
+        next: String,
+    },
     Progressed {
         message: String,
         next: String,
@@ -82,7 +87,7 @@ pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackErr
     Ok(entries)
 }
 
-/// Rebuild statement evidence from the frozen config, never the diagnostic record.
+/// Rebuild statement evidence from the frozen config, base and tree, never the diagnostic record.
 pub fn statement_replaced_checks(
     top: &Path,
     run_dir: &Path,
@@ -90,8 +95,9 @@ pub fn statement_replaced_checks(
     let frozen = Record::load(run_dir)?;
     frozen.verify(top, run_dir)?;
     verify_config_freeze(top, run_dir)?;
-    let files = changes::changed_files(top, &changes::base(run_dir)?)?;
-    let plan = static_check_plan(top, &files)?;
+    let base = changes::base(run_dir)?;
+    let files = changes::changed_files(top, &base)?;
+    let plan = static_check_plan(top, &base, &files)?;
     frozen.verify(top, run_dir)?;
     Ok(plan.replaced)
 }
@@ -124,6 +130,10 @@ impl From<PackError> for Verdict {
                 next: e.next,
             },
             crate::ErrorKind::Progressed => Self::Progressed {
+                message: e.message,
+                next: e.next,
+            },
+            crate::ErrorKind::Setup => Self::Setup {
                 message: e.message,
                 next: e.next,
             },
@@ -294,7 +304,10 @@ fn test_first_check(
 }
 
 fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
-    let ran = command::run(ctx.top, command, &limits(ctx, "test-first", "test")?)?;
+    let limits = limits(ctx, "test-first", "test")?;
+    let ran = command::run(ctx.top, command, &limits)
+        .map_err(|error| setup::program(error, None, "Test command", false))?;
+    setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -324,6 +337,8 @@ fn test_file_checks(
     frozen: &freeze::Frozen,
 ) -> Result<(), PackError> {
     let overrides = config::static_checks(ctx.top, packs)?;
+    let base = changes::base(ctx.run_dir)?;
+    let resolver = Resolver::new(ctx.top, &base, &overrides);
     let files_by_pack = packs
         .iter()
         .map(|pack| {
@@ -345,9 +360,13 @@ fn test_file_checks(
             {
                 let key = format!("{}/{}", pack.id, check.id);
                 let id = format!("{}-{}", pack.id, check.id);
-                let replacement = overrides.get(&key);
-                let command = replacement.unwrap_or(&check.command);
-                if let Some(file) = check.lint.as_ref().filter(|_| replacement.is_none()) {
+                let resolved = resolver.resolve(&key, check);
+                let command = resolved.command.as_ref();
+                if let Some(file) = check
+                    .lint
+                    .as_ref()
+                    .filter(|_| resolved.source == Source::Pack)
+                {
                     let report = guard_test_file_check(ctx, frozen, format, || {
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
@@ -436,11 +455,11 @@ fn check_test_file_output(
     })?;
     let output = String::from_utf8_lossy(&output);
     if !check.format {
-        let allow = check
+        let policy = check
             .test_first
             .as_ref()
             .expect("check opted in to test-first");
-        let lines = static_output_failures(&output, ctx.top, files, &allow.allow);
+        let lines = static_output_failures(&output, ctx.top, files, &policy.allow, &policy.refuse);
         return if lines.is_empty() {
             Ok(())
         } else {
@@ -541,6 +560,7 @@ fn static_output_failures(
     top: &Path,
     files: &[String],
     allow: &[String],
+    refuse: &[String],
 ) -> Vec<String> {
     // Pretty compiler output can color the path, location and error separately.
     let mut output = std::borrow::Cow::Borrowed(output);
@@ -560,8 +580,6 @@ fn static_output_failures(
         }
         output = std::borrow::Cow::Owned(clean);
     }
-    // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
-    let located = output.lines().any(|line| compiler_error(line).is_some());
     let files: Vec<_> = files
         .iter()
         .map(|file| {
@@ -571,17 +589,25 @@ fn static_output_failures(
             )
         })
         .collect();
+    let matches_test = |path: &str| {
+        let path = normalize_output_path(path);
+        let path = path.strip_prefix("./").unwrap_or(&path);
+        files
+            .iter()
+            .any(|(file, absolute)| path == file || path == absolute)
+    };
+    if let Some(failures) = grouped_output_failures(&output, matches_test, allow, refuse) {
+        return cap_diagnostic_lines(failures);
+    }
+
+    // When the compiler gives primary locations, ignore summaries, excerpts and related locations.
+    let located = output.lines().any(|line| compiler_error(line).is_some());
     let failures = output.lines().filter(|line| {
         if located {
             compiler_error(line).is_some_and(|(path, diagnostic)| {
-                if allow.iter().any(|prefix| diagnostic.starts_with(prefix)) {
-                    return false;
-                }
-                let path = normalize_output_path(path);
-                let path = path.strip_prefix("./").unwrap_or(&path);
-                files
-                    .iter()
-                    .any(|(file, absolute)| path == file || path == absolute)
+                matches_test(path)
+                    && (!allow.iter().any(|prefix| diagnostic.starts_with(prefix))
+                        || refuse.iter().any(|text| diagnostic.contains(text)))
             })
         } else {
             files
@@ -589,6 +615,68 @@ fn static_output_failures(
                 .any(|(file, absolute)| format_output_names(line, file, absolute))
         }
     });
+    cap_diagnostic_lines(failures)
+}
+
+fn grouped_output_failures<'a>(
+    output: &'a str,
+    matches_test: impl Fn(&str) -> bool,
+    allow: &[String],
+    refuse: &[String],
+) -> Option<Vec<&'a str>> {
+    let lines: Vec<_> = output.lines().collect();
+    let mut headers = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| {
+            is_grouped_error(line) || line.starts_with("warning:") || line.starts_with("warning[")
+        })
+        .peekable();
+    let mut located = false;
+    let mut failures = Vec::new();
+    while let Some((start, header)) = headers.next() {
+        let end = headers.peek().map_or(lines.len(), |(index, _)| *index);
+        if !is_grouped_error(header) {
+            continue;
+        }
+        let block = &lines[start..end];
+        let Some(path) = block[1..]
+            .iter()
+            .find_map(|line| grouped_primary_path(line))
+        else {
+            continue;
+        };
+        located = true;
+        if !matches_test(path) {
+            continue;
+        }
+        if allow.iter().any(|prefix| header.starts_with(prefix)) {
+            if refuse.is_empty() {
+                continue;
+            }
+            let text = block.join("\n");
+            if !refuse.iter().any(|marker| text.contains(marker)) {
+                continue;
+            }
+        }
+        failures.extend_from_slice(block);
+    }
+    located.then_some(failures)
+}
+
+fn is_grouped_error(line: &str) -> bool {
+    line.starts_with("error:") || line.starts_with("error[")
+}
+
+fn grouped_primary_path(line: &str) -> Option<&str> {
+    let location = line.trim_start().strip_prefix("--> ")?;
+    let (path_and_row, col) = location.rsplit_once(':')?;
+    let (path, row) = path_and_row.rsplit_once(':')?;
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    (!path.is_empty() && number(row) && number(col)).then_some(path)
+}
+
+fn cap_diagnostic_lines<'a>(failures: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     // Leave room for the omission count and its newline within the byte budget.
     const DIAGNOSTIC_BYTES: usize = 4096 - 32;
     const LINE_BYTES: usize = 1000;
@@ -673,17 +761,67 @@ pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     })())
 }
 
-fn run_checks(
-    ctx: &Ctx,
-    step: &str,
-    checks: Vec<(String, String, String, Option<Vec<String>>)>,
-) -> Result<(), PackError> {
+enum CheckSource {
+    Test,
+    Appendix,
+    Static {
+        pack: &'static manifest::Pack,
+        shipped: bool,
+        files: Vec<String>,
+    },
+}
+
+struct CheckCommand {
+    id: String,
+    label: String,
+    command: String,
+    source: CheckSource,
+}
+
+impl CheckCommand {
+    fn run(&self, ctx: &Ctx, step: &str) -> Result<command::Ran, PackError> {
+        let Self {
+            id,
+            label,
+            command,
+            source,
+        } = self;
+        let limits = limits(ctx, step, id)?;
+        let ran = match source {
+            CheckSource::Test => command::run(ctx.top, command, &limits)
+                .map_err(|error| setup::program(error, None, label, false)),
+            CheckSource::Appendix => command::run(ctx.top, command, &limits),
+            CheckSource::Static {
+                pack,
+                shipped,
+                files,
+            } => {
+                if *shipped {
+                    setup::preflight(ctx.top, pack, label, command, true, &limits)?;
+                }
+                command::run_args(ctx.top, command, files, &limits)
+                    .map_err(|error| setup::program(error, Some(pack), label, true))
+            }
+        }?;
+        setup::failed_output(
+            ctx.top,
+            &ran,
+            &limits,
+            label,
+            matches!(source, CheckSource::Static { .. }),
+        )?;
+        Ok(ran)
+    }
+}
+
+fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
     let mut failures = Vec::new();
-    for (id, label, command, files) in checks {
-        match limits(ctx, step, &id).and_then(|limits| match files {
-            Some(files) => command::run_args(ctx.top, &command, &files, &limits),
-            None => command::run(ctx.top, &command, &limits),
-        }) {
+    let mut setup_error: Option<PackError> = None;
+    for check in checks {
+        let CheckCommand {
+            id, label, command, ..
+        } = &check;
+        match check.run(ctx, step) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
                 crate::trace::cause(if step == "static-checks" {
@@ -703,6 +841,16 @@ fn run_checks(
                     ran.tail
                 ));
             }
+            Err(e) if e.kind == crate::ErrorKind::Setup => {
+                if let Some(first) = setup_error.as_mut() {
+                    first.message.push_str(&format!("\n{}", e.message));
+                    if !first.next.contains(&e.next) {
+                        first.next.push_str(&format!("\n{}", e.next));
+                    }
+                } else {
+                    setup_error = Some(e);
+                }
+            }
             Err(e) => {
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
@@ -712,16 +860,19 @@ fn run_checks(
         }
     }
     if failures.is_empty() {
-        Ok(())
+        setup_error.map_or(Ok(()), Err)
     } else {
-        Err(PackError::new(
-            failures.join("\n"),
-            if step == "static-checks" {
-                "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
-            } else {
-                "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
-            },
-        ))
+        let mut next = if step == "static-checks" {
+            "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+        } else {
+            "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
+        }.to_owned();
+        if let Some(setup) = setup_error {
+            failures.push(setup.message);
+            next.push('\n');
+            next.push_str(&setup.next);
+        }
+        Err(PackError::new(failures.join("\n"), next))
     }
 }
 pub fn build(ctx: &Ctx) -> Verdict {
@@ -763,14 +914,17 @@ fn build_checked<'a>(
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
     }
-    let mut checks = vec![("test".into(), label, selected.command, None)];
-    checks.extend(spec.checks().into_iter().map(|c| {
-        (
-            format!("check-{}", c.number),
-            format!("Check {}", c.number),
-            c.command,
-            None,
-        )
+    let mut checks = vec![CheckCommand {
+        id: "test".into(),
+        label,
+        command: selected.command,
+        source: CheckSource::Test,
+    }];
+    checks.extend(spec.checks().into_iter().map(|c| CheckCommand {
+        id: format!("check-{}", c.number),
+        label: format!("Check {}", c.number),
+        command: c.command,
+        source: CheckSource::Appendix,
     }));
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
@@ -778,7 +932,10 @@ fn build_checked<'a>(
     let result = run_checks(ctx, "build", checks);
     frozen.verify_at(ctx)?;
     if issues.is_empty() {
-        result?;
+        let result = match result {
+            Err(error) if error.kind != crate::ErrorKind::Setup => return Err(error),
+            result => result,
+        };
         let after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
         let paths = changes::differ(&before, &after.snapshot()?);
         if !paths.is_empty() {
@@ -787,6 +944,7 @@ fn build_checked<'a>(
                 &paths,
             ));
         }
+        result?;
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -835,41 +993,87 @@ pub fn may_write_mutation() -> &'static [&'static str] {
     })
 }
 struct StaticCheckPlan {
-    checks: Vec<(String, String, String, Option<Vec<String>>)>,
+    checks: Vec<CheckCommand>,
     replaced: Vec<serde_json::Value>,
     lint: Vec<adlc_lint::Doc>,
     lint_checks: Vec<String>,
 }
 
-fn static_check_plan(top: &Path, files: &[String]) -> Result<StaticCheckPlan, PackError> {
+fn owned_files<'a>(
+    top: &'a Path,
+    pack: &'a manifest::Pack,
+    files: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    files
+        .iter()
+        .filter(move |file| pack.owns(file) && top.join(file).is_file())
+}
+
+pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
+    let base = changes::base(run_dir)?;
+    let files = changes::changed_files(top, &base)?;
+    let packs = manifest::builtin()?;
+    let overrides = config::static_checks(top, packs)?;
+    let resolver = Resolver::new(top, &base, &overrides);
+    let mut entries = Vec::new();
+    for pack in packs {
+        if owned_files(top, pack, &files).next().is_none() {
+            continue;
+        }
+        for check in &pack.static_checks {
+            let key = format!("{}/{}", pack.id, check.id);
+            let resolved = resolver.resolve(&key, check);
+            let (action, reason) = match resolved.source {
+                Source::Config => ("runs", ".adlc/config.json staticChecks".into()),
+                Source::Script(name) => ("runs", format!("package.json script {name}").into()),
+                Source::Pack => match resolved.fallback {
+                    Some(fallback) => ("falls back to", fallback.reason()),
+                    None => continue,
+                },
+            };
+            let command = resolved.command.replace(['\r', '\n'], " ");
+            entries.push(format!("{key} {action} `{command}` ({reason})"));
+        }
+    }
+    Ok((!entries.is_empty()).then(|| format!("Static checks: {}.", entries.join("; "))))
+}
+
+fn static_check_plan(
+    top: &Path,
+    base: &str,
+    files: &[String],
+) -> Result<StaticCheckPlan, PackError> {
     let mut checks = Vec::new();
     let mut replaced = Vec::new();
     let mut lint = Vec::new();
     let mut lint_checks = Vec::new();
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, packs)?;
+    let resolver = Resolver::new(top, base, &overrides);
     for pack in packs {
-        let owned: Vec<_> = files
-            .iter()
-            .filter(|file| top.join(file).is_file() && pack.owns(file))
-            .cloned()
-            .collect();
+        let owned: Vec<_> = owned_files(top, pack, files).cloned().collect();
         if !owned.is_empty() {
             for check in &pack.static_checks {
                 let key = format!("{}/{}", pack.id, check.id);
-                if let Some(command) = overrides.get(&key) {
-                    replaced.push(serde_json::json!({"check":key,"command":command}));
+                let resolved = resolver.resolve(&key, check);
+                let shipped = resolved.source == Source::Pack;
+                if !shipped {
+                    replaced.push(serde_json::json!({"check":key,"command":resolved.command}));
                 } else if let Some(file) = &check.lint {
                     lint.push(crate::lint::document(pack, file)?);
                     lint_checks.push(key);
                     continue;
                 }
-                checks.push((
-                    format!("{}-{}", pack.id, check.id),
-                    format!("Static check `{key}`"),
-                    overrides.get(&key).unwrap_or(&check.command).clone(),
-                    Some(owned.clone()),
-                ));
+                checks.push(CheckCommand {
+                    id: format!("{}-{}", pack.id, check.id),
+                    label: format!("Static check `{key}`"),
+                    command: resolved.command.into_owned(),
+                    source: CheckSource::Static {
+                        pack,
+                        shipped,
+                        files: owned.clone(),
+                    },
+                });
             }
         }
     }
@@ -908,15 +1112,16 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
+    let base = changes::base(ctx.run_dir)?;
     let (built, mut changed) = if built_snapshot_moved(ctx)? {
         let (built, changed) = build_checked(ctx)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {
-        let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        let changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         (changed.snapshot()?, changed)
     };
-    let plan = static_check_plan(ctx.top, &changed.paths)?;
+    let plan = static_check_plan(ctx.top, &base, &changed.paths)?;
     let report = crate::lint::run(ctx.top, &mut changed, plan.lint)?;
     let mut result = run_checks(ctx, "static-checks", plan.checks);
     std::fs::write(ctx.run_dir.join("lint.json"), report.to_json().to_string()).map_err(|e| {
@@ -933,7 +1138,16 @@ fn static_check(ctx: &Ctx) -> Result<(), PackError> {
             format!("{message}\nStatic checks: {}", plan.lint_checks.join(", "))
         };
         match &mut result {
-            Err(error) => error.message.push_str(&format!("\n{message}")),
+            Err(error) => {
+                error.message.push_str(&format!("\n{message}"));
+                if error.kind == crate::ErrorKind::Setup {
+                    error.kind = crate::ErrorKind::Other;
+                    error.cause = None;
+                    error
+                        .next
+                        .push_str("\nFix the lint findings as well, then call done.");
+                }
+            }
             Ok(()) => {
                 result = Err(PackError::new(
                     message,

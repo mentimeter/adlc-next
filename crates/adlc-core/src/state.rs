@@ -146,6 +146,9 @@ pub struct RunState {
     pub status: RunStatus,
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
+    /// Setup refusals, by step id. These are not tries.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub setup_refusals: BTreeMap<String, u32>,
     /// Consecutive waits for dispatched output, by step id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waits: BTreeMap<String, u32>,
@@ -538,6 +541,7 @@ mod tests {
             open: 1,
             status: RunStatus::Open,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
+            setup_refusals: BTreeMap::new(),
             waits: BTreeMap::new(),
             counted_refusal: None,
             waiting_for: WaitingFor::Agent,

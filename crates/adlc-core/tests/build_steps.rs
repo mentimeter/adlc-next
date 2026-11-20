@@ -538,6 +538,7 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
     s.spec("adlc-fixture-no-such-program", marker);
     let reply = s.done();
     assert_refusal(&reply, "not-ready");
+    assert_eq!(s.ask("status", json!({}))["flail"]["count"], 1);
     assert!(
         reply["refusal"]["message"]
             .as_str()

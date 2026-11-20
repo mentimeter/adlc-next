@@ -76,6 +76,27 @@ fn test_first_static_check_manifest_accepts_command_allow_and_empty_lint_opt_in(
 }
 
 #[test]
+fn test_first_refuse_accepts_nonempty_substrings_on_command_checks_only() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["staticChecks"] = json!([
+        {"id":"check","command":"check","testFirst":{"refuse":["unlinked crate"]}}
+    ]);
+    assert!(parse("rust", &value.to_string()).is_ok());
+
+    for check in [
+        json!({"id":"check","command":"check","testFirst":{"refuse":[""]}}),
+        json!({"id":"lint","lint":"lint.json","testFirst":{"refuse":[]}}),
+    ] {
+        value["staticChecks"] = json!([check]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("testFirst") && error.message.contains("refuse"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn test_first_static_check_manifest_rejects_unknown_keys_and_lint_allow() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     for (check, field) in [

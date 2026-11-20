@@ -307,6 +307,22 @@ fn scripted(body: &str) -> Scenario {
 
 #[cfg(unix)]
 #[test]
+fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
+    let tool = "node_modules/typescript/bin/tsc";
+    let s = scripted(&format!(
+        "if test ! -f {tool}; then\nprintf \"Cannot find module '%s/{tool}'\\n\" \"$PWD\"\nexit 1\nfi"
+    ));
+    write(&s.top, ".git/info/exclude", "/node_modules/\n");
+    write(&s.top, tool, "installed only in the checkout");
+    s.change();
+    let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
+    assert_eq!(error.code(), "not-ready", "{error}");
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
 fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
     for (body, budget) in [
         (

@@ -142,6 +142,11 @@ pub enum Outcome {
         message: String,
         next: String,
     },
+    /// A dependency or program is unavailable. Adds no try.
+    Setup {
+        message: String,
+        next: String,
+    },
     Progressed {
         message: String,
         next: String,

@@ -70,6 +70,7 @@ line. Use the `adlc-next-user-config` skill to view or change personal settings.
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See below. |
 | `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login` with your work account. |
 | `run-documents:` | Run records under `.adlc/changes/` can be committed. | Follow the fix it prints. |
+| `static-check …` | The command each detected pack check selects, and where it comes from. | If it differs from what you expect, check the repository settings and the committed root script. |
 | `models:` | The models settings in `.adlc/config.json` cannot be read. | Follow the fix it prints. |
 | `model …` | The model each role uses. | Nothing to do. |
 | `signing: note:` | Another process could approve with a silent key. | Optional: use a key that needs a touch. |
@@ -97,6 +98,16 @@ tell the maintainer. Run init only in a repository nobody has set up yet; follow
 
 Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
 A cold first build eats into a step's time budget.
+
+In a TypeScript monorepo, the pack prefers a root `typecheck:affected` script over the repo-wide check if its text
+and root package manager settings match the run's base commit. Ask the maintainer to commit it before your run,
+or to add an explicit override to `.adlc/config.json`, for example in a pnpm monorepo:
+
+```json
+{"staticChecks":{"typescript/typecheck":"pnpm run typecheck:affected"}}
+```
+
+The override wins if both are set. A script is only as safe as the files it reads.
 
 ## Daily use
 

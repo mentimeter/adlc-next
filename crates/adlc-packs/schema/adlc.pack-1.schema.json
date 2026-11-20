@@ -28,19 +28,35 @@
         "properties": {
           "id": { "type": "string", "minLength": 1 },
           "command": { "type": "string", "minLength": 1 },
+          "scripts": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_.:][-A-Za-z0-9_.:]*$" }
+          },
           "kind": { "enum": ["format"] },
           "lint": { "type": "string", "minLength": 1 },
           "testFirst": {
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              "allow": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "refuse": { "type": "array", "items": { "type": "string", "minLength": 1 } }
             }
           }
-        }
+        },
+        "not": { "required": ["lint", "scripts"] }
       }
     },
     "syntaxCheck": { "type": "string", "minLength": 1 },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tools", "missing", "fix"],
+      "properties": {
+        "tools": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "missing": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "fix": { "type": "string", "minLength": 1 }
+      }
+    },
     "grammars": {
       "type": "array",
       "items": {

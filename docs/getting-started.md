@@ -74,6 +74,18 @@ set `signing.emailDomain` to your signing identity's lowercase domain; GitHub no
 
 Commit `.adlc/config.json` **before starting a run**. It is a trust-root file; changing it during a run adds checks.
 
+In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected
+packages. The TypeScript pack prefers it to the repo-wide check when its text and root package manager
+settings match the run's base commit.
+For a pnpm monorepo, you can also set the command explicitly in `.adlc/config.json`:
+
+```json
+{"staticChecks":{"typescript/typecheck":"pnpm run typecheck:affected"}}
+```
+
+Add `staticChecks` alongside your other settings. An explicit override wins over the auto-preference.
+The script is only as safe as the files it reads.
+
 ## 4. Ask for a small change
 
 In OpenCode, or in OpenChamber connected to that server, type:
@@ -120,6 +132,9 @@ statement chain instead, use `adlc-next verify --chain TICKET --mode enforce --r
   cannot supply the allowed signing domain. Do not turn off signing just to pass a check.
 - **Gateway missing or unexpected approval:** pass `AI_GATEWAY_API_KEY` through to the OpenCode server and its children.
 - **Authentication missing:** install `gh`, run `gh auth login`, and check push access to `origin`.
+- **Pack tool missing (`pack-tools` or `setup`):** follow the printed fix from the repository root. For TypeScript,
+  install the development dependencies (for example, `npm ci`). Call `done` again, or reply `retry` if the run is
+  waiting for you.
 - **Slow first test:** install dependencies and warm the test build before starting a fresh run.
 - **Ref fetch refused:** use current git and check HTTPS access to the remote. Follow the fetch error's next action.
 - **An agent stops in chat:** resume with `/adlc-next`; a chat message is not an answer to a core question.

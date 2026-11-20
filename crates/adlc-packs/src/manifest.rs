@@ -13,6 +13,7 @@ pub struct TestSpec {
 pub struct StaticCheck {
     pub id: String,
     pub command: String,
+    pub scripts: Vec<String>,
     pub lint: Option<String>,
     pub format: bool,
     pub test_first: Option<TestFirstCheck>,
@@ -20,11 +21,18 @@ pub struct StaticCheck {
 #[derive(Debug, Clone)]
 pub struct TestFirstCheck {
     pub allow: Vec<String>,
+    pub refuse: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Grammar {
     pub files: Vec<String>,
     pub wasm: String,
+}
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub tools: Vec<String>,
+    pub missing: Vec<String>,
+    pub fix: String,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -35,6 +43,7 @@ pub struct Pack {
     pub test: TestSpec,
     pub static_checks: Vec<StaticCheck>,
     pub syntax_check: Option<String>,
+    pub setup: Option<Setup>,
     pub grammars: Vec<Grammar>,
     pub rules: Option<String>,
 }
@@ -163,20 +172,24 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}/testFirst: format checks already run at test-first. Remove testFirst."
             )));
         }
-        if lint.is_some() && test_first.is_some_and(|opt| opt.get("allow").is_some()) {
-            return Err(error(format!(
-                "/staticChecks/{id}/testFirst: a lint check cannot set allow. Remove allow or use a command check."
-            )));
+        for field in ["allow", "refuse"] {
+            if lint.is_some() && test_first.is_some_and(|opt| opt.get(field).is_some()) {
+                return Err(error(format!(
+                    "/staticChecks/{id}/testFirst: a lint check cannot set {field}. Remove {field} or use a command check."
+                )));
+            }
         }
         checks.push(StaticCheck {
             id: id.into(),
             command: command
                 .map(String::from)
                 .unwrap_or_else(|| format!("adlc-lint {}", lint.unwrap())),
+            scripts: check.get("scripts").map(strings).unwrap_or_default(),
             lint: lint.map(String::from),
             format,
             test_first: test_first.map(|opt| TestFirstCheck {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
+                refuse: opt.get("refuse").map(strings).unwrap_or_default(),
             }),
         });
     }
@@ -194,6 +207,21 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             });
         }
     }
+    let setup = value.get("setup").map(|setup| Setup {
+        tools: strings(&setup["tools"]),
+        missing: strings(&setup["missing"]),
+        fix: setup["fix"].as_str().unwrap().to_owned(),
+    });
+    if let Some(setup) = &setup
+        && setup.tools.iter().any(|tool| {
+            tool.contains(['\\', ':'])
+                || tool.split('/').any(|part| matches!(part, "" | "." | ".."))
+        })
+    {
+        return Err(error(
+            "/setup/tools must list relative file paths with forward slashes.".into(),
+        ));
+    }
     Ok(Pack {
         id: source.into(),
         files: globs("files", &value["files"])?,
@@ -208,6 +236,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         },
         static_checks: checks,
         syntax_check: value["syntaxCheck"].as_str().map(String::from),
+        setup,
         grammars,
         rules: value["rules"].as_str().map(String::from),
     })

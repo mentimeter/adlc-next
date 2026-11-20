@@ -745,6 +745,7 @@ impl Engine {
                 open: 0,
                 status: RunStatus::Open,
                 flail: BTreeMap::new(),
+                setup_refusals: BTreeMap::new(),
                 waits: BTreeMap::new(),
                 counted_refusal: None,
                 waiting_for: WaitingFor::Agent,
@@ -1120,6 +1121,9 @@ impl Engine {
             }
         }
         match outcome {
+            Outcome::Setup { message, next } => {
+                Err(Self::setup_refusal(st, open.id, message, next))
+            }
             Outcome::Refused(refusal) => Err(self.flail(
                 st,
                 repo,
@@ -1176,6 +1180,7 @@ impl Engine {
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
             Outcome::Pass => {
+                st.setup_refusals.remove(open.id);
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;
@@ -1420,10 +1425,31 @@ impl Engine {
             st.counted_refusal = Some(failure);
             return None;
         }
-        let id = format!("{HANDOVER_PREFIX}{step}");
         let text = format!(
             "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
         );
+        Some(Self::open_handover(st, step, text))
+    }
+
+    fn setup_refusal(st: &mut RunState, step: &str, message: String, next: String) -> Refusal {
+        let count = st.setup_refusals.entry(step.into()).or_default();
+        *count += 1;
+        let next = if *count < FLAIL_LIMIT {
+            next
+        } else {
+            let text = format!(
+                "Step `{step}` is blocked by setup: {message}\n{next}\nReply retry once the setup is fixed, or stop to end the run."
+            );
+            let (id, text) = Self::open_handover(st, step, text);
+            format!(
+                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
+            )
+        };
+        Refusal::new("setup", message, next)
+    }
+
+    fn open_handover(st: &mut RunState, step: &str, text: String) -> (String, String) {
+        let id = format!("{HANDOVER_PREFIX}{step}");
         st.waiting_for = WaitingFor::Owner;
         st.questions.retain(|q| q.id != id);
         st.questions.push(Question {
@@ -1433,7 +1459,7 @@ impl Engine {
             recommended: None,
             reason: None,
         });
-        Some((id, text))
+        (id, text)
     }
 
     fn answer(
@@ -1518,6 +1544,7 @@ impl Engine {
             match choice.as_str() {
                 "retry" => {
                     st.flail.remove(step);
+                    st.setup_refusals.remove(step);
                     st.waits.remove(step);
                 }
                 "stop" => st.status = RunStatus::Stopped,
@@ -2023,6 +2050,15 @@ impl Engine {
         }
         if matches!(step.as_str(), Some("minimal" | "pull-request")) {
             crate::steps::add_title_rule(&mut instruction, &settings.pull_request_title_rule);
+        }
+        if matches!(
+            step.as_str(),
+            Some("test-first" | "build" | "static-checks")
+        ) && let Ok(Some(summary)) =
+            adlc_packs::steps::static_check_instruction(&repo.top, &state_dir)
+        {
+            instruction.push(' ');
+            instruction.push_str(&summary);
         }
         let mut packet = json!({
             "ok": true,
@@ -2546,6 +2582,65 @@ mod tests {
         assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
         write_note(&repo, &run, "stub-one");
         assert_eq!(ask(&engine, "done", json!({}))["step"], "stub-two");
+    }
+
+    #[test]
+    fn setup_refusals_do_not_count_as_tries_and_retry_resets_the_setup_cap() {
+        let repo = temp_repo("engine-setup");
+        let engine = custom(&repo, |ctx| {
+            if ctx.top.join("count-try").exists() {
+                return Outcome::NotReady {
+                    message: "Ordinary failure.".into(),
+                    next: "Fix it and call done.".into(),
+                };
+            }
+            Outcome::Setup {
+                message: "Tool `compiler` is missing.".into(),
+                next: "Install compiler, then call done.".into(),
+            }
+        });
+        ask(&engine, "start", json!({"request":"x"}));
+        std::fs::write(repo.join("count-try"), "").unwrap();
+        assert_eq!(
+            ask(&engine, "done", json!({}))["refusal"]["code"],
+            "not-ready"
+        );
+        std::fs::remove_file(repo.join("count-try")).unwrap();
+        for prior_tries in [1, 0] {
+            for count in 1..=FLAIL_LIMIT {
+                let reply = ask(&engine, "done", json!({}));
+                assert_eq!(reply["refusal"]["code"], "setup", "{reply}");
+                let status = ask(&engine, "status", json!({}));
+                assert_eq!(status["flail"]["count"], prior_tries, "{status}");
+                let packet = ask(&engine, "next", json!({}));
+                if count < FLAIL_LIMIT {
+                    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+                    assert!(packet["questions"].is_null(), "{packet}");
+                } else {
+                    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+                    let question = &packet["questions"][0];
+                    assert_eq!(question["id"], "handover-custom");
+                    assert_eq!(question["options"], json!(["retry", "stop"]));
+                    let text = question["text"].as_str().unwrap();
+                    for expected in ["Install compiler", "Reply retry", "or stop"] {
+                        assert!(text.contains(expected), "{text}");
+                    }
+                    assert!(reply["refusal"]["next"].as_str().unwrap().contains(text));
+                }
+            }
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "waiting-for-owner", "{reply}");
+            assert_eq!(
+                ask(&engine, "status", json!({}))["flail"]["count"],
+                prior_tries
+            );
+            let reply = ask(
+                &engine,
+                "answer",
+                json!({"question":"handover-custom","text":"retry"}),
+            );
+            assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        }
     }
 
     #[test]

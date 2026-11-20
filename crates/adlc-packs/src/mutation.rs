@@ -94,34 +94,78 @@ struct CommandRunner<'a> {
     command: &'a str,
     packs: &'a [Pack],
     log: Option<PathBuf>,
+    setup_error: Option<PackError>,
 }
 pub(crate) mod test_report;
 
-impl CommandRunner<'_> {
-    fn run_tests(&self, timeout: Duration) -> Result<command::Ran, MutatorError> {
-        self.run_tests_kind(timeout, Kind::Mutant)
+fn run_tests(
+    top: &Path,
+    command: &str,
+    timeout: Duration,
+    kind: Kind,
+    log: Option<PathBuf>,
+) -> Result<command::Ran, PackError> {
+    let limits = Limits {
+        kind,
+        id: if kind == Kind::Baseline {
+            "baseline"
+        } else {
+            "mutant"
+        }
+        .into(),
+        timeout,
+        log,
+        tail_bytes: 64 * 1024,
+    };
+    let ran = command::run(top, command, &limits)
+        .map_err(|error| crate::setup::program(error, None, "Test command", false))?;
+    if kind == Kind::Baseline {
+        crate::setup::failed_output(top, &ran, &limits, "Test command", false)?;
     }
+    Ok(ran)
+}
 
-    fn run_tests_kind(&self, timeout: Duration, kind: Kind) -> Result<command::Ran, MutatorError> {
-        command::run(
+fn run_syntax(
+    top: &Path,
+    pack: &Pack,
+    label: &str,
+    syntax: &str,
+    files: &[String],
+    limits: &Limits,
+) -> Result<command::Ran, PackError> {
+    crate::setup::preflight(top, pack, label, syntax, false, limits)?;
+    command::run_args(top, syntax, files, limits)
+        .map_err(|error| crate::setup::program(error, Some(pack), label, false))
+}
+
+impl CommandRunner<'_> {
+    fn run_tests(&mut self, timeout: Duration) -> Result<command::Ran, MutatorError> {
+        run_tests(
             self.top,
             self.command,
-            &Limits {
-                kind,
-                id: match kind {
-                    Kind::Baseline => "baseline",
-                    _ => "mutant",
-                }
-                .into(),
-                timeout,
-                log: self.log.clone(),
-                tail_bytes: 64 * 1024,
-            },
+            timeout,
+            Kind::Mutant,
+            self.log.clone(),
         )
-        .map_err(|e| MutatorError {
-            message: e.message,
-            next: e.next,
-        })
+        .map_err(|error| self.capture_error(error))
+    }
+
+    fn capture_error(&mut self, error: PackError) -> MutatorError {
+        let mutator_error = MutatorError {
+            message: error.message.clone(),
+            next: error.next.clone(),
+        };
+        if error.kind == crate::ErrorKind::Setup {
+            self.setup_error = Some(error);
+        }
+        mutator_error
+    }
+
+    fn into_pack_error(self, error: MutatorError) -> PackError {
+        // Mutator restores the file before returning. A restore error takes precedence.
+        self.setup_error
+            .filter(|setup| setup.message == error.message && setup.next == error.next)
+            .unwrap_or_else(|| engine_error(error))
     }
 }
 impl Runner for CommandRunner<'_> {
@@ -159,8 +203,10 @@ impl Runner for CommandRunner<'_> {
         if left.is_zero() {
             return Ok(RunResult::TimedOut);
         }
-        let ran = command::run_args(
+        let ran = run_syntax(
             self.top,
+            pack,
+            &format!("Pack `{}` syntaxCheck", pack.id),
             syntax,
             &[file.into()],
             &Limits {
@@ -174,10 +220,7 @@ impl Runner for CommandRunner<'_> {
                 ..Limits::default()
             },
         )
-        .map_err(|e| MutatorError {
-            message: e.message,
-            next: e.next,
-        })?;
+        .map_err(|error| self.capture_error(error))?;
         match ran.exit {
             Exit::Code(0) => Ok(RunResult::Failed),
             Exit::Code(_) => Ok(RunResult::Unviable),
@@ -210,17 +253,7 @@ fn baseline(
         return Err(budget_cut());
     }
     let started = Instant::now();
-    let runner = CommandRunner {
-        top,
-        command,
-        packs: &[],
-        log: None,
-    };
-    match runner
-        .run_tests_kind(left, Kind::Baseline)
-        .map_err(engine_error)?
-        .exit
-    {
+    match run_tests(top, command, left, Kind::Baseline, None)?.exit {
         Exit::Code(0) => {}
         Exit::TimedOut => return Err(budget_cut()),
         _ => {
@@ -252,17 +285,16 @@ fn baseline_syntax(
             )
             .with_cause("budget-exhausted"));
         }
-        let ran = command::run_args(
-            top,
-            syntax,
-            files,
-            &Limits {
-                kind: Kind::Syntax,
-                id: "syntax".into(),
-                timeout: left,
-                ..Limits::default()
-            },
-        )?;
+        let label = format!("Pack `{}` baseline syntaxCheck", pack.id);
+        let limits = Limits {
+            kind: Kind::Syntax,
+            id: "syntax".into(),
+            timeout: left,
+            tail_bytes: 64 * 1024,
+            ..Limits::default()
+        };
+        let ran = run_syntax(top, pack, &label, syntax, files, &limits)?;
+        crate::setup::failed_output(top, &ran, &limits, &label, false)?;
         if !ran.passed() {
             return Err(PackError::new(
                 format!(
@@ -387,6 +419,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             command,
             packs: std::slice::from_ref(pack),
             log: None,
+            setup_error: None,
         };
         adlc_mutator::run(
             top,
@@ -396,7 +429,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             timeout(baseline),
             &mut runner,
         )
-        .map_err(engine_error)?;
+        .map_err(|error| runner.into_pack_error(error))?;
         Ok(
             json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched}),
         )
@@ -780,6 +813,7 @@ fn check_inner(
             command: &command,
             packs,
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
+            setup_error: None,
         };
         adlc_mutator::run(
             ctx.top,
@@ -789,7 +823,7 @@ fn check_inner(
             timeout(baseline),
             &mut runner,
         )
-        .map_err(engine_error)?;
+        .map_err(|error| runner.into_pack_error(error))?;
         let mut result = value;
         result["mutants"] = serde_json::to_value(generated.mutants).expect("mutants JSON");
         adlc_mutator::save(&state, &result).map_err(engine_error)?;

@@ -5,6 +5,16 @@ Scenarios copy it to scratch repositories; they never change the source fixture.
 Test files match `testFiles` globs under `tests/`; inline test modules are not frozen here.
 Grammar and mutation-rule loading belong to the mutator. Results use exit codes (`results: null`).
 
+## Clippy at test-first
+
+After the format check, `test-first` runs Clippy on the whole project before freezing changed tests.
+It checks each diagnostic by its primary location. Errors outside the changed tests are left to `static-checks`.
+
+The pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609 so tests can call
+code you have not written yet. Diagnostics that say `undeclared crate` or `unlinked crate` are still refused.
+E0432 and E0433 can hide a typo in an external crate path; E0599 and E0609 can hide a typo on an existing type.
+Mismatched types (E0308) and Clippy lint errors in changed tests are refused. The final `static-checks` has no allow list.
+
 ## Security lint
 
 The `security-lint` static check runs [lint.json](lint.json) in process with the embedded grammar. No extra lint tool
