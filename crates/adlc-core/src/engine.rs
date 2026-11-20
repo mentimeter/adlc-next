@@ -514,8 +514,18 @@ impl Engine {
             Some(crate::settings::LiteralCommand::Set(key, value)) => Some((key, value)),
             None => None,
         };
-        let guarded_setting = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            || !adlc_paths::tools::known_tool(tool)
+        // A literal read-only session call can contain a setting name as search
+        // data. Keep every other guard, including the session-chain decision.
+        let planning_session_read = matches!(
+            adlc_paths::session_tools::session_call(tool, args),
+            Some(adlc_paths::session_tools::SessionCall::ReadOnly)
+        ) && runs.governing_runs().iter().any(|run| {
+            self.open_step(run, repo)
+                .is_some_and(|step| matches!(step.id, "questions" | "plan-approval"))
+        });
+        let guarded_setting = if !planning_session_read
+            && (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+                || !adlc_paths::tools::known_tool(tool))
         {
             let commands = adlc_paths::tools::command_texts(args).unwrap_or_default();
             [

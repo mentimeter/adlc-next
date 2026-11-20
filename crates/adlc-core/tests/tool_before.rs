@@ -318,6 +318,27 @@ fn a_stopped_run_no_longer_guards_its_tree() {
 }
 
 #[test]
+fn session_search_does_not_exempt_other_steps_or_sessions() {
+    let mut model = Model::new("session-search-settings-scope");
+    let args = json!({"code":r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express"}})"#});
+    for start in [false, true] {
+        if start {
+            let reply = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        for (session, parent) in [("s-1", None), ("child", Some("s-1"))] {
+            let reply = model.one(Call::send_with(
+                "tool-before",
+                json!({
+                    "session":session, "parentSession":parent, "tool":"execute", "args":args
+                }),
+            ));
+            assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+        }
+    }
+}
+
+#[test]
 fn signing_commands_are_denied_even_with_broad_writes() {
     use adlc_paths::decide::{Decision, StepContext, decide};
     let ctx = StepContext {

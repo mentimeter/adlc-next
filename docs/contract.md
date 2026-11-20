@@ -884,9 +884,11 @@ run. `pullRequest.hold` and `owner.away off` are allowed only when neither the s
 The guard denies an agent's `settings set owner.away` to any value but `off`, including without an open run; the denial
 names the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
 trust boundary: an away answer is marked `by: away` and is listed in the approval request, which a person still signs.
-The same check covers shell wrappers and command-like arguments of unmapped tools. A session with a
-parent cannot change any personal setting, including when no run is open. These denials tell the person to run the command
-in a terminal, or retry without an open run. Bare binary names, assignments, wrappers and chained commands keep the usual guard.
+The same check covers shell wrappers and command-like arguments of unmapped tools. At `questions` and `plan-approval`,
+a recognized read-only session call (§8) can name a setting in its search data without being a settings change.
+The call still passes all other checks. A session with a parent cannot change any personal setting, including when no
+run is open. These denials tell the person to run the command in a terminal, or retry without an open run. Bare binary
+names, assignments, wrappers and chained commands keep the usual guard.
 
 **Proposed (#464, #465, #468, #469).** One entry point holds the settings flow: the skill `adlc-next-user-config`,
 which `adlc-next doctor` installs next to the plugin, as `skills/adlc-next-user-config/SKILL.md` under the same
@@ -1931,6 +1933,24 @@ Test runners, package runners and scripts are denied, even when their files are 
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
 The read tools include `question`, which shows the chat approval prompt, and `task` (`subagent` in OpenCode 2).
+
+**Proposed (#503).** One more call is allowed in these steps: read-only session discovery. The direct form is the
+tool `openchamber` (any letter case) with arguments that hold only `action` and, if present, a `parameters` object.
+The Code Mode form is `execute` with only a `code` string. After trimming, that code must be an optional `return`, an
+optional `await`, then `tools.openchamber(` or `tools["openchamber"](`, one strict JSON object, `)`, and an optional
+`;`. Nothing else may follow: no comment, no second statement, no second argument. No object in the JSON may repeat a
+key, at any depth. The JSON object must pass the same check as the direct form. The read-only actions are
+`session.list`, `session.status`, `session.messages` and `projects.list`. To discover the tool's signature, Code Mode
+also allows one literal `search({"namespace":"openchamber"})` call with optional `return`, `await` and `;`. Its JSON
+object must have exactly that one field, without repeated keys. Neither call may be combined with another statement.
+Both calls still pass the signing scan of their text. A refusal asks the agent to follow the current step packet and,
+if it lacks the packet, ask the run's holder for it. It does not tell the caller to call `next`: that could adopt the
+run into a child or sibling session. Generic `execute` code stays denied, because it can call `fetch` against the
+harness server and answer the approval prompt, or run work that no tool hook sees. Any other action in either form,
+such as `session.create`, `session.send` or `pr.watch`, is denied with its own reason: starting, messaging or changing
+sessions is not allowed in these steps. A new top-level session has no parent, so this run's guard does not cover it.
+The next action also tells the agent to report what it found when the packet permits; the owner can take the session
+action in OpenChamber themselves.
 
 **Neither the terminal check nor the chat prompt is a security boundary.** A process the agent started earlier, in a
 build step, in the background, or outside a run, can open a pty and drive `adlc-next approve` when approval opens.

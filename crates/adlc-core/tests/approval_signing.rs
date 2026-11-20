@@ -930,6 +930,96 @@ fn rendered_page_approval_does_not_govern_an_unrelated_session() {
 }
 
 #[test]
+fn approval_session_discovery_keeps_the_engine_guards() {
+    let (engine, _, _, _) = setup_chat();
+    support::session_discovery::check(|session, parent, tool, args| {
+        let session = if session == "s-1" {
+            "synthetic"
+        } else {
+            session
+        };
+        let parent = parent.map(|name| if name == "s-1" { "synthetic" } else { name });
+        ask(
+            &engine,
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        )
+    });
+}
+
+#[test]
+fn approval_guard_guidance_follows_packet_before_and_after_approval() {
+    let (engine, repo, _, packet) = setup_chat();
+    assert!(packet["approvalPrompt"].is_object(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+    let answer = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let packet = ask(&engine, "next", json!({}));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+}
+
+#[test]
+fn approval_denials_keep_the_holder_for_all_governed_callers() {
+    let (engine, repo, run, packet) = setup_chat();
+    assert!(packet["approvalPrompt"].is_object(), "{packet}");
+    let link = ask(
+        &engine,
+        "tool-before",
+        json!({
+            "session":"synthetic", "parentSession":"root", "tool":"read", "args":{"path":"README.md"}
+        }),
+    );
+    assert_eq!(link["decision"], "allow", "{link}");
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&path).unwrap();
+    for (session, parent) in [
+        ("synthetic", None),
+        ("child", Some("synthetic")),
+        ("sibling", Some("root")),
+    ] {
+        support::session_discovery::check_packet_next(|tool, args| {
+            ask(
+                &engine,
+                "tool-before",
+                json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+            )
+        });
+        let allowed = ask(
+            &engine,
+            "tool-before",
+            json!({
+                "session":session,"parentSession":parent,"tool":"execute",
+                "args":{"code":r#"return tools.openchamber({"action":"session.list"})"#}
+            }),
+        );
+        assert_eq!(allowed["decision"], "allow", "{session}: {allowed}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let state: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(state["session"], "synthetic");
+}
+
+#[test]
+fn approval_without_chat_capability_keeps_packet_guidance() {
+    let (engine, _, _, packet) = setup();
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    assert!(packet["questions"].is_array(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
+    });
+}
+
+#[test]
 fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages() {
     let (engine, _, _, _) = setup_chat();
     for args in [
@@ -947,7 +1037,7 @@ fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages(
                 "ok":true,
                 "decision":"deny",
                 "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
-                "next":"Use read, glob or grep to inspect files, or call adlc_next."
+                "next":"Follow the current step packet. If you do not have it, ask the run's holder for it. When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
             })
         );
     }

@@ -9,6 +9,7 @@
 //!   repository root, or says it is outside;
 //! - [`resolve`]: follows symlinks when the repository exists on disk;
 //! - [`tools`], [`patch`] and [`shell`]: find the files a tool call writes;
+//! - [`session_tools`]: the read-only session calls the planning steps allow;
 //! - [`config`]: reads the harness-owned patterns from `.adlc/config.json`;
 //! - [`decide`]: puts it together into [`decide::Decision`];
 //! - [`conformance`]: the reply of `adlc-next conformance glob` and
@@ -25,6 +26,7 @@ mod hooks;
 pub mod normalise;
 pub mod patch;
 mod resolve;
+pub mod session_tools;
 pub mod shell;
 mod staged;
 pub mod tools;

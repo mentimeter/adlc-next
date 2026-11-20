@@ -80,6 +80,15 @@ impl Decision {
     }
 }
 
+const PLANNING_PACKET_NEXT: &str =
+    "Follow the current step packet. If you do not have it, ask the run's holder for it.";
+
+fn planning_tools_next() -> String {
+    format!(
+        "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
+    )
+}
+
 fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
 }
@@ -198,17 +207,26 @@ pub(crate) fn decide_guarded(
         );
     }
     if crate::tools::check_command_arguments(tool) {
-        if !crate::tools::known_tool(tool)
+        // Planning steps allow one literal session call; it still passes the
+        // signing scan below (#503).
+        let planning_session = if !crate::tools::known_tool(tool)
             && matches!(ctx.step.as_str(), "questions" | "plan-approval")
         {
-            return deny(
-                format!(
-                    "Step `{}` allows only the read, write, shell and adlc_next tools.",
-                    ctx.step
-                ),
-                "Use read, glob or grep to inspect files, or call adlc_next.".into(),
-            );
-        }
+            match crate::session_tools::session_call(tool, args) {
+                Some(call) => Some(call),
+                None => {
+                    return deny(
+                        format!(
+                            "Step `{}` allows only the read, write, shell and adlc_next tools.",
+                            ctx.step
+                        ),
+                        planning_tools_next(),
+                    );
+                }
+            }
+        } else {
+            None
+        };
         let commands = match crate::tools::command_texts(args) {
             Ok(commands) => commands,
             Err(why) => {
@@ -223,6 +241,17 @@ pub(crate) fn decide_guarded(
             if let Some(denial) = shell::signing_denial(&command) {
                 return signing_denial(denial);
             }
+        }
+        if planning_session == Some(crate::session_tools::SessionCall::Other) {
+            return deny(
+                format!(
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages and projects.list. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
+                    ctx.step
+                ),
+                format!(
+                    "{PLANNING_PACKET_NEXT} When the packet permits, tell the owner what you found. If they want a session action now, they can do it in OpenChamber themselves. Retry only in a step that permits it."
+                ),
+            );
         }
     }
     // Build steps without a narrow scope or frozen files keep the broad rule.

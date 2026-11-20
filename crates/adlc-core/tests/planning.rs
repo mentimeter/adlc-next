@@ -1148,6 +1148,93 @@ fn away_is_off_by_default() {
 }
 
 #[test]
+fn questions_session_discovery_keeps_the_engine_guards() {
+    let (mut model, _, packet) = support::planning::waiting_away("session-discovery-guards", "5m");
+    assert_eq!(packet["step"], "questions");
+    assert!(packet["questions"].is_array(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
+        ))
+    });
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
+        ))
+    });
+    support::session_discovery::check(|session, parent, tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+        ))
+    });
+}
+
+#[test]
+fn questions_denials_keep_the_holder_for_all_governed_callers() {
+    let (mut model, run, packet) =
+        support::planning::waiting_away("session-guidance-holders", "5m");
+    assert!(packet["questions"].is_array(), "{packet}");
+    let link = model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session":"s-1", "parentSession":"root", "tool":"read", "args":{"path":"README.md"}
+        }),
+    ));
+    assert_eq!(link["decision"], "allow", "{link}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&path).unwrap();
+    let log = model.log(&run);
+    for (session, parent) in [
+        ("s-1", None),
+        ("child", Some("s-1")),
+        ("sibling", Some("root")),
+    ] {
+        support::session_discovery::check_packet_next(|tool, args| {
+            model.one(Call::send_with(
+                "tool-before",
+                json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+            ))
+        });
+        let allowed = model.one(Call::send_with(
+            "tool-before",
+            json!({
+                "session":session,"parentSession":parent,"tool":"execute",
+                "args":{"code":r#"return search({"namespace":"openchamber"})"#}
+            }),
+        ));
+        assert_eq!(allowed["decision"], "allow", "{session}: {allowed}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(model.log(&run), log);
+    let state: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(state["session"], "s-1");
+}
+
+#[test]
+fn questions_without_pending_questions_keep_packet_guidance() {
+    let (mut model, run) = start("session-guidance-no-questions");
+    valid_files(&mut model, &run);
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
+    support::session_discovery::check_packet_next(|tool, args| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":tool,"args":args}),
+        ))
+    });
+}
+
+#[test]
 fn away_takes_the_recommended_option_after_the_set_time() {
     for op in ["next", "done", "status", "answer"] {
         let (mut model, run) = away_model(&format!("away-due-{op}"), "5m");
