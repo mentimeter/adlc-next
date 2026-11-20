@@ -141,6 +141,7 @@ fn at_test_first_with_script(
 const RED_TEST: &str = "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { shippingFee } from '../src/shipping.ts';\ntest('freight at 30', () => assert.equal(shippingFee(30, false), 9900));\n";
 const TYPE_ERROR: &str = "\nconst bad: number = 'x';\n";
 const SCOPED_CHECK: &str = "Static checks: typescript/typecheck runs `npm run typecheck:affected` (package.json script typecheck:affected).";
+const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 const PACK_FALLBACK: &str = "Static checks: typescript/typecheck falls back to `node node_modules/typescript/bin/tsc --noEmit`";
 
 fn packet_instruction(packet: &Value) -> &str {
@@ -173,7 +174,7 @@ fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
     ]);
     let packet = model.one(Call::send("next"));
     assert!(
-        packet_instruction(&packet).ends_with(SCOPED_CHECK),
+        packet_instruction(&packet).ends_with(&format!("{SCOPED_CHECK}{DISPATCH_DESCRIPTION}")),
         "{packet}"
     );
     model.replay(vec![Call::write(".npmrc", "fund=false\n")]);
@@ -200,7 +201,7 @@ fn scoped_script_is_in_three_step_packets() {
     let first = model.one(Call::send("next"));
     assert_eq!(first["step"], "test-first");
     assert!(
-        packet_instruction(&first).ends_with(SCOPED_CHECK),
+        packet_instruction(&first).ends_with(&format!("{SCOPED_CHECK}{DISPATCH_DESCRIPTION}")),
         "{first}"
     );
     let package = std::fs::read_to_string(model.repo.join("package.json")).unwrap();
@@ -219,7 +220,7 @@ fn scoped_script_is_in_three_step_packets() {
     let build = model.one(Call::send("done"));
     assert_eq!(build["step"], "build", "{build}");
     assert!(
-        packet_instruction(&build).ends_with(SCOPED_CHECK),
+        packet_instruction(&build).ends_with(&format!("{SCOPED_CHECK}{DISPATCH_DESCRIPTION}")),
         "{build}"
     );
     let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
@@ -254,7 +255,7 @@ fn static_check_config_override_is_named_in_the_instruction() {
     model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
     let packet = model.one(Call::send("next"));
     assert!(
-        packet_instruction(&packet).ends_with("Static checks: typescript/typecheck runs `node node_modules/typescript/bin/tsc --noEmit --pretty` (.adlc/config.json staticChecks)."),
+        packet_instruction(&packet).ends_with(&format!("Static checks: typescript/typecheck runs `node node_modules/typescript/bin/tsc --noEmit --pretty` (.adlc/config.json staticChecks).{DISPATCH_DESCRIPTION}")),
         "{packet}"
     );
 }

@@ -1331,8 +1331,13 @@ impl Engine {
                     );
                     let prefix = stale
                         .map_or_else(String::new, |flight| format!("{} ", flight.stale_prefix()));
+                    let description = if packet["dispatch"]["title"].is_string() {
+                        DISPATCH_DESCRIPTION
+                    } else {
+                        ""
+                    };
                     packet["instruction"] = json!(format!(
-                        "{prefix}{message}{DISPATCH_DESCRIPTION} {WAIT_FOR_DISPATCH}"
+                        "{prefix}{message}{description} {WAIT_FOR_DISPATCH}"
                     ));
                 }
                 Ok(packet)
@@ -2123,7 +2128,8 @@ impl Engine {
         } else {
             crate::build_steps::EXISTING_BUILD_BRIEF
         };
-        if step == "build" && st.existing_work.is_some() {
+        let existing_build = step == "build" && st.existing_work.is_some();
+        if existing_build {
             instruction = existing_build_brief.replace("{run}", &st.run);
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
@@ -2188,7 +2194,7 @@ impl Engine {
                 dispatch.brief = crate::build_steps::test_first_brief(joined, late_test_first);
                 dispatch
             })
-        } else if step == "build" && st.existing_work.is_some() {
+        } else if existing_build {
             dispatch.map(|mut dispatch| {
                 dispatch.brief = existing_build_brief;
                 dispatch
@@ -2434,12 +2440,15 @@ impl Engine {
             packet["questionPrompt"] = prompt;
         }
         let relay = st.questions.iter().any(can_relay);
-        if !packet["dispatch"].is_null() || relay {
+        // Existing-work build asks the holder to call done directly. It publishes a
+        // builder brief for fallback without asking the holder to dispatch.
+        let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
+        if describe_dispatch || relay {
             let mut instruction = packet["instruction"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            if !packet["dispatch"].is_null() {
+            if describe_dispatch {
                 instruction.push_str(DISPATCH_DESCRIPTION);
             }
             if relay {

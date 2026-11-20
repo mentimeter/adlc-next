@@ -274,8 +274,14 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         .to_string()
         .replace(f.repo.to_str().unwrap(), "{repo}")
         .replace(&run, "{run}");
-    let expected: Value =
+    let mut expected: Value =
         serde_json::from_str(include_str!("support/normal_start_packet.json")).unwrap();
+    expected["dispatch"]["title"] = json!("plan · planner");
+    expected["instruction"] = json!(format!(
+        "{} Pass dispatch.title as the subagent tool's description.",
+        expected["instruction"].as_str().unwrap()
+    ));
+    expected["sessionTitle"] = json!("Change the documentation · plan");
     assert_eq!(
         serde_json::from_str::<Value>(&normalized).unwrap(),
         expected
