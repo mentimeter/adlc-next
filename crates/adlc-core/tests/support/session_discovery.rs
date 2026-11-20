@@ -31,9 +31,11 @@ pub fn check_packet_next(mut ask: impl FnMut(&str, Value) -> Value) {
         let next = reply["next"].as_str().unwrap();
         assert!(
             next.starts_with("Follow the current step packet.")
-                && next.contains("call adlc_next with action next"),
+                && next.contains("ask the run's holder"),
             "{reply}"
         );
+        assert!(!next.contains("adlc_next"), "{reply}");
+        assert!(!next.contains("`next`"), "{reply}");
         assert!(!next.contains("end your turn"), "{reply}");
         assert!(!next.contains("question tool"), "{reply}");
         assert!(

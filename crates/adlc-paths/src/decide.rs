@@ -81,7 +81,7 @@ impl Decision {
 }
 
 const PLANNING_PACKET_NEXT: &str =
-    "Follow the current step packet. If you need to reread it, call adlc_next with action next.";
+    "Follow the current step packet. If you do not have it, ask the run's holder for it.";
 
 fn planning_tools_next() -> String {
     format!(

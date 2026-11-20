@@ -1848,8 +1848,9 @@ key, at any depth. The JSON object must pass the same check as the direct form. 
 `session.list`, `session.status`, `session.messages` and `projects.list`. To discover the tool's signature, Code Mode
 also allows one literal `search({"namespace":"openchamber"})` call with optional `return`, `await` and `;`. Its JSON
 object must have exactly that one field, without repeated keys. Neither call may be combined with another statement.
-Both calls still pass the signing scan of their text. A refusal asks the agent to follow the current step packet and
-call `next` if it needs to reread it. Generic `execute` code stays denied, because it can call `fetch` against the
+Both calls still pass the signing scan of their text. A refusal asks the agent to follow the current step packet and,
+if it lacks the packet, ask the run's holder for it. It does not tell the caller to call `next`: that could adopt the
+run into a child or sibling session. Generic `execute` code stays denied, because it can call `fetch` against the
 harness server and answer the approval prompt, or run work that no tool hook sees. Any other action in either form,
 such as `session.create`, `session.send` or `pr.watch`, is denied with its own reason: starting, messaging or changing
 sessions is not allowed in these steps. A new top-level session has no parent, so this run's guard does not cover it.

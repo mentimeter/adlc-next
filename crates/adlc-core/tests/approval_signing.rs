@@ -967,6 +967,47 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
 }
 
 #[test]
+fn approval_denials_keep_the_holder_for_all_governed_callers() {
+    let (engine, repo, run, packet) = setup_chat();
+    assert!(packet["approvalPrompt"].is_object(), "{packet}");
+    let link = ask(
+        &engine,
+        "tool-before",
+        json!({
+            "session":"synthetic", "parentSession":"root", "tool":"read", "args":{"path":"README.md"}
+        }),
+    );
+    assert_eq!(link["decision"], "allow", "{link}");
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let before = std::fs::read(&path).unwrap();
+    for (session, parent) in [
+        ("synthetic", None),
+        ("child", Some("synthetic")),
+        ("sibling", Some("root")),
+    ] {
+        support::session_discovery::check_packet_next(|tool, args| {
+            ask(
+                &engine,
+                "tool-before",
+                json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+            )
+        });
+        let allowed = ask(
+            &engine,
+            "tool-before",
+            json!({
+                "session":session,"parentSession":parent,"tool":"execute",
+                "args":{"code":r#"return tools.openchamber({"action":"session.list"})"#}
+            }),
+        );
+        assert_eq!(allowed["decision"], "allow", "{session}: {allowed}");
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let state: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(state["session"], "synthetic");
+}
+
+#[test]
 fn approval_without_chat_capability_keeps_packet_guidance() {
     let (engine, _, _, packet) = setup();
     assert!(packet.get("approvalPrompt").is_none(), "{packet}");
@@ -994,7 +1035,7 @@ fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages(
                 "ok":true,
                 "decision":"deny",
                 "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
-                "next":"Follow the current step packet. If you need to reread it, call adlc_next with action next. When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
+                "next":"Follow the current step packet. If you do not have it, ask the run's holder for it. When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
             })
         );
     }
