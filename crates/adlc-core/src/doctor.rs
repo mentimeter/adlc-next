@@ -146,6 +146,21 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
+    if !auth {
+        let gh = env("GH_CONFIG_DIR").filter(|value| !value.is_empty());
+        let xdg = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
+        if let Some(gh) = gh {
+            lines[2] = format!(
+                "gh-auth: missing: gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
+            );
+        } else if let Some(xdg) = xdg {
+            let path = Path::new(&xdg).join("gh");
+            lines[2] = format!(
+                "gh-auth: missing: gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode, or run gh auth login",
+                path.display()
+            );
+        }
+    }
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
         let enabled = value.trim().eq_ignore_ascii_case("true");

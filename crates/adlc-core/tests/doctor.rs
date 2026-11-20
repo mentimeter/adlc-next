@@ -11,6 +11,7 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
         .env("HOME", root)
         .env_remove("USERPROFILE")
         .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("GH_CONFIG_DIR")
         .env("PATH", path)
         .env_remove("ADLC_NEXT_BIN");
     if xdg {
@@ -272,7 +273,7 @@ fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
     support::write_executable(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
     let path = std::env::join_paths([root.as_path(), binary_dir()]).unwrap();
     let start = Instant::now();
-    let output = doctor(&root, true, Path::new(&path));
+    let output = doctor(&root, false, Path::new(&path));
     let elapsed = start.elapsed();
     assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
     assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
@@ -281,6 +282,18 @@ fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
     assert!(text.contains("gh-auth: missing:"), "{text}");
     assert!(text.contains("did not answer within 5 seconds"), "{text}");
     assert!(text.contains("Fix: gh auth login"), "{text}");
+
+    let start = Instant::now();
+    let output = doctor(&root, true, Path::new(&path));
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("gh-auth: missing:"), "{text}");
+    assert!(text.contains("$XDG_CONFIG_HOME/gh"), "{text}");
+    assert!(text.contains("GH_CONFIG_DIR"), "{text}");
+    assert!(text.contains("gh auth login"), "{text}");
 }
 
 #[test]

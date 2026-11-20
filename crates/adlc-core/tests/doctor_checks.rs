@@ -33,6 +33,48 @@ fn ready_checks_and_commit_signing_note() {
 }
 
 #[test]
+fn gh_auth_reports_the_config_folder_and_fix() {
+    let cases = [
+        (
+            Some("/isolated"),
+            None,
+            "gh-auth: missing: gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode, or run gh auth login",
+        ),
+        (
+            Some("/isolated"),
+            Some("/login"),
+            "gh-auth: missing: gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+        ),
+        (
+            None,
+            Some("/login"),
+            "gh-auth: missing: gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+        ),
+        (
+            Some(""),
+            Some(""),
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds. Fix: gh auth login",
+        ),
+        (
+            None,
+            None,
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds. Fix: gh auth login",
+        ),
+    ];
+    for (xdg, gh, expected) in cases {
+        let env = |name: &str| match name {
+            "XDG_CONFIG_HOME" => xdg.map(str::to_owned),
+            "GH_CONFIG_DIR" => gh.map(str::to_owned),
+            _ => None,
+        };
+        let lines = prerequisite_checks(env, |_, _| None);
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+        let lines = prerequisite_checks(env, |program, _| (program == "gh").then(String::new));
+        assert!(lines.iter().any(|line| line == "gh-auth: ok"), "{lines:?}");
+    }
+}
+
+#[test]
 fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
     let lines = prerequisite_checks(|_| None, |_, _| None);
     for (name, fix) in [
