@@ -167,10 +167,11 @@ refuses that config.
 **Proposed (#462).** At the same steps, a check that only proves something is absent is refused unless another check
 in the spec is not absence-only. Such a check passes whether or not the behavior that stays still works, so the spec
 needs an outcome for that behavior with a check that runs it. The rule reads words, after leading `NAME=value` words,
-and knows these forms: a text search (`grep`, `egrep`, `fgrep`, `rg`, `ag`, `ack`, `git grep`) with `-L`,
-`--files-without-match` or `--invert-match`/`-v`; `test` or `[` with `!`; and `sh`, `bash`, `zsh` or `dash` with
-`-c` and a script that starts with `!` or ends with `&& exit 1`, `&& false` or `; exit 1` after a search or a
-`test`. Other ways to prove absence, such as a repository script, are not recognized. The refusal names the check
+and knows these forms: `grep`, `egrep`, `fgrep`, `git grep`, `ag` or `ack` with `-L`, `-v` (also inside a
+group of short flags such as `-rL`), `--files-without-match`, `--files-without-matches` or `--invert-match`; `rg`
+with `--files-without-match`, `-v` or `--invert-match`; `test` or `[` with `!`; and `sh`, `bash`, `zsh` or `dash`
+with `-c` and a script that is one of those, or a search or `test` after a leading `!` or before a final
+`&& exit 1` or `&& false` (a trailing `;` and spaces are ignored). Other ways to prove absence, such as a repository script, are not recognized. The refusal names the check
 and says: "Check N only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a
 check that runs it." The planner brief says the same.
 
@@ -368,8 +369,10 @@ title or description that holds a CI-skip marker anywhere, including code spans,
 `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]`, `***NO_CI***`, a `skip-checks: true`
 line, and each token in the repository's `pullRequest.skipTokens` (§12). Matching ignores ASCII case and treats any
 run of whitespace as one space. A squash merge can make the description the merge commit message, so the marker
-would skip CI or deploys for that merge. The refusal never repeats the marker; it asks the agent to describe it in
-words, for example "the skip-CI marker", and names `gh pr edit`. The step's instruction says the same. Passing
+would skip CI or deploys for that merge. The refusal never repeats the marker. It names only the field that holds
+one, asks the agent to describe the marker in words, for example "the skip-CI marker", and names `gh pr edit`;
+the agent asks the owner first when the owner wrote that text. A run without a recorded base reads the tokens of
+the working tree only. The step's instruction says the same. Passing
 writes no statement and finishes the run, waiting for the owner. There is no merge path or merge setting. An unavailable tail is silently omitted.
 
 **Proposed (#23).** Choose rule reviewers once when review starts. Save the union with signal or explicitly listed
@@ -383,8 +386,10 @@ their diff, then are dropped, before context would exceed the packet's size cap,
 **Proposed (#462).** The `tests` reviewer judges each new test against the behavior the change keeps, not only
 against what it removes, and against the repository's test naming convention. Its packet adds `testNeighbors`: for
 each test file the change adds, up to 20 sorted names of existing test files in the same folder at the run's base,
-by the packs' `testFiles` globs. The field is absent when the change adds no test file, and other reviewers' packets
-never carry it. A reviewer reads names only, not the neighbors' contents.
+by the packs' `testFiles` globs. A test file counts as added when the base lacks it and the reviewed tree has it.
+An added file without neighbors gets an empty list. The field is absent when the change adds no test file, and
+other reviewers' packets and their recorded packet hash never carry it. A reviewer reads names only, not the
+neighbors' contents; a neighbor name that the secret scrubber would change is left out.
 
 **Proposed (#200).** Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness
 at a time. Each reviewer reads only its prepared packet and writes a strict findings answer. The main agent commits
@@ -2760,7 +2765,7 @@ Union built-in, base and working paths. Take the lower base and working limits; 
 config refuses rather than falling back. `review.rounds` keeps its existing meaning.
 
 **Proposed (#461).** `.adlc/config.json` may hold `{"pullRequest":{"skipTokens":["<token>",…]}}`: at most 20
-distinct tokens, each 3 to 64 characters on one line without control characters. They only add to the built-in
+distinct tokens, each 3 to 64 characters after trimming spaces, on one line without control characters. They only add to the built-in
 markers (§6); the core uses both the run base's config and the working tree's. Other keys under `pullRequest`
 refuse `config` with the key and its fix.
 
