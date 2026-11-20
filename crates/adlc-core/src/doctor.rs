@@ -74,7 +74,7 @@ fn pack_tools(
 }
 
 fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> {
-    use adlc_packs::static_commands::{Resolver, Source};
+    use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
     if detected.is_empty() {
         return Ok(Vec::new());
@@ -90,7 +90,12 @@ fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> 
             let origin = match resolved.source {
                 Source::Config => ".adlc/config.json staticChecks".into(),
                 Source::Script(name) => format!("package.json script {name}"),
-                Source::Pack => "pack default".into(),
+                Source::Pack => match resolved.fallback {
+                    Some(reason @ Fallback::ManagerSettings) => {
+                        format!("pack default; {}", reason.reason())
+                    }
+                    _ => "pack default".into(),
+                },
             };
             let command = resolved.command.replace('\r', "\\r").replace('\n', "\\n");
             lines.push(format!("static-check {key}: {command} ({origin})"));

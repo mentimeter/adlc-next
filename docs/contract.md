@@ -684,7 +684,8 @@ answers. Discovery failures never fail doctor. Outside a repository, doctor uses
   a pack command. Missing tools do not fail doctor.
 - **Proposed (#460).** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>` followed by
   `(package.json script <name>)`, `(.adlc/config.json staticChecks)` or `(pack default)`. It uses the resolution rule
-  in §11.1 with `HEAD` in place of the run base. It reads the script definition but never runs it.
+  in §11.1 with `HEAD` in place of the run base. When package manager settings changed, the default line says so.
+  Doctor reads the script definition but never runs it.
 - **Proposed (#424).** Doctor pins its absolute PATH entry if it selects the running executable, preserving any
   symlink. Otherwise it pins the canonical executable path. It writes `binary.json` beside the installed OpenCode
   plugin and prints `plugin-binary: <path> (pinned)`. The plugin uses `ADLC_NEXT_BIN` first, then the pin, then
@@ -2541,12 +2542,17 @@ The manifest:
 - **Proposed (#460).** A command check may set `scripts`, a list of root `package.json` script names in preference
   order. Names use ASCII letters, digits, `.`, `_`, `:` or `-` and cannot start with `-`. First use a
   `.adlc/config.json` `staticChecks` override if set. Otherwise, use the first named script whose text is identical
-  at the run's base and in the working tree. Run it as `<manager> run <name>` from the root. The first root lockfile
-  in this order picks the manager: `pnpm-lock.yaml` (pnpm), `yarn.lock` (yarn), `bun.lock` or `bun.lockb` (bun);
-  otherwise use npm. With no eligible script, use the shipped command. The packet explains when a script was skipped
-  because it was added, removed or edited. Only the TypeScript pack's typecheck has a script preference; security
-  lint stays in process unless explicitly overridden. Comparing script text does not pin the files it reads or
-  the hooks the package manager may run.
+  at the run's base and in the working tree, with unchanged package manager settings. Run it as
+  `<manager> run <name>` from the root. The first root lockfile **at the run's base** in this order picks the manager:
+  `pnpm-lock.yaml` (pnpm), `yarn.lock` (yarn), `bun.lock` or `bun.lockb` (bun); otherwise use npm.
+  The root `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `bunfig.toml` and the
+  selected manager's root lockfiles must be regular files with identical bytes, or absent on both sides.
+  For npm, this includes `npm-shrinkwrap.json` and `package-lock.json`; for Bun, it includes both lockfile names.
+  The root `package.json` `packageManager` field must also match, including whether it is present.
+  With no eligible script, use the shipped command. The packet explains script or package manager settings drift.
+  Only the TypeScript pack's typecheck has a script preference; security lint stays in process unless explicitly
+  overridden. A script is only as safe as the files it reads, including nested package scripts, other tool configs
+  and lifecycle hooks. Reviewers can inspect tracked changes to those files in the diff.
 - **Proposed (#404).** A pack may supply `setup: {tools, missing, fix}`. `tools` lists repository-relative tool file
   paths, `missing` lists literal error strings, and `fix` tells the reader how to install the tools. Before running a
   shipped static check or mutation `syntaxCheck`, a missing tool used as a command word refuses as `setup`. Repository

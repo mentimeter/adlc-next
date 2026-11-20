@@ -156,6 +156,31 @@ fn scoped_script_absence_shows_the_pack_command() {
 }
 
 #[test]
+fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
+    let Some((mut model, _)) = at_test_first_with_script(false, false, true) else {
+        return;
+    };
+    model.replay(vec![
+        Call::write("test/new.test.ts", RED_TEST),
+        Call::write("bun.lock", ""),
+    ]);
+    let packet = model.one(Call::send("next"));
+    assert_eq!(
+        packet["staticChecks"][0]["command"], "npm run typecheck:affected",
+        "{packet}"
+    );
+    model.replay(vec![Call::write(".npmrc", "fund=false\n")]);
+    let fallback = model.one(Call::send("next"));
+    assert_eq!(fallback["staticChecks"][0]["source"], "pack", "{fallback}");
+    assert!(
+        fallback["staticCheckNotes"][0]
+            .as_str()
+            .is_some_and(|note| note.contains("package manager settings changed")),
+        "{fallback}"
+    );
+}
+
+#[test]
 fn scoped_script_is_in_three_step_packets() {
     let Some((mut model, run)) = at_test_first_with_script(false, false, true) else {
         return;

@@ -45,6 +45,13 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
             "static-check typescript/security-lint: adlc-lint lint.json (pack default)"
         ]
     );
+    write(".npmrc", "fund=false\n");
+    assert!(
+        lines()[0].contains("pack default; package manager settings changed"),
+        "{:?}",
+        lines()
+    );
+    std::fs::remove_file(top.join(".npmrc")).unwrap();
     write(
         "package.json",
         r#"{"scripts":{"typecheck:affected":"node other.mjs"}}"#,

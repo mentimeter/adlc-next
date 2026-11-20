@@ -1033,9 +1033,10 @@ pub fn static_check_packet(
                 "command": resolved.command,
                 "source": resolved.source.name(),
             }));
-            if let Some(name) = resolved.skipped_script {
+            if let Some(fallback) = resolved.fallback {
                 notes.push(format!(
-                    "`{key}` uses the pack default: root package.json script `{name}` must exist unchanged from the run base."
+                    "`{key}` uses the pack default: {}.",
+                    fallback.reason()
                 ));
             }
         }

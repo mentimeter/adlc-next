@@ -99,9 +99,9 @@ tell the maintainer. Run init only in a repository nobody has set up yet; follow
 Before your first run, install dependencies (`pnpm install`) and run the tests of the package you plan to change once.
 A cold first build eats into a step's time budget.
 
-In a TypeScript monorepo, the pack prefers a root `typecheck:affected` script over the repo-wide check
-if its text matches the run's base commit. Ask the maintainer to commit it before your run, or to add an
-explicit override to `.adlc/config.json`, for example in a pnpm monorepo:
+In a TypeScript monorepo, the pack prefers a root `typecheck:affected` script over the repo-wide check if its text
+and root package manager settings match the run's base commit. Ask the maintainer to commit it before your run,
+or to add an explicit override to `.adlc/config.json`, for example in a pnpm monorepo:
 
 ```json
 {"staticChecks":{"typescript/typecheck":"pnpm run typecheck:affected"}}

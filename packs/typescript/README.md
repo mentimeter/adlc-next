@@ -38,8 +38,8 @@ including paths with spaces. Commands without `{files}` run once for the whole p
 ## Repository settings
 
 In a monorepo, define a root `package.json` script named `typecheck:affected` to check affected packages. The pack
-prefers it at `test-first` and `static-checks` when its text matches the run's base commit. Otherwise it uses
-the default type check. The manager comes from the root lockfile, so a `pnpm-lock.yaml` selects
+prefers it at `test-first` and `static-checks` when its text and root package manager settings match the run's
+base commit. Otherwise it uses the default type check. A `pnpm-lock.yaml` at the run's base selects
 `pnpm run typecheck:affected`. The step packet and doctor show the choice. Doctor compares against `HEAD`.
 Checking the script's text does not pin the files it reads. Security lint does not pick up a package script.
 

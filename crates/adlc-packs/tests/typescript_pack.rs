@@ -408,6 +408,77 @@ fn scoped_script_falls_back_when_absent_added_or_edited() {
 }
 
 #[test]
+fn new_package_manager_config_uses_the_shipped_typecheck() {
+    if !support::needs_node(
+        "new_package_manager_config_uses_the_shipped_typecheck",
+        true,
+    ) {
+        return;
+    }
+    let s = Scenario::new("manager-config", false, "node --version", json!({}));
+    write_scoped_script(&s, "node scoped.mjs");
+    record_script_base(&s);
+    std::fs::write(s.top.join(".npmrc"), "fund=false\n").unwrap();
+    s.tools();
+    s.change_source("\nexport const count: number = 'wrong';\n");
+    s.built();
+    let outcome = steps::static_checks(&s.ctx());
+    assert!(matches!(outcome, Verdict::NotReady { .. }), "{outcome:?}");
+    let log = static_typecheck_log(&s);
+    assert!(log.contains("TS2322"), "{log}");
+    assert!(!log.contains("synthetic scoped check ran"), "{log}");
+}
+
+#[test]
+fn scoped_script_pins_manager_fields_and_root_files() {
+    use adlc_packs::static_commands::Resolver;
+    let s = Scenario::new("manager-settings", false, "node --version", json!({}));
+    write_scoped_script(&s, "node scoped.mjs");
+    let files = [
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pnpmfile.cjs",
+        "pnpm-workspace.yaml",
+        "bunfig.toml",
+        "pnpm-lock.yaml",
+    ];
+    for path in files {
+        std::fs::write(s.top.join(path), "# Base settings\n").unwrap();
+    }
+    record_script_base(&s);
+    let base = adlc_packs::changes::base(&s.state).unwrap();
+    let check = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "typescript")
+        .unwrap()
+        .static_checks
+        .iter()
+        .find(|check| check.id == "typecheck")
+        .unwrap();
+    let selected = || {
+        Resolver::new(&s.top, &base, &Default::default())
+            .resolve("typescript/typecheck", check)
+            .command
+            .into_owned()
+    };
+    assert_eq!(selected(), "pnpm run typecheck:affected");
+    for path in files {
+        let path = s.top.join(path);
+        std::fs::write(&path, "# Changed settings\n").unwrap();
+        assert_eq!(selected(), check.command, "{}", path.display());
+        std::fs::write(&path, "# Base settings\n").unwrap();
+    }
+    let package = s.top.join("package.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&package).unwrap()).unwrap();
+    value["packageManager"] = json!("pnpm@10.0.0");
+    std::fs::write(package, value.to_string()).unwrap();
+    assert_eq!(selected(), check.command);
+}
+
+#[test]
 fn scoped_script_loses_to_config_override() {
     if !support::needs_node("scoped_script_loses_to_config_override", false) {
         return;

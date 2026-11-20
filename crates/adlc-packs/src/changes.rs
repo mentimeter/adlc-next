@@ -197,15 +197,45 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     Ok(ChangeSnapshot::read(top, base)?.paths)
 }
 
-pub(crate) fn regular_file_at(top: &Path, base: &str, path: &str) -> Option<Vec<u8>> {
-    let entry = success(git(top, &["ls-tree", base, "--", path]).ok()?).ok()?;
-    let entry = std::str::from_utf8(&entry).ok()?;
-    let (mode, rest) = entry.split_once(" blob ")?;
-    let (oid, _) = rest.split_once('\t')?;
-    if !matches!(mode, "100644" | "100755") {
-        return None;
+pub(crate) struct BaseFiles<'a> {
+    top: &'a Path,
+    entries: BTreeMap<String, Option<String>>,
+}
+
+impl<'a> BaseFiles<'a> {
+    pub(crate) fn read(top: &'a Path, base: &str, paths: &[&str]) -> Result<Self, PackError> {
+        let mut args = vec!["ls-tree", "-z", base, "--"];
+        args.extend_from_slice(paths);
+        let raw = success(git(top, &args)?)?;
+        let invalid = || error("Cannot read base tree entries.".into());
+        let mut entries = BTreeMap::new();
+        for entry in std::str::from_utf8(&raw)
+            .map_err(|_| invalid())?
+            .split_terminator('\0')
+        {
+            let (header, path) = entry.split_once('\t').ok_or_else(invalid)?;
+            let oid = header
+                .strip_prefix("100644 blob ")
+                .or_else(|| header.strip_prefix("100755 blob "));
+            entries.insert(path.into(), oid.map(str::to_owned));
+        }
+        Ok(Self { top, entries })
     }
-    success(git(top, &["cat-file", "blob", oid]).ok()?).ok()
+
+    pub(crate) fn is_file(&self, path: &str) -> bool {
+        matches!(self.entries.get(path), Some(Some(_)))
+    }
+
+    pub(crate) fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>, PackError> {
+        match self.entries.get(path) {
+            None => Ok(None),
+            Some(Some(oid)) => success(git(self.top, &["cat-file", "blob", oid])?).map(Some),
+            Some(None) => Err(PackError::new(
+                format!("`{path}` is not a regular file at the run base."),
+                "Use a regular file and start a new run.",
+            )),
+        }
+    }
 }
 
 fn signal_snapshot(top: &Path, base: &str) -> Result<adlc_signals::DiffSnapshot, PackError> {
