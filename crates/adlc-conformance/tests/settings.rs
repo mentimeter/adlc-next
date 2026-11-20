@@ -123,12 +123,17 @@ fn settings_refusal_codes_and_locked_questions() {
     let reply = run(&["settings"], false);
     assert!(reply["settings"][1]["lockedBy"].is_object());
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
+    let options = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
     assert_eq!(
-        reply["questions"]["select"]["questions"][0]["options"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
+        options.len(),
+        reply["settings"].as_array().unwrap().len() - 1
+    );
+    assert!(
+        options
+            .iter()
+            .all(|option| option["label"] != reply["settings"][1]["title"])
     );
 }
 
@@ -143,8 +148,18 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     };
     let repo = fixture::Repo::new();
     let file = repo.0.join(".git/settings.json");
+    #[cfg(unix)]
+    let pinned = {
+        let folder = repo.0.join(".git/installed core");
+        std::fs::create_dir(&folder).unwrap();
+        let pinned = folder.join("adlc-next");
+        std::os::unix::fs::symlink(std::fs::canonicalize(&bin).unwrap(), &pinned).unwrap();
+        pinned
+    };
+    #[cfg(not(unix))]
+    let pinned = bin.clone();
     let mut serve = core::Serve::start_with_env(
-        &bin,
+        &pinned,
         &repo.0,
         &[("ADLC_NEXT_SETTINGS", file.to_str().unwrap())],
     )
@@ -157,7 +172,7 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             .ask(&request.to_string(), Duration::from_secs(10))
             .unwrap()
     };
-    let listing = core::isolated_command(&bin)
+    let listing = core::isolated_command(&pinned)
         .current_dir(&repo.0)
         .env("ADLC_NEXT_SETTINGS", &file)
         .arg("settings")
@@ -198,8 +213,9 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
+    let pinned = format!("'{}'", pinned.to_str().unwrap().replace('\'', "'\\''"));
     let listing = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
-        "args":{"command":format!("{quoted} settings")}}));
+        "args":{"command":format!("{pinned} settings")}}));
     assert_eq!(listing["decision"], "allow", "{listing}");
     for option in options {
         let command = option["apply"]["command"].as_str().unwrap();

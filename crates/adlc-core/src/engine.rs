@@ -8,6 +8,7 @@ use crate::git::{self, Repo};
 use crate::ids;
 use crate::lookup::StoreLookup;
 use crate::refusal::Refusal;
+use crate::settings::Settings;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
@@ -700,6 +701,11 @@ impl Engine {
                 existing_work.as_ref().unwrap()["commitCount"]
             )
         });
+        let settings = if self.eval.is_some() {
+            Settings::default()
+        } else {
+            Settings::load()?
+        };
         let (run, dir) = new_run_dir(&repo.common_dir)?;
         let mut result: Result<_, Refusal> = (|| {
             let recorded = if let Some(work) = &existing_work {
@@ -787,9 +793,12 @@ impl Engine {
             if let Some(mode) = &self.eval {
                 self.settle_eval(repo, &mut st, mode, None);
             }
-            let mut reply = self.packet(&st, repo)?;
+            let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
+            }
+            if let Some(title) = settings.session_title(&st.request, &repo.top, &st.run) {
+                reply["sessionTitle"] = json!(title);
             }
             let request = Value::Object(obj.clone());
             persist(&dir, &st, &request, &reply, None)?;
@@ -1696,10 +1705,28 @@ impl Engine {
 
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        timing::phase("packet", || self.packet_inner(st, repo))
+        timing::phase("packet", || {
+            // Packet guidance must not stop the owner's answer if the settings
+            // file has become invalid.
+            let settings = Self::packet_settings(st);
+            self.packet_inner(st, repo, &settings)
+        })
     }
 
-    fn packet_inner(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
+    fn packet_settings(st: &RunState) -> Settings {
+        if st.eval || st.status != RunStatus::Open {
+            Settings::default()
+        } else {
+            Settings::load().unwrap_or_default()
+        }
+    }
+
+    fn packet_inner(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        settings: &Settings,
+    ) -> Result<Value, Refusal> {
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -1720,7 +1747,11 @@ impl Engine {
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         if step == "pull-request" && !st.eval {
-            instruction = crate::pull_request_step::instruction(&state_dir, instruction);
+            instruction = crate::pull_request_step::instruction(
+                &state_dir,
+                instruction,
+                settings.pull_request_draft,
+            );
         }
         let questions = if st.questions.is_empty() {
             Value::Null
@@ -1885,17 +1916,39 @@ impl Engine {
                 } else {
                     String::new()
                 };
+                let template =
+                    if d.role == "planner" && matches!(step.as_str(), Some("plan" | "questions")) {
+                        crate::planning::personal_brief(d.brief, settings.questions_level)
+                    } else {
+                        d.brief.into()
+                    };
+                let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
+                    settings.pull_request_title_rule.as_str()
+                } else {
+                    ""
+                };
                 let brief = if step.as_str() == Some("plan")
                     && d.role == "planner"
                     && st.named_issue.is_some()
                 {
-                    crate::planning::issue_brief(d, &st.run, &st.request, &state_dir, &shape)
+                    crate::planning::issue_brief(
+                        d,
+                        &st.run,
+                        &st.request,
+                        &state_dir,
+                        &shape,
+                        &template,
+                        title_rule,
+                    )
                 } else {
-                    d.brief_for_with_ticket_shape(
+                    d.brief_with_context(
                         &st.run,
                         &st.request,
                         &state_dir.join("request.txt"),
                         &shape,
+                        &template,
+                        "",
+                        title_rule,
                     )
                 };
                 if st.capabilities.get("modelPerDispatch") == Some(&true) {
@@ -1950,6 +2003,9 @@ impl Engine {
         }
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
+        }
+        if matches!(step.as_str(), Some("minimal" | "pull-request")) {
+            crate::steps::add_title_rule(&mut instruction, &settings.pull_request_title_rule);
         }
         let mut packet = json!({
             "ok": true,

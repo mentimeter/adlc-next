@@ -12,13 +12,22 @@ mod planning_host;
 mod team_host;
 pub(crate) use team_host::PlanPull;
 
-pub(crate) fn instruction(dir: &Path, fallback: String) -> String {
+pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
     let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.draft) else {
-        return fallback;
+        return if draft {
+            fallback.replacen("`gh pr create ", "`gh pr create --draft ", 1)
+        } else {
+            fallback
+        };
+    };
+    let ready = if draft {
+        ". Leave it as a draft".into()
+    } else {
+        format!(", then run `gh pr ready {}`", pull.number)
     };
     format!(
-        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline, then run `gh pr ready {}`. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
-        pull.number, pull.url, pull.number, pull.number,
+        "Team review opened pull request #{} ({}). Explain the change and its checks: run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        pull.number, pull.url, pull.number,
     )
 }
 

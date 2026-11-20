@@ -172,7 +172,20 @@ impl Engine {
             return Ok(silent);
         }
         *count += 1;
-        let reply = json!({"ok":true,"nudge":format!("The open step is `{}`. {} Call adlc_next with action done when its work is ready, or next to see the packet again.",step.id,step.instruction_for(&st.run))});
+        let mut instruction = step.instruction_for(&st.run);
+        let settings =
+            matches!(step.id, "minimal" | "pull-request").then(|| Self::packet_settings(&st));
+        if step.id == "pull-request" && settings.as_ref().is_some_and(|s| s.pull_request_draft) {
+            instruction = crate::pull_request_step::instruction(&dir, instruction, true);
+        }
+        let mut nudge = format!(
+            "The open step is `{}`. {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
+            step.id
+        );
+        if let Some(settings) = &settings {
+            crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
+        }
+        let reply = json!({"ok":true,"nudge":nudge});
         persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }

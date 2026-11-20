@@ -25,6 +25,42 @@ fn generate_key(path: &Path) {
 }
 
 #[test]
+fn eval_start_ignores_personal_titles_and_planning_preferences() {
+    let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
+    let file = ".git/personal/settings.json";
+    model.replay(vec![support::model::Call::write(
+        file,
+        r#"{
+        "pullRequest":{"draft":true,"titleRule":"Start with a verb"},
+        "branch":{"nameRule":"topic"},"session":{"titleRule":"{request}"},
+        "questions":{"level":"every-choice"},"notify":{"waiting":true}
+    }"#,
+    )]);
+    let started = model.one(support::model::Call::send_with(
+        "start",
+        json!({"request":"Export rows"}),
+    ));
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(started.get("sessionTitle").is_none(), "{started}");
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
+        "{brief}"
+    );
+    let next = |model: &mut support::model::Model| {
+        model.one(support::model::Call::send_with(
+            "next",
+            json!({"id":"preferences"}),
+        ))
+    };
+    let configured = next(&mut model);
+    model.replay(vec![support::model::Call::write(file, "{}")]);
+    assert_eq!(next(&mut model), configured);
+}
+
+#[test]
 fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     let repo = support::scratch_repo("eval-auth");
     git_text(

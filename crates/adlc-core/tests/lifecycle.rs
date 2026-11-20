@@ -44,6 +44,67 @@ fn start_refuses_when_run_documents_are_ignored() {
 }
 
 #[test]
+fn personal_session_title_is_start_only_scrubbed_and_bounded() {
+    let settings = ".git/personal/settings.json";
+    let mut plain = Model::new("session-title-default").with_personal_settings();
+    plain.replay(vec![Call::write(
+        settings,
+        r#"{"session":{"titleRule":""}}"#,
+    )]);
+    let packet = plain.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert!(packet.get("sessionTitle").is_none(), "{packet}");
+
+    let mut model = Model::new("session-title-rule").with_personal_settings();
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"session":{"titleRule":"{request} · {run} · {repo}"}}"#,
+    )]);
+    let secret = ["Bearer", &"a".repeat(32)].join(" ");
+    let request = format!("`Export` {secret}\nDo not include this line");
+    let packet = model.one(Call::send_with("start", json!({"request":request})));
+    let title = packet["sessionTitle"].as_str().unwrap();
+    assert!(
+        title.starts_with(&format!(
+            "Export Bearer [redacted] · {} · session-title-rule-",
+            packet["run"].as_str().unwrap()
+        )),
+        "{title}"
+    );
+    assert_eq!(title.chars().count(), 80);
+    assert!(title.ends_with('…'), "{title}");
+    assert!(model.one(Call::send("next")).get("sessionTitle").is_none());
+}
+
+#[test]
+fn personal_title_rule_reaches_the_builder_dispatch() {
+    let mut model = Model::new("builder-title-rule")
+        .with_personal_settings()
+        .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
+    let packet = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    let settings = ".git/personal/settings.json";
+    let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
+    let baseline = next(&mut model);
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"pullRequest":{"titleRule":""}}"#,
+    )]);
+    assert_eq!(next(&mut model), baseline);
+    model.replay(vec![Call::write(
+        settings,
+        r#"{"pullRequest":{"titleRule":"Start with a verb"}}"#,
+    )]);
+    let revised = next(&mut model);
+    assert_eq!(
+        revised["dispatch"]["brief"].as_str().unwrap(),
+        format!(
+            "{}\nTitle rule: Start with a verb",
+            baseline["dispatch"]["brief"].as_str().unwrap()
+        )
+    );
+}
+
+#[test]
 fn every_logged_request_has_ms() {
     let mut model = Model::new("timing-every-request");
     let run = start(&mut model);

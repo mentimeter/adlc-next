@@ -281,23 +281,24 @@ fn valid_text(key: &str, text: &str) -> bool {
     {
         return false;
     }
-    if key != "session.titleRule" {
-        return true;
+    key != "session.titleRule" || fill_session_rule(text, "", "", "").is_some()
+}
+
+fn fill_session_rule(mut rule: &str, request: &str, repo: &str, run: &str) -> Option<String> {
+    let mut title = String::new();
+    while let Some(index) = rule.find(['{', '}']) {
+        title.push_str(&rule[..index]);
+        let (placeholder, rest) = rule[index..].split_once('}')?;
+        title.push_str(match placeholder {
+            "{request" => request,
+            "{repo" => repo,
+            "{run" => run,
+            _ => return None,
+        });
+        rule = rest;
     }
-    let mut rest = text;
-    while let Some((index, brace)) = rest.char_indices().find(|(_, c)| matches!(c, '{' | '}')) {
-        if brace == '}' {
-            return false;
-        }
-        let Some(after) = ["{request}", "{repo}", "{run}"]
-            .iter()
-            .find_map(|placeholder| rest[index..].strip_prefix(placeholder))
-        else {
-            return false;
-        };
-        rest = after;
-    }
-    true
+    title.push_str(rule);
+    Some(title)
 }
 
 fn invalid(path: &Path, key: &str) -> Refusal {
@@ -410,6 +411,40 @@ impl Settings {
     }
     pub fn read(path: &Path) -> Result<Self, Refusal> {
         Self::read_for_run(path, false)
+    }
+
+    pub(crate) fn session_title(&self, request: &str, repo: &Path, run: &str) -> Option<String> {
+        if self.session_title_rule.is_empty() {
+            return None;
+        }
+        let repo = repo
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let line = request
+            .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+            .next()
+            .unwrap_or_default();
+        let known: Vec<_> = ["AI_GATEWAY_API_KEY", "GITHUB_TOKEN", "GH_TOKEN"]
+            .into_iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .collect();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        let request = adlc_evidence::scrub(line, &known);
+        let title = fill_session_rule(&self.session_title_rule, &request, &repo, run)?;
+        let mut chars = title.chars().filter(|c| *c != '`').map(|c| {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        });
+        let mut short: String = chars.by_ref().take(80).collect();
+        if chars.next().is_some() {
+            short.pop();
+            short.push('…');
+        }
+        Some(short)
     }
     fn read_for_run(path: &Path, eval: bool) -> Result<Self, Refusal> {
         let value = if eval {
@@ -710,7 +745,17 @@ pub(crate) fn literal_command(tool: &str, args: &Value) -> Option<LiteralCommand
     }
     let rest = prefixes
         .iter()
-        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")))?;
+        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")));
+    let Some(rest) = rest else {
+        // Doctor may pin the absolute symlink used to start this process,
+        // even when the OS reports its resolved path as current_exe.
+        let pin = command.strip_suffix(" settings")?;
+        let invoked = std::env::args_os().next()?.into_string().ok()?;
+        return (Path::new(&invoked).is_absolute()
+            && pin == single_quote(&invoked)
+            && fs::canonicalize(&invoked).ok()? == fs::canonicalize(&exe).ok()?)
+        .then_some(LiteralCommand::List);
+    };
     if rest.is_empty() {
         return Some(LiteralCommand::List);
     }

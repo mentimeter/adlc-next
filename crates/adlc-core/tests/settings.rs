@@ -371,12 +371,17 @@ fn sources_and_organisation_lock() {
     assert_eq!(reply["settings"][1]["source"], "organisation");
     assert_eq!(reply["settings"][1]["current"], "off");
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());
+    let options = reply["questions"]["select"]["questions"][0]["options"]
+        .as_array()
+        .unwrap();
     assert_eq!(
-        reply["questions"]["select"]["questions"][0]["options"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
+        options.len(),
+        reply["settings"].as_array().unwrap().len() - 1
+    );
+    assert!(
+        options
+            .iter()
+            .all(|option| option["label"] != reply["settings"][1]["title"])
     );
     let (code, reply) = command(&repo, &["settings", "set", "worktree.mode", "reuse"]);
     assert_eq!(code, 1);

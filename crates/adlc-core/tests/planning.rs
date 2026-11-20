@@ -1740,6 +1740,61 @@ fn start_dispatches_the_planner() {
 }
 
 #[test]
+fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
+    let mut model = Model::builtin("personal-planning").with_personal_settings();
+    let request = "Export rows. ".repeat(220);
+    let started = model.one(Call::send_with("start", json!({"request":request})));
+    let run = started["run"].as_str().unwrap();
+    let settings = ".git/personal/settings.json";
+    let next = |model: &mut Model| model.one(Call::send_with("next", json!({"id":"preferences"})));
+    for step in ["plan", "questions"] {
+        model.replay(vec![Call::write(settings, "{}")]);
+        if step == "questions" {
+            questions(&mut model, run);
+        }
+        let baseline = next(&mut model);
+        assert_eq!(baseline["step"], step, "{baseline}");
+        for defaults in [
+            r#"{"questions":{"level":"default"}}"#,
+            r#"{"pullRequest":{"titleRule":""}}"#,
+            r#"{"branch":{"nameRule":""}}"#,
+            r#"{"branch":{"nameRule":"topic/{request}"}}"#,
+            r#"{"notify":{"waiting":false}}"#,
+        ] {
+            model.replay(vec![Call::write(settings, defaults)]);
+            assert_eq!(next(&mut model), baseline, "{defaults}");
+        }
+        for (level, expected) in [
+            ("close-calls", "no clear recommended answer"),
+            ("every-choice", "each choice the spec makes"),
+        ] {
+            model.replay(vec![Call::write(
+                settings,
+                json!({"questions":{"level":level},"pullRequest":{"titleRule":"Use imperative verbs"}}).to_string(),
+            )]);
+            let mut packet = next(&mut model);
+            let brief = packet["dispatch"]["brief"].as_str().unwrap();
+            assert!(brief.contains(expected), "{brief}");
+            assert!(
+                brief.ends_with("\nTitle rule: Use imperative verbs"),
+                "{brief}"
+            );
+            assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+            packet["dispatch"]["brief"] = baseline["dispatch"]["brief"].clone();
+            assert_eq!(packet, baseline);
+        }
+        model.replay(vec![Call::write(
+            settings,
+            json!({"questions":{"level":"close-calls"},"pullRequest":{"titleRule":"a ".repeat(100)}}).to_string(),
+        )]);
+        let packet = next(&mut model);
+        let brief = packet["dispatch"]["brief"].as_str().unwrap();
+        assert!(brief.contains("\nTitle rule: "), "{brief}");
+        assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+    }
+}
+
+#[test]
 fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let mut model = Model::builtin("planning-long-request");
     let request = format!(
