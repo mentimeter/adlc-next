@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk) naming file and behavior plainly; 2-3 alternatives (keep existing behavior, follow the request as written, a smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written; exactly one recommended option, matching byte for byte, and a one-line reason; options:[]—suggest a free-text answer."
+        "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk) naming file and behavior plainly; 2-3 alternatives—keep existing behavior, follow the request as written, a smaller change; recommend existing behavior unless the request explicitly changes it, never an unsafe request as written; exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer."
     };
 }
 pub(crate) use standard_questions;
@@ -69,8 +69,8 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         )
         .replacen(
-            "Above ---, write for a product manager: plain words. Paths/code/commands below.",
-            "Use plain words above ---; paths/code/commands below.",
+            "Above ---, write for a product manager: plain words.",
+            "Use plain words above ---.",
             1,
         )
         .replacen(
@@ -85,14 +85,14 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}`. Request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Answers verbatim. Link decisions to sections above ---, or noChange true with specSection null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
 `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/changes/{run}`. Call done. On uncommitted-changes, repeat both commands and done; the core updates run fields first.
-Fill <placeholders>; keep steps/size/tests; append-only signals (unsure: {"id":"unclear-request","from":"request","reason":"<why>"}).
+Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -108,6 +108,7 @@ spec.md:
 
 ## Appendix
 ### Changes
+<paths/code/commands>
 ### Implementation choices
 ### Test plan
 <CI-installed tools; filters reject `--`>
@@ -117,7 +118,7 @@ End of spec.md."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. The owner's change: {request}
+    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit and commit only spec.md.
 "#,
     request_check_plan!(),
@@ -128,7 +129,7 @@ Run `git add -- .adlc/changes/{run}` then `git commit -m "Plan files" -- .adlc/c
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Owner's change: {request}
+    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
 Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit and commit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
@@ -748,6 +749,15 @@ pub(crate) mod tests {
     fn normal_brief_keeps_appendix_headings() {
         assert!(BRIEF.contains("\n### Changes\n"));
         assert!(BRIEF.contains("\n### Implementation choices\n"));
+    }
+
+    #[test]
+    fn planner_briefs_keep_exact_answer_and_revision_wording() {
+        assert!(BRIEF.contains("Preserve answers exactly."));
+        assert!(CHANGE_BRIEF.contains("Read the full owner's change verbatim"));
+        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
+            assert!(brief.contains("with options:[] suggest a free-text answer"));
+        }
     }
 
     pub(crate) fn assert_request_concern_brief(brief: &'static str, min_request_words: usize) {
