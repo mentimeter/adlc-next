@@ -5891,6 +5891,25 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
         {
             Ok(Vec::new())
         }
+        // Without a team review draft, keep the pull-request step's edit rule.
+        "edit" if pull_request.is_some_and(|pr| pr.number.is_none()) => {
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                if !arg.text.starts_with('-') {
+                    continue;
+                }
+                let (option, inline) = arg
+                    .text
+                    .split_once('=')
+                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
+                if !matches!(option, "--title" | "--body" | "--body-file")
+                    || (!inline && args.next().is_none())
+                {
+                    return Err(unknown());
+                }
+            }
+            Ok(Vec::new())
+        }
         "edit" if pull_request.is_some() => {
             let mut args = rest.iter();
             let mut has_number = false;
