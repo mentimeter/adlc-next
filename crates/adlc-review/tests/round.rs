@@ -79,6 +79,158 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         provider: Some(provider),
     })
 }
+
+fn reopen(repo: &Repo, provider: &StandIn) -> Action {
+    step::advance_with_tests(
+        &Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into(), "tests".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            signals: vec!["behavior-change".into()],
+            config: &ModelsConfig::builtin(),
+            provider: Some(provider),
+        },
+        step::Kind::Review,
+        true,
+        &|_, _| panic!("Reopening does not run fix tests"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn reopened_review_respects_the_round_limit_and_an_owner_grant() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"review":{"rounds":1}}"#);
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn::default();
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let calls = provider.requests.lock().unwrap().len();
+    let reviewed = adlc_review::state::load(&repo.dir).unwrap().unwrap().to;
+    repo.write("src/a.rs", "later change\n");
+    assert!(
+        matches!(reopen(&repo, &provider), Action::Owner(reason) if reason.contains("rounds limit"))
+    );
+    assert_eq!(provider.requests.lock().unwrap().len(), calls);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 1);
+    assert!(state.at_rounds_limit());
+    assert_eq!(state.rounds_limit_from.as_deref(), Some(reviewed.as_str()));
+
+    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
+    assert_eq!(reopen(&repo, &provider), Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 2);
+    assert_eq!(state.from, reviewed);
+    assert_eq!(provider.requests.lock().unwrap().len(), calls * 2);
+}
+
+#[test]
+fn reopened_review_ignores_exempt_run_data_at_the_round_limit() {
+    let repo = Repo::default();
+    repo.write(".adlc/config.json", r#"{"review":{"rounds":1}}"#);
+    repo.write("src/a.rs", "first change\n");
+    let provider = StandIn::default();
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let calls = provider.requests.lock().unwrap().len();
+    repo.write(&format!(".adlc/changes/{RUN}/mutation.json"), "{}\n");
+    assert_eq!(reopen(&repo, &provider), Action::Pass);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.round, 1);
+    assert_eq!(state.to, adlc_review::snapshot::tree(&repo.top).unwrap());
+    assert_eq!(provider.requests.lock().unwrap().len(), calls);
+}
+
+#[test]
+fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
+    use serde_json::json;
+    use std::cell::Cell;
+
+    let mut repo = Repo::default();
+    let path = "tests/check.rs";
+    let write_test = |repo: &Repo, name: &str| {
+        repo.write(
+            path,
+            &format!("#[test]\nfn {name}() {{ assert_eq!(2 + 2, 4); }}\n"),
+        );
+    };
+    write_test(&repo, "check");
+    repo.write(".adlc/config.json", r#"{"review":{"rounds":3}}"#);
+    support::git(&repo.top, &["add", "--", path, ".adlc/config.json"]);
+    support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base test"]);
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let spec = "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe renamed check keeps the assertion.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/check.rs`: Rename the test without changing the assertion.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let approved = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    repo.write(&format!(".adlc/changes/{RUN}/spec.md"), spec);
+    repo.write("src/a.rs", "initial change\n");
+    let ctx = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["tests/**".into()],
+        frozen: vec![],
+        signals: vec![],
+        config: &ModelsConfig::builtin(),
+        provider: None,
+    };
+    let calls = Cell::new(0);
+    let advance = || {
+        step::advance_with_tests_and_plan(
+            &ctx,
+            step::Kind::Review,
+            Some(&approved),
+            true,
+            &|round, paths| {
+                assert_eq!(round, 1);
+                assert_eq!(paths, [path]);
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+        )
+        .unwrap()
+    };
+    let dispatch = || step::dispatch(&repo.dir).unwrap().unwrap().role;
+    let answer = |round, reviewer, reply: serde_json::Value| {
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-r{round}-{reviewer}.json"),
+            &reply.to_string(),
+        );
+    };
+    assert_eq!(advance(), Action::Continue);
+    assert_eq!(dispatch(), "reviewer.correctness");
+    answer(
+        1,
+        "correctness",
+        json!({"findings":[
+            {"severity":"medium","path":"src/a.rs","line":1,"text":"Give the approved test a clearer name."}
+        ]}),
+    );
+    assert_eq!(advance(), Action::Continue);
+    assert_eq!(dispatch(), "verifier");
+    support::confirm(&repo, "confirmed");
+    assert_eq!(advance(), Action::Continue);
+    assert_eq!(dispatch(), "fixer");
+    assert_eq!(calls.get(), 0);
+
+    for (round, name) in [(2, "checks_sum"), (3, "checks_expected_sum")] {
+        write_test(&repo, name);
+        assert_eq!(advance(), Action::Continue);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(dispatch(), "reviewer.correctness");
+        answer(round, "correctness", json!({"findings":[]}));
+        assert_eq!(advance(), Action::Continue);
+        assert_eq!(dispatch(), "reviewer.tests");
+        answer(round, "tests", json!({"findings":[]}));
+        assert_eq!(advance(), Action::Pass);
+    }
+    assert_eq!(calls.get(), 1);
+}
+
 #[test]
 fn fixer_brief_puts_tests_in_scope() {
     let brief = adlc_review::fix::BRIEF;

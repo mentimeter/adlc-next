@@ -247,7 +247,7 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
     })
 }
 fn build(ctx: &CheckCtx) -> Outcome {
-    check(ctx, "build", steps::build)
+    check_build_mode(ctx, "build", steps::build, steps::build_full)
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
     if ctx.on_done {
@@ -307,7 +307,36 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
             };
         }
     }
-    check(ctx, "static-checks", steps::static_checks)
+    check_build_mode(
+        ctx,
+        "static-checks",
+        steps::static_checks,
+        steps::static_checks_after_review,
+    )
+}
+fn check_build_mode(
+    ctx: &CheckCtx,
+    step: &str,
+    scoped: fn(&Ctx) -> Verdict,
+    after_review: fn(&Ctx) -> Verdict,
+) -> Outcome {
+    check_outcome(ctx, step, |pack| {
+        let scheduled_full = crate::signals::load(ctx.state_dir).and_then(|signals| {
+            let Some(signals) = signals else {
+                return Ok(false);
+            };
+            let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
+            Ok(crate::signals::build_after_review(
+                &signals.derived.steps,
+                st.open,
+            ))
+        });
+        match scheduled_full {
+            Ok(true) => pack_outcome(after_review(pack)),
+            Ok(false) => pack_outcome(scoped(pack)),
+            Err(refusal) => Outcome::Refused(refusal),
+        }
+    })
 }
 pub fn record_minimal(ctx: &CheckCtx) -> Outcome {
     check(ctx, "minimal", steps::record_minimal)
@@ -503,7 +532,7 @@ fn machine_lock(deadline: std::time::Instant) -> Option<std::fs::File> {
         }
     }
 }
-fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
+pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
     Ctx {
         top: ctx.top,
         run: ctx.run,

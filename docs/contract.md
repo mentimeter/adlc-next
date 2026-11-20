@@ -817,6 +817,11 @@ handovers, such as a dismissed high finding, offer only `stop`. This holds for `
 
 A fix after the review passed stays on the same pull request and is reviewed on its own diff (**decided**).
 
+**Proposed (#480).** A failing review test rerun counts as a not-ready try and keeps the fixer open. After a
+code-changing review fix passes review, build reopens with the full `test.command`, followed by the scheduled
+static checks and mutation before certification. Review reopens only for code that changes again, and checks only
+that new diff. A reopened round at the limit also needs an owner decision.
+
 ## 7. The core's interface
 
 ### 7.1 For people
@@ -1091,6 +1096,9 @@ commands by kind, derived from the log. `wallMs` runs from the first accepted pa
 accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
 `stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
 
+**Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
+`round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
+
 Each step check's commands share the hard 540 s step budget. The core allows 600 s for a command-only `done`,
 leaving 60 s for output draining, state checks and the reply. This margin is pinned by
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in
@@ -1100,8 +1108,9 @@ leaving 60 s for output draining, state checks and the reply. This margin is pin
 judgments, for the request and an existing diff, but they share one deadline. The deadline allows for one
 catalogue lookup, a preferred attempt and the resolved fallback, or only one call for a pin. `start` caps
 that deadline at 180 s to limit how long tool hooks wait behind it, then adds 10 s for the reply. The default
-judge gets 145 s and the adapter waits 155 s. `done` allows for the open step's commands or review calls, not
-both. It adds a diff judgment budget when that step can judge the diff, and 60 s for output and state work.
+judge gets 145 s and the adapter waits 155 s. `done` allows for the open step's commands or review calls.
+A review fix that runs tests and then starts the next round can use both budgets. `done` adds a diff judgment
+budget when that step can judge the diff, and 60 s for output and state work.
 The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
 A `done` that only settles a pending eval-owner question gets 130 s.
 The pull-request step and the first existing-work host read get 600 s.
@@ -2495,7 +2504,8 @@ The shape follows the in-toto statement format, so standard tools can read it (*
   evidence entry. Its digest pins scrubbed raw JSON with `command` and `paths`. The core rebuilds it from the verified
   frozen config and changed files, not a saved choice, and gives a notice naming the step and command. No selected
   scope means no entry or notice; statements for runs without scopes stay unchanged. Static-checks records the scope
-  for its final checked tree, including when it reruns build after the tree changes.
+  for its final checked tree, including when it reruns build after the tree changes. Post-review full builds and
+  their static checks have no `test-scope` entry.
 - A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
   repository override or package script. Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and
   `command` strings. The entry name contains no command. The core also gives a notice naming each replaced check.
@@ -2859,6 +2869,11 @@ The manifest:
   The whole config still freezes at test-first, or base-proof (**Proposed #324**). Done-when checks, budgets and limits do not change. Commands run
   without a shell. They split their words as checks do (§4).
   See [the decision and limits](decisions/0202-scoped-test-commands.md).
+- **Proposed (#480).** Before re-review, test the fix's diff, including changed tests and deleted paths but not run
+  data under `.adlc/changes/` (§5): run each covering command once in config order, or run `test.command` once if any
+  path is uncovered or `.adlc/config.json` changed. A changed frozen config still refuses the check. A fix that
+  reaches the rounds limit skips the quick rerun; if review later passes, the final full build covers it.
+  These quick checks are not statement evidence.
 - A static check names exactly one of `command` and `lint`. A command check may set `"kind": "format"`; a lint check cannot.
   A `lint` check runs inside the core with the pack's embedded rule data and grammars. It can be replaced like any check;
   its command label is `adlc-lint <file>`.

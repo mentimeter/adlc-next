@@ -192,6 +192,28 @@ fn confirm(after: &Entries, kept: &Entries) -> Result<(), Error> {
     Ok(())
 }
 
+/// Compare two snapshots directly, ignoring only the run data omitted from a certificate.
+pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result<bool, Error> {
+    if [before, after]
+        .iter()
+        .any(|id| ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(Error::new(
+            "A checked snapshot is not a Git object id.",
+            "Restore the run's saved review and build records, then call done.",
+        ));
+    }
+    if before == after {
+        return Ok(false);
+    }
+    let entries = raw(repo, before, after, &[])?;
+    if entries.is_empty() {
+        return Ok(false);
+    }
+    let (kept, _) = plan(&entries, run)?;
+    Ok(!kept.is_empty() || disables_run_data_exemption(repo, after)?)
+}
+
 /// Builds the merge-base diff used by both patch-id modes.
 pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
     let resolve = |reference: &str| {

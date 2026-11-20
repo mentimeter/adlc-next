@@ -654,6 +654,168 @@ fn confirmed_finding_leads_to_fixer_dispatch() {
             .contains("fresh context")
     );
 }
+
+const FULL_TESTS: &str = "git config --local --add fixture.review-tests full";
+const SRC_TESTS: &str = "git config --local --add fixture.review-tests src";
+const TEST_FILE_TESTS: &str = "git config --local --add fixture.review-tests tests";
+const FAILING_TESTS: &str = "git config --local --get fixture.missing";
+
+fn scoped_fix(scopes: Value, paths: &[&str]) -> (Repo, Engine, String) {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &json!({
+            "signing":{"mode":"unsigned"},
+            "test":{"command":FULL_TESTS,"scopes":scopes}
+        })
+        .to_string(),
+    );
+    commit(&repo);
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    for path in paths {
+        repo.write(path, "fixed\n");
+    }
+    commit(&repo);
+    (repo, engine, run)
+}
+
+fn rerun_commands(repo: &Repo) -> Vec<String> {
+    let output = std::process::Command::new("git")
+        .current_dir(&repo.top)
+        .args(["config", "--local", "--get-all", "fixture.review-tests"])
+        .output()
+        .unwrap();
+    assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn review_rerun_uses_only_the_covering_scope() {
+    let (repo, engine, _) = scoped_fix(
+        json!([
+            {"paths":["src/**"],"command":SRC_TESTS},
+            {"paths":["tests/**"],"command":TEST_FILE_TESTS}
+        ]),
+        &["src/a.rs"],
+    );
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["src"]);
+}
+
+#[test]
+fn review_rerun_uses_distinct_covering_commands_in_config_order() {
+    let (repo, engine, _) = scoped_fix(
+        json!([
+            {"paths":["tests/**"],"command":TEST_FILE_TESTS},
+            {"paths":["src/**"],"command":SRC_TESTS},
+            {"paths":["src/**"],"command":TEST_FILE_TESTS}
+        ]),
+        &["src/a.rs", "tests/regression.rs"],
+    );
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["tests", "src"]);
+}
+
+#[test]
+fn review_rerun_uses_full_command_when_one_file_is_uncovered() {
+    let (repo, engine, _) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs", "guide.md"],
+    );
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["full"]);
+}
+
+#[test]
+fn review_rerun_counts_a_deleted_path_in_its_scope() {
+    let (repo, engine, _) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    std::fs::remove_file(repo.top.join("src/a.rs")).unwrap();
+    commit(&repo);
+    ask(&engine, "done");
+    assert_eq!(rerun_commands(&repo), ["src"]);
+}
+
+#[test]
+fn review_rerun_refuses_a_fix_that_edits_frozen_config() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**",".adlc/config.json"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"}, "test":{"command":FULL_TESTS}}).to_string(),
+    );
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("frozen") && message.contains(".adlc/config.json"),
+        "{reply}"
+    );
+    assert!(rerun_commands(&repo).is_empty());
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    assert_eq!(
+        adlc_review::state::load(&dir).unwrap().unwrap().phase,
+        adlc_review::state::Phase::Fixing
+    );
+}
+
+#[test]
+fn review_rerun_failure_counts_and_keeps_the_fixer() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
+        &["src/a.rs"],
+    );
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(FAILING_TESTS), "{reply}");
+    assert!(message.contains("call done"), "{reply}");
+    let status = ask(&engine, "status");
+    assert_eq!(status["flail"]["count"], 1, "{status}");
+    assert_eq!(status["waitingFor"], "agent", "{status}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
+    assert_eq!(state.round, 1);
+}
+
+#[test]
+fn status_shows_latest_review_test_scope() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    adlc_core::state::append_log(
+        &dir,
+        &json!({"event":"review-test-scope","step":"review","round":1,
+                "commands":[FULL_TESTS],"full":true}),
+    )
+    .unwrap();
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    let status = ask(&engine, "status");
+    assert_eq!(
+        status["reviewRerun"],
+        json!({"step":"review","round":1,"commands":[SRC_TESTS],"full":false}),
+        "{status}"
+    );
+}
+
 #[test]
 fn a_running_verifier_does_not_spend_tries() {
     let repo = Repo::default();

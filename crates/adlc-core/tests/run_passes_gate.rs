@@ -2470,6 +2470,338 @@ fn commit_after_build_fails_verify_for_stale_patch_id() {
     );
 }
 
+fn scoped_review_open() -> Run {
+    let run = Run::open_with(
+        true,
+        json!({
+            "command":"sh full-tests.sh",
+            "scopes":[{"paths":["src/**","tests/**"],"command":"cargo test --offline"}]
+        }),
+        Run::default_static_checks(),
+        |repo| {
+            repo.commit(
+                "full-tests.sh",
+                "git rev-parse HEAD >> .git/full-test-heads\n\
+                 grep -q '42' src/lib.rs\n",
+            );
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+    run
+}
+
+fn review_verdict(run: &Run, verdict: &str) {
+    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+    let verdicts: Vec<_> = state
+        .results
+        .iter()
+        .flat_map(|result| &result.findings)
+        .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change"}))
+        .collect();
+    run.repo.commit(
+        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        &json!({"verdicts":verdicts}).to_string(),
+    );
+}
+
+fn review_reply(findings: Value) -> Response {
+    Response::json(
+        200,
+        json!({
+            "model":"synthetic/reviewer",
+            "choices":[{"message":{"content":json!({"findings":findings}).to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )
+}
+
+#[test]
+fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
+    if fixture::isolated("second_opinion_fix_runs_scoped_tests_and_reopens_full_build") {
+        return;
+    }
+    let command = "git config --local --add fixture.opinion-tests scoped";
+    let mut run = Run::open_with(
+        false,
+        json!({"command":"git --version","scopes":[
+            {"paths":["guide.md",".github/workflows/**"],"command":command}
+        ]}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    let path = ".github/workflows/README.md";
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo
+        .commit(path, "# Synthetic workflow documentation\n");
+    for next in ["static-checks", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    run.models = Stub::start(vec![
+        review_reply(json!([{
+            "severity":"medium","path":path,"line":1,"text":"Clarify which checks run."
+        }])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    let state = adlc_review::state::load_kind(&run.dir(), adlc_review::step::Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    let finding = &state.results[0].findings[0];
+    run.repo.commit(
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation"}]}).to_string(),
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    let recorded = || {
+        git(
+            &run.repo.0,
+            &["config", "--local", "--get-all", "fixture.opinion-tests"],
+        )
+    };
+    let before = recorded().lines().count();
+    run.repo
+        .commit(path, "# Workflow checks\n\nBuild and test each change.\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(recorded().lines().count(), before + 1);
+    let status = run.call(&["status"]);
+    assert_eq!(
+        status["reviewRerun"],
+        json!({
+            "step":"second-opinion","round":1,"commands":[command],"full":false
+        }),
+        "{status}"
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_eq!(recorded().lines().count(), before + 1);
+}
+
+fn review_finding() -> Response {
+    review_reply(json!([{
+        "severity":"medium","path":"src/lib.rs","line":1,
+        "text":"Name the returned constant to document the behavior."
+    }]))
+}
+
+#[cfg(unix)]
+fn scoped_review_fixed() -> (Run, String) {
+    let mut run = scoped_review_open();
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    review_verdict(&run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+    (run, final_head)
+}
+
+#[cfg(unix)]
+#[test]
+fn review_fix_reopens_full_build_and_verifies_the_final_head() {
+    if fixture::isolated("review_fix_reopens_full_build_and_verifies_the_final_head") {
+        return;
+    }
+    let (run, final_head) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{final_head}\n")
+    );
+    let chain = run.chain();
+    for step in ["build", "static-checks", "mutation"] {
+        let latest = &chain
+            .iter()
+            .rfind(|(_, statement)| statement.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(latest.subject[0].digest.git_commit, final_head, "{step}");
+        assert!(
+            latest
+                .predicate
+                .evidence
+                .iter()
+                .all(|e| e.name != "test-scope"),
+            "{step} must not cite a scope for the full rerun"
+        );
+    }
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_reopens_on_only_the_diff_since_its_pass() {
+    if fixture::isolated("review_reopens_on_only_the_diff_since_its_pass") {
+        return;
+    }
+    let (run, _) = scoped_review_fixed();
+    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\n// The example always returns the same answer.\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    assert_eq!(handover["questions"][0]["id"], "handover-review");
+    let grant = run.call(&["answer", "handover-review", "another round"]);
+    assert_eq!(grant["ok"], true, "{grant}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+    assert_eq!(state.round, 3);
+    assert_eq!(state.from, reviewed);
+    assert_eq!(state.to, git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]));
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{final_head}\n")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_reopens_build_if_rechecks_restore_the_reviewed_tree() {
+    if fixture::isolated("review_reopens_build_if_rechecks_restore_the_reviewed_tree") {
+        return;
+    }
+    let (run, _) = scoped_review_fixed();
+    let path = "src/lib.rs";
+    let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
+    let intermediate = run
+        .repo
+        .commit(path, &format!("// An extra change.\n{reviewed}"));
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let final_head = run.repo.commit(path, &reviewed);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{intermediate}\n{final_head}\n")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn review_without_code_change_does_not_reopen_build() {
+    if fixture::isolated("review_without_code_change_does_not_reopen_build") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    run.models = Stub::start(vec![review_finding(), review_finding()]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    review_verdict(&run, "dismissed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+}
+
+#[test]
+fn review_rerun_refuses_a_command_changed_after_the_freeze() {
+    if fixture::isolated("review_rerun_refuses_a_command_changed_after_the_freeze") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap())
+            .unwrap();
+    config["test"] = json!({"command":"git config --local --add fixture.drifted-command ran"});
+    run.repo.commit(".adlc/config.json", &config.to_string());
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    review_verdict(&run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frozen"),
+        "{reply}"
+    );
+    assert!(
+        !std::fs::read_to_string(run.repo.0.join(".git/config"))
+            .unwrap()
+            .contains("drifted-command")
+    );
+}
+
 #[test]
 fn retry_after_commit_records_pass() {
     if fixture::isolated("retry_after_commit_records_pass") {

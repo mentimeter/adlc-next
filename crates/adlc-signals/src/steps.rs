@@ -29,6 +29,15 @@ fn post_build(step: &str) -> bool {
 
 /// Keep history stable and rebuild pending checks in the derived order.
 pub fn reschedule(recorded: &[String], open: usize, derived: &[String]) -> Vec<String> {
+    reschedule_with_build(recorded, open, derived, false)
+}
+
+pub fn reschedule_with_build(
+    recorded: &[String],
+    open: usize,
+    derived: &[String],
+    force_build: bool,
+) -> Vec<String> {
     let boundary = open.saturating_add(1).min(recorded.len());
     let completed = &recorded[..boundary];
     let queued = &recorded[boundary..];
@@ -42,7 +51,7 @@ pub fn reschedule(recorded: &[String], open: usize, derived: &[String]) -> Vec<S
     for step in derived {
         let not_passed = !completed.contains(step);
         let already_queued = repeatable(step) && queued.contains(step);
-        let build_again = step == "build" && rebuild;
+        let build_again = step == "build" && (rebuild || force_build);
         let check_after_build = post_build(step) && pending.iter().any(|step| step == "build");
         if not_passed || already_queued || build_again || check_after_build {
             pending.push(step.clone());
