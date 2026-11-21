@@ -1633,6 +1633,12 @@ Rules for `done` (**decided**, spike 6):
 - `uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. Its message lists up to
   five changed paths and the remaining count. Its next action is "Commit or remove these changes, then retry done."
   Hidden index flags instead name the action to clear skip-worktree and assume-unchanged on the listed paths.
+- **Proposed (#225).** In `test-first` and `mutation`, if a changed path lies outside the step's `mayWrite`, the
+  refusal lists those paths. Its next action asks the owner to stop the run, commit the files or add them to a
+  committed `.gitignore` on the base branch, and start again. The first such refusal adds no try. An identical repeat
+  adds a try and hands over at the normal limit, as for the planning steps above, and the handover says that `retry`
+  will not help. A clean check at the step clears the saved message. Local excludes still do not hide untracked
+  paths, and the freeze and commit scope are unchanged.
 
 ### 7.3 Modes of the binary
 
