@@ -65,6 +65,9 @@ plugin uses the `question` tool. While the prompt is open, the client shows the 
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
 if delivery fails, the plugin queues a prompt in the same session. Cleanup aborts the event stream and stops the core.
+After a turn ends, the plugin reports new or changed assistant-message usage without waiting for it. When
+`subagent` returns a child session ID, the plugin reports the dispatch and a hash of its prompt, not the prompt.
+See [Run usage](../../docs/decisions/run-usage.md) for how the core counts the reports.
 At `questions` and `plan-approval` the core denies Code Mode `execute`, except one literal
 `search({"namespace":"openchamber"})` call or one literal `tools.openchamber({...})` call with a read-only session action
 such as `session.list` ([contract §8](../../docs/contract.md#8-the-adapter)). It checks the outer `execute` call and the nested `openchamber` call.

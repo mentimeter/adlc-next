@@ -118,7 +118,7 @@ struct StepTiming {
     commands_unknown: bool,
 }
 
-pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
     let mut steps = BTreeMap::<String, StepTiming>::new();
     let mut current: Option<String> = None;
     for entry in entries {
@@ -213,7 +213,23 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
                 .get_or_insert(entry["ts"].as_u64());
         }
     }
-    Value::Object(steps.into_iter().map(|(step, timing)| {
+    steps
+}
+
+/// The exact anchors used by the wall-time summary. Missing anchors cannot be attributed.
+pub(crate) fn windows(entries: &[Value], now: u64) -> Option<Vec<(String, u64, u64)>> {
+    let mut windows = Vec::new();
+    for (step, timing) in step_timings(entries) {
+        let since = timing.since?;
+        let until = timing.until.unwrap_or(Some(now))?;
+        windows.push((step, since, until));
+    }
+    windows.sort_by_key(|(_, since, _)| *since);
+    Some(windows)
+}
+
+pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+    Value::Object(step_timings(entries).into_iter().map(|(step, timing)| {
         let wall = timing.since.zip(timing.until.unwrap_or(Some(now)))
             .map(|(since, until)| until.saturating_sub(since));
         (step, json!({
