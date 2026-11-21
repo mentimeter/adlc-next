@@ -59,6 +59,141 @@ fn assert_page_guidance(reply: &Value) {
 }
 
 #[test]
+fn in_process_confirmation_answer_refuses_eval_process() {
+    if let Some(repo) = std::env::var_os("CONFIRM_TEST_REPO") {
+        let repo = std::path::PathBuf::from(repo);
+        let request: Value =
+            serde_json::from_slice(&std::fs::read(repo.join("request.json")).unwrap()).unwrap();
+        let repo = adlc_core::git::discover(&repo).unwrap();
+        let reply = adlc_core::approve::chat(&repo, &request);
+        std::fs::write(repo.top.join("reply.json"), reply.to_string()).unwrap();
+        return;
+    }
+
+    let mut model = Model::new("confirmation-eval-answer").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}});
+    std::fs::write(model.repo.join("request.json"), request.to_string()).unwrap();
+    let pending = model.repo.join(".git/adlc-next/confirmations/732d31.json");
+    let before = std::fs::read(&pending).unwrap();
+    let state_before = std::fs::read(state_path(&model.repo, &run)).unwrap();
+    let folder = model.repo.with_extension("eval");
+    std::fs::create_dir_all(&folder).unwrap();
+    let config = folder.join("config.json");
+    std::fs::write(&config, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+
+    for eval in [true, false] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "in_process_confirmation_answer_refuses_eval_process",
+            ])
+            .env("CONFIRM_TEST_REPO", &model.repo)
+            .env(
+                "ADLC_NEXT_SETTINGS",
+                model.repo.join(".git/personal/settings.json"),
+            );
+        if eval {
+            child.env("ADLC_NEXT_EVAL", &config);
+        } else {
+            child.env_remove("ADLC_NEXT_EVAL");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Value =
+            serde_json::from_slice(&std::fs::read(model.repo.join("reply.json")).unwrap()).unwrap();
+        if eval {
+            assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
+            assert_eq!(run_status(&model.repo, &run), "open");
+            assert_eq!(
+                std::fs::read(state_path(&model.repo, &run)).unwrap(),
+                state_before
+            );
+            assert_eq!(std::fs::read(&pending).unwrap(), before);
+        } else {
+            assert_eq!(reply["status"], "stopped", "{reply}");
+            assert_eq!(run_status(&model.repo, &run), "stopped");
+        }
+    }
+}
+
+#[test]
+fn eval_process_preserves_non_confirmation_page_routing() {
+    if let Some(path) = std::env::var_os("PAGE_ROUTING_TEST_REPO") {
+        let repo = adlc_core::git::discover(std::path::Path::new(&path)).unwrap();
+        let replies: Vec<Value> = ["Other page", "Plan approval"]
+            .into_iter()
+            .map(|title| {
+                let request = json!({"session":"missing-session","tool":"openchamber_render","input":{"action":"render.page","parameters":{"title":title,"html":"<p>Choose</p>","awaitAnswer":true}},"data":{"button":"Approve"}});
+                adlc_core::approve::chat(&repo, &request)
+            })
+            .collect();
+        std::fs::write(
+            repo.top.join("routing-replies.json"),
+            serde_json::to_vec(&replies).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+
+    let model = Model::new("confirmation-eval-routing").with_personal_settings();
+    let folder = model.repo.with_extension("eval");
+    std::fs::create_dir_all(&folder).unwrap();
+    let config = folder.join("config.json");
+    std::fs::write(&config, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+    let mut replies = Vec::new();
+    for eval in [false, true] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "eval_process_preserves_non_confirmation_page_routing",
+            ])
+            .env("PAGE_ROUTING_TEST_REPO", &model.repo)
+            .env(
+                "ADLC_NEXT_SETTINGS",
+                model.repo.join(".git/personal/settings.json"),
+            );
+        if eval {
+            child.env("ADLC_NEXT_EVAL", &config);
+        } else {
+            child.env_remove("ADLC_NEXT_EVAL");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        replies.push(
+            serde_json::from_slice::<Value>(
+                &std::fs::read(model.repo.join("routing-replies.json")).unwrap(),
+            )
+            .unwrap(),
+        );
+    }
+    assert_eq!(
+        replies[0],
+        json!([
+            {"ok":true,"text":null},
+            {"ok":true,"text":"This chat has no open run. Nothing was signed. Call next for the current approval request."}
+        ])
+    );
+    assert_eq!(replies[1], replies[0]);
+}
+
+#[test]
 fn newer_prompt_supersedes_consumed_stop_before_it_runs() {
     use std::{
         sync::mpsc,

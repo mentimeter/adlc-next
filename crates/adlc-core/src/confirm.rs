@@ -791,6 +791,9 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     if !is_page {
         return Ok(None);
     }
+    if crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
+    }
     away_off()?;
     let matches = request["tool"]
         .as_str()
