@@ -7,6 +7,11 @@ inputs:
   tests:
     description: Install cargo-nextest and the fixture tools. A lint-only job sets false.
     default: 'true'
+  cache-key:
+    description: >-
+      The shared cache key. Jobs that build different targets need different keys,
+      because the first job to finish on main saves the cache for every job with its key.
+    default: rust
 
 runs:
   using: composite
@@ -24,8 +29,8 @@ runs:
 
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        # Every job on one system builds the same targets, so they share one cache.
-        shared-key: rust
+        # Jobs on one system that build the same targets share one cache.
+        shared-key: ${{ inputs.cache-key }}
         # Only main writes the cache, so pull requests cannot fill it with entries
         # that main would not use.
         save-if: ${{ github.ref == 'refs/heads/main' }}
