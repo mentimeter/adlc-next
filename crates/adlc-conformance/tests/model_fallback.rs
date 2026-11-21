@@ -160,17 +160,26 @@ fn judge_endpoint_without_gateway_key_follows_the_contract() {
     const CHILD: &str = "ADLC_CONFORMANCE_JUDGE_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let provider = adlc_models::JudgeProvider::from_env().unwrap();
-        let answer = adlc_models::call_judge(
+        let ask = adlc_models::SystemOneAsk {
+            state: "data".into(),
+            questions: serde_json::Map::from_iter([(
+                "s0".into(),
+                json!({"type":"noul","instructions":"Classify"}),
+            )]),
+            map: |value| value.get("answers").cloned(),
+        };
+        let answer = adlc_models::call_judge_with(
             &provider,
             &ModelsConfig::builtin(),
             "signals",
             "data",
             json!({"type":"object"}),
             None,
-            &|value| value.get("answer").is_some(),
+            &|value| value.get("s0").is_some(),
+            Some(&ask),
         );
         assert_eq!(answer.source, adlc_models::JudgeSource::Jev);
-        assert_eq!(answer.model.as_str(), "acme/endpoint");
+        assert_eq!(answer.model.as_str(), "judge-endpoint/acme/endpoint");
         assert!(answer.note.unwrap().contains("127.0.0.1"));
         let reply = answer.reply.unwrap();
         let key = std::env::var("ADLC_JUDGE_API_KEY").unwrap();
@@ -178,10 +187,9 @@ fn judge_endpoint_without_gateway_key_follows_the_contract() {
         return;
     }
     let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
-    let content = json!({"answer":key}).to_string();
     let endpoint = Stub::start(vec![Response::json(
         200,
-        json!({"model":"acme/endpoint","choices":[{"message":{"content":content}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        json!({"model":"acme/endpoint","answers":{"s0":{"type":"noul","noul":0.7,"metadata":key}},"usage":{"input_tokens":1,"output_tokens":1}}),
     )]);
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([

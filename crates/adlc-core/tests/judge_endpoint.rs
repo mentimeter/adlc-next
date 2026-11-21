@@ -195,9 +195,15 @@ fn endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys() {
     }
     let root = repo("judge-endpoint-success");
     let endpoint_key = secret("endpoint");
-    let endpoint = Stub::start(vec![system_one_reply(
-        json!({"s0":{"type":"noul","noul":0.7},"s1":{"type":"noul","noul":0.19}}),
-        None,
+    let endpoint = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "id": endpoint_key,
+            "model": format!("acme/endpoint-{endpoint_key}"),
+            "provider": endpoint_key,
+            "answers": {"s0":{"type":"noul","noul":0.7},"s1":{"type":"noul","noul":0.19}},
+            "usage": {"input_tokens":17,"output_tokens":3}
+        }),
     )]);
     let gateway = Stub::start(vec![]);
     let started = start(&root, &gateway, &endpoint, "", &endpoint_key);
@@ -211,6 +217,7 @@ fn endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys() {
         "{saved}"
     );
     assert!(saved.contains("127.0.0.1"), "{saved}");
+    assert!(saved.contains("<redacted>"), "{saved}");
     assert!(!saved.contains(&endpoint_key), "{saved}");
 }
 

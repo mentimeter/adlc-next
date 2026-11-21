@@ -233,11 +233,12 @@ pub fn ask(
         &usable,
         Some(&ask),
     );
-    let response_model = if answer.source == JudgeSource::Jev && provider.preferred_judge().is_some() {
-        answer.reply.as_ref().ok().map(|reply| reply.model.clone())
-    } else {
-        None
-    };
+    let response_model =
+        if answer.source == JudgeSource::Jev && provider.preferred_judge().is_some() {
+            answer.reply.as_ref().ok().map(|reply| reply.model.clone())
+        } else {
+            None
+        };
     let note = match (&answer.note, &response_model) {
         (Some(note), Some(model)) => Some(format!("{note} Model: {model}.")),
         _ => answer.note.clone(),

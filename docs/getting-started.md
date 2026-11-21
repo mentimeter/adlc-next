@@ -56,11 +56,12 @@ Read those lines even when the exit code is zero. Curl and config-folder checks 
 Set `AI_GATEWAY_API_KEY` securely in the environment of the shell or app that starts OpenCode. Without it,
 provider reviews cannot run and the gateway fallback is unavailable.
 
-You can optionally give the judge a compatible chat-completions endpoint, such as a router or the model's own API. Set
-`ADLC_JUDGE_URL` to its HTTPS base ending in `/v1` and set `ADLC_JUDGE_API_KEY` securely in that same environment.
-`ADLC_JUDGE_MODEL` is optional; without it the judge uses its default preferred model. A pinned judge ignores the
-endpoint. If the endpoint fails, the judge tries its configured cheap model through the gateway. Without a usable judge,
-the core adds uncertain signals conservatively, so more changes ask questions and need plan approval.
+You can optionally give the signal judge a System One endpoint. Set `ADLC_JUDGE_URL` to an HTTPS base and
+`ADLC_JUDGE_API_KEY` securely in the same environment. For example, use `https://openrouter.ai/api` with an OpenRouter
+key, or `https://api.typesafe.ai` with a TypeSafe key. `ADLC_JUDGE_MODEL` defaults to `jev-latest`.
+A pinned judge ignores the endpoint. If the endpoint fails, the judge tries its configured cheap model through the
+gateway. Without a usable judge, the core adds uncertain signals conservatively, so more changes ask questions and need
+plan approval.
 
 A GUI launch can have a different PATH and environment from your terminal. Set `ADLC_NEXT_BIN` to the absolute
 binary path if needed. For existing-work reads and the core's pull-request client, `GH_TOKEN` takes priority over
