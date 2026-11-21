@@ -1558,6 +1558,11 @@ Rules for `done` (**decided**, spike 6):
   [`engine.rs`](../crates/adlc-core/src/engine.rs).
 - **Proposed (#244).** A review-like `not-ready` result whose publication fails counts the try as it would if
   publication had succeeded; the refusal keeps the publication failure's code, message and next action.
+- **Proposed (#549).** A failed publication also counts a try on every other `done` path that would repeat the same
+  result: a terminal review question, a pass that waits for a pending review, and a step's pass. The refusal keeps
+  the publication's code, message and next action. A pass clears its try count only after publication succeeds. A
+  review step that moves on and then fails to publish adds no try: its new state is kept, and the next review result
+  publishes again and counts as above, so a lasting push failure still reaches the owner.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
