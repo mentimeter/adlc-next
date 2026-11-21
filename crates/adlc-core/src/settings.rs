@@ -469,7 +469,7 @@ impl Settings {
         request: &str,
         repo: &Path,
         run: &str,
-        ticket_title: impl FnOnce() -> Option<String>,
+        ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
     ) -> Option<String> {
         if self.session_title_rule.is_empty() {
             return None;

@@ -12,12 +12,14 @@ pub(crate) enum End {
 
 pub(crate) fn request_label(
     request: &str,
-    ticket_title: impl FnOnce() -> Option<String>,
+    ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
 ) -> String {
     let request = scrub_title(request);
-    if let Some(number) = issue_number(&request) {
+    if let Some(number) = issue_number(&request)
+        && let Ok(ticket) = ticket_title()
+    {
         let mut label = format!("#{number}");
-        if let Some(title) = ticket_title() {
+        if let Some(title) = ticket {
             let title: String = title_chars(&scrub_title(first_title_line(&title))).collect();
             if !title.trim().is_empty() {
                 label.push_str(SEP);
@@ -179,20 +181,20 @@ mod tests {
     #[test]
     fn first_issue_reference_and_ticket_title_form_the_label() {
         assert_eq!(
-            request_label("Please work on #123 before #456", || None),
+            request_label("Please work on #123 before #456", || Ok(None)),
             "#123"
         );
         assert_eq!(
             request_label(
                 "See (https://github.com/example/widgets/issues/123), then #456",
-                || Some("Scoped review reruns".into()),
+                || Ok(Some("Scoped review reruns".into())),
             ),
             "#123 · Scoped review reruns"
         );
         assert_eq!(
             request_label(
                 "#456 before https://github.com/example/widgets/issues/123",
-                || None
+                || Ok(None)
             ),
             "#456"
         );
@@ -208,18 +210,22 @@ mod tests {
             "Export rows with each column intact"
         );
         assert_eq!(
-            request_label("Avoid #123abc and https://example.test/issues/42", || None),
+            request_label("Avoid #123abc and https://example.test/issues/42", || Ok(
+                None
+            )),
             "Avoid #123abc and https://example.test/issues/42"
         );
         assert_eq!(
-            request_label("\n  Export rows\nKeep every column today please.", || None),
+            request_label("\n  Export rows\nKeep every column today please.", || Ok(
+                None
+            )),
             "Export rows Keep every column today"
         );
     }
 
     #[test]
     fn running_title_accepts_default_and_rule_filled_labels() {
-        let label = request_label("#123", || Some("Scoped review reruns".into()));
+        let label = request_label("#123", || Ok(Some("Scoped review reruns".into())));
         assert_eq!(
             root_title(&label, "build", false, None),
             "#123 · build · Scoped review reruns"

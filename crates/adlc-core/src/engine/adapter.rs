@@ -104,8 +104,8 @@ impl Engine {
                 }
             }
         }
-        let titled = |st: &RunState, mut reply| {
-            self.add_session_title(&mut reply, st, &repo, session);
+        let titled = |st: &RunState, mut reply, settings: Option<&Result<Settings, Refusal>>| {
+            self.add_session_title(&mut reply, st, &repo, session, settings);
             reply
         };
         let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
@@ -118,7 +118,7 @@ impl Engine {
                 })
                 && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
             {
-                return Ok(titled(&st, silent));
+                return Ok(titled(&st, silent, None));
             }
             return Ok(silent);
         };
@@ -130,7 +130,7 @@ impl Engine {
                 if st.root_session.as_deref() == Some(session)
                     && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
                 {
-                    titled(&st, silent)
+                    titled(&st, silent, None)
                 } else {
                     silent
                 },
@@ -138,15 +138,21 @@ impl Engine {
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
         if let Some(reply) = self.eval_turn_reply(&repo, &mut st) {
-            let reply = titled(&st, reply);
+            let reply = titled(&st, reply, None);
             persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
             return Ok(reply);
         }
         if st.status != RunStatus::Open {
-            return Ok(titled(&st, silent));
+            return Ok(titled(&st, silent, None));
         }
-        let notifications =
-            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
+        let settings = Self::open_personal_settings(&st);
+        let titled_open = |st: &RunState, reply| titled(st, reply, settings.as_ref());
+        let personal = settings.as_ref().and_then(|value| value.as_ref().ok());
+        let notifications = notifier::Transition::before(
+            &dir,
+            &st,
+            personal.is_some_and(|settings| settings.notify_waiting),
+        );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let before = st.clone();
         let away = (|| {
@@ -170,7 +176,7 @@ impl Engine {
             if let Some(wake) = wake {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            let mut reply = titled(&st, reply);
+            let mut reply = titled_open(&st, reply);
             notifications.persist(
                 &repo,
                 &dir,
@@ -182,10 +188,10 @@ impl Engine {
             return Ok(reply);
         }
         if scheduled || st.waiting_for != WaitingFor::Agent {
-            return Ok(titled(&st, silent));
+            return Ok(titled_open(&st, silent));
         }
         let Some(step) = self.open_step(&st, &repo) else {
-            return Ok(titled(&st, silent));
+            return Ok(titled_open(&st, silent));
         };
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
@@ -204,7 +210,7 @@ impl Engine {
                     let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
-                    let mut reply = titled(&st, reply);
+                    let mut reply = titled_open(&st, reply);
                     notifications.persist(
                         &repo,
                         &dir,
@@ -219,7 +225,7 @@ impl Engine {
         }
         let count = st.nudges.entry(step.id.to_string()).or_default();
         if *count >= NUDGE_LIMIT {
-            let silent = titled(&st, silent);
+            let silent = titled_open(&st, silent);
             if fingerprint_changed {
                 persist(&dir, &st, &Value::Object(obj.clone()), &silent, None)?;
             }
@@ -227,23 +233,23 @@ impl Engine {
         }
         *count += 1;
         let mut instruction = step.instruction_for(&st.run);
-        let settings =
-            matches!(step.id, "minimal" | "pull-request").then(|| Self::packet_settings(&st));
         if step.id == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 &dir,
                 instruction,
-                settings.as_ref().is_some_and(|s| s.pull_request_draft),
+                personal.is_some_and(|s| s.pull_request_draft),
             );
         }
         let mut nudge = format!(
             "The open step is `{}`. {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
             step.id
         );
-        if let Some(settings) = &settings {
+        if matches!(step.id, "minimal" | "pull-request")
+            && let Some(settings) = personal
+        {
             crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
         }
-        let reply = titled(&st, json!({"ok":true,"nudge":nudge}));
+        let reply = titled_open(&st, json!({"ok":true,"nudge":nudge}));
         persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }

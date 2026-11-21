@@ -407,18 +407,54 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
+    save_json_atomic_inner(dir, name, value, false)
+}
+
+fn save_json_atomic_inner(
+    dir: &Path,
+    name: &str,
+    value: &impl Serialize,
+    exclusive_temp: bool,
+) -> io::Result<()> {
     let tmp = dir.join(format!("{name}.tmp"));
     let target = dir.join(name);
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
-    let mut file = File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    let mut file = if exclusive_temp {
+        OpenOptions::new().write(true).create_new(true).open(&tmp)?
+    } else {
+        File::create(&tmp)?
+    };
+    let write = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
     drop(file);
-    // `rename` replaces an existing file on every platform Rust supports.
-    std::fs::rename(&tmp, &target)?;
+    let written = write.and_then(|()| std::fs::rename(&tmp, &target));
+    if exclusive_temp && written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written?;
     sync_dir(dir);
     Ok(())
+}
+
+/// The title record is advisory. Try to remove an old pass if the update fails.
+pub(crate) fn record_close_result(dir: &Path, result: &CloseResult) {
+    // An existing temporary file is a write failure, not a file to open or follow.
+    if let Err(error) = save_json_atomic_inner(dir, CLOSE_RESULT_FILE, result, true) {
+        let _ = writeln!(
+            io::stderr(),
+            "adlc-next: Could not write the session title's close result: {error}."
+        );
+        if let Err(error) = std::fs::remove_file(dir.join(CLOSE_RESULT_FILE))
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            let _ = writeln!(
+                io::stderr(),
+                "adlc-next: Could not remove the previous close result: {error}."
+            );
+        }
+    }
 }
 
 /// Makes the rename durable where the platform allows it. Best effort: a

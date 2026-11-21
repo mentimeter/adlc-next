@@ -609,6 +609,35 @@ fn default_session_title_uses_the_issue_and_adds_the_ticket_title() {
 }
 
 #[test]
+fn session_title_uses_request_words_when_ticket_title_is_unsafe_or_oversized() {
+    let mut model = Model::builtin("session-title-oversized-ticket");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows for #123 with headers today"}),
+    ));
+    assert_eq!(started["sessionTitle"], "#123 · plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_ticket(&model.repo, run);
+    let ticket = model.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let original = std::fs::read_to_string(&ticket).unwrap();
+    std::fs::write(&ticket, original.clone() + &" ".repeat(64 * 1024)).unwrap();
+    let expected = "Export rows for #123 with headers · plan";
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    #[cfg(unix)]
+    {
+        let target = ticket.with_file_name("saved-ticket.json");
+        std::fs::write(&target, original).unwrap();
+        std::fs::remove_file(&ticket).unwrap();
+        std::os::unix::fs::symlink(target, &ticket).unwrap();
+        let reply = model.one(Call::send("status"));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    }
+}
+
+#[test]
 fn root_session_title_tracks_waiting_retry_and_stop() {
     let mut model = Model::new("session-title-wait");
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
@@ -822,6 +851,40 @@ fn finish_for_session_title(model: &mut Model) -> String {
         assert_eq!(finish(model, run, step)["ok"], true);
     }
     run.to_owned()
+}
+
+#[test]
+fn session_title_write_failure_does_not_refuse_finish_or_keep_a_stale_pass() {
+    let mut model = Model::new("session-title-blocked-close");
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    let repo = run_documents_fixture::Repo(model.repo.clone());
+    let branch = repo.git(&["symbolic-ref", "--short", "HEAD"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let record = dir.join("close-result.json");
+    std::fs::write(
+        &record,
+        json!({"result":"pass","branch":branch.trim(),"subject":head.trim()}).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir(dir.join("close-result.json.tmp")).unwrap();
+    std::fs::write(dir.join("pull-request.json"), r#"{"number":470}"#).unwrap();
+    for step in ["stub-one", "stub-two"] {
+        assert_eq!(finish(&mut model, run, step)["ok"], true);
+    }
+    let last = finish(&mut model, run, "stub-three");
+    assert_eq!(last["ok"], true, "{last}");
+    assert!(last["step"].is_null(), "{last}");
+    assert!(!record.exists(), "stale close result survived");
+    assert_eq!(
+        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{last}"
+    );
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["sessionTitle"], last["sessionTitle"], "{status}");
 }
 
 #[test]

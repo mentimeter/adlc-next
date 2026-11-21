@@ -107,6 +107,50 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
 }
 
 #[test]
+fn finished_eval_session_title_rejects_even_a_recorded_pass() {
+    use support::model::{Call, Model, note_path};
+    let model = Model::new("eval-finished-title");
+    let (_, config) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let mut model = model.with_env(vec![("ADLC_NEXT_EVAL", config.to_str().unwrap().into())]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    let repo = git::discover(&model.repo).unwrap();
+    let dir = state::run_dir(&repo.common_dir, run);
+    let head = git_text(&model.repo, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        dir.join("pull-request.json"),
+        json!({"number":470,"headSha":head.trim()}).to_string(),
+    )
+    .unwrap();
+    let mut last = Value::Null;
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        model.replay(vec![Call::write(note_path(run, step), "finished\n")]);
+        last = model.one(Call::send("done"));
+        assert_eq!(last["ok"], true, "{last}");
+    }
+    assert!(last["step"].is_null(), "{last}");
+    assert_eq!(
+        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{last}"
+    );
+    let close = dir.join("close-result.json");
+    let recorded: Value = serde_json::from_slice(&std::fs::read(&close).unwrap()).unwrap();
+    assert_ne!(recorded["result"], "pass", "{recorded}");
+    std::fs::write(
+        close,
+        json!({"result":"pass","branch":repo.branch.unwrap(),"subject":head.trim()}).to_string(),
+    )
+    .unwrap();
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(
+        status["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{status}"
+    );
+}
+
+#[test]
 fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     let repo = support::scratch_repo("eval-long-plan");
     git_text(

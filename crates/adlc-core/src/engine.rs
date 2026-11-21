@@ -237,7 +237,7 @@ impl Engine {
                 "Call start <request> to begin a new run.",
             )
             .to_json();
-            self.add_session_title(&mut reply, &st, &repo, &session);
+            self.add_session_title(&mut reply, &st, &repo, &session, None);
             return Ok(reply);
         }
         self.table.check_binding(&dir)?;
@@ -246,8 +246,11 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
-        let notifications =
-            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
+        let settings = Self::open_personal_settings(&st);
+        let notify = settings
+            .as_ref()
+            .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
+        let notifications = notifier::Transition::before(&dir, &st, notify);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
@@ -455,7 +458,7 @@ impl Engine {
             crate::eval::update_reply(&mut reply, &st);
         }
         if op != "why" {
-            self.add_session_title(&mut reply, &st, &repo, &session);
+            self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         let _ = record_dispatch(&dir, &st, &reply);
@@ -1506,12 +1509,7 @@ impl Engine {
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     before_publish();
                     // Invalidate an older result before attempting a new close.
-                    state::save_json_atomic(
-                        &dir,
-                        state::CLOSE_RESULT_FILE,
-                        &state::CloseResult::Failed,
-                    )
-                    .map_err(|e| state_io(&dir, &e))?;
+                    state::record_close_result(&dir, &state::CloseResult::Failed);
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -1536,15 +1534,15 @@ impl Engine {
                     {
                         return Err(Refusal::new("evidence", report.message, report.next));
                     }
-                    if report.event == "certificate"
+                    if !st.eval
+                        && report.event == "certificate"
                         && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
                     {
                         let close = state::CloseResult::Pass {
                             branch: branch.clone(),
                             subject,
                         };
-                        state::save_json_atomic(&dir, state::CLOSE_RESULT_FILE, &close)
-                            .map_err(|e| state_io(&dir, &e))?;
+                        state::record_close_result(&dir, &close);
                     }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;
@@ -2039,11 +2037,13 @@ impl Engine {
     }
 
     fn packet_settings(st: &RunState) -> Settings {
-        if st.eval || st.status != RunStatus::Open {
-            Settings::default()
-        } else {
-            Settings::load().unwrap_or_default()
-        }
+        Self::open_personal_settings(st)
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    fn open_personal_settings(st: &RunState) -> Option<Result<Settings, Refusal>> {
+        (!st.eval && st.status == RunStatus::Open).then(Settings::load)
     }
 
     fn packet_inner(

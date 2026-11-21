@@ -1,4 +1,4 @@
-use super::{Engine, Repo, RunState, RunStatus, Settings, WaitingFor, state};
+use super::{Engine, Refusal, Repo, RunState, RunStatus, Settings, WaitingFor, state};
 use crate::session_title::{End, root_title};
 use adlc_evidence::local_commit_ref;
 use serde_json::{Value, json};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-const CERTIFICATE_BUDGET: Duration = Duration::from_secs(2);
+const TITLE_BUDGET: Duration = Duration::from_secs(2);
 const RECORD_LIMIT: u64 = 64 * 1024;
 const MEMO_LIMIT: usize = 32;
 
@@ -36,8 +36,15 @@ impl Engine {
         st: &RunState,
         repo: &Repo,
         session: &str,
+        loaded: Option<&Result<Settings, Refusal>>,
     ) {
         if st.root_session.as_deref() != Some(session) {
+            return;
+        }
+        if let Some(loaded) = loaded {
+            if let Ok(settings) = loaded {
+                self.add_session_title_with_settings(reply, st, repo, session, settings);
+            }
             return;
         }
         // A finished run still uses the person's title rule.
@@ -62,9 +69,10 @@ impl Engine {
         if st.root_session.as_deref() != Some(session) {
             return;
         }
-        let Some(label) =
-            settings.session_title(&st.request, &repo.top, &st.run, || ticket_title(repo, st))
-        else {
+        let deadline = Instant::now() + TITLE_BUDGET;
+        let Some(label) = settings.session_title(&st.request, &repo.top, &st.run, || {
+            self.title_certificates.ticket_title(repo, st, deadline)
+        }) else {
             return;
         };
         let waiting = st.waiting_for == WaitingFor::Owner;
@@ -82,7 +90,7 @@ impl Engine {
         };
         let end = match st.status {
             RunStatus::Stopped => Some(End::Stopped),
-            RunStatus::Finished => self.title_certificates.finished(repo, st),
+            RunStatus::Finished => self.title_certificates.finished(repo, st, deadline),
             RunStatus::Open => None,
         };
         reply["sessionTitle"] = json!(root_title(
@@ -94,28 +102,30 @@ impl Engine {
     }
 }
 
-fn ticket_title(repo: &Repo, st: &RunState) -> Option<String> {
-    let dir = repo.top.join(".adlc/changes").join(&st.run);
-    if dir
-        .ancestors()
-        .take(3)
-        .any(|path| !path.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
-    {
-        return None;
-    }
-    let path = dir.join("ticket.json");
-    if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
-        return None;
-    }
-    let ticket = adlc_ticket::ticket::load(&path, &st.run).ok()?;
-    ticket["title"].as_str().map(str::to_owned)
-}
-
 impl CertificateMemo {
-    fn finished(&self, repo: &Repo, st: &RunState) -> Option<End> {
-        let deadline = Instant::now() + CERTIFICATE_BUDGET;
+    fn ticket_title(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        deadline: Instant,
+    ) -> io::Result<Option<String>> {
+        let path = repo
+            .top
+            .join(".adlc/changes")
+            .join(&st.run)
+            .join("ticket.json");
+        // The run folder, changes, and .adlc must also be real directories.
+        let Some(bytes) = self.read_record(path, deadline, 3)? else {
+            return Ok(None);
+        };
+        let ticket = adlc_ticket::ticket::from_bytes(&bytes, &st.run)
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+        Ok(ticket["title"].as_str().map(str::to_owned))
+    }
+
+    fn finished(&self, repo: &Repo, st: &RunState, deadline: Instant) -> Option<End> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let Ok(bytes) = self.read_record(dir.join("pull-request.json"), deadline) else {
+        let Ok(bytes) = self.read_record(dir.join("pull-request.json"), deadline, 0) else {
             return Some(End::Uncertified);
         };
         let Ok(pull) = bytes
@@ -135,9 +145,10 @@ impl CertificateMemo {
                 return None;
             }
         }
-        let certified = self
-            .certified(repo, st, bytes, dir, deadline)
-            .unwrap_or(false);
+        let certified = !st.eval
+            && self
+                .certified(repo, st, bytes, dir, deadline)
+                .unwrap_or(false);
         Some(match number {
             Some(number) => End::PullRequest { number, certified },
             None => End::Hold { certified },
@@ -153,7 +164,7 @@ impl CertificateMemo {
         deadline: Instant,
     ) -> Option<bool> {
         let close = self
-            .read_record(dir.join(state::CLOSE_RESULT_FILE), deadline)
+            .read_record(dir.join(state::CLOSE_RESULT_FILE), deadline, 0)
             .ok()??;
         let state::CloseResult::Pass { branch, subject } = serde_json::from_slice(&close).ok()?
         else {
@@ -186,7 +197,12 @@ impl CertificateMemo {
         Some(certified)
     }
 
-    fn read_record(&self, path: PathBuf, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
+    fn read_record(
+        &self,
+        path: PathBuf,
+        deadline: Instant,
+        parent_checks: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
         let timeout = || io::Error::from(io::ErrorKind::TimedOut);
         if Instant::now() >= deadline {
             return Err(timeout());
@@ -198,7 +214,7 @@ impl CertificateMemo {
             let result = reader
                 .try_lock()
                 .map_err(|_| io::Error::from(io::ErrorKind::WouldBlock))
-                .and_then(|_guard| read_regular_record(&path));
+                .and_then(|_guard| read_regular_record(&path, parent_checks));
             let _ = send.send(result);
         })?;
         receive
@@ -207,7 +223,16 @@ impl CertificateMemo {
     }
 }
 
-fn read_regular_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
+fn read_regular_record(path: &Path, parent_checks: usize) -> io::Result<Option<Vec<u8>>> {
+    let parents: Vec<_> = path.ancestors().skip(1).take(parent_checks).collect();
+    for parent in parents.into_iter().rev() {
+        match parent.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() && !link_like(&metadata) => {}
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
     match path.symlink_metadata() {
         Ok(metadata) if safe_record(&metadata) => {}
         Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
@@ -242,13 +267,17 @@ fn read_regular_record(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn safe_record(metadata: &std::fs::Metadata) -> bool {
+    metadata.is_file() && !link_like(metadata) && metadata.len() <= RECORD_LIMIT
+}
+
+fn link_like(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const REPARSE_POINT: u32 = 0x0400;
         if metadata.file_attributes() & REPARSE_POINT != 0 {
-            return false;
+            return true;
         }
     }
-    metadata.is_file() && metadata.len() <= RECORD_LIMIT
+    metadata.file_type().is_symlink()
 }
