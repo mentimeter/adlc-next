@@ -55,6 +55,12 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
     assert!(prompt.contains("Read `## Outside states` against the diff. Flag each state with no test and no reason, and flag a missing section if the diff touches an outside dependency."));
 }
 
+#[test]
+fn tests_prompt_flags_tests_of_docs_wording() {
+    let prompt = include_str!("../reviewers/tests.md");
+    assert!(prompt.contains("Flag a new test that only checks the wording of docs or copy"));
+}
+
 use adlc_models::ModelsConfig;
 use adlc_review::{
     packet::Packet,

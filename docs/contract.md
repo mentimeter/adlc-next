@@ -178,6 +178,10 @@ with `-c` and a script that is one of those, or a search or `test` after a leadi
 and says: "Check N only proves that something is gone. Add a Done-when outcome for the behavior that stays, with a
 check that runs it." The planner brief says the same.
 
+**Proposed (#587).** Docs changes need no test. The planner brief says not to test the wording of docs text, so
+a spec lists a docs change without a Done-when check of its wording. The `tests` reviewer flags a new test that only
+checks docs or copy text.
+
 A check runs without a shell. The core splits it into words with POSIX shell quoting rules. Single quotes keep
 their contents literal. Double quotes keep their contents literal but refuse `$`, a backtick and `\`. Parts next to
 each other join into one word. `""` is an empty word. Unquoted `[` and `]` pass as written; the core never expands
