@@ -495,6 +495,7 @@ pub const SPECS: &[Spec] = &[
             req("ticket", Ty::NonEmptyStr),
             req("statements", Ty::StrList),
             opt("head", Ty::Obj),
+            opt("usageFixture", Ty::Obj),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -522,6 +523,19 @@ pub const SPECS: &[Spec] = &[
                     ],
                     "head",
                 )?;
+            }
+            if let Some(fixture) = v.get("usageFixture") {
+                check_fields(
+                    fixture,
+                    &[
+                        req("ref", Ty::OneOf(&["present-empty"])),
+                        req("expect", Ty::OneOf(&["error"])),
+                    ],
+                    "usageFixture",
+                )?;
+                if v["statements"].as_array().is_none_or(|s| s.len() != 1) {
+                    return Err("usageFixture needs exactly one statement".into());
+                }
             }
             Ok(())
         },

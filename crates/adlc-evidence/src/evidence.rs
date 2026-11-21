@@ -45,6 +45,66 @@ pub fn usage_bytes_safe(bytes: &[u8], known: &[&str]) -> bool {
         })
 }
 
+/// Result of checking the closing statement's usage evidence against local objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageCheck {
+    NoEntries,
+    NotChecked,
+    Checked,
+}
+
+/// Checks usage evidence locally, without fetching or changing refs.
+pub fn check_usage(repo: &Path, ticket: &str) -> Result<UsageCheck, Error> {
+    let mut digests = Vec::new();
+    for (commit, bytes) in crate::read_chain(repo, ticket)? {
+        let statement = crate::statement::decode(&commit, &bytes)?;
+        if !crate::closing(&statement.predicate.step) {
+            continue;
+        }
+        for entry in statement
+            .predicate
+            .evidence
+            .into_iter()
+            .filter(|e| e.name == "usage")
+        {
+            let hex = entry.digest.strip_prefix("sha256:").filter(|hex| {
+                hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            }).ok_or_else(|| Error::new(
+                "The usage evidence digest is malformed.",
+                "Restore the original certificate ref or re-run the close, then verify again.",
+            ))?;
+            digests.push(hex.to_owned());
+        }
+    }
+    if digests.is_empty() {
+        return Ok(UsageCheck::NoEntries);
+    }
+    let reference = git::reference(&format!("evidence/{}", sha::shard(ticket)), ticket)?;
+    let Some(commit) = git::resolve(repo, &reference)? else {
+        return Ok(UsageCheck::NotChecked);
+    };
+    for hex in digests {
+        let path = format!("{commit}:sha256/{hex}");
+        let error = || {
+            Error::new(
+                format!("The usage evidence blob sha256:{hex} is missing or does not match."),
+                format!(
+                    "Restore the evidence ref {reference} from the remote with git fetch, or re-run the close, then verify again."
+                ),
+            )
+        };
+        let kind = git::output(repo, &["cat-file", "-t", &path], &[])?;
+        if !kind.status.success() || kind.stdout != b"blob\n" {
+            return Err(error());
+        }
+        let blob = git::output(repo, &["cat-file", "blob", &path], &[])?;
+        if !blob.status.success() || sha::hex(&blob.stdout) != hex {
+            return Err(error());
+        }
+    }
+    Ok(UsageCheck::Checked)
+}
+
 /// Stores raw bytes by SHA-256, retaining existing files. Diff copies are refused.
 pub fn put_evidence(
     repo: &Path,

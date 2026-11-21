@@ -4,6 +4,205 @@ mod support;
 use adlc_evidence::*;
 use evidence_support::*;
 
+mod usage_local_check {
+    use super::*;
+
+    const TICKET: &str = "T-usage-local";
+    const BYTES: &[u8] = br#"{"schema":"adlc.usage/1","usage":"synthetic"}"#;
+
+    fn fixture(usage: Option<&str>) -> Repo {
+        let repo = Repo::new();
+        let evidence = usage.map(|digest| EvidenceRef {
+            name: "usage".into(),
+            digest: digest.into(),
+        });
+        let statement = Statement {
+            _type: STATEMENT_TYPE.into(),
+            predicate_type: PREDICATE_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: subject(&repo.0, "HEAD", None).unwrap(),
+            }],
+            predicate: Predicate {
+                eval: false,
+                ticket: TICKET.into(),
+                step: "minimal".into(),
+                result: StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: evidence.into_iter().collect(),
+                tool: Tool {
+                    version: "0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-01-01T00:00:00Z".into(),
+            },
+        };
+        append(&repo.0, TICKET, statement, &Signer::Unsigned).unwrap();
+        repo
+    }
+
+    fn evidence_ref() -> String {
+        format!("refs/adlc/evidence/{}/{TICKET}", shard(TICKET))
+    }
+
+    fn command(repo: &Repo, mode: &str) -> std::process::Output {
+        support::command()
+            .current_dir(&repo.0)
+            .args(["verify", "--chain", TICKET, "--mode", mode])
+            .output()
+            .unwrap()
+    }
+
+    fn report(repo: &Repo) -> Vec<u8> {
+        let repo = adlc_core::git::discover(&repo.0).unwrap();
+        let report = adlc_core::signing::chain_report(&repo, TICKET, &Verify::Unsigned).unwrap();
+        format!("{}\n", serde_json::to_string(&report.signatures).unwrap()).into_bytes()
+    }
+
+    fn rewrite_evidence(repo: &Repo, hex: &str, bytes: Option<&[u8]>) {
+        let listing = if let Some(bytes) = bytes {
+            let out = evidence_support::output(&repo.0, &["hash-object", "-w", "--stdin"], bytes);
+            assert!(out.status.success());
+            let blob = String::from_utf8(out.stdout).unwrap();
+            format!("100644 blob {}\t{hex}\n", blob.trim())
+        } else {
+            String::new()
+        };
+        let tree = evidence_support::output(&repo.0, &["mktree"], listing.as_bytes());
+        assert!(tree.status.success());
+        let subtree = String::from_utf8(tree.stdout).unwrap();
+        let root = evidence_support::output(
+            &repo.0,
+            &["mktree"],
+            format!("040000 tree {}\tsha256\n", subtree.trim()).as_bytes(),
+        );
+        assert!(root.status.success());
+        let root = String::from_utf8(root.stdout).unwrap();
+        let commit = evidence_support::output(
+            &repo.0,
+            &["commit-tree", root.trim(), "-m", "test evidence"],
+            b"",
+        );
+        assert!(commit.status.success());
+        let commit = String::from_utf8(commit.stdout).unwrap();
+        git(&repo.0, &["update-ref", &evidence_ref(), commit.trim()]);
+    }
+
+    #[test]
+    fn usage_local_check_matching_blob() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code));
+            assert_eq!(out.stdout, report(&repo));
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("usage: checked"),
+                "{:?}",
+                out
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_missing_blob_fails_both_modes() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        rewrite_evidence(&repo, &digest[7..], None);
+        for mode in ["warn", "enforce"] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(1), "{mode}: {out:?}");
+            assert_eq!(out.stdout, report(&repo));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("usage") && (err.contains("fetch") || err.contains("close")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_changed_blob_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        rewrite_evidence(&repo, &digest[7..], Some(b"changed"));
+        for mode in ["warn", "enforce"] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(1), "{mode}: {out:?}");
+            assert_eq!(out.stdout, report(&repo));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("usage") && (err.contains("fetch") || err.contains("close")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_absent_ref() {
+        let repo = fixture(Some(&sha256(BYTES)));
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code));
+            assert_eq!(out.stdout, report(&repo));
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("usage: not checked (no local evidence ref)"),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_old_certificate_is_unchanged() {
+        let repo = fixture(None);
+        for (mode, code) in [("warn", 0), ("enforce", 1)] {
+            let out = command(&repo, mode);
+            assert_eq!(out.status.code(), Some(code));
+            assert_eq!(out.stdout, report(&repo));
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains("usage: no entries"),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_malformed_digest_fails_closed() {
+        for digest in [
+            "sha256:abc".to_string(),
+            format!("sha256:{}", "A".repeat(64)),
+            format!("sha256:{}", "g".repeat(64)),
+            format!("sha256:{}", "a".repeat(65)),
+            format!("sha1:{}", "a".repeat(64)),
+        ] {
+            let repo = fixture(Some(&digest));
+            for local in [false, true] {
+                if local {
+                    rewrite_evidence(&repo, &"a".repeat(64), None);
+                }
+                for mode in ["warn", "enforce"] {
+                    let out = command(&repo, mode);
+                    assert_eq!(
+                        out.status.code(),
+                        Some(1),
+                        "{digest} {local} {mode}: {out:?}"
+                    );
+                    assert_eq!(out.stdout, report(&repo));
+                    assert!(
+                        String::from_utf8_lossy(&out.stderr).contains("usage"),
+                        "{out:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn verify_chain_only_allows_express_from_the_run_base() {
     for allowed in [false, true] {

@@ -28,6 +28,79 @@ fn statements_vectors() {
 }
 
 #[test]
+fn usage_vectors() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let Some(bin) = core::bin_or_skip("usage_vectors") else {
+        return;
+    };
+    for case in cases("evidence/statements.jsonl") {
+        let Some(fixture) = case.value.get("usageFixture") else {
+            continue;
+        };
+        assert_eq!(fixture["ref"], "present-empty");
+        let scratch = fixture::Scratch::new(&scratch_base(), "usage-vector").unwrap();
+        let git = |args: &[&str], input: &[u8]| {
+            let mut child = core::isolated_command("git")
+                .current_dir(&scratch.path)
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "--quiet"], b"");
+        let bytes = format!("{}\n", case.value["statements"][0].as_str().unwrap());
+        let blob = git(&["hash-object", "-w", "--stdin"], bytes.as_bytes());
+        let tree = git(
+            &["mktree"],
+            format!("100644 blob {blob}\tstatement.json\n").as_bytes(),
+        );
+        let commit = git(&["commit-tree", &tree, "-m", "fixture"], b"");
+        let ticket = case.str("ticket");
+        git(
+            &["update-ref", &format!("refs/adlc/cert/{ticket}"), &commit],
+            b"",
+        );
+        let shard = format!("{:x}", Sha256::digest(ticket.as_bytes()));
+        git(
+            &[
+                "update-ref",
+                &format!("refs/adlc/evidence/{}/{ticket}", &shard[..2]),
+                &commit,
+            ],
+            b"",
+        );
+        let mut input = input_of(&case, &["expect", "usageFixture"]);
+        input["usageRepo"] = json!(scratch.path);
+        let replies =
+            core::run_jsonl(&bin, &["conformance", "statements"], None, &[input], QUICK).unwrap();
+        assert_eq!(
+            replies[0]["usageOutcome"],
+            fixture["expect"],
+            "{}: {}",
+            case.at(),
+            replies[0]
+        );
+    }
+}
+
+#[test]
 fn scrub_vectors() {
     let Some(bin) = core::bin_or_skip("scrub_vectors") else {
         return;

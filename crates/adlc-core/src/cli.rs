@@ -568,14 +568,25 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 }
             }
         }
-        Ok(report)
+        Ok((report, repo.top))
     })();
     match result {
-        Ok(report) => {
+        Ok((report, top)) => {
             println!(
                 "{}",
                 serde_json::to_string(&report.signatures).expect("serializable report")
             );
+            match adlc_evidence::check_usage(&top, chain) {
+                Ok(adlc_evidence::UsageCheck::Checked) => eprintln!("usage: checked"),
+                Ok(adlc_evidence::UsageCheck::NotChecked) => {
+                    eprintln!("usage: not checked (no local evidence ref)")
+                }
+                Ok(adlc_evidence::UsageCheck::NoEntries) => eprintln!("usage: no entries"),
+                Err(error) => {
+                    eprintln!("adlc-next: {error}");
+                    return Ok(1);
+                }
+            }
             Ok(
                 if mode == "enforce"
                     && report.signatures.summary != "certified"

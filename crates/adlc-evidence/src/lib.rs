@@ -26,8 +26,8 @@ pub use chain::{
 };
 pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
 pub use evidence::{
-    local_refs, publish, publish_plan_branch, push, put_evidence, remove_created_refs,
-    set_reviewed, usage_bytes_safe,
+    UsageCheck, check_usage, local_refs, publish, publish_plan_branch, push, put_evidence,
+    remove_created_refs, set_reviewed, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
