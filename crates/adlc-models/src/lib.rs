@@ -23,7 +23,8 @@ pub mod stub;
 pub mod usage;
 
 pub use call::{
-    JudgeAnswer, JudgeSource, SystemOneAsk, call_judge, call_judge_with, call_role, judge_source,
+    JudgeAnswer, JudgeSource, SystemOneAsk, call_judge, call_judge_once_with_ask, call_judge_with,
+    call_role, judge_source,
 };
 pub use config::{ConfigError, ModelsConfig};
 pub use defaults::{DEFAULT_MODELS, JEV};

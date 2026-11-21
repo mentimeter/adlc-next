@@ -251,6 +251,19 @@ pub fn call_judge_once(
     call_judge_once_with(provider, cfg, step, packet, schema, spend, None, None)
 }
 
+/// Select the judge as usual and make at most one model call, with a System One ask.
+pub fn call_judge_once_with_ask(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    ask: Option<&SystemOneAsk>,
+) -> JudgeAnswer {
+    call_judge_once_with(provider, cfg, step, packet, schema, spend, ask, None)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn call_judge_once_with(
     provider: &dyn Provider,
