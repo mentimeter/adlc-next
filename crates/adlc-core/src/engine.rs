@@ -1173,14 +1173,27 @@ impl Engine {
             && (crate::statements::checked(open.id) || open.id == "minimal"))
             || crate::second_opinion_step::review_like(open.id)
         {
-            Some(timing::phase("clean-before", || {
-                crate::statements::require_clean(
-                    repo,
-                    open.id,
-                    crate::statements::DONE_CLEAN_NEXT,
-                )?;
+            let result = timing::phase("clean-before", || {
+                if matches!(open.id, "test-first" | "mutation") {
+                    crate::statements::require_clean_in_scope(
+                        repo,
+                        open.id,
+                        &open.may_write_for(&st.run),
+                    )?;
+                } else {
+                    crate::statements::require_clean(
+                        repo,
+                        open.id,
+                        crate::statements::DONE_CLEAN_NEXT,
+                    )?;
+                }
                 crate::statements::head(repo)
-            })?)
+            });
+            if matches!(open.id, "test-first" | "mutation") {
+                Some(self.scoped_clean_result(st, repo, open.id, result)?)
+            } else {
+                Some(result?)
+            }
         } else {
             None
         };
@@ -1225,12 +1238,14 @@ impl Engine {
                 refusal.next,
             ));
         }
+        let run = st.run.clone();
+        let answers = st.answers.clone();
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
-            run: &st.run,
-            state_dir: &state::run_dir(&repo.common_dir, &st.run),
-            answers: &st.answers,
+            run: &run,
+            state_dir: &state::run_dir(&repo.common_dir, &run),
+            answers: &answers,
             on_done: true,
         };
         if matches!(open.id, "plan" | "questions" | "plan-approval")
@@ -1309,9 +1324,22 @@ impl Engine {
             }
         };
         let clean = if let Some(head) = checked_head {
-            let clean = timing::phase("clean-after", || {
-                crate::statements::clean_head(repo, open.id)
-            })?;
+            let result = timing::phase("clean-after", || {
+                if matches!(open.id, "test-first" | "mutation") {
+                    crate::statements::clean_head_in_scope(
+                        repo,
+                        open.id,
+                        &open.may_write_for(&st.run),
+                    )
+                } else {
+                    crate::statements::clean_head(repo, open.id)
+                }
+            });
+            let clean = if matches!(open.id, "test-first" | "mutation") {
+                self.scoped_clean_result(st, repo, open.id, result)?
+            } else {
+                result?
+            };
             if clean.head() != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
@@ -1739,6 +1767,53 @@ impl Engine {
             announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
         })?;
         Ok(())
+    }
+
+    fn scoped_clean_result<T>(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        result: Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        match result {
+            Ok(value) => {
+                if st
+                    .planning_dirty
+                    .as_ref()
+                    .is_some_and(|dirty| dirty.step == step)
+                {
+                    st.planning_dirty = None;
+                }
+                Ok(value)
+            }
+            Err(refusal)
+                if refusal.code == "uncommitted-changes"
+                    && refusal.next == crate::statements::OUT_OF_SCOPE_NEXT =>
+            {
+                let marker = state::PlanningDirty {
+                    step: step.into(),
+                    message: refusal.message.clone(),
+                };
+                let repeated = st.planning_dirty.as_ref() == Some(&marker);
+                let refusal = if repeated {
+                    let next = if st.flail.get(step).copied().unwrap_or(0) + 1 >= FLAIL_LIMIT {
+                        format!(
+                            "{} Retry will not help until these paths are committed or ignored on the base branch; reply stop.",
+                            refusal.next
+                        )
+                    } else {
+                        refusal.next
+                    };
+                    self.flail(st, repo, step, refusal.code, refusal.message, next)
+                } else {
+                    refusal
+                };
+                st.planning_dirty = Some(marker);
+                Err(refusal)
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run

@@ -220,6 +220,18 @@ pub(crate) fn clean_head<'a>(repo: &'a Repo, step: &str) -> Result<CleanHead<'a>
     })
 }
 
+pub(crate) fn clean_head_in_scope<'a>(
+    repo: &'a Repo,
+    step: &str,
+    may_write: &[String],
+) -> Result<CleanHead<'a>, Refusal> {
+    require_clean_in_scope(repo, step, may_write)?;
+    Ok(CleanHead {
+        repo,
+        head: head(repo)?,
+    })
+}
+
 pub(crate) fn require_clean_or_head(
     repo: &Repo,
     step: &str,
@@ -240,6 +252,50 @@ pub(crate) fn require_clean_or_head(
 
 pub fn require_clean(repo: &Repo, step: &str, next: (&str, &str)) -> Result<(), Refusal> {
     require_clean_with_baseline(repo, step, next).map(|_| ())
+}
+
+pub(crate) const OUT_OF_SCOPE_NEXT: &str = "This step cannot commit these paths, and done may create them again. Tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
+
+pub(crate) fn require_clean_in_scope(
+    repo: &Repo,
+    step: &str,
+    may_write: &[String],
+) -> Result<(), Refusal> {
+    let baseline = crate::ignore_baseline::for_step(repo, step)?;
+    let mut hidden = Vec::new();
+    let mut changed = Vec::new();
+    collect(
+        &repo.top,
+        "",
+        0,
+        step,
+        baseline.as_ref(),
+        &mut hidden,
+        &mut changed,
+    )?;
+    if !hidden.is_empty() {
+        return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT);
+    }
+    let outside: Vec<_> = changed
+        .iter()
+        .filter(|path| {
+            !may_write
+                .iter()
+                .any(|glob| adlc_paths::glob::matches(glob, path))
+        })
+        .map(String::as_str)
+        .collect();
+    if !outside.is_empty() {
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            format!(
+                "Cannot record `{step}`: changes outside this step's commit scope: {}.",
+                list_paths(&outside)
+            ),
+            OUT_OF_SCOPE_NEXT,
+        ));
+    }
+    clean_paths(step, hidden, changed, DONE_CLEAN_NEXT)
 }
 
 /// Also returns the untracked-ignore baseline the check used; `start` saves it (#509).

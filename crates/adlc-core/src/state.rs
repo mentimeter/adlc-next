@@ -83,6 +83,7 @@ pub struct SignalBase {
     pub start_head: Option<String>,
 }
 
+/// Remembers planning dirt and test-first or mutation out-of-scope refusals.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanningDirty {
     pub step: String,
