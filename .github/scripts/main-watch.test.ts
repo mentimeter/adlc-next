@@ -46,7 +46,7 @@ test("green main is left alone, or comments and closes the marked issue", () => 
   assert.ok(actions[0].body.includes(`[aaaaaaa](${root}/commit/${sha})`));
 });
 
-for (const name of ["rust (ubuntu-latest)", "rust (macos-latest)", "secret-scan", "scripts", "unknown job"]) {
+for (const name of ["rust (ubuntu-latest)", "rust (ubuntu-latest, checks)", "rust (ubuntu-latest, tests 2/4)", "rust (macos-latest)", "secret-scan", "scripts", "unknown job"]) {
   test(`${name} blocks main`, () => {
     const action = created({ jobs: [job(name)] });
     assert.deepEqual(action.labels, ["main-red"]);

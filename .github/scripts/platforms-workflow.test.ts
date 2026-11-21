@@ -98,10 +98,30 @@ test("the platform workflow runs pull request code with a read-only token", () =
   }
 });
 
-test("the platform suites run the same steps as the required Linux job", () => {
+test("the platform suites run the same steps as the required Linux jobs", () => {
   // The steps, without the blank lines and comments before the next job.
   const steps = (text: string) => text.slice(text.indexOf("    steps:")).replace(/(?:\n(?: {2}#.*)?)+$/, "");
-  assert.equal(steps(job(platforms, "macos")), steps(job(ci, "rust")));
+  const mac = steps(job(platforms, "macos"));
+  const nextest = "      - name: cargo nextest\n        run: cargo nextest run --locked --workspace --profile ci\n\n";
+  assert.ok(mac.includes(nextest));
+  assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
+  const shards = job(ci, "rust-tests");
+  const setup = mac.slice(0, mac.indexOf("      - name: cargo fmt"));
+  assert.ok(steps(shards).startsWith(setup));
+  assert.match(shards, /^ {4}timeout-minutes: 30$/m);
+  const matrix = shards.match(/^ {8}shard: \[([\d, ]+)\]$/m);
+  assert.ok(matrix);
+  const numbers = matrix[1].split(",").map((value) => Number(value.trim()));
+  assert.ok(numbers.length > 0);
+  assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
+  assert.match(shards, /^ {6}fail-fast: false$/m);
+  assert.match(shards, /run: cargo nextest run --locked --workspace --profile ci --partition slice:\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+  assert.match(shards, /run: cargo nextest list --locked --workspace --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
+  assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
+  assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
+  assert.match(shards, /if-no-files-found: error/);
+  assert.match(shards, /shards: \$\{\{ steps\.count\.outputs\.shards \}\}/);
+  assert.match(shards, /shards=\$\{\{ strategy\.job-total \}\}/);
   assert.match(job(platforms, "macos"), /^ {4}name: on request \/ rust \(macos-latest\)$/m);
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
 });
@@ -116,9 +136,29 @@ test("no on-request check can stand in for a CI check", () => {
   for (const name of names) assert.ok(!ciNames.includes(name), name);
 });
 
-test("CI runs one Linux Rust job and no macOS or Windows job", () => {
-  assert.match(job(ci, "rust"), /^ {8}os: \[ubuntu-latest\]$/m);
+test("CI requires every Linux Rust job and runs no macOS or Windows job", () => {
+  const result = job(ci, "rust");
+  assert.match(result, /^ {4}name: rust \(ubuntu-latest\)$/m);
+  assert.match(result, /^ {4}needs: \[rust-checks, rust-tests\]$/m);
+  assert.match(result, /^ {4}if: always\(\)$/m);
+  assert.match(result, /CHECKS: \$\{\{ needs\.rust-checks\.result \}\}/);
+  assert.match(result, /TESTS: \$\{\{ needs\.rust-tests\.result \}\}/);
+  assert.match(result, /if \[ "\$CHECKS" != success \] \|\| \[ "\$TESTS" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
+  assert.match(result, /pattern: nextest-shard-\*/);
+  assert.match(result, /SHARDS: \$\{\{ needs\.rust-tests\.outputs\.shards \}\}/);
+  assert.match(result, /node \.github\/scripts\/shard-coverage\.ts shard-artifacts "\$SHARDS"/);
+  for (const name of ["rust", "rust-checks", "rust-tests", "scripts", "secret-scan"]) {
+    assert.match(job(ci, name), /runs-on: ubuntu-latest/);
+  }
   assert.doesNotMatch(ci, /macos|windows/);
   assert.match(ci, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {2}merge_group:\n {2}workflow_dispatch:\n/m);
-  for (const name of ["scripts", "secret-scan"]) assert.match(job(ci, name), /runs-on: ubuntu-latest/);
+});
+
+test("only the Linux result job has the required Rust check name", () => {
+  const jobs = [...ci.matchAll(/^ {2}(rust(?:-[\w-]+)?):$/gm)].map((match) => match[1]);
+  assert.deepEqual(jobs, ["rust-checks", "rust-tests", "rust"]);
+  const names = jobs.map((name) => job(ci, name).match(/^ {4}name: (.+)$/m)?.[1]);
+  for (const name of names) assert.ok(name?.startsWith("rust (ubuntu-latest"), name);
+  assert.equal(names.filter((name) => name === "rust (ubuntu-latest)").length, 1);
+  assert.equal(names[2], "rust (ubuntu-latest)");
 });

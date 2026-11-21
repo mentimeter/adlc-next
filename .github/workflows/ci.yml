@@ -21,16 +21,12 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The ruleset requires the check names rust (ubuntu-latest) and secret-scan. Keep them
-  # stable. macOS and Windows run only on request, in platforms.yml.
+  # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
+  # is also required. macOS and Windows run only on request, in platforms.yml.
   # See docs/decisions/0414-lean-private-ci.md.
-  rust:
-    name: rust (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  rust-checks:
+    name: rust (ubuntu-latest, checks)
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,15 +45,87 @@ jobs:
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
-      - name: cargo nextest
-        run: cargo nextest run --locked --workspace --profile ci
-
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
 
       # nextest does not run doc tests.
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc
+
+  rust-tests:
+    name: rust (ubuntu-latest, tests ${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # This list is the single source for the number of shards.
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.count.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: cargo nextest
+        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+
+      # A failed run already fails the result job; only successful runs need coverage artifacts.
+      - name: List the full suite
+        run: cargo nextest list --locked --workspace --profile ci --message-format json > target/nextest/ci/list.json
+
+      - name: Save the shard count
+        id: count
+        run: echo "shards=${{ strategy.job-total }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-shard-${{ matrix.shard }}
+          path: |
+            target/nextest/ci/junit.xml
+            target/nextest/ci/list.json
+          if-no-files-found: error
+          retention-days: 1
+
+  rust:
+    name: rust (ubuntu-latest)
+    needs: [rust-checks, rust-tests]
+    # always(), not !cancelled(): a cancelled run must still run and fail.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every Linux job to pass
+        env:
+          CHECKS: ${{ needs.rust-checks.result }}
+          TESTS: ${{ needs.rust-tests.result }}
+        run: |
+          echo "checks: $CHECKS, tests: $TESTS"
+          if [ "$CHECKS" != success ] || [ "$TESTS" != success ]; then
+            echo "A Linux job did not pass. Open its log." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-shard-*
+          path: shard-artifacts
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Check shard coverage
+        env:
+          SHARDS: ${{ needs.rust-tests.outputs.shards }}
+        run: node .github/scripts/shard-coverage.ts shard-artifacts "$SHARDS"
 
   # The TypeScript scripts under .github/scripts. Node runs them as they are;
   # TypeScript only type-checks them.
