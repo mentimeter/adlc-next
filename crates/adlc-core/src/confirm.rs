@@ -724,6 +724,14 @@ pub(crate) fn request(
     )
 }
 
+fn pending_run(pending: &Value) -> Result<Option<&str>, Refusal> {
+    match pending.get("run") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(run)) if crate::ids::is_ticket_id(run) => Ok(Some(run)),
+        Some(_) => Err(io_error("invalid run")),
+    }
+}
+
 pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> bool {
     allowed_session_with_state(repo, pending, answerer, None)
 }
@@ -744,7 +752,10 @@ fn allowed_session_with_state(
     if child && (answerer == requester || !ancestor(repo, requester, answerer)) {
         return false;
     }
-    if let Some(run) = pending["run"].as_str() {
+    let Ok(run) = pending_run(pending) else {
+        return false;
+    };
+    if let Some(run) = run {
         if let Some(st) = archive {
             return ancestor(repo, &st.session, answerer);
         }
@@ -867,12 +878,10 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Request a new confirmation.",
         ));
     };
+    let pending_run_id = pending_run(&pending)?;
     let mut archive_eval = false;
     let allowed = if pending["kind"] == "archive" {
-        let run = pending["run"]
-            .as_str()
-            .filter(|run| crate::ids::is_ticket_id(run))
-            .ok_or_else(|| io_error("invalid run"))?;
+        let run = pending_run_id.ok_or_else(|| io_error("invalid run"))?;
         let paths = archive_paths(repo, run)?;
         let dir = state::run_dir(&repo.common_dir, run);
         let run_lock = state::archive_lock(&dir)?;
@@ -897,7 +906,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         ));
     }
     let archive_run = (pending["kind"] == "archive")
-        .then(|| pending["run"].as_str())
+        .then_some(pending_run_id)
         .flatten();
     if archive_eval
         || state::find_open_runs_of_except(&repo.common_dir, answerer, archive_run)
@@ -937,9 +946,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     }
     let result = match pending["kind"].as_str() {
         Some("stop") => {
-            let run = pending["run"]
-                .as_str()
-                .ok_or_else(|| io_error("missing run"))?;
+            let run = pending_run(&pending)?.ok_or_else(|| io_error("missing run"))?;
             crate::stop::stop_confirmed(
                 repo,
                 &state::run_dir(&repo.common_dir, run),
@@ -998,9 +1005,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
 }
 
 fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
-    let run = pending["run"]
-        .as_str()
-        .ok_or_else(|| io_error("missing run"))?;
+    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
@@ -1101,10 +1106,7 @@ fn recover_archive_move(
 }
 
 fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
-    let run = pending["run"]
-        .as_str()
-        .filter(|run| crate::ids::is_ticket_id(run))
-        .ok_or_else(|| io_error("invalid run"))?;
+    let run = pending_run(pending)?.ok_or_else(|| io_error("invalid run"))?;
     let source = state::run_dir(&repo.common_dir, run);
     let paths = archive_paths(repo, run)?;
     let lock = state::archive_lock(&source)?;
