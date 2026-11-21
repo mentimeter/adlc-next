@@ -1,0 +1,388 @@
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod signing_fixture;
+mod support;
+
+use adlc_models::stub::{Response, Stub};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn secret(part: &str) -> String {
+    ["synthetic", part, &std::process::id().to_string()].join("-")
+}
+
+fn completion(model: &str, reason: &str) -> Response {
+    let answer = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":reason},
+        {"signal":"unclear-request","verdict":"none","reason":"clear"}
+    ]});
+    Response::json(
+        200,
+        json!({"model":model,"choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )
+}
+
+fn repo(label: &str) -> PathBuf {
+    let root = support::scratch_repo(label);
+    support::signing::signal_repo(&root);
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"models":{"strengths":{"cheap":"acme/small"}}}"#,
+    )
+    .unwrap();
+    let out = Command::new("git")
+        .args(["add", "."])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Fixture",
+        ])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    root
+}
+
+fn start(
+    root: &Path,
+    gateway: &Stub,
+    endpoint: &Stub,
+    gateway_key: &str,
+    endpoint_key: &str,
+) -> Value {
+    start_with_model(
+        root,
+        gateway,
+        endpoint,
+        gateway_key,
+        endpoint_key,
+        Some("acme/endpoint"),
+    )
+}
+
+fn start_with_model(
+    root: &Path,
+    gateway: &Stub,
+    endpoint: &Stub,
+    gateway_key: &str,
+    endpoint_key: &str,
+    model: Option<&str>,
+) -> Value {
+    let mut command = support::command();
+    command
+        .args(["start", "Edit README.md"])
+        .current_dir(root)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
+        .env_remove("GH_CONFIG_DIR")
+        .env("ADLC_NEXT_SESSION", "endpoint-test")
+        .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
+        .env("ADLC_AI_GATEWAY_URL", gateway.url())
+        .env("AI_GATEWAY_API_KEY", gateway_key)
+        .env("ADLC_JUDGE_URL", endpoint.url())
+        .env("ADLC_JUDGE_API_KEY", endpoint_key);
+    if let Some(model) = model {
+        command.env("ADLC_JUDGE_MODEL", model);
+    } else {
+        command.env_remove("ADLC_JUDGE_MODEL");
+    }
+    let out = command.output().unwrap();
+    serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
+}
+
+fn evidence(root: &Path, started: &Value) -> String {
+    let dir = root.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    ["log.jsonl", "spend.jsonl", "signals.json"]
+        .iter()
+        .map(|name| std::fs::read_to_string(dir.join(name)).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key() {
+    const CHILD: &str = "ADLC_TEST_DIGEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let repo = std::env::var_os("ADLC_TEST_DIGEST_REPO").unwrap();
+        let config = std::env::var_os("ADLC_TEST_DIGEST_CONFIG").unwrap();
+        let mode = adlc_core::eval::EvalMode::load(Path::new(&repo), Path::new(&config)).unwrap();
+        println!("digest={}", mode.record().gateway_digest.unwrap());
+        return;
+    }
+    let root = support::scratch_repo("eval-endpoint-digest");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("eval-endpoint-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.json");
+    std::fs::write(&path, r#"{"schema":"adlc.eval/1","questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}}"#).unwrap();
+    let digest = |url: &str, model: &str, key: &str| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("ADLC_TEST_DIGEST_REPO", &root)
+            .env("ADLC_TEST_DIGEST_CONFIG", &path)
+            .env("ADLC_JUDGE_URL", url)
+            .env("ADLC_JUDGE_MODEL", model)
+            .env("ADLC_JUDGE_API_KEY", key)
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env_remove("ADLC_AI_GATEWAY_URL")
+            .env_remove("ADLC_CURL")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split("digest=")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let key = secret("digest-a");
+    let first = digest("https://first.example.test/v1", "acme/first", &key);
+    assert_ne!(
+        first,
+        digest("https://second.example.test/v1", "acme/first", &key)
+    );
+    assert_ne!(
+        first,
+        digest("https://first.example.test/v1", "acme/second", &key)
+    );
+    assert_eq!(
+        first,
+        digest(
+            "https://first.example.test/v1",
+            "acme/first",
+            &secret("digest-b")
+        )
+    );
+}
+
+#[test]
+fn endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys() {
+    if signing_fixture::isolated(
+        "endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys",
+    ) {
+        return;
+    }
+    let root = repo("judge-endpoint-success");
+    let endpoint_key = secret("endpoint");
+    let endpoint = Stub::start(vec![completion("acme/endpoint", &endpoint_key)]);
+    let gateway = Stub::start(vec![]);
+    let started = start(&root, &gateway, &endpoint, "", &endpoint_key);
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(endpoint.requests().len(), 1);
+    assert!(endpoint.catalogue_requests().is_empty());
+    assert!(gateway.requests().is_empty());
+    let saved = evidence(&root, &started);
+    assert!(
+        saved.contains("acme/endpoint") && saved.contains("\"source\":\"jev\""),
+        "{saved}"
+    );
+    assert!(saved.contains("127.0.0.1"), "{saved}");
+    assert!(!saved.contains(&endpoint_key), "{saved}");
+}
+
+#[test]
+fn endpoint_defaults_to_the_preferred_model() {
+    if signing_fixture::isolated("endpoint_defaults_to_the_preferred_model") {
+        return;
+    }
+    let root = repo("judge-endpoint-default");
+    let endpoint = Stub::start(vec![completion(adlc_models::JEV, "ok")]);
+    let gateway = Stub::start(vec![]);
+    let started = start_with_model(&root, &gateway, &endpoint, "", &secret("endpoint"), None);
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(endpoint.requests().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&endpoint.requests()[0].body).unwrap()["model"],
+        adlc_models::JEV
+    );
+}
+
+#[test]
+fn unusable_endpoint_reply_falls_back_once() {
+    if signing_fixture::isolated("unusable_endpoint_reply_falls_back_once") {
+        return;
+    }
+    let root = repo("judge-endpoint-unusable");
+    let endpoint = Stub::start(vec![Response::json(
+        200,
+        json!({"model":"acme/endpoint","choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )]);
+    let gateway = Stub::start(vec![completion("acme/small", "fallback")]);
+    let started = start(
+        &root,
+        &gateway,
+        &endpoint,
+        &secret("gateway"),
+        &secret("endpoint"),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(endpoint.requests().len(), 1);
+    assert_eq!(gateway.requests().len(), 1);
+    let saved = evidence(&root, &started);
+    assert!(
+        saved.contains("unusable reply") && saved.contains("acme/small"),
+        "{saved}"
+    );
+    let spend = std::fs::read_to_string(root.join(format!(
+        ".git/adlc-next/runs/{}/spend.jsonl",
+        started["run"].as_str().unwrap()
+    )))
+    .unwrap();
+    assert_eq!(spend.lines().count(), 2);
+}
+
+#[test]
+fn pinned_judge_ignores_the_endpoint() {
+    if signing_fixture::isolated("pinned_judge_ignores_the_endpoint") {
+        return;
+    }
+    let root = repo("judge-endpoint-pinned");
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"models":{"roles":{"judge":"acme/pinned"}}}"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", ".adlc/config.json"])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Pin judge"
+            ])
+            .current_dir(&root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let endpoint = Stub::start(vec![completion("acme/endpoint", "unused")]);
+    let gateway = Stub::start(vec![completion("acme/pinned", "synthetic")]);
+    let started = start(
+        &root,
+        &gateway,
+        &endpoint,
+        &secret("gateway"),
+        &secret("endpoint"),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    assert!(endpoint.requests().is_empty());
+    assert_eq!(gateway.requests().len(), 1);
+    let saved = evidence(&root, &started);
+    assert!(
+        saved.contains("acme/pinned") && saved.contains("\"source\":\"pinned\""),
+        "{saved}"
+    );
+}
+
+#[test]
+fn fallback_scrubs_overlapping_gateway_and_endpoint_keys() {
+    if signing_fixture::isolated("fallback_scrubs_overlapping_gateway_and_endpoint_keys") {
+        return;
+    }
+    let root = repo("judge-overlapping-keys");
+    let gateway_key = secret("gateway");
+    let marker = ["private", "suffix", &std::process::id().to_string()].join("-");
+    let endpoint_key = format!("{gateway_key}-{marker}");
+    let endpoint = Stub::start(vec![Response::text(500, "unavailable".into())]);
+    let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":endpoint_key},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
+    let gateway = Stub::start(vec![Response::json(
+        200,
+        json!({"model":"acme/small","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )]);
+    let started = start(&root, &gateway, &endpoint, &gateway_key, &endpoint_key);
+    assert_eq!(started["ok"], true, "{started}");
+    let saved = evidence(&root, &started);
+    assert!(!saved.contains(&marker), "{saved}");
+}
+
+#[test]
+fn endpoint_failure_falls_back_to_gateway_and_scrubs_both_keys() {
+    if signing_fixture::isolated("endpoint_failure_falls_back_to_gateway_and_scrubs_both_keys") {
+        return;
+    }
+    let root = repo("judge-endpoint-failure");
+    let endpoint_key = secret("endpoint");
+    let gateway_key = secret("gateway");
+    let endpoint = Stub::start(vec![Response::text(
+        500,
+        format!("failure {endpoint_key} {gateway_key}"),
+    )]);
+    let gateway = Stub::start(vec![completion(
+        "acme/small",
+        &format!("{endpoint_key} {gateway_key}"),
+    )]);
+    let started = start(&root, &gateway, &endpoint, &gateway_key, &endpoint_key);
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(endpoint.requests().len(), 1);
+    assert_eq!(gateway.requests().len(), 1);
+    let saved = evidence(&root, &started);
+    assert!(
+        saved.contains("acme/small") && saved.contains("\"source\":\"fallback\""),
+        "{saved}"
+    );
+    assert!(saved.contains("127.0.0.1"), "{saved}");
+    assert!(
+        !saved.contains(&endpoint_key) && !saved.contains(&gateway_key),
+        "{saved}"
+    );
+    let dir = root.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["event"] == "model-fallback")
+        .unwrap();
+    let reason = event["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("ADLC_JUDGE_URL") && reason.contains("ADLC_JUDGE_API_KEY"),
+        "{reason}"
+    );
+    assert!(!reason.contains("AI_GATEWAY_API_KEY"), "{reason}");
+}

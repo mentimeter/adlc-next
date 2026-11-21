@@ -30,6 +30,144 @@ fn provider(stub: &Stub) -> GatewayProvider {
 }
 
 #[test]
+fn unlisted_only_cheap_judge_is_called_when_no_alternative_is_listed() {
+    let cfg = support::config();
+    let stub = Stub::with_catalogue(
+        vec![Response::json(200, support::completion())],
+        Response::json(200, json!({"data":[]})),
+    );
+    let answer = ask(&provider(&stub), &cfg, None);
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "acme/small");
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn non_language_jev_uses_the_next_listed_cheap_model() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![Response::json(200, support::completion())],
+        Response::json(
+            200,
+            json!({"data":[{"id":JEV,"type":"embedding"},{"id":"globex/small"}]}),
+        ),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests()[0].body).unwrap()["model"],
+        "globex/small"
+    );
+}
+
+#[test]
+fn judge_discovery_respects_the_provider_deadline() {
+    use std::time::{Duration, Instant};
+    struct SlowDiscovery {
+        provider: GatewayProvider,
+        deadline: Instant,
+    }
+    impl Provider for SlowDiscovery {
+        fn deadline(&self) -> Option<Instant> {
+            Some(self.deadline)
+        }
+        fn lists(&self, _: &ModelId) -> Option<bool> {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        }
+        fn lists_with_deadline(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
+            self.provider.lists_with_deadline(model, deadline)
+        }
+        fn lists_as_non_language_with_deadline(&self, model: &ModelId, deadline: Instant) -> bool {
+            self.provider
+                .lists_as_non_language_with_deadline(model, deadline)
+        }
+        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+            self.provider.send(request)
+        }
+        fn send_with_deadline(
+            &self,
+            request: &ModelRequest,
+            deadline: Instant,
+        ) -> Result<ModelReply, ProviderError> {
+            self.provider.send_with_deadline(request, deadline)
+        }
+    }
+    let stub = Stub::with_catalogue(vec![], Response::stall(Duration::from_secs(2)));
+    let start = Instant::now();
+    let provider = SlowDiscovery {
+        provider: provider(&stub),
+        deadline: start + Duration::from_millis(200),
+    };
+    let answer = ask(&provider, &support::config(), None);
+    assert!(matches!(answer.reply, Err(ProviderError::Timeout { .. })));
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn fallback_source_judge_does_not_retry_without_a_full_call_budget() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::stall(std::time::Duration::from_secs(2)),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"acme/small"},{"id":"globex/small"}]}),
+        ),
+    );
+    let provider = provider(&stub)
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(61));
+    let answer = ask(&provider, &cfg, None);
+    assert!(answer.reply.is_err());
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn unpinned_cheap_judge_retries_the_next_strength_model() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(
+            200,
+            json!({"data":[{"id":"acme/small"},{"id":"globex/small"}]}),
+        ),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&requests[1].body).unwrap()["model"],
+        "globex/small"
+    );
+    let log = std::fs::read_to_string(spend.with_file_name("log.jsonl")).unwrap();
+    assert!(
+        log.contains("model-fallback") && log.contains("HTTP 404"),
+        "{log}"
+    );
+}
+
+#[test]
 fn uses_jev_when_listed_without_effort_at_cheap_timeout() {
     let cfg = ModelsConfig::from_config_json(Some(
         r#"{"models":{"effort":{"cheap":"low","frontier":"high"},"roles":{"judge":{"strength":"frontier","effort":"custom"}}}}"#,
@@ -69,6 +207,55 @@ fn falls_back_when_missing_or_catalogue_unknown() {
         assert_eq!(requests[0].model.as_str(), "acme/small");
         assert_eq!(requests[0].timeout, Strength::Cheap.timeout());
     }
+}
+
+#[test]
+fn preferred_failure_skips_unlisted_cheap_model_before_fallback_call() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":["acme/small","globex/small"]}}}"#,
+    ))
+    .unwrap();
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(200, json!({"data":[{"id":JEV},{"id":"globex/small"}]})),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &cfg, Some(&spend));
+    assert!(answer.reply.is_ok());
+    assert_eq!(answer.model.as_str(), "globex/small");
+    assert_eq!(stub.requests().len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&stub.requests()[1].body).unwrap()["model"],
+        "globex/small"
+    );
+}
+
+#[test]
+fn preferred_judge_failure_records_the_model_switch() {
+    let stub = Stub::with_catalogue(
+        vec![
+            Response::text(404, "unavailable".into()),
+            Response::json(200, support::completion()),
+        ],
+        Response::json(200, json!({"data":[{"id":JEV},{"id":"acme/small"}]})),
+    );
+    let spend = support::spend_path();
+    let answer = ask(&provider(&stub), &support::config(), Some(&spend));
+    assert!(answer.reply.is_ok());
+    let event: Value = serde_json::from_str(
+        std::fs::read_to_string(spend.with_file_name("log.jsonl"))
+            .unwrap()
+            .trim(),
+    )
+    .unwrap();
+    assert_eq!(event["event"], "model-fallback");
+    assert_eq!(event["role"], "judge");
+    assert_eq!(event["from"], JEV);
+    assert_eq!(event["to"], "acme/small");
+    assert!(event["reason"].as_str().unwrap().contains("HTTP 404"));
 }
 
 #[test]

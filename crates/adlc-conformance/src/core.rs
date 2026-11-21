@@ -28,6 +28,9 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     command.env("ADLC_NEXT_REPOS", "");
     for name in [
         "AI_GATEWAY_API_KEY",
+        "ADLC_JUDGE_URL",
+        "ADLC_JUDGE_API_KEY",
+        "ADLC_JUDGE_MODEL",
         "ADLC_AI_GATEWAY_URL",
         "ADLC_CURL",
         "ADLC_NEXT_STEP_TABLE",

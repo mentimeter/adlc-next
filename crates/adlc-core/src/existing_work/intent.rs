@@ -115,11 +115,7 @@ pub fn decide(title: &str, body: &str, commits: &[Commit]) -> Intent {
 }
 
 pub fn file(title: &str, body: &str, commits: &[Commit]) -> String {
-    let known: Vec<String> = ["GH_TOKEN", "GITHUB_TOKEN", "AI_GATEWAY_API_KEY"]
-        .iter()
-        .filter_map(|key| std::env::var(key).ok())
-        .filter(|s| !s.is_empty())
-        .collect();
+    let known = adlc_evidence::known_from_env();
     let known: Vec<&str> = known.iter().map(String::as_str).collect();
     let mut result = String::new();
     for text in std::iter::once(cap(title, 200))

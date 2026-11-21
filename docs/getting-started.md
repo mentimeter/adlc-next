@@ -53,8 +53,15 @@ It also installs the `adlc-next-user-config` skill to view or change personal se
 Prerequisite checks say `ok` or `missing`. Missing pieces name fixes; they do not prevent the install.
 Read those lines even when the exit code is zero. Curl and config-folder checks may also print warnings.
 
-Set `AI_GATEWAY_API_KEY` securely in the environment of the shell or app that starts OpenCode.
-Without it, the judge falls back: every change asks questions and needs plan approval.
+Set `AI_GATEWAY_API_KEY` securely in the environment of the shell or app that starts OpenCode. Without it,
+provider reviews cannot run and the gateway fallback is unavailable.
+
+You can optionally give the judge a compatible chat-completions endpoint, such as a router or the model's own API. Set
+`ADLC_JUDGE_URL` to its HTTPS base ending in `/v1` and set `ADLC_JUDGE_API_KEY` securely in that same environment.
+`ADLC_JUDGE_MODEL` is optional; without it the judge uses its default preferred model. A pinned judge ignores the
+endpoint. If the endpoint fails, the judge tries its configured cheap model through the gateway. Without a usable judge,
+the core adds uncertain signals conservatively, so more changes ask questions and need plan approval.
+
 A GUI launch can have a different PATH and environment from your terminal. Set `ADLC_NEXT_BIN` to the absolute
 binary path if needed. For existing-work reads and the core's pull-request client, `GH_TOKEN` takes priority over
 `GITHUB_TOKEN`; if neither is set, the core can use your `gh` login. The core does not pass `GH_ENTERPRISE_TOKEN` or
@@ -85,6 +92,11 @@ suggested command or type your own. The core commits only `.adlc/config.json` an
 approval prompt. That commit still counts as a trust-root change.
 If you gave the wrong command, edit and commit `.adlc/config.json` on the run branch in your terminal before
 approving, then call `done` or `next`. The next approval prompt shows the corrected command.
+
+Model strength lists can name alternatives in order. Packet-only roles skip models the catalogue reports missing when
+an alternative is listed, and can try one more after a qualifying failure if time remains. A resolved pin does not fall back.
+Doctor shows a known unlisted-model fallback for packet-only roles;
+`log.jsonl` and `spend.jsonl` show the switches and calls. Repository-reading roles still use the harness.
 
 In a TypeScript monorepo, define `typecheck:affected` in the root `package.json` to check only affected
 packages. The TypeScript pack prefers it to the repo-wide check when its text and root package manager
@@ -149,7 +161,8 @@ statement chain instead, use `adlc-next verify --chain TICKET --mode enforce --r
 - **Signing missing:** set `git config user.signingkey` and `git config gpg.format` for your key. A noreply email
   cannot supply the allowed signing domain. Do not turn off signing just to pass a check.
 - **Gateway missing or unexpected approval:** pass `AI_GATEWAY_API_KEY` through to the OpenCode server and its children.
-- **Authentication missing:** install `gh`, run `gh auth login`, and check push access to `origin`.
+- **Authentication missing:** install `gh`, run `gh auth login`, and check push access to `origin`. If a separate
+  `XDG_CONFIG_HOME` hides the login, set `GH_CONFIG_DIR` to its existing `gh` login folder in the server environment.
 - **Pack tool missing (`pack-tools` or `setup`):** follow the printed fix from the repository root. For TypeScript,
   install the development dependencies (for example, `npm ci`). Call `done` again, or reply `retry` if the run is
   waiting for you.

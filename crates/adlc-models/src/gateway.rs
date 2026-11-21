@@ -18,6 +18,7 @@ static CATALOGUES: OnceLock<Mutex<BTreeMap<String, Catalogue>>> = OnceLock::new(
 
 pub struct GatewayProvider {
     key: ApiKey,
+    scrub_keys: Vec<ApiKey>,
     base: String,
     curl: OsString,
     deadline: Option<Instant>,
@@ -49,6 +50,9 @@ impl GatewayProvider {
             }
         };
         let mut provider = Self::new(key, &base)?;
+        if let Some(key) = ApiKey::judge_from_env() {
+            provider = provider.with_scrub_key(key);
+        }
         provider.curl = crate::curl::curl_program();
         Ok(provider)
     }
@@ -58,6 +62,7 @@ impl GatewayProvider {
         crate::curl::validate_base(base)?;
         Ok(Self {
             key,
+            scrub_keys: Vec::new(),
             base: base.trim_end_matches('/').into(),
             curl: "curl".into(),
             deadline: None,
@@ -76,9 +81,30 @@ impl GatewayProvider {
         self
     }
 
+    pub fn with_scrub_key(mut self, key: ApiKey) -> Self {
+        self.scrub_keys.push(key);
+        self
+    }
+
+    fn keys(&self) -> Vec<&ApiKey> {
+        let mut keys: Vec<_> = std::iter::once(&self.key)
+            .chain(self.scrub_keys.iter())
+            .collect();
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        keys
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        self.keys()
+            .into_iter()
+            .fold(text.to_owned(), |text, key| key.scrub(&text))
+    }
+
     /// Use at the final output/log boundary as well as inside the HTTP client.
     pub fn scrub_value(&self, value: &Value) -> Value {
-        self.key.scrub_value(value)
+        self.keys()
+            .into_iter()
+            .fold(value.clone(), |value, key| key.scrub_value(&value))
     }
 
     /// Cache discovery failures too. Holding the lock prevents concurrent duplicate GETs.
@@ -88,24 +114,60 @@ impl GatewayProvider {
     }
 
     fn catalogue_entries(&self) -> Catalogue {
-        let mut cache = CATALOGUES
-            .get_or_init(|| Mutex::new(BTreeMap::new()))
-            .lock()
-            .expect("gateway catalogue lock");
-        cache
-            .entry(self.base.clone())
-            .or_insert_with(|| self.fetch_catalogue())
-            .clone()
+        self.catalogue_entries_until(self.deadline)
     }
 
-    fn fetch_catalogue(&self) -> Catalogue {
+    fn catalogue_entries_until(&self, deadline: Option<Instant>) -> Catalogue {
+        let deadline = match (deadline, self.deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let timeout = || ProviderError::Timeout {
+            call_limit: CATALOGUE_TIMEOUT,
+            message: "The model catalogue deadline expired.".into(),
+            next: "Check the connection and retry.",
+        };
+        let mutex = CATALOGUES.get_or_init(|| Mutex::new(BTreeMap::new()));
+        let mut cache = if let Some(deadline) = deadline {
+            loop {
+                match mutex.try_lock() {
+                    Ok(cache) => break cache,
+                    Err(std::sync::TryLockError::Poisoned(_)) => panic!("gateway catalogue lock"),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            return Err(timeout());
+                        }
+                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                    }
+                }
+            }
+        } else {
+            mutex.lock().expect("gateway catalogue lock")
+        };
+        if let Some(cached) = cache.get(&self.base) {
+            return cached.clone();
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(timeout());
+        }
+        let result = self.fetch_catalogue(deadline);
+        if deadline.is_none_or(|deadline| Instant::now() < deadline) {
+            cache.insert(self.base.clone(), result.clone());
+        }
+        result
+    }
+
+    fn fetch_catalogue(&self, deadline: Option<Instant>) -> Catalogue {
         let request = build_curl_get(&self.key, &self.base, "models", CATALOGUE_TIMEOUT)?;
         let (status, text) =
-            crate::curl::send_until(&self.curl, &request, &self.key, self.deadline)?;
+            crate::curl::send_until(&self.curl, &request, &self.key, deadline, &|text| {
+                self.scrub(text)
+            })?;
         if !(200..300).contains(&status) {
             let body = match serde_json::from_str::<Value>(&text) {
-                Ok(value) => self.key.scrub_value(&value).to_string(),
-                Err(_) => self.key.scrub(&text),
+                Ok(value) => self.scrub_value(&value).to_string(),
+                Err(_) => self.scrub(&text),
             };
             return Err(ProviderError::Http { status, body });
         }
@@ -120,7 +182,7 @@ impl GatewayProvider {
             if ModelId::parse(id).is_ok() {
                 let non_language = item["type"].as_str().is_some_and(|kind| kind != "language");
                 entries
-                    .entry(self.key.scrub(id))
+                    .entry(self.scrub(id))
                     .and_modify(|other| *other |= non_language)
                     .or_insert(non_language);
             }
@@ -130,6 +192,14 @@ impl GatewayProvider {
 }
 
 impl Provider for GatewayProvider {
+    fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    fn scrub_value(&self, value: &Value) -> Value {
+        GatewayProvider::scrub_value(self, value)
+    }
+
     fn lists(&self, model: &ModelId) -> Option<bool> {
         self.catalogue_entries()
             .ok()
@@ -143,7 +213,33 @@ impl Provider for GatewayProvider {
             .unwrap_or(false)
     }
 
+    fn lists_with_deadline(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
+        self.catalogue_entries_until(Some(deadline))
+            .ok()
+            .map(|entries| entries.contains_key(model.as_str()))
+    }
+
+    fn lists_as_non_language_with_deadline(&self, model: &ModelId, deadline: Instant) -> bool {
+        self.catalogue_entries_until(Some(deadline))
+            .ok()
+            .and_then(|entries| entries.get(model.as_str()).copied())
+            .unwrap_or(false)
+    }
+
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        self.send_with_deadline(
+            request,
+            self.deadline
+                .unwrap_or_else(|| Instant::now() + crate::curl::wall_limit(request.timeout)),
+        )
+    }
+
+    fn send_with_deadline(
+        &self,
+        request: &ModelRequest,
+        deadline: Instant,
+    ) -> Result<ModelReply, ProviderError> {
+        let deadline = self.deadline.map_or(deadline, |old| old.min(deadline));
         let mut body = json!({
             "model": request.model.as_str(),
             "messages": [{"role":"system","content":request.system},{"role":"user","content":request.packet}],
@@ -155,12 +251,14 @@ impl Provider for GatewayProvider {
         let request =
             build_curl_request_with_timeout(&self.key, &self.base, &body, request.timeout)?;
         let (status, text) =
-            crate::curl::send_until(&self.curl, &request, &self.key, self.deadline)?;
+            crate::curl::send_until(&self.curl, &request, &self.key, Some(deadline), &|text| {
+                self.scrub(text)
+            })?;
         if !(200..300).contains(&status) {
             // Decode error JSON before scrubbing too, so escaped copies cannot survive.
             let body = match serde_json::from_str::<Value>(&text) {
-                Ok(value) => self.key.scrub_value(&value).to_string(),
-                Err(_) => self.key.scrub(&text),
+                Ok(value) => self.scrub_value(&value).to_string(),
+                Err(_) => self.scrub(&text),
             };
             return Err(ProviderError::Http { status, body });
         }
@@ -189,10 +287,10 @@ impl Provider for GatewayProvider {
             .as_str()
             .ok_or_else(|| bad_metadata("The AI Gateway reply has no model id."))?;
         Ok(ModelReply {
-            answer: self.key.scrub_value(&answer),
+            answer: self.scrub_value(&answer),
             usage: parsed_usage,
-            model: self.key.scrub(model),
-            id: value["id"].as_str().map(|s| self.key.scrub(s)),
+            model: self.scrub(model),
+            id: value["id"].as_str().map(|s| self.scrub(s)),
         })
     }
 }

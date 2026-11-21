@@ -6,7 +6,7 @@ use crate::{
     state::{self, Question, RunState, SignalBase, WaitingFor},
     steps::{CheckCtx, Outcome, Step, StepTable},
 };
-use adlc_models::{GatewayProvider, ModelsConfig};
+use adlc_models::{JudgeProvider, ModelsConfig, Provider};
 use adlc_signals::{
     Diff, RepoRules, RuleOutcome, Signal, SignalId, SignalSet, Source, steps::RunSteps,
 };
@@ -874,7 +874,7 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
 }
 pub(crate) struct Judge {
     config: ModelsConfig,
-    provider: GatewayProvider,
+    provider: JudgeProvider,
     window: Option<JudgeWindow>,
 }
 
@@ -888,7 +888,7 @@ struct JudgeWindow {
 
 impl Judge {
     fn configured(config: ModelsConfig) -> Option<Self> {
-        let provider = GatewayProvider::from_env().ok()?;
+        let provider = JudgeProvider::from_env().ok()?;
         Some(Self {
             config,
             provider,
@@ -1978,11 +1978,13 @@ mod planted_tests {
                 r#"{"models":{"roles":{"judge":"example/judge"}}}"#,
             ))
             .unwrap(),
-            provider: GatewayProvider::new(
-                ApiKey::new(["synthetic", "key"].join("-")).unwrap(),
-                &stub.url(),
-            )
-            .unwrap(),
+            provider: JudgeProvider::from_gateway(
+                adlc_models::GatewayProvider::new(
+                    ApiKey::new(["synthetic", "key"].join("-")).unwrap(),
+                    &stub.url(),
+                )
+                .unwrap(),
+            ),
             window: None,
         }
         .with_budget(Duration::from_secs(1), true);

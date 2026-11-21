@@ -25,6 +25,24 @@ impl ApiKey {
         std::env::var(Self::ENV).ok().and_then(Self::new)
     }
 
+    pub fn judge_from_env() -> Option<Self> {
+        #[cfg(feature = "stub")]
+        if crate::stub::provider_env_disabled() {
+            return None;
+        }
+        std::env::var(crate::judge_endpoint::KEY_ENV)
+            .ok()
+            .and_then(Self::new)
+    }
+
+    pub fn scrub_ordered(keys: &[&Self], text: &str, marker: &str) -> String {
+        let mut keys = keys.to_vec();
+        keys.sort_by_key(|key| std::cmp::Reverse(key.len()));
+        keys.into_iter().fold(text.to_owned(), |text, key| {
+            key.scrub_with_marker(&text, marker)
+        })
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         self.scrub_with_marker(text, "<redacted>")
     }
@@ -46,6 +64,10 @@ impl ApiKey {
             ),
             other => other.clone(),
         }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub(crate) fn bearer(&self) -> String {

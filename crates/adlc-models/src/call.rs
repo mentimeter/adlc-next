@@ -1,6 +1,6 @@
 //! One provider-call path shared by packet-only roles. Resolve and route before calling.
 
-use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution, record};
+use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution};
 use serde_json::Value;
 use std::path::Path;
 
@@ -28,17 +28,53 @@ pub struct JudgeAnswer {
     pub note: Option<String>,
 }
 
+fn public_model(provider: &dyn Provider, model: &crate::ModelId) -> crate::ModelId {
+    let value = provider.scrub_value(&serde_json::json!(model.as_str()));
+    value
+        .as_str()
+        .and_then(|text| crate::ModelId::parse(text).ok())
+        .unwrap_or_else(|| crate::ModelId::parse("redacted/model").expect("valid model id"))
+}
+
+fn public_note(provider: &dyn Provider, note: Option<String>) -> Option<String> {
+    note.and_then(|note| {
+        provider
+            .scrub_value(&Value::String(note))
+            .as_str()
+            .map(str::to_owned)
+    })
+}
+
 /// Discover the judge without making a model call. Explicit model pins always win.
 pub fn judge_source(
     cfg: &crate::ModelsConfig,
     provider: &dyn Provider,
 ) -> (crate::ModelId, JudgeSource, Option<String>) {
+    judge_source_until(cfg, provider, None)
+}
+
+fn judge_source_until(
+    cfg: &crate::ModelsConfig,
+    provider: &dyn Provider,
+    deadline: Option<std::time::Instant>,
+) -> (crate::ModelId, JudgeSource, Option<String>) {
     let fallback = crate::resolve(cfg, &crate::Role::Judge);
     if fallback.strength.is_none() {
         return (fallback.model, JudgeSource::Pinned, None);
     }
+    if let Some((model, host)) = provider.preferred_judge() {
+        return (
+            model,
+            JudgeSource::Jev,
+            Some(format!("Jev via ADLC_JUDGE_URL ({host}).")),
+        );
+    }
     let jev = crate::ModelId::parse(crate::JEV).expect("built-in judge id");
-    let reason = match provider.lists(&jev) {
+    let listed = match deadline {
+        Some(deadline) => provider.lists_with_deadline(&jev, deadline),
+        None => provider.lists(&jev),
+    };
+    let reason = match listed {
         Some(true) => return (jev, JudgeSource::Jev, None),
         Some(false) => "Jev is not listed by the gateway",
         None => "Jev availability is unknown (no key or catalogue unavailable)",
@@ -56,6 +92,49 @@ pub fn call_judge(
     spend: Option<&Path>,
     usable: &dyn Fn(&Value) -> bool,
 ) -> JudgeAnswer {
+    let deadline = std::time::Instant::now() + judge_wall_limit(cfg);
+    let deadline = provider
+        .deadline()
+        .map_or(deadline, |old| old.min(deadline));
+    let (selected, source, note) = judge_source_until(cfg, provider, Some(deadline));
+    let resolution = crate::resolve(cfg, &crate::Role::Judge);
+    if source == JudgeSource::Fallback
+        || source == JudgeSource::Jev
+            && provider.preferred_judge().is_none()
+            && provider.lists_as_non_language_with_deadline(&selected, deadline)
+    {
+        let log = spend.map(|path| path.with_file_name("log.jsonl"));
+        let answer = call_with_fallback(
+            provider,
+            cfg,
+            &resolution,
+            FallbackCall {
+                step,
+                packet,
+                schema,
+                spend,
+                log: log.as_deref(),
+                builder_family: None,
+                reviewer_families: &[],
+                deadline: Some(deadline),
+            },
+        );
+        let note = if answer.resolution.model != resolution.model {
+            Some(format!(
+                "Judge fallback {} answers instead of {}.",
+                answer.resolution.model.as_str(),
+                resolution.model.as_str()
+            ))
+        } else {
+            note
+        };
+        return JudgeAnswer {
+            reply: answer.reply,
+            model: public_model(provider, &answer.resolution.model),
+            source: JudgeSource::Fallback,
+            note: public_note(provider, note),
+        };
+    }
     let first = call_judge_once(provider, cfg, step, packet, schema.clone(), spend);
     if first.source != JudgeSource::Jev
         || first.reply.as_ref().is_ok_and(|r| usable(&r.answer))
@@ -63,20 +142,56 @@ pub fn call_judge(
     {
         return first;
     }
-    let reason = match first.reply {
-        Ok(_) => "Jev returned an unusable reply".into(),
-        Err(error) => format!("Jev failed: {error}"),
+    let label = first
+        .note
+        .as_deref()
+        .map(|note| note.trim_end_matches('.'))
+        .unwrap_or("Jev");
+    let (reason, switch_reason) = match first.reply {
+        Ok(_) => (
+            format!("{label} returned an unusable reply"),
+            "unusable reply".to_owned(),
+        ),
+        Err(error) => (format!("{label} failed: {error}"), error.to_string()),
     };
-    let fallback = crate::resolve(cfg, &crate::Role::Judge);
+    let mut fallback = crate::resolve(cfg, &crate::Role::Judge);
+    if !usable_candidate(provider, &fallback.model, Some(deadline))
+        && let Some(candidate) = fallback_candidates(cfg, &fallback, None, &[])
+            .into_iter()
+            .find(|candidate| listed_candidate(provider, &candidate.model, Some(deadline)))
+    {
+        fallback = candidate;
+    }
+    let mut from = fallback.clone();
+    from.family = first.model.family().into();
+    from.model = first.model.clone();
+    let log = spend.map(|path| path.with_file_name("log.jsonl"));
+    if let Err(error) = record_fallback(provider, log.as_deref(), &from, &fallback, &switch_reason)
+    {
+        return JudgeAnswer {
+            reply: Err(error),
+            model: first.model,
+            source: JudgeSource::Jev,
+            note: first.note,
+        };
+    }
     let note = Some(format!(
         "{reason}; fallback {} answers.",
         fallback.model.as_str()
     ));
     JudgeAnswer {
-        reply: call_role(provider, &fallback, step, packet, schema, spend),
-        model: fallback.model,
+        reply: call_role_with_deadline(
+            provider,
+            &fallback,
+            step,
+            packet,
+            schema,
+            spend,
+            Some(deadline),
+        ),
+        model: public_model(provider, &fallback.model),
         source: JudgeSource::Fallback,
-        note,
+        note: public_note(provider, note),
     }
 }
 
@@ -91,8 +206,9 @@ pub fn call_judge_once(
 ) -> JudgeAnswer {
     let (model, mut source, mut note) = judge_source(cfg, provider);
     let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
+    let endpoint = source == JudgeSource::Jev && provider.preferred_judge().is_some();
     if source == JudgeSource::Jev {
-        if provider.lists_as_non_language(&model) {
+        if !endpoint && provider.lists_as_non_language(&model) {
             source = JudgeSource::Fallback;
             note = None;
         } else {
@@ -103,11 +219,27 @@ pub fn call_judge_once(
             resolution.timeout = crate::Strength::Cheap.timeout();
         }
     }
+    let endpoint_provider = PreferredJudge(provider);
+    let selected: &dyn Provider = if endpoint {
+        &endpoint_provider
+    } else {
+        provider
+    };
     JudgeAnswer {
-        reply: call_role(provider, &resolution, step, packet, schema, spend),
-        model: resolution.model,
+        reply: call_role(selected, &resolution, step, packet, schema, spend),
+        model: public_model(provider, &resolution.model),
         source,
-        note,
+        note: public_note(provider, note),
+    }
+}
+
+struct PreferredJudge<'a>(&'a dyn Provider);
+impl Provider for PreferredJudge<'_> {
+    fn send(&self, request: &crate::ModelRequest) -> Result<ModelReply, ProviderError> {
+        self.0.send_preferred_judge(request)
+    }
+    fn scrub_value(&self, value: &Value) -> Value {
+        self.0.scrub_value(value)
     }
 }
 
@@ -120,6 +252,213 @@ pub fn judge_wall_limit(cfg: &crate::ModelsConfig) -> std::time::Duration {
     } else {
         call + crate::GatewayProvider::catalogue_wall_limit()
             + crate::GatewayProvider::call_wall_limit(crate::Strength::Cheap)
+    }
+}
+
+/// Candidate models after the selected model, in strength order.
+pub fn fallback_candidates(
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    builder_family: Option<&str>,
+    reviewer_families: &[String],
+) -> Vec<Resolution> {
+    let Some(strength) = resolution.strength else {
+        return vec![];
+    };
+    let models = &cfg.strengths[&strength];
+    let Some(start) = models.iter().position(|model| model == &resolution.model) else {
+        return vec![];
+    };
+    let mut candidates: Vec<_> = models
+        .iter()
+        .skip(start + 1)
+        .filter(|model| *model != &resolution.model)
+        .map(|model| {
+            let mut candidate = resolution.clone();
+            candidate.model = model.clone();
+            candidate.family = model.family().into();
+            candidate
+        })
+        .collect();
+    if matches!(resolution.role, crate::Role::SecondOpinion) {
+        candidates.retain(|candidate| Some(candidate.family.as_str()) != builder_family);
+        candidates.sort_by_key(|candidate| reviewer_families.contains(&candidate.family));
+    } else if matches!(resolution.role, crate::Role::Reviewer(_)) {
+        candidates.sort_by_key(|candidate| Some(candidate.family.as_str()) == builder_family);
+    }
+    candidates
+}
+
+pub struct FallbackCall<'a> {
+    pub step: &'a str,
+    pub packet: &'a str,
+    pub schema: Value,
+    pub spend: Option<&'a Path>,
+    pub log: Option<&'a Path>,
+    pub builder_family: Option<&'a str>,
+    pub reviewer_families: &'a [String],
+    pub deadline: Option<std::time::Instant>,
+}
+
+pub struct FallbackAnswer {
+    pub resolution: Resolution,
+    pub reply: Result<ModelReply, ProviderError>,
+}
+
+fn usable_candidate(
+    provider: &dyn Provider,
+    model: &crate::ModelId,
+    deadline: Option<std::time::Instant>,
+) -> bool {
+    match deadline {
+        Some(deadline) => {
+            provider.lists_with_deadline(model, deadline) != Some(false)
+                && !provider.lists_as_non_language_with_deadline(model, deadline)
+        }
+        None => provider.lists(model) != Some(false) && !provider.lists_as_non_language(model),
+    }
+}
+
+fn listed_candidate(
+    provider: &dyn Provider,
+    model: &crate::ModelId,
+    deadline: Option<std::time::Instant>,
+) -> bool {
+    match deadline {
+        Some(deadline) => {
+            provider.lists_with_deadline(model, deadline) == Some(true)
+                && !provider.lists_as_non_language_with_deadline(model, deadline)
+        }
+        None => provider.lists(model) == Some(true) && !provider.lists_as_non_language(model),
+    }
+}
+
+fn record_fallback(
+    provider: &dyn Provider,
+    log: Option<&Path>,
+    from: &Resolution,
+    to: &Resolution,
+    reason: &str,
+) -> Result<(), ProviderError> {
+    use std::io::Write;
+    let Some(log) = log else {
+        return Ok(());
+    };
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as u64);
+    let mut event = provider.scrub_value(&serde_json::json!({"ts":ts,"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    if let Some(fields) = event.as_object_mut() {
+        for value in fields.values_mut() {
+            if let Some(text) = value.as_str() {
+                *value = Value::String(adlc_evidence::scrub(text, &known));
+            }
+        }
+    }
+    if let Some(Value::String(reason)) = event.get_mut("reason")
+        && reason.len() > 500
+    {
+        let mut end = 497;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        reason.push_str("...");
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)?;
+        file.write_all(format!("{event}\n").as_bytes())?;
+        file.sync_all()
+    })();
+    result.map_err(|_| ProviderError::Transport {
+        message: "Cannot append model fallback to log.jsonl.".into(),
+        next: "Make the run folder writable, then retry.",
+    })
+}
+
+pub fn call_with_fallback(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    call: FallbackCall<'_>,
+) -> FallbackAnswer {
+    let deadline = match (call.deadline, provider.deadline()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let mut candidates =
+        fallback_candidates(cfg, resolution, call.builder_family, call.reviewer_families);
+    let mut selected = resolution.clone();
+    if resolution.strength.is_some()
+        && !usable_candidate(provider, &selected.model, deadline)
+        && let Some(index) = candidates
+            .iter()
+            .position(|candidate| listed_candidate(provider, &candidate.model, deadline))
+    {
+        let next = candidates[index].clone();
+        candidates.drain(..=index);
+        if let Err(error) = record_fallback(provider, call.log, &selected, &next, "not listed") {
+            return FallbackAnswer {
+                resolution: selected,
+                reply: Err(error),
+            };
+        }
+        selected = next;
+    }
+    let mut candidates = candidates
+        .into_iter()
+        .filter(|candidate| usable_candidate(provider, &candidate.model, deadline));
+    let first = call_role_with_deadline(
+        provider,
+        &selected,
+        call.step,
+        call.packet,
+        call.schema.clone(),
+        call.spend,
+        deadline,
+    );
+    let retry = match &first {
+        Err(ProviderError::Http { status, .. }) => {
+            matches!(status, 400 | 404 | 408 | 429 | 500..=599)
+        }
+        Err(ProviderError::Transport { .. } | ProviderError::BadReply { .. }) => true,
+        _ => false,
+    };
+    if retry
+        && let Some(next) = candidates.next()
+        && deadline.is_none_or(|deadline| {
+            deadline.saturating_duration_since(std::time::Instant::now()) >= next.timeout
+        })
+    {
+        let reason = first.as_ref().unwrap_err().to_string();
+        if let Err(error) = record_fallback(provider, call.log, &selected, &next, &reason) {
+            return FallbackAnswer {
+                resolution: selected,
+                reply: Err(error),
+            };
+        }
+        let reply = call_role_with_deadline(
+            provider,
+            &next,
+            call.step,
+            call.packet,
+            call.schema,
+            call.spend,
+            deadline,
+        );
+        return FallbackAnswer {
+            resolution: next,
+            reply,
+        };
+    }
+    FallbackAnswer {
+        resolution: selected,
+        reply: first,
     }
 }
 
@@ -252,11 +591,26 @@ pub fn call_role(
     schema: Value,
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
+    call_role_with_deadline(provider, resolution, step, packet, schema, spend, None)
+}
+
+fn call_role_with_deadline(
+    provider: &dyn Provider,
+    resolution: &Resolution,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    deadline: Option<std::time::Instant>,
+) -> Result<ModelReply, ProviderError> {
     if resolution.role.reads_repo() {
         return Err(ProviderError::HarnessRole);
     }
     let request = role_request(resolution, packet, schema);
-    let result = provider.send(&request);
+    let result = match deadline {
+        Some(deadline) => provider.send_with_deadline(&request, deadline),
+        None => provider.send(&request),
+    };
     let unknown = crate::Usage {
         tokens_in: 0,
         tokens_out: 0,
@@ -268,7 +622,9 @@ pub fn call_role(
         Err(_) => None,
     };
     if let (Some(path), Some(usage)) = (spend, usage)
-        && let Err(cause) = record(path, step, resolution, usage)
+        && let Err(cause) = crate::spend::record_with(path, step, resolution, usage, &|value| {
+            provider.scrub_value(value)
+        })
     {
         return Err(ProviderError::Spend {
             result: Box::new(result),

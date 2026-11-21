@@ -156,6 +156,8 @@ fn gateway_digest() -> String {
         ),
         (adlc_models::ApiKey::ENV, None),
         (adlc_models::GatewayProvider::CURL_ENV, None),
+        (adlc_models::judge_endpoint::URL_ENV, None),
+        (adlc_models::judge_endpoint::MODEL_ENV, None),
     ]
     .into_iter()
     .map(|(name, default)| {

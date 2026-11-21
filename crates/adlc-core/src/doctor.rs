@@ -130,12 +130,6 @@ pub fn prerequisite_checks(
             "AI_GATEWAY_API_KEY is not set",
             "set AI_GATEWAY_API_KEY in the shell or app that starts OpenCode",
         ),
-        (
-            "gh-auth",
-            auth,
-            "gh is missing, not signed in or did not answer within 5 seconds",
-            "gh auth login",
-        ),
     ]
     .into_iter()
     .map(|(name, ready, what, fix)| {
@@ -146,6 +140,27 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
+    let gh_line = if auth {
+        "gh-auth: ok".into()
+    } else {
+        let gh = env("GH_CONFIG_DIR").filter(|value| !value.is_empty());
+        let xdg = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
+        let failure =
+            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds";
+        if let Some(gh) = gh {
+            format!(
+                "{failure}; gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
+            )
+        } else if let Some(xdg) = xdg {
+            format!(
+                "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
+                Path::new(&xdg).join("gh").display()
+            )
+        } else {
+            format!("{failure}. Fix: gh auth login")
+        }
+    };
+    lines.push(gh_line);
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
         let enabled = value.trim().eq_ignore_ascii_case("true");
@@ -618,8 +633,13 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
 }
 
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
-    use adlc_models::{GatewayProvider, ModelsConfig, Role, resolve, resolve_reviewer};
+    use adlc_models::{GatewayProvider, ModelsConfig, Provider, Role, resolve, resolve_reviewer};
     let key = adlc_models::ApiKey::from_env();
+    let judge_key = adlc_models::ApiKey::judge_from_env();
+    let scrub = |line: &str| {
+        let keys: Vec<_> = key.iter().chain(judge_key.iter()).collect();
+        adlc_models::ApiKey::scrub_ordered(&keys, line, "<redacted>")
+    };
     let config = match std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok())
@@ -628,8 +648,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             Ok(config) => config,
             Err(error) => {
                 let line = format!("models: {} {}", error.message, error.next);
-                let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
-                writeln!(out, "{line}")?;
+                writeln!(out, "{}", scrub(&line))?;
                 return Ok(());
             }
         },
@@ -637,6 +656,17 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     };
     let builder = resolve(&config, &Role::Builder);
     let provider = GatewayProvider::from_env().ok();
+    let judge_provider = adlc_models::JudgeProvider::from_env().ok();
+    if std::env::var(adlc_models::judge_endpoint::URL_ENV)
+        .ok()
+        .is_some_and(|url| !url.trim().is_empty())
+        && judge_key.is_none()
+    {
+        writeln!(
+            out,
+            "judge-endpoint: missing: ADLC_JUDGE_API_KEY is not set. Fix: set ADLC_JUDGE_API_KEY, or unset ADLC_JUDGE_URL."
+        )?;
+    }
     let mut roles = vec![
         ("planner".into(), Role::Planner),
         ("builder".into(), Role::Builder),
@@ -657,13 +687,43 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         } else {
             resolve(&config, &role)
         };
+        let fallback = provider
+            .as_ref()
+            .and_then(|provider| {
+                if role.reads_repo() || resolution.strength.is_none() {
+                    return None;
+                }
+                let candidates = adlc_models::call::fallback_candidates(
+                    &config,
+                    &resolution,
+                    Some(&builder.family),
+                    &[],
+                );
+                if candidates.is_empty() || provider.lists(&resolution.model) != Some(false) {
+                    return None;
+                }
+                candidates
+                    .into_iter()
+                    .find(|candidate| {
+                        provider.lists(&candidate.model) != Some(false)
+                            && !provider.lists_as_non_language(&candidate.model)
+                    })
+                    .map(|candidate| {
+                        format!(
+                            ", fallback {} ({} not listed)",
+                            candidate.model.as_str(),
+                            resolution.model.as_str()
+                        )
+                    })
+            })
+            .unwrap_or_default();
         let mut model = resolution.model.clone();
         let mut effort = resolution.effort.as_deref();
         let mut strength = resolution.strength.map_or("pinned", |s| s.as_str());
         let mut note = resolution.note;
         if role == Role::Judge {
             let unknown = adlc_models::ScriptedProvider::new(vec![]);
-            let discovery: &dyn adlc_models::Provider = provider
+            let discovery: &dyn adlc_models::Provider = judge_provider
                 .as_ref()
                 .map(|p| p as &dyn adlc_models::Provider)
                 .unwrap_or(&unknown);
@@ -673,21 +733,39 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
                 effort = None;
                 strength = "cheap";
             }
-            note = Some(format!(
-                "{}{}",
-                source.as_str(),
-                reason.map(|r| format!(": {r}")).unwrap_or_default()
-            ));
+            note = if source == adlc_models::JudgeSource::Jev {
+                discovery
+                    .preferred_judge()
+                    .map(|(_, host)| {
+                        format!(
+                            "via ADLC_JUDGE_URL ({host}), fallback {}",
+                            resolution.model.as_str()
+                        )
+                    })
+                    .or_else(|| {
+                        Some(format!(
+                            "{}{}",
+                            source.as_str(),
+                            reason.map(|r| format!(": {r}")).unwrap_or_default()
+                        ))
+                    })
+            } else {
+                Some(format!(
+                    "{}{}",
+                    source.as_str(),
+                    reason.map(|r| format!(": {r}")).unwrap_or_default()
+                ))
+            };
         }
         let line = format!(
-            "model {name}: {} ({strength}, effort: {}){}",
+            "model {name}: {} ({strength}, effort: {}){}{}",
             model.as_str(),
             effort.unwrap_or("default"),
-            note.map(|n| format!("; {n}")).unwrap_or_default()
+            note.map(|n| format!("; {n}")).unwrap_or_default(),
+            fallback
         );
         // Configured values and discovery failures can contain an echoed key.
-        let line = key.as_ref().map(|key| key.scrub(&line)).unwrap_or(line);
-        writeln!(out, "{line}")?;
+        writeln!(out, "{}", scrub(&line))?;
     }
     Ok(())
 }

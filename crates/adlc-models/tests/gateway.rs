@@ -75,6 +75,19 @@ fn catalogue_get_shares_post_transport_without_a_body_or_argv_secret() {
 }
 
 #[test]
+fn curl_removes_the_judge_key_from_its_environment() {
+    let key = ApiKey::new(support::secret()).unwrap();
+    let request =
+        gateway::build_curl_request(&key, "http://127.0.0.1:12345/v1", &json!({})).unwrap();
+    let command = request.command("curl");
+    assert!(
+        command
+            .get_envs()
+            .any(|(name, value)| name == "ADLC_JUDGE_API_KEY" && value.is_none())
+    );
+}
+
+#[test]
 fn curl_keeps_key_and_body_in_stdin_not_argv() {
     let raw = support::secret();
     let key = ApiKey::new(raw.clone()).unwrap();
