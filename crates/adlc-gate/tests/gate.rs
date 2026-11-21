@@ -672,6 +672,162 @@ impl Fixture {
         )
     }
 }
+#[test]
+fn next_action_unknown_ticket_step() {
+    let mut f = Fixture::standard();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("unknown-step"));
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    f.chain(None, None, true);
+    assert_ticket_finding(
+        &f,
+        "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
+        "Use supported workflow steps, regenerate the ticket, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_symlinked_data_file() {
+    let mut f = Fixture::standard();
+    let mut tree = run_data_vectors::Tree::head(&f.repo);
+    tree.entry(
+        &f.repo,
+        format!(".adlc/changes/{ID}/ticket.json").as_bytes(),
+        "120000",
+        b"other-ticket.json",
+    );
+    f.head = tree.commit(&f.repo);
+    assert_ticket_finding(
+        &f,
+        "Expected a regular data file; remove the symlink or submodule.",
+        "Replace the symlink or submodule with a regular data file, commit it, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_invalid_statement_blob() {
+    let f = Fixture::standard();
+    let blob = String::from_utf8(git_bytes(
+        &f.repo.0,
+        &["hash-object", "-w", "--stdin"],
+        b"not JSON\n",
+    ))
+    .unwrap();
+    let tree = String::from_utf8(git_bytes(
+        &f.repo.0,
+        &["mktree"],
+        format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
+    ))
+    .unwrap();
+    let commit = git(
+        &f.repo.0,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "Synthetic invalid statement",
+        ],
+    );
+    git(
+        &f.repo.0,
+        &["update-ref", &format!("refs/adlc/cert/{ID}"), &commit],
+    );
+    assert_ticket_finding(
+        &f,
+        "statement is not valid JSON.",
+        "Restore the original certificate ref, then check the chain again.",
+    );
+}
+
+#[test]
+fn next_action_missing_spec() {
+    let f = Fixture::standard();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, _| {});
+    assert_ticket_finding(
+        &f,
+        "Restore spec.md before checking plan approval.",
+        "Restore spec.md on the pull request branch, commit it, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_invalid_spec() {
+    let mut f = Fixture::standard();
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), "Invalid spec\n");
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, _| {});
+    assert_ticket_finding(
+        &f,
+        "Fix the required headings in spec.md before checking plan approval.",
+        "Fix spec.md on the pull request branch, commit it, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_missing_local_certificate() {
+    let f = Fixture::standard();
+    assert_ticket_finding(
+        &f,
+        "Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.",
+        "Publish the ticket's certificate ref and check the remote and job token, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_unknown_statement() {
+    let f = Fixture::standard();
+    let mut steps = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "unknown-step");
+    f.chain_steps(&steps, true, |_, _| {});
+    assert_ticket_finding(
+        &f,
+        "Unknown statement step; use only contract 9.2 statement kinds and regenerate the certificate.",
+        "Use supported statement kinds and regenerate the certificate, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_non_utf8_spec() {
+    let mut f = Fixture::standard();
+    let path = format!(".adlc/changes/{ID}/spec.md");
+    std::fs::write(f.repo.0.join(&path), [0xff]).unwrap();
+    git(&f.repo.0, &["add", "--", &path]);
+    f.commit_index();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, _| {});
+    assert_ticket_finding(
+        &f,
+        "Fix spec.md: it must be UTF-8.",
+        "Save spec.md as UTF-8 on the pull request branch, commit it, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_policy_unchanged() {
+    let f = Fixture::new("not json");
+    let report = f.report(Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Refused);
+    assert!(
+        report
+            .text
+            .contains("Cannot parse trusted base config or policy; fix its JSON."),
+        "{}",
+        report.text
+    );
+    assert!(report.text.contains("Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify."), "{}", report.text);
+}
+
 fn assert_ticket_finding(f: &Fixture, message: &str, next: &str) {
     for (mode, verdict) in [(Mode::Warn, Verdict::Warn), (Mode::Enforce, Verdict::Fail)] {
         let report = f.report(mode);

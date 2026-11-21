@@ -13,7 +13,7 @@ pub trait GitRead {
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
         let reference = format!("refs/adlc/cert/{id}");
         let sha = resolve(self.repo(), &reference).map_err(|_| {
-            error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.")
+            error("Missing certificate ref; publish refs/adlc/cert for this ticket and check the remote and job token.", "Publish the ticket's certificate ref and check the remote and job token, then retry verify.")
         })?;
         run(view, &["update-ref", &reference, &sha], &[])?;
         Ok(())
@@ -26,10 +26,12 @@ impl GitRead for SafeGit {
     }
 }
 
-pub(crate) fn error(message: impl Into<String>) -> Error {
+pub(crate) const HISTORY_NEXT: &str = "Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify.";
+
+pub(crate) fn error(message: impl Into<String>, next: impl Into<String>) -> Error {
     Error {
         message: message.into(),
-        next: "Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify.".into(),
+        next: next.into(),
     }
 }
 
@@ -43,7 +45,12 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|_| error("Cannot run git; install git and retry verify."))?;
+        .map_err(|_| {
+            error(
+                "Cannot run git; install git and retry verify.",
+                "Install git on the runner, then retry verify.",
+            )
+        })?;
     let mut stdin = child.stdin.take().expect("piped stdin");
     let (written, out) = if input.is_empty() {
         drop(stdin);
@@ -57,7 +64,12 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
             (writer.join().expect("git input writer"), out)
         })
     };
-    let out = out.map_err(|_| error("Cannot read git's result."))?;
+    let out = out.map_err(|_| {
+        error(
+            "Cannot read git's result.",
+            "Check that git runs on the runner, then retry verify.",
+        )
+    })?;
     if !out.status.success() || written.is_err() {
         let operation = args.first().copied().unwrap_or("git");
         let next = match operation {
@@ -89,7 +101,12 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
 pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String, Error> {
     String::from_utf8(run(top, args, &[])?)
         .map(|s| s.trim().into())
-        .map_err(|_| error("Git returned non-UTF-8 data."))
+        .map_err(|_| {
+            error(
+                "Git returned non-UTF-8 data.",
+                "Check the clone's git configuration and git version, then retry verify.",
+            )
+        })
 }
 pub(crate) fn resolve(top: &Path, reference: &str) -> Result<String, Error> {
     text(
@@ -110,12 +127,18 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|_| error("Cannot compare statement ancestry; install git and retry."))?;
+        .map_err(|_| {
+            error(
+                "Cannot compare statement ancestry; install git and retry.",
+                "Install git on the runner, then retry verify.",
+            )
+        })?;
     match status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
         _ => Err(error(
             "Cannot compare statement ancestry; fetch the base, head and subject history, then retry.",
+            HISTORY_NEXT,
         )),
     }
 }
@@ -127,7 +150,12 @@ pub(crate) fn verbatim_patch_id(
 ) -> Result<String, Error> {
     let diff = adlc_evidence::run_data::change_diff(top, commit, change)?;
     let id = run(top, &["patch-id", "--verbatim"], &diff)?;
-    let id = std::str::from_utf8(&id).map_err(|_| error("Git returned non-UTF-8 data."))?;
+    let id = std::str::from_utf8(&id).map_err(|_| {
+        error(
+            "Git returned non-UTF-8 data.",
+            "Check the clone's git configuration and git version, then retry verify.",
+        )
+    })?;
     // An empty diff has no patch id and cannot equal a non-empty candidate diff.
     Ok(id.split_whitespace().next().unwrap_or_default().into())
 }
@@ -168,7 +196,7 @@ pub(crate) fn changed_frozen_paths(
             continue;
         }
         let path = fields.next().filter(|_| header.starts_with(b":")).ok_or_else(|| {
-            error("Invalid frozen-file diff; check git and fetch the full head history, then retry.")
+            error("Invalid frozen-file diff; check git and fetch the full head history, then retry.", HISTORY_NEXT)
         })?;
         let mut ancestor = path;
         loop {
@@ -185,6 +213,15 @@ pub(crate) fn changed_frozen_paths(
         }
     }
     Ok(changed)
+}
+
+fn create_view_directory(path: &Path) -> Result<(), Error> {
+    std::fs::create_dir(path).map_err(|_| {
+        error(
+            "Cannot create the isolated git view; check temporary-directory permissions.",
+            "Check temporary-directory permissions and free space, then retry verify.",
+        )
+    })
 }
 
 pub(crate) struct View {
@@ -210,12 +247,10 @@ impl View {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        std::fs::create_dir(&path).map_err(|_| {
-            error("Cannot create the isolated git view; check temporary-directory permissions.")
-        })?;
+        create_view_directory(&path)?;
         let view = Self { path, base, head };
         let target = view.path.to_str().ok_or_else(|| {
-            error("Unsupported temporary-directory path; set TMPDIR to a UTF-8 path, then retry verify.")
+            error("Unsupported temporary-directory path; set TMPDIR to a UTF-8 path, then retry verify.", "Set TMPDIR to a UTF-8 path, then retry verify.")
         })?;
         run(top, &["init", "--bare", "--quiet", target], &[])?;
         // Only the object database is shared. No config, attributes, hooks,
@@ -224,13 +259,19 @@ impl View {
         if objects.to_string_lossy().contains(['\n', '\r']) {
             return Err(error(
                 "Unsupported object-directory path; move the clone and retry.",
+                "Move the clone to a path without line breaks, then retry verify.",
             ));
         }
         std::fs::write(
             view.path.join("objects/info/alternates"),
             format!("{}\n", objects.display()),
         )
-        .map_err(|_| error("Cannot connect the isolated object database."))?;
+        .map_err(|_| {
+            error(
+                "Cannot connect the isolated object database.",
+                "Check temporary-directory permissions and free space, then retry verify.",
+            )
+        })?;
         Ok(view)
     }
 }
@@ -249,6 +290,7 @@ pub(crate) fn file(top: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8
     if !entry.starts_with(b"100644 blob ") && !entry.starts_with(b"100755 blob ") {
         return Err(error(
             "Expected a regular data file; remove the symlink or submodule.",
+            "Replace the symlink or submodule with a regular data file, commit it, then retry verify.",
         ));
     }
     Ok(Some(run(
@@ -275,7 +317,10 @@ impl GitRead for FetchingGit {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             || self.remote.is_empty()
         {
-            return Err(error("Use a remote name such as origin, then retry."));
+            return Err(error(
+                "Use a remote name such as origin, then retry.",
+                "Set the certificate remote to a valid remote name, then retry verify.",
+            ));
         }
         let key = format!("remote.{}.url", self.remote);
         let configured = text(&self.top, &["config", "--local", "--get", &key]);
@@ -289,7 +334,7 @@ impl GitRead for FetchingGit {
             .map(|p| format!("https://github.com/{p}"))
             .unwrap_or(url);
         let rest = url.strip_prefix("https://").ok_or_else(|| {
-            error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused.")
+            error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused.", "Set the certificate remote to an https://github.com/ URL, then retry verify.")
         })?;
         if !rest.starts_with("github.com/")
             || !rest
@@ -302,6 +347,7 @@ impl GitRead for FetchingGit {
         {
             return Err(error(
                 "Use a github.com HTTPS remote for certificate fetches.",
+                "Set the certificate remote to an https://github.com/ URL, then retry verify.",
             ));
         }
         let reference = format!("refs/adlc/cert/{id}");
@@ -365,6 +411,7 @@ fn fetch_command(
         if token.bytes().any(|b| b.is_ascii_control()) {
             return Err(error(
                 "Set GITHUB_TOKEN without control characters and retry.",
+                "Set GITHUB_TOKEN without control characters, then retry verify.",
             ));
         }
         let auth = basic(&format!("x-access-token:{token}"));
@@ -394,12 +441,111 @@ fn basic(text: &str) -> String {
 
 #[cfg(test)]
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod test_repo;
+pub(crate) mod test_repo;
 
 #[cfg(test)]
 mod tests {
     use super::test_repo as repo;
     use super::*;
+
+    #[test]
+    fn next_action_remote_and_token() {
+        let repo = repo::Repo::new();
+        let invalid = FetchingGit {
+            top: repo.0.clone(),
+            remote: "invalid/name".into(),
+            token: None,
+        };
+        let e = invalid.certificate(&repo.0, "synthetic").unwrap_err();
+        assert_eq!(e.message, "Use a remote name such as origin, then retry.");
+        assert_eq!(
+            e.next,
+            "Set the certificate remote to a valid remote name, then retry verify."
+        );
+        let e = fetch_command(
+            &repo.0,
+            "https://github.com/example/synthetic",
+            "refs/adlc/cert/synthetic",
+            Some("bad\nvalue"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.message,
+            "Set GITHUB_TOKEN without control characters and retry."
+        );
+        assert_eq!(
+            e.next,
+            "Set GITHUB_TOKEN without control characters, then retry verify."
+        );
+    }
+
+    #[test]
+    fn next_action_remote_url() {
+        let repo = repo::Repo::new();
+        repo::git(&repo.0, &["remote", "add", "origin", "file:///synthetic"]);
+        let git = FetchingGit {
+            top: repo.0.clone(),
+            remote: "origin".into(),
+            token: None,
+        };
+        let e = git.certificate(&repo.0, "synthetic").unwrap_err();
+        assert_eq!(
+            e.message,
+            "Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused."
+        );
+        assert_eq!(
+            e.next,
+            "Set the certificate remote to an https://github.com/ URL, then retry verify."
+        );
+        repo::git(
+            &repo.0,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.org/synthetic",
+            ],
+        );
+        let e = git.certificate(&repo.0, "synthetic").unwrap_err();
+        assert_eq!(
+            e.message,
+            "Use a github.com HTTPS remote for certificate fetches."
+        );
+        assert_eq!(
+            e.next,
+            "Set the certificate remote to an https://github.com/ URL, then retry verify."
+        );
+    }
+
+    #[test]
+    fn next_action_temporary_directory() {
+        let repo = repo::Repo::new();
+        let invalid = repo.0.join("temporary-file");
+        std::fs::write(&invalid, "synthetic").unwrap();
+        let e = create_view_directory(&invalid.join("view")).unwrap_err();
+        assert_eq!(
+            e.message,
+            "Cannot create the isolated git view; check temporary-directory permissions."
+        );
+        assert_eq!(
+            e.next,
+            "Check temporary-directory permissions and free space, then retry verify."
+        );
+    }
+
+    #[test]
+    fn next_action_history_read_unchanged() {
+        let repo = repo::Repo::new();
+        let e = is_ancestor(&repo.0, "missing-ancestor", "missing-descendant").unwrap_err();
+        assert_eq!(
+            e.message,
+            "Cannot compare statement ancestry; fetch the base, head and subject history, then retry."
+        );
+        assert_eq!(
+            e.next,
+            "Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify."
+        );
+    }
 
     #[test]
     fn certificate_fetch_allows_https_only() {
