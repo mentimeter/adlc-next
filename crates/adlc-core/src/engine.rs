@@ -1589,12 +1589,12 @@ impl Engine {
                         st,
                         self.eval.as_ref(),
                     )?);
-                    evidence.extend(crate::statements::usage_evidence(repo, st));
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
                     let report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_evidence(
+                        adlc_evidence::close_run_with_usage(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
                                 ticket: &st.run,
@@ -1603,6 +1603,7 @@ impl Engine {
                                 signer: &signing.signer,
                             },
                             &evidence,
+                            usage.as_deref(),
                         )
                     });
                     let mut certificate = json!(report);

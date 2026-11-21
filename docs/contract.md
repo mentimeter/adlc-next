@@ -2765,7 +2765,7 @@ Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the
 `usage` is `"unknown"` with a short `reason`. If even the fallback cannot be stored safely, or the blob cannot be stored,
 close continues without the entry.
 The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
-It may store an extra unreferenced usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
+A retry stores no new usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
 pin the references; the [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their digests.
 

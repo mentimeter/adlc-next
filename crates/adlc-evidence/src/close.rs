@@ -11,6 +11,15 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
 
 /// Close a run with the core's structured evidence.
 pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRef]) -> CloseReport {
+    close_run_with_usage(req, evidence, None)
+}
+
+/// Close a run with optional usage bytes, stored only when writing a new statement.
+pub fn close_run_with_usage(
+    req: &CloseRun<'_>,
+    evidence: &[crate::EvidenceRef],
+    usage: Option<&[u8]>,
+) -> CloseReport {
     let reference = req.branch.map_or_else(
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
@@ -28,7 +37,7 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
         }
         Err(e) => return failed(e),
     };
-    let commit = match close(req, &head, evidence) {
+    let commit = match close(req, &head, evidence, usage) {
         Ok(commit) => commit,
         Err(e) => return failed(e),
     };
@@ -110,16 +119,27 @@ fn retry(specs: &[String]) -> String {
     )
 }
 
-fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Result<String, Error> {
+fn close(
+    req: &CloseRun<'_>,
+    head: &str,
+    evidence: &[crate::EvidenceRef],
+    usage: Option<&[u8]>,
+) -> Result<String, Error> {
     let kept = chain_signals(req.repo, req.ticket)?;
     let entries = read_chain(req.repo, req.ticket)?;
     if let Some((commit, bytes)) = entries.last() {
         let st = statement::decode(commit, bytes)?;
-        if chain::closing(&st.predicate.step)
-            && st.subject.iter().any(|s| s.digest.git_commit == head)
-        {
-            set_reviewed(req.repo, req.ticket, head)?;
-            return Ok(commit.clone());
+        if chain::closing(&st.predicate.step) {
+            if st.subject.iter().any(|s| s.digest.git_commit == head) {
+                set_reviewed(req.repo, req.ticket, head)?;
+                return Ok(commit.clone());
+            }
+            return Err(Error::new(
+                format!(
+                    "Certificate commit {commit}: the run is already closed; start a new run for another change."
+                ),
+                "Restore the original certificate ref, then check the chain again.",
+            ));
         }
     }
     let mut signals = req.signals.to_vec();
@@ -138,7 +158,7 @@ fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Res
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
         .collect();
-    let st = Statement {
+    let mut st = Statement {
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
             name: "change".into(),
@@ -174,6 +194,13 @@ fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Res
             time: time::now(),
         },
     };
+    if let Some(bytes) = usage
+        && let Ok(mut entry) =
+            evidence::put_evidence(req.repo, req.ticket, crate::EvidenceKind::TestOutput, bytes)
+    {
+        entry.name = "usage".into();
+        st.predicate.evidence.push(entry);
+    }
     let commit = chain::append_local(req.repo, req.ticket, st, req.signer)?;
     set_reviewed(req.repo, req.ticket, head)?;
     Ok(commit)

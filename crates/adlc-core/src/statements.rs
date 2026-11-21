@@ -116,16 +116,7 @@ fn scrub_usage(value: &mut Value, known: &[&str]) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::EvidenceRef> {
-    // Without a commit the close skips the certificate; store no evidence for it.
-    if git(
-        &repo.top,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )
-    .is_err()
-    {
-        return vec![];
-    }
+pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Option<Vec<u8>> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
@@ -157,7 +148,7 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
         .iter()
         .map(serde_json::to_string)
         .collect::<Result<Vec<_>, _>>();
-    let Ok(escaped) = escaped else { return vec![] };
+    let Ok(escaped) = escaped else { return None };
     let safe = |text: &str| {
         adlc_evidence::scrub(text, &known) == text
             && known.iter().all(|secret| !text.contains(secret))
@@ -171,11 +162,9 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
     } else if safe(fallback) {
         fallback
     } else {
-        return vec![];
+        return None;
     };
-    structured_evidence(&repo.top, &st.run, "usage", text.as_bytes())
-        .into_iter()
-        .collect()
+    Some(text.as_bytes().to_vec())
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
@@ -1059,12 +1048,19 @@ mod tests {
         }
         std::fs::write(dir.join("spend.jsonl"), spend).unwrap();
         crate::run_usage::record(&dir, &json!({"op":"usage","session":"child","parentSession":"holder","source":"opencode","semantics":"opencode-v2","dispatch":{"call":"call","agent":secret,"model":"synthetic/model","briefSha256":null,"startedAt":150},"messages":[]})).unwrap();
-        let entries = super::usage_evidence(&repo, &st);
+        let usage = super::usage_evidence(&repo, &st);
         if case == "protected_key" {
-            assert!(entries.is_empty(), "unsafe constant must not be stored");
+            assert!(usage.is_none(), "unsafe constant must not be stored");
             return;
         }
-        let entry = entries.first().expect("usage evidence");
+        let usage = usage.expect("usage bytes");
+        let entry = adlc_evidence::put_evidence(
+            &repo.top,
+            &st.run,
+            adlc_evidence::EvidenceKind::TestOutput,
+            &usage,
+        )
+        .unwrap();
         let digest = entry.digest.strip_prefix("sha256:").unwrap();
         let reference = format!(
             "refs/adlc/evidence/{}/{}:sha256/{digest}",
@@ -1072,6 +1068,7 @@ mod tests {
             st.run
         );
         let bytes = super::git(&repo.top, &["show", &reference]).unwrap();
+        assert_eq!(bytes.as_bytes(), usage);
         let value: Value = serde_json::from_str(&bytes).expect("stored JSON");
         assert_eq!(value["schema"], "adlc.usage/1");
         if matches!(

@@ -24,7 +24,7 @@ pub use chain::{
     append, append_express, append_local, append_person, append_person_from, chain_signals,
     check_chain, check_chain_with_express, check_statements, closing, eval_tip, read_chain,
 };
-pub use close::{close_run, close_run_with_evidence};
+pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
 pub use evidence::{local_refs, publish, publish_plan_branch, push, put_evidence, set_reviewed};
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
