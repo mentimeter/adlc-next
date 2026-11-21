@@ -115,11 +115,28 @@ fn statements_reply(input: &Value) -> Value {
             head.as_ref(),
         ))
     })();
-    match result {
+    let mut reply = match result {
         Ok(Ok(())) => json!({"id":input["id"], "outcome":"valid"}),
         Ok(Err(error)) => json!({"id":input["id"], "outcome":error.message.split(':').next()}),
         Err(error) => json!({"id":input["id"], "error":error}),
+    };
+    if let Some(repo) = input.get("usageRepo") {
+        let outcome = match (repo.as_str(), input["ticket"].as_str()) {
+            (Some(repo), Some(ticket)) => {
+                match adlc_evidence::check_usage(std::path::Path::new(repo), ticket) {
+                    Ok(adlc_evidence::UsageCheck::Checked) => "checked",
+                    Ok(adlc_evidence::UsageCheck::NotChecked) => "not-checked",
+                    Ok(adlc_evidence::UsageCheck::NoEntries) => "no-entries",
+                    Err(adlc_evidence::UsageError::Missing(_)) => "usage-missing",
+                    Err(adlc_evidence::UsageError::Mismatch(_)) => "usage-mismatch",
+                    Err(adlc_evidence::UsageError::Other(_)) => "error",
+                }
+            }
+            _ => "error",
+        };
+        reply["usageOutcome"] = json!(outcome);
     }
+    reply
 }
 
 fn local_signature_reply(input: &Value) -> Value {

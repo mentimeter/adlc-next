@@ -1728,7 +1728,16 @@ Without it, eval evidence exits 1 in warn as well as enforce mode.
 `adlc-next verify --chain <ticket> [--mode warn|enforce] [--repo owner/name]` checks one chain's links and signatures.
 It reads signing settings from the working tree's `.adlc/config.json`, not the trusted base branch. It does not yet
 require a person plan approval with the current covered-text digest; the full gate is issue #12.
-When it produces a JSON signature report, warn exits zero; enforce exits one unless every statement is certified.
+After producing a JSON signature report, warn exits zero unless the local usage check fails; enforce also exits one
+unless every statement is certified.
+After the report, it checks each `usage` entry in the verified chain against the blob in the run's local evidence ref.
+Digests must be `sha256:` followed by 64 lowercase hexadecimal characters. A malformed digest exits one even when the
+local evidence ref is absent. When present, the ref must name a commit whose tree has only a `sha256` tree; that tree
+must contain only regular blobs named by 64 lowercase hexadecimal characters. An invalid ref or tree, or a missing or
+mismatched usage blob, exits one in both modes and names the next action. A genuinely absent local evidence ref reports
+`usage: not checked (no local evidence ref)` on stderr without changing the exit code. It reports `usage: checked` for
+matching blobs and `usage: no entries` when the chain has no usage entries. This local check never fetches or writes evidence;
+the gate does not check usage blobs. The signature report on stdout stays unchanged.
 An error that prevents a report, including bad settings, a missing token or a host error, exits one in both modes and
 names the next action. It never turns a failed verification request into a certified report.
 
@@ -2875,8 +2884,9 @@ It contains no brief, model reply or key path. Each new closing statement also c
 Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the summary cannot be built,
 `usage` is `"unknown"` with a short `reason`. If even the fallback cannot be stored safely, or the blob cannot be stored,
 close continues without the entry.
-The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
-A retry stores no new usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
+The gate does not check usage blobs for pass or fail. `verify --chain` checks each usage entry against the local evidence
+ref when present; an absent local ref reports `not checked` only for well-formed digests (§7.3). A retried close reuses the certificate already written
+for HEAD and stores no new usage blob.
 A signing or statement-append failure after storing usage can leave an unreferenced usage blob.
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
 pin the references; the [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their digests.

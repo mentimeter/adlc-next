@@ -12,7 +12,17 @@ thread_local! {
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
     let object_read = matches!(
         args.first().copied(),
-        Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
+        Some(
+            "cat-file"
+                | "ls-tree"
+                | "show"
+                | "show-ref"
+                | "for-each-ref"
+                | "rev-parse"
+                | "merge-base"
+                | "diff"
+                | "patch-id"
+        )
     ) || args.first() == Some(&"-c") && args.contains(&"diff");
     let mut command = if object_read {
         crate::git_read_command(repo)?
