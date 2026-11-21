@@ -22,12 +22,13 @@ pub use not_run::{NotRun, not_run};
 
 pub use chain::{
     append, append_express, append_local, append_person, append_person_from, chain_signals,
-    check_chain, check_chain_with_express, check_statements, closing, eval_tip, read_chain,
+    check_chain, check_chain_entries_with_express, check_chain_with_express, check_statements,
+    closing, eval_tip, read_chain,
 };
 pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
 pub use evidence::{
-    UsageCheck, check_usage, local_refs, publish, publish_plan_branch, push, put_evidence,
-    remove_created_refs, set_reviewed, usage_bytes_safe,
+    UsageCheck, UsageError, check_usage, check_usage_entries, local_refs, publish,
+    publish_plan_branch, push, put_evidence, remove_created_refs, set_reviewed, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;

@@ -543,7 +543,7 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
         } else {
             Verify::Unsigned
         };
-        let report = crate::signing::chain_report(&repo, chain, &verify)
+        let report = crate::signing::chain_report_entries(&repo, chain, &verify, &entries)
             .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
         if report.eval {
             use crate::planning::ApprovalCoverage;
@@ -568,15 +568,15 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                 }
             }
         }
-        Ok((report, repo.top))
+        Ok((report, repo.top, entries))
     })();
     match result {
-        Ok((report, top)) => {
+        Ok((report, top, entries)) => {
             println!(
                 "{}",
                 serde_json::to_string(&report.signatures).expect("serializable report")
             );
-            match adlc_evidence::check_usage(&top, chain) {
+            match adlc_evidence::check_usage_entries(&top, chain, &entries) {
                 Ok(adlc_evidence::UsageCheck::Checked) => eprintln!("usage: checked"),
                 Ok(adlc_evidence::UsageCheck::NotChecked) => {
                     eprintln!("usage: not checked (no local evidence ref)")

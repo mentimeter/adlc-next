@@ -91,6 +91,265 @@ mod usage_local_check {
         git(&repo.0, &["update-ref", &evidence_ref(), commit.trim()]);
     }
 
+    fn make_tree(repo: &Repo, listing: &str) -> String {
+        let out = evidence_support::output(&repo.0, &["mktree"], listing.as_bytes());
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn point_at_tree(repo: &Repo, tree: &str) {
+        let commit =
+            evidence_support::output(&repo.0, &["commit-tree", tree, "-m", "test evidence"], b"");
+        assert!(commit.status.success());
+        let commit = String::from_utf8(commit.stdout).unwrap();
+        git(&repo.0, &["update-ref", &evidence_ref(), commit.trim()]);
+    }
+
+    fn assert_usage_failure(repo: &Repo) {
+        for mode in ["warn", "enforce"] {
+            let out = command(repo, mode);
+            assert_eq!(out.status.code(), Some(1), "{mode}: {out:?}");
+            assert_eq!(out.stdout, report(repo));
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("usage")
+                    && (err.contains("fetch") || err.contains("close") || err.contains("ref")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_local_check_corrupt_loose_ref_fails() {
+        let repo = fixture(Some(&sha256(BYTES)));
+        let path = repo.0.join(".git").join(evidence_ref());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "invalid ref\n").unwrap();
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_symlink_entry_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let blob = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let subtree = make_tree(&repo, &format!("120000 blob {blob}\t{}\n", &digest[7..]));
+        let root = make_tree(&repo, &format!("040000 tree {subtree}\tsha256\n"));
+        point_at_tree(&repo, &root);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_tree_ref_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let tree = git(
+            &repo.0,
+            &["rev-parse", &format!("{}^{{tree}}", evidence_ref())],
+        );
+        git(&repo.0, &["update-ref", &evidence_ref(), &tree]);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_extra_root_entry_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let subtree = git(
+            &repo.0,
+            &["rev-parse", &format!("{}:sha256", evidence_ref())],
+        );
+        let blob = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let root = make_tree(
+            &repo,
+            &format!("100644 blob {blob}\textra\n040000 tree {subtree}\tsha256\n"),
+        );
+        point_at_tree(&repo, &root);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_other_invalid_subtree_entry_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let blob = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let subtree = make_tree(
+            &repo,
+            &format!(
+                "100644 blob {blob}\t{}\n100644 blob {blob}\tbad-name\n",
+                &digest[7..]
+            ),
+        );
+        let root = make_tree(&repo, &format!("040000 tree {subtree}\tsha256\n"));
+        point_at_tree(&repo, &root);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_other_missing_blob_object_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let blob = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let missing = evidence_support::output(
+            &repo.0,
+            &["hash-object", "--stdin"],
+            b"other missing object",
+        );
+        assert!(missing.status.success());
+        let missing = String::from_utf8(missing.stdout).unwrap();
+        let listing = format!(
+            "100644 blob {blob}\t{}\n100644 blob {}\t{}\n",
+            &digest[7..],
+            missing.trim(),
+            "f".repeat(64)
+        );
+        let subtree =
+            evidence_support::output(&repo.0, &["mktree", "--missing"], listing.as_bytes());
+        assert!(subtree.status.success(), "{subtree:?}");
+        let subtree = String::from_utf8(subtree.stdout).unwrap();
+        let root = make_tree(&repo, &format!("040000 tree {}\tsha256\n", subtree.trim()));
+        point_at_tree(&repo, &root);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_earlier_statement_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        let entries = read_chain(&repo.0, TICKET).unwrap();
+        let closing: Statement = serde_json::from_slice(&entries[0].1).unwrap();
+        git(
+            &repo.0,
+            &["update-ref", "-d", &format!("refs/adlc/cert/{TICKET}")],
+        );
+        let mut earlier = closing.clone();
+        earlier.predicate.step = "build".into();
+        earlier.predicate.evidence[0].digest = "sha256:bad".into();
+        append(&repo.0, TICKET, earlier, &Signer::Unsigned).unwrap();
+        append(&repo.0, TICKET, closing, &Signer::Unsigned).unwrap();
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_conformance_reports_missing_blob_specifically() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        rewrite_evidence(&repo, &digest[7..], None);
+        let statement = read_chain(&repo.0, TICKET).unwrap();
+        let input = serde_json::json!({"id":"missing", "ticket":TICKET, "statements":[std::str::from_utf8(&statement[0].1).unwrap().trim_end()], "usageRepo":repo.0});
+        let mut out = Vec::new();
+        adlc_core::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out)
+            .unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["usageOutcome"], "usage-missing", "{reply}");
+    }
+
+    #[test]
+    fn usage_local_check_conformance_distinguishes_mismatch_from_other_errors() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        rewrite_evidence(&repo, &digest[7..], Some(b"changed"));
+        let statement = read_chain(&repo.0, TICKET).unwrap();
+        let input = serde_json::json!({"id":"check", "ticket":TICKET, "statements":[std::str::from_utf8(&statement[0].1).unwrap().trim_end()], "usageRepo":repo.0});
+        let run = || {
+            let mut out = Vec::new();
+            adlc_core::conformance::run("statements", format!("{input}\n").as_bytes(), &mut out)
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&out).unwrap()
+        };
+        let reply = run();
+        assert_eq!(reply["usageOutcome"], "usage-mismatch", "{reply}");
+        git(
+            &repo.0,
+            &[
+                "update-ref",
+                &evidence_ref(),
+                &git(&repo.0, &["rev-parse", "HEAD"]),
+            ],
+        );
+        let reply = run();
+        assert_eq!(reply["usageOutcome"], "error", "{reply}");
+    }
+
+    #[test]
+    fn usage_local_check_conformance_vector_runs_through_binary() {
+        let vector: serde_json::Value =
+            include_str!("../../../conformance/vectors/evidence/statements.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|v| v["id"] == "statements.usage-missing-local-blob")
+                .unwrap();
+        let repo = Repo::new();
+        let ticket = vector["ticket"].as_str().unwrap();
+        let statement: Statement =
+            serde_json::from_str(vector["statements"][0].as_str().unwrap()).unwrap();
+        append(&repo.0, ticket, statement, &Signer::Unsigned).unwrap();
+        assert_eq!(vector["usageFixture"]["ref"], "present-empty");
+        let empty = make_tree(&repo, "");
+        let tree = make_tree(&repo, &format!("040000 tree {empty}\tsha256\n"));
+        let commit = evidence_support::output(
+            &repo.0,
+            &["commit-tree", &tree, "-m", "fixture evidence"],
+            b"",
+        );
+        assert!(commit.status.success());
+        let commit = String::from_utf8(commit.stdout).unwrap();
+        let reference = format!("refs/adlc/evidence/{}/{ticket}", shard(ticket));
+        git(&repo.0, &["update-ref", &reference, commit.trim()]);
+        let mut input = vector.clone();
+        input["usageRepo"] = serde_json::json!(repo.0);
+        let mut command = support::command();
+        command
+            .current_dir(&repo.0)
+            .args(["conformance", "statements"]);
+        let output = evidence_support::run_command(
+            &mut command,
+            format!("{input}\n").as_bytes(),
+            evidence_support::COMMAND_TIMEOUT,
+        )
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            reply["usageOutcome"], vector["usageFixture"]["expect"],
+            "{reply}"
+        );
+    }
+
     #[test]
     fn usage_local_check_matching_blob() {
         let digest = sha256(BYTES);

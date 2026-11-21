@@ -58,8 +58,21 @@ pub fn chain_report(repo: &Repo, run: &str, verify: &Verify<'_>) -> Result<Chain
     adlc_evidence::reuse_object_reads(|| {
         let failure = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
         let entries = adlc_evidence::read_chain(&repo.top, run).map_err(failure)?;
+        chain_report_entries(repo, run, verify, &entries)
+    })
+}
+
+/// Reports on captured chain bytes, including the trusted express policy.
+pub fn chain_report_entries(
+    repo: &Repo,
+    run: &str,
+    verify: &Verify<'_>,
+    entries: &[(String, Vec<u8>)],
+) -> Result<ChainReport, Refusal> {
+    adlc_evidence::reuse_object_reads(|| {
+        let failure = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
         let mut allow_express = false;
-        for (commit, bytes) in &entries {
+        for (commit, bytes) in entries {
             if serde_json::from_slice::<Statement>(bytes)
                 .is_ok_and(|s| !s.predicate.eval && s.predicate.step == "plan-approval")
                 && adlc_evidence::actor(&repo.top, commit).map_err(failure)? == "express"
@@ -79,7 +92,13 @@ pub fn chain_report(repo: &Repo, run: &str, verify: &Verify<'_>) -> Result<Chain
                 break;
             }
         }
-        adlc_evidence::check_chain_with_express(&repo.top, run, verify, allow_express)
-            .map_err(failure)
+        adlc_evidence::check_chain_entries_with_express(
+            &repo.top,
+            run,
+            verify,
+            entries,
+            allow_express,
+        )
+        .map_err(failure)
     })
 }

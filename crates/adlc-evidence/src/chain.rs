@@ -85,11 +85,12 @@ pub fn check_chain_with_express(
 ) -> Result<ChainReport, Error> {
     crate::reuse_object_reads(|| {
         let entries = read_chain(repo, ticket)?;
-        check_chain_entries(repo, ticket, verify, &entries, allow_express)
+        check_chain_entries_with_express(repo, ticket, verify, &entries, allow_express)
     })
 }
 
-fn check_chain_entries(
+/// Checks the captured chain bytes and signatures without rereading the certificate ref.
+pub fn check_chain_entries_with_express(
     repo: &Path,
     ticket: &str,
     verify: &Verify,
@@ -142,7 +143,7 @@ fn check_chain_entries(
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
     let entries = read_chain(repo, ticket)?;
-    check_chain_entries(repo, ticket, &Verify::Unsigned, &entries, false)?;
+    check_chain_entries_with_express(repo, ticket, &Verify::Unsigned, &entries, false)?;
     let mut signals = Vec::new();
     for (commit, bytes) in entries {
         for id in statement::decode(&commit, &bytes)?.predicate.signals {

@@ -33,9 +33,6 @@ fn usage_vectors() {
     use std::io::Write;
     use std::process::Stdio;
 
-    let Some(bin) = core::bin_or_skip("usage_vectors") else {
-        return;
-    };
     for case in cases("evidence/statements.jsonl") {
         let Some(fixture) = case.value.get("usageFixture") else {
             continue;
@@ -78,14 +75,35 @@ fn usage_vectors() {
             b"",
         );
         let shard = format!("{:x}", Sha256::digest(ticket.as_bytes()));
+        let empty = git(&["mktree"], b"");
+        let evidence_tree = git(
+            &["mktree"],
+            format!("040000 tree {empty}\tsha256\n").as_bytes(),
+        );
+        let evidence_commit = git(
+            &["commit-tree", &evidence_tree, "-m", "fixture evidence"],
+            b"",
+        );
         git(
             &[
                 "update-ref",
                 &format!("refs/adlc/evidence/{}/{ticket}", &shard[..2]),
-                &commit,
+                &evidence_commit,
             ],
             b"",
         );
+        let reference = format!("refs/adlc/evidence/{}/{ticket}", &shard[..2]);
+        let root = git(&["ls-tree", &reference], b"");
+        assert!(
+            root.starts_with("040000 tree ")
+                && root.ends_with("\tsha256")
+                && root.lines().count() == 1,
+            "{root}"
+        );
+        assert!(git(&["ls-tree", &format!("{reference}:sha256")], b"").is_empty());
+        let Some(bin) = core::bin_or_skip("usage_vectors") else {
+            return;
+        };
         let mut input = input_of(&case, &["expect", "usageFixture"]);
         input["usageRepo"] = json!(scratch.path);
         let replies =

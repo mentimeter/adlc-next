@@ -529,7 +529,10 @@ pub const SPECS: &[Spec] = &[
                     fixture,
                     &[
                         req("ref", Ty::OneOf(&["present-empty"])),
-                        req("expect", Ty::OneOf(&["error"])),
+                        req(
+                            "expect",
+                            Ty::OneOf(&["usage-missing", "usage-mismatch", "error"]),
+                        ),
                     ],
                     "usageFixture",
                 )?;

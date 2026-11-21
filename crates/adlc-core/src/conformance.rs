@@ -127,7 +127,9 @@ fn statements_reply(input: &Value) -> Value {
                     Ok(adlc_evidence::UsageCheck::Checked) => "checked",
                     Ok(adlc_evidence::UsageCheck::NotChecked) => "not-checked",
                     Ok(adlc_evidence::UsageCheck::NoEntries) => "no-entries",
-                    Err(_) => "error",
+                    Err(adlc_evidence::UsageError::Missing(_)) => "usage-missing",
+                    Err(adlc_evidence::UsageError::Mismatch(_)) => "usage-mismatch",
+                    Err(adlc_evidence::UsageError::Other(_)) => "error",
                 }
             }
             _ => "error",

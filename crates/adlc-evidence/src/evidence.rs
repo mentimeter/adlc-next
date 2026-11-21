@@ -45,7 +45,7 @@ pub fn usage_bytes_safe(bytes: &[u8], known: &[&str]) -> bool {
         })
 }
 
-/// Result of checking the closing statement's usage evidence against local objects.
+/// Result of checking usage evidence against local objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageCheck {
     NoEntries,
@@ -53,23 +53,67 @@ pub enum UsageCheck {
     Checked,
 }
 
-/// Checks usage evidence locally, without fetching or changing refs.
-pub fn check_usage(repo: &Path, ticket: &str) -> Result<UsageCheck, Error> {
-    let mut digests = Vec::new();
-    for (commit, bytes) in crate::read_chain(repo, ticket)? {
-        let statement = crate::statement::decode(&commit, &bytes)?;
-        if !crate::closing(&statement.predicate.step) {
-            continue;
+/// Distinguishes an absent or mismatched blob from other verification errors.
+#[derive(Debug)]
+pub enum UsageError {
+    Missing(Error),
+    Mismatch(Error),
+    Other(Error),
+}
+
+impl From<Error> for UsageError {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(e) | Self::Mismatch(e) | Self::Other(e) => e.fmt(f),
         }
+    }
+}
+impl std::error::Error for UsageError {}
+
+fn usage_error(reference: &str, message: &str) -> Error {
+    Error::new(
+        message,
+        format!(
+            "Restore the evidence ref {reference} from the remote with git fetch, or re-run the close, then verify again."
+        ),
+    )
+}
+
+fn lower_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+/// Reads and checks usage evidence locally, without fetching or changing refs.
+pub fn check_usage(repo: &Path, ticket: &str) -> Result<UsageCheck, UsageError> {
+    let entries = crate::read_chain(repo, ticket)?;
+    check_usage_entries(repo, ticket, &entries)
+}
+
+/// Checks the same captured statement bytes used for a chain report.
+pub fn check_usage_entries(
+    repo: &Path,
+    ticket: &str,
+    entries: &[(String, Vec<u8>)],
+) -> Result<UsageCheck, UsageError> {
+    let mut digests = Vec::new();
+    for (commit, bytes) in entries {
+        let statement = crate::statement::decode(commit, bytes)?;
         for entry in statement
             .predicate
             .evidence
             .into_iter()
             .filter(|e| e.name == "usage")
         {
-            let hex = entry.digest.strip_prefix("sha256:").filter(|hex| {
-                hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            }).ok_or_else(|| Error::new(
+            let hex = entry.digest.strip_prefix("sha256:").filter(|hex| lower_hex(hex)).ok_or_else(|| Error::new(
                 "The usage evidence digest is malformed.",
                 "Restore the original certificate ref or re-run the close, then verify again.",
             ))?;
@@ -80,29 +124,137 @@ pub fn check_usage(repo: &Path, ticket: &str) -> Result<UsageCheck, Error> {
         return Ok(UsageCheck::NoEntries);
     }
     let reference = git::reference(&format!("evidence/{}", sha::shard(ticket)), ticket)?;
-    let Some(commit) = git::resolve(repo, &reference)? else {
+    if !usage_ref_exists(repo, &reference)? {
         return Ok(UsageCheck::NotChecked);
-    };
+    }
+    let bad = || usage_error(&reference, "The usage evidence ref or tree is invalid.");
+    let commit = git::resolve(repo, &reference)?.ok_or_else(bad)?;
+    let kind = git::output(repo, &["cat-file", "-t", &commit], &[])?;
+    if !kind.status.success() || kind.stdout != b"commit\n" {
+        return Err(bad().into());
+    }
+    let root = git::output(repo, &["ls-tree", "-z", &commit], &[])?;
+    if !root.status.success() {
+        return Err(bad().into());
+    }
+    let root_entries: Vec<_> = root
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if root_entries.len() != 1 {
+        return Err(bad().into());
+    }
+    let root_entry = root_entries[0];
+    if !root_entry.starts_with(b"040000 tree ") || !root_entry.ends_with(b"\tsha256") {
+        return Err(bad().into());
+    }
+    let subtree = git::output(repo, &["ls-tree", "-z", &format!("{commit}:sha256")], &[])?;
+    if !subtree.status.success() {
+        return Err(bad().into());
+    }
+    let mut blobs = BTreeMap::new();
+    for entry in subtree.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            return Err(bad().into());
+        };
+        let (meta, name) = (&entry[..tab], &entry[tab + 1..]);
+        let Some(oid) = meta.strip_prefix(b"100644 blob ") else {
+            return Err(bad().into());
+        };
+        let (Ok(name), Ok(oid)) = (std::str::from_utf8(name), std::str::from_utf8(oid)) else {
+            return Err(bad().into());
+        };
+        if !lower_hex(name) {
+            return Err(bad().into());
+        }
+        blobs.insert(name, oid);
+    }
+    for (name, oid) in &blobs {
+        let kind = git::output(repo, &["cat-file", "-t", oid], &[])?;
+        if !kind.status.success() {
+            if digests.iter().any(|hex| hex == name) {
+                return Err(UsageError::Missing(usage_error(
+                    &reference,
+                    &format!("The usage evidence blob sha256:{name} is missing."),
+                )));
+            }
+            return Err(bad().into());
+        }
+        if kind.stdout != b"blob\n" {
+            return Err(bad().into());
+        }
+    }
     for hex in digests {
-        let path = format!("{commit}:sha256/{hex}");
-        let error = || {
-            Error::new(
-                format!("The usage evidence blob sha256:{hex} is missing or does not match."),
-                format!(
-                    "Restore the evidence ref {reference} from the remote with git fetch, or re-run the close, then verify again."
-                ),
+        let missing = || {
+            usage_error(
+                &reference,
+                &format!("The usage evidence blob sha256:{hex} is missing."),
             )
         };
-        let kind = git::output(repo, &["cat-file", "-t", &path], &[])?;
-        if !kind.status.success() || kind.stdout != b"blob\n" {
-            return Err(error());
+        let oid = blobs
+            .get(hex.as_str())
+            .ok_or_else(|| UsageError::Missing(missing()))?;
+        let blob = git::output(repo, &["cat-file", "blob", oid], &[])?;
+        if !blob.status.success() {
+            return Err(UsageError::Missing(missing()));
         }
-        let blob = git::output(repo, &["cat-file", "blob", &path], &[])?;
-        if !blob.status.success() || sha::hex(&blob.stdout) != hex {
-            return Err(error());
+        if sha::hex(&blob.stdout) != hex {
+            return Err(UsageError::Mismatch(usage_error(
+                &reference,
+                &format!("The usage evidence blob sha256:{hex} does not match."),
+            )));
         }
     }
     Ok(UsageCheck::Checked)
+}
+
+fn usage_ref_exists(repo: &Path, reference: &str) -> Result<bool, Error> {
+    let out = git::output(repo, &["show-ref", "--exists", reference], &[])?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(2) => Ok(false),
+        Some(129) => usage_ref_exists_older_git(repo, reference),
+        _ => Err(usage_error(
+            reference,
+            "Cannot read the usage evidence ref.",
+        )),
+    }
+}
+
+// Git before show-ref --exists needs both the ref listing and on-disk checks:
+// the listing alone silently skips broken loose refs.
+fn usage_ref_exists_older_git(repo: &Path, reference: &str) -> Result<bool, Error> {
+    let bad = || usage_error(reference, "Cannot read the usage evidence ref.");
+    let out = git::output(
+        repo,
+        &["for-each-ref", "--format=%(refname)", reference],
+        &[],
+    )?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return Err(bad());
+    }
+    if String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .any(|line| line == reference)
+    {
+        return Ok(true);
+    }
+    let path = git::text(repo, &["rev-parse", "--git-path", reference], &[])?;
+    match std::fs::symlink_metadata(repo.join(path)) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(bad()),
+    }
+    let path = git::text(repo, &["rev-parse", "--git-path", "packed-refs"], &[])?;
+    match std::fs::read_to_string(repo.join(path)) {
+        Ok(text) => Ok(text.lines().any(|line| {
+            line.split_once(' ')
+                .is_some_and(|(_, name)| name == reference)
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(bad()),
+    }
 }
 
 /// Stores raw bytes by SHA-256, retaining existing files. Diff copies are refused.
