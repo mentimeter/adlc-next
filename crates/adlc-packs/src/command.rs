@@ -61,6 +61,27 @@ fn unavailable(message: impl Into<String>) -> PackError {
     error.kind = crate::ErrorKind::ProgramUnavailable;
     error
 }
+pub(crate) fn parse(command: &str) -> Result<Vec<program::Word>, PackError> {
+    let parsed =
+        program::words(command).map_err(|message| error(message).with_cause("command-refused"))?;
+    if parsed.iter().all(|word| word.assignment_ok) {
+        return Err(
+            error("The check has no program. Add a program after any NAME=value words.")
+                .with_cause("command-refused"),
+        );
+    }
+    if parsed
+        .iter()
+        .find(|word| !word.assignment_ok)
+        .is_some_and(|word| word.text.is_empty())
+    {
+        return Err(unavailable(
+            "The check has no program. Add a program after any NAME=value words.",
+        ));
+    }
+    Ok(parsed)
+}
+
 pub fn words(command: &str) -> Vec<String> {
     program::words(command)
         .unwrap_or_default()
@@ -193,14 +214,7 @@ fn execute(
     env: &[(&str, &std::ffi::OsStr)],
     did_start: &mut bool,
 ) -> Result<Ran, PackError> {
-    let parsed =
-        program::words(command).map_err(|message| error(message).with_cause("command-refused"))?;
-    if parsed.iter().all(|word| word.assignment_ok) {
-        return Err(
-            error("The check has no program. Add a program after any NAME=value words.")
-                .with_cause("command-refused"),
-        );
-    }
+    let parsed = parse(command)?;
     let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
     let mut words = parsed.into_iter().peekable();
     let mut child = Command::new(program);

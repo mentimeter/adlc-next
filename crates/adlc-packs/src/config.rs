@@ -85,7 +85,24 @@ fn commands(test: Option<TestSettings>) -> Vec<String> {
 }
 
 pub fn check_test_settings(text: &str) -> Result<(), PackError> {
-    parse_test_settings(text).map(|_| ())
+    let Some(test) = parse_test_settings(text)? else {
+        return Ok(());
+    };
+    let check = |field: &str, command: &str| {
+        crate::command::parse(command).map(|_| ()).map_err(|error| {
+            PackError::new(
+                format!(".adlc/config.json: {field}: {}", error.message),
+                format!(
+                    "Fix {field} in .adlc/config.json, or call a repository script, then call done."
+                ),
+            )
+        })
+    };
+    check("test.command", &test.command)?;
+    for (index, scope) in test.scopes.iter().enumerate() {
+        check(&format!("test.scopes[{index}].command"), &scope.command)?;
+    }
+    Ok(())
 }
 
 struct ScopedCommand {
