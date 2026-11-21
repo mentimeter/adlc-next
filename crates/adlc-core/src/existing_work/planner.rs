@@ -8,7 +8,7 @@ Write an as-built spec from B..H and intent.txt: ## Intent explains why; ## Done
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/commands/implementation below ---. One runnable Check N per Done-when line under ### Checks; never repeat the full test command. Absence-only? Test retained behavior. Checks use tracked tests/scripts/files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts.
+Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/commands/implementation below ---. One runnable Check N per Done-when line under ### Checks; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks use tracked tests/scripts/files, not run-folder fixtures; may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts.
 Write .adlc/changes/{run}/ticket.json (adlc.ticket/1) and spec.md. Set request.source.kind existing-work. Core owns existingWork/signals/steps/size/tests. Preserve answers exactly. Set answered D1's specSection: Intent, not noChange. questions.json: [{id, text, options, recommended, reason}], IDs from D2.
 Return without committing or calling done."#
 );
@@ -20,7 +20,7 @@ Write an as-built spec: ## Intent from the request; ## Done when from existing b
 "#,
     crate::planning::request_check_plan!(),
     r#"
-Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Other paths/commands/implementation below ---. One runnable Check N per Done-when line under ### Checks; never repeat the full test command. Absence-only? Test retained behavior. Checks use tracked tests/scripts/files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts.
+Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Other paths/commands/implementation below ---. One runnable Check N per Done-when line under ### Checks; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks use tracked tests/scripts/files, not run-folder fixtures; may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts.
 Write .adlc/changes/{run}/ticket.json (adlc.ticket/1) and spec.md. Set request.source.kind existing-work. Core owns existingWork/signals/steps/size/tests. Preserve answers exactly. questions.json: [{id, text, options, recommended, reason}], IDs from D2.
 Return without committing or calling done."#
 );

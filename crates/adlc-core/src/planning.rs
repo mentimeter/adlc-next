@@ -91,7 +91,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use tracked tests/scripts/files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -122,7 +122,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -133,7 +133,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. A check may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -802,6 +802,7 @@ pub(crate) mod tests {
             brief.contains("Absence-only? Test retained behavior."),
             "{brief}"
         );
+        assert!(brief.contains("Don't test docs."), "{brief}");
         assert!(
             brief.contains("Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"),
             "{brief}"
