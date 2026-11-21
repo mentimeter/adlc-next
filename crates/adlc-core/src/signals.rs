@@ -1681,7 +1681,13 @@ pub(crate) fn after_with_eval(
             .iter()
             .take(st.open)
             .any(|id| id == "minimal");
-    let rebuild = if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
+    let rebuild = if step == "mutation" {
+        // New tests need the same checks as the code. Run documents alone do not.
+        match (checked_build_tree(repo, st)?, head(&repo.top)?) {
+            (Some(built), Some(current)) => review_trees_differ(repo, st, &built, &current)?,
+            _ => false,
+        }
+    } else if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
         // Mutation requires the implementation from build. Refresh it before
         // mutation starts, rather than relying on the earlier review to close.
         match (checked_build_tree(repo, st)?, head(&repo.top)?) {

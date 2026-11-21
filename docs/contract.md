@@ -529,7 +529,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `base-proof` (**Proposed #324**) | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; no surviving mutant on the changed lines, or each one is explained. If mutation changed the tree since the checked build, build reopens, followed by static checks and mutation, before review. | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -915,7 +915,9 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 **Proposed (#480).** A failing review test rerun counts as a not-ready try and keeps the fixer open. After a
 code-changing review fix passes review, build reopens with the full `test.command`, followed by the scheduled
 static checks and mutation before certification. Review reopens only for code that changes again, and checks only
-that new diff. A reopened round at the limit also needs an owner decision.
+that new diff. A reopened round at the limit also needs an owner decision. If mutation changed the tree since the
+checked build, build reopens, followed by static checks and mutation, before review. The conformance check is
+`mutation_tree_change_reopens_build_contract` in [`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 ## 7. The core's interface
 

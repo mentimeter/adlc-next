@@ -64,6 +64,10 @@ impl Model {
         Self::with_table(label, "planning")
     }
 
+    pub fn signal_driven(label: &str) -> Model {
+        Self::with_table(label, "builtin")
+    }
+
     fn with_table(label: &str, table: &'static str) -> Model {
         let repo = scratch_repo(label);
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();

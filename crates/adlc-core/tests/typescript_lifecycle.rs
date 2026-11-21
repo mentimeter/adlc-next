@@ -12,6 +12,15 @@ fn at_test_first_with_script(
     pretty: bool,
     scoped: bool,
 ) -> Option<(Model, String)> {
+    at_test_first_with_models(source_error, pretty, scoped, None)
+}
+
+fn at_test_first_with_models(
+    source_error: bool,
+    pretty: bool,
+    scoped: bool,
+    models: Option<&adlc_models::stub::Stub>,
+) -> Option<(Model, String)> {
     if !adlc_conformance::mutator::needs_node("typescript lifecycle") {
         return None;
     }
@@ -27,8 +36,18 @@ fn at_test_first_with_script(
         );
         return None;
     }
-    let mut model = Model::builtin("typescript-lifecycle");
+    let mut model = if let Some(models) = models {
+        Model::signal_driven("typescript-lifecycle").with_env(vec![
+            (adlc_models::GatewayProvider::BASE_ENV, models.url()),
+            (adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")),
+        ])
+    } else {
+        Model::builtin("typescript-lifecycle")
+    };
     let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":"node --test test/new.test.ts test/hollow.test.ts"}});
+    if models.is_some() {
+        config["test"]["command"] = json!("node --test");
+    }
     if pretty {
         config["staticChecks"] = json!({"typescript/typecheck":"node node_modules/typescript/bin/tsc --noEmit --pretty"});
     }
@@ -44,6 +63,9 @@ fn at_test_first_with_script(
         let mut contents = std::fs::read_to_string(fixture.join(file))
             .unwrap()
             .replace("\r\n", "\n");
+        if models.is_some() && file == ".gitignore" {
+            contents.push_str("/node_modules\n");
+        }
         if source_error && file == "src/shipping.ts" {
             contents.push_str("\nconst bad: number = 'x';\n");
         }
@@ -367,6 +389,114 @@ fn test_first_refuses_a_lint_error_in_a_new_test() {
         &run,
         "typescript/security-lint",
         "lint-off-blanket",
+    );
+}
+
+#[test]
+fn mutation_added_type_error_is_refused_by_final_static_checks() {
+    let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
+        200,
+        json!({"model":"synthetic/judge","choices":[{"message":{"content":json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
+            {"signal":"unclear-request","verdict":"add","reason":"Synthetic planning fixture"}
+        ]}).to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )]);
+    let Some((mut model, run)) = at_test_first_with_models(false, false, false, Some(&models))
+    else {
+        return;
+    };
+    let commit = |repo: &Path, path: &str| {
+        for args in [
+            ["add", "--", path].as_slice(),
+            [
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic change",
+                "--",
+                path,
+            ]
+            .as_slice(),
+        ] {
+            let output = adlc_conformance::core::isolated_command("git")
+                .current_dir(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    };
+    model.replay(vec![Call::write("test/new.test.ts", RED_TEST)]);
+    commit(&model.repo, "test/new.test.ts");
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "build", "{packet}");
+    let source = std::fs::read_to_string(model.repo.join("src/shipping.ts")).unwrap();
+    model.replay(vec![Call::write(
+        "src/shipping.ts",
+        source.replace("weightKg > 30", "weightKg >= 30"),
+    )]);
+    commit(&model.repo, "src/shipping.ts");
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert_eq!(model.one(Call::send("done"))["step"], "mutation");
+    let path = "test/mutation-added.test.ts";
+    model.replay(vec![Call::write(path, "const n: number = 'x';\n")]);
+    let output = adlc_conformance::core::isolated_command("node")
+        .current_dir(&model.repo)
+        .arg("--test")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(path));
+    commit(&model.repo, path);
+    let refused = model.one(Call::send("done"));
+    assert_refusal(&refused, "not-ready");
+    let result_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/mutation/result.json"));
+    let result: Value = serde_json::from_slice(&std::fs::read(result_path).unwrap()).unwrap();
+    let survivors: Vec<_> = result["mutants"].as_array().unwrap().iter()
+        .filter(|m| m["outcome"] == "survived")
+        .map(|m| json!({"mutant":m["id"],"reason":"This synthetic test covers the selected boundary."}))
+        .collect();
+    assert!(!survivors.is_empty());
+    let notes = format!(".adlc/changes/{run}/mutation.json");
+    model.replay(vec![Call::write(
+        &notes,
+        json!({"schema":"adlc.mutation-notes/1","explanations":survivors}).to_string(),
+    )]);
+    commit(&model.repo, &notes);
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "build", "{packet}");
+    let packet = model.one(Call::send("done"));
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let denied = model.one(Call::send("done"));
+    assert_refusal(&denied, "not-ready");
+    let message = denied["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("TS2322") && message.contains(path),
+        "{denied}"
+    );
+    assert_eq!(model.one(Call::send("next"))["step"], "static-checks");
+    assert!(
+        adlc_evidence::read_chain(&model.repo, &run)
+            .unwrap()
+            .iter()
+            .all(|(_, bytes)| {
+                serde_json::from_slice::<adlc_evidence::Statement>(bytes)
+                    .unwrap()
+                    .predicate
+                    .step
+                    != "certificate"
+            })
     );
 }
 
