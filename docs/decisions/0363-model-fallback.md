@@ -40,9 +40,9 @@ fallback keeps the provider prefix and effort. Doctor's harness-role lines stay 
 
 ## Amendment: base privacy (#559)
 
-The core records only whether the reported provider-prefix base matched the gateway with a key available when the report
-arrived. It does not store the base in run state or logged requests. Old reports without this decision do not enable
-fallback until re-reported.
+The core records only whether the reported provider-prefix base matched the gateway with a key available under the
+settings when the report arrived. It does not store the base in run state or new logged requests. Log lines written
+before this change are not rewritten. Old reports without this decision do not enable fallback until re-reported.
 
 ## Deferred
 

@@ -263,7 +263,7 @@ fn privacy_later_done_reuses_gateway_decision() {
     assert_eq!(started["dispatch"]["model"], "bridge/other/second#high");
     let path = privacy_state_path(&model, started["run"].as_str().unwrap());
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    // An already-completed step makes done return the currently open packet.
+    // Simulate a later step so done for an already-completed plan returns its packet.
     state["open"] = json!(1);
     std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     model.replay(vec![Call::Restart {
@@ -274,4 +274,38 @@ fn privacy_later_done_reuses_gateway_decision() {
     assert_eq!(done["step"], "questions");
     assert_eq!(done["dispatch"]["model"], "bridge/other/second#high");
     assert_eq!(stub.catalogue_requests().len(), 2);
+}
+
+#[test]
+fn privacy_direct_state_save_removes_legacy_base() {
+    let (_, mut model, base, segment) = privacy_fixture();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Synthetic change","harness":privacy_harness(None)}),
+    ));
+    let path = privacy_state_path(&model, started["run"].as_str().unwrap());
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("harness_base_gateway");
+    old["harness"]["modelBaseURL"] = json!(base);
+    std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+
+    // Signals reads the file directly, bypassing state::load.
+    let state: adlc_core::state::RunState =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(
+        state
+            .harness
+            .as_ref()
+            .unwrap()
+            .get("modelBaseURL")
+            .is_some()
+    );
+    adlc_core::state::save_atomic(path.parent().unwrap(), &state).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains(&base));
+    assert!(!saved.contains(&segment));
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert!(saved["harness"].get("modelBaseURL").is_none());
+    assert_eq!(saved["harness"]["modelProvider"], "bridge");
+    assert_eq!(saved["harness_base_gateway"], false);
 }

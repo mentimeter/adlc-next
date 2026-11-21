@@ -2565,11 +2565,12 @@ Effort values must be a single word without whitespace, `#` or `/`.
 a reported default must appear in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash.
 The adapter strips credentials, query and fragment from `modelBaseURL` before reporting it. The core drops a base that
 carries credentials, a query or fragment, exceeds 2048 bytes, or is malformed or unsafe; it treats the base as unknown,
-not a refusal. The core does not store the base: when a report arrives it records only whether a provider-prefix base
-matches its gateway with a key available, and omits `modelBaseURL` from logged requests. Unknown fields, bad types and
-invalid names refuse `bad-request` with an action to fix the report. An absent report remains compatible with older adapters and run state,
-but dispatch reports explicit `unmapped` actions to update the adapter. An older stored report with a base is treated as
-unmatched until a new report arrives; the base is removed when the state is next saved.
+not a refusal. The core does not store the base: it records only whether a provider-prefix base matches the gateway with
+a key available under the gateway settings when the report arrives. It omits `modelBaseURL` from new logged requests;
+log lines written before this change are not rewritten. Unknown fields, bad types and invalid names refuse `bad-request`
+with an action to fix the report. An absent report remains compatible with older adapters and run state, but dispatch
+reports explicit `unmapped` actions to update the adapter. An older stored report with a base is treated as unmatched
+until a new report arrives; the base is removed when the state is next saved.
 
 The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
 puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for

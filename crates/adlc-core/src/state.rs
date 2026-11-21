@@ -531,7 +531,20 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
-    save_json_atomic(dir, STATE_FILE, state)
+    if state
+        .harness
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|harness| harness.contains_key("modelBaseURL"))
+    {
+        let mut sanitized = state.clone();
+        if let Some(harness) = sanitized.harness.as_mut().and_then(Value::as_object_mut) {
+            harness.remove("modelBaseURL");
+        }
+        save_json_atomic(dir, STATE_FILE, &sanitized)
+    } else {
+        save_json_atomic(dir, STATE_FILE, state)
+    }
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
