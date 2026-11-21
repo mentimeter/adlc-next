@@ -48,8 +48,12 @@ pub(crate) fn check(
     let statements: Vec<Statement> = entries
         .iter()
         .map(|(_, bytes)| {
-            serde_json::from_slice(bytes)
-                .map_err(|_| error("Invalid statement; restore the certificate ref."))
+            serde_json::from_slice(bytes).map_err(|_| {
+                error(
+                    "Invalid statement; restore the certificate ref.",
+                    "Restore the certificate ref with valid statements, then retry verify.",
+                )
+            })
         })
         .collect::<Result<_, _>>()?;
     let eval = statements.first().is_some_and(|st| st.predicate.eval);
@@ -60,6 +64,7 @@ pub(crate) fn check(
     {
         return Err(error(
             "Unknown statement step; use only contract 9.2 statement kinds and regenerate the certificate.",
+            "Use supported statement kinds and regenerate the certificate, then retry verify.",
         ));
     }
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
@@ -130,6 +135,7 @@ pub(crate) fn check(
         if !statement_kind(step) && !adlc_signals::steps::ORDER.contains(&step) {
             return Err(error(
                 "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
+                "Use supported workflow steps, regenerate the ticket, then retry verify.",
             ));
         }
         if CHECKED_STEPS.contains(&step)
@@ -149,6 +155,7 @@ pub(crate) fn check(
         {
             return Err(error(
                 "Set signing.emailDomain on the trusted base before verifying signed statements.",
+                git::HISTORY_NEXT,
             ));
         }
         _ => Verify::Unsigned,
@@ -186,7 +193,7 @@ pub(crate) fn check(
         .collect();
     if existing && let Some(work) = ticket.get("existingWork") {
         let expected = adlc_evidence::existing_work_digest(work)
-            .map_err(|_| error("Cannot encode existingWork; restore the approved ticket."))?;
+            .map_err(|_| error("Cannot encode existingWork; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
         for step in ["base-proof", "certificate"] {
             if let Some(statement) = latest.get(step) {
                 let evidence: Vec<_> = statement
@@ -296,12 +303,19 @@ pub(crate) fn check(
             && statement.predicate.result == StepResult::Pass
         {
             let path = format!(".adlc/changes/{id}/spec.md");
-            let bytes = git::file(top, head, &path)?
-                .ok_or_else(|| error("Restore spec.md before checking plan approval."))?;
+            let bytes = git::file(top, head, &path)?.ok_or_else(|| {
+                error(
+                    "Restore spec.md before checking plan approval.",
+                    "Restore spec.md on the pull request branch, commit it, then retry verify.",
+                )
+            })?;
             let text =
-                std::str::from_utf8(&bytes).map_err(|_| error("Fix spec.md: it must be UTF-8."))?;
+                std::str::from_utf8(&bytes).map_err(|_| error("Fix spec.md: it must be UTF-8.", "Save spec.md as UTF-8 on the pull request branch, commit it, then retry verify."))?;
             let spec = adlc_ticket::spec::parse(text).map_err(|_| {
-                error("Fix the required headings in spec.md before checking plan approval.")
+                error(
+                    "Fix the required headings in spec.md before checking plan approval.",
+                    "Fix spec.md on the pull request branch, commit it, then retry verify.",
+                )
             })?;
             // Old existing-work chains did not require this section. Request
             // intent was introduced with it, so those chains must include it.
@@ -421,9 +435,10 @@ fn frozen(
 ) -> Result<(), Error> {
     let merge = git::text(top, &["merge-base", change.base, first])?;
     let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
-        error(format!(
-            "Cannot read frozen test objects; fetch the {step} commit."
-        ))
+        error(
+            format!("Cannot read frozen test objects; fetch the {step} commit."),
+            git::HISTORY_NEXT,
+        )
     })?;
     let globs = adlc_packs::steps::may_write_test_first();
     let mut paths: Vec<_> = diff

@@ -75,7 +75,10 @@ fn verify_scoped(
     let checked = (|| {
         let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
         let diff = adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
-            git::error("Cannot read the committed diff; fetch base and head objects.")
+            git::error(
+                "Cannot read the committed diff; fetch base and head objects.",
+                git::HISTORY_NEXT,
+            )
         })?;
         let (id, ticket) = ticket::find(&view.path, &view.head, &diff)?;
         git.certificate(&view.path, &id)?;
