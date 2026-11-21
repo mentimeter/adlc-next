@@ -160,6 +160,48 @@ fn name(session: &str) -> String {
     )
 }
 
+fn generation_name(session: &str) -> String {
+    format!("{}.generation", name(session))
+}
+
+fn read_generation(dir: &Path, session: &str) -> Result<Option<u64>, Refusal> {
+    let bytes = match std::fs::read(dir.join(generation_name(session))) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(io_error(error)),
+    };
+    let generation: u64 = serde_json::from_slice(&bytes).map_err(io_error)?;
+    if generation == 0 {
+        return Err(io_error("invalid confirmation generation"));
+    }
+    Ok(Some(generation))
+}
+
+pub(crate) fn check_generation(repo: &Repo, pending: &Value) -> Result<(), Refusal> {
+    let session = pending["session"]
+        .as_str()
+        .ok_or_else(|| io_error("missing session"))?;
+    let expected = pending["generation"]
+        .as_u64()
+        .filter(|value| *value > 0)
+        .ok_or_else(|| io_error("missing confirmation generation"))?;
+    let dir = folder(repo)?;
+    let current =
+        read_generation(&dir, session)?.ok_or_else(|| io_error("missing confirmation counter"))?;
+    if current > expected {
+        return Err(refused(
+            "confirmation-superseded",
+            "A newer confirmation request replaced this one before it ran.",
+            "Answer the newest confirmation page.",
+        ));
+    }
+    if current != expected {
+        return Err(io_error("confirmation counter moved backwards"));
+    }
+    // A request can still save after this check and before the action's write.
+    Ok(())
+}
+
 pub(crate) fn state_digest(state: &RunState) -> String {
     adlc_evidence::sha256(&serde_json::to_vec(state).expect("run state serializes"))
 }
@@ -552,7 +594,13 @@ pub(crate) fn request(
     }
     let dir = folder(repo)?;
     let _lock = state::lock(&dir)?;
-    let pending = json!({"session":session,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
+    let generation = read_generation(&dir, session)?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| io_error("confirmation generation exhausted"))?;
+    // Advance first: a failed pending write must not leave an older action valid.
+    state::save_json_atomic(&dir, &generation_name(session), &generation).map_err(io_error)?;
+    let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     state::save_json_atomic(&dir, &name(session), &pending).map_err(io_error)?;
     Ok(
         json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"]}),
@@ -753,6 +801,8 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     }
     std::fs::remove_file(&path).map_err(io_error)?;
     drop(lock);
+    #[cfg(test)]
+    run_after_consume_hook();
     if answer.is_none_or(|answer| answer == pending["no"]) {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
@@ -815,6 +865,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                     "Request a new confirmation.",
                 ));
             }
+            check_generation(repo, &pending)?;
             crate::settings::set(&repo.top, key, &value)?
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer)?,
@@ -870,6 +921,7 @@ fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Valu
     }
     st.team_review_skip = Some(digest.clone());
     let reply = json!({"ok":true,"run":run,"teamReviewSkip":digest});
+    check_generation(repo, pending)?;
     crate::engine::persist(
         &dir,
         &st,
@@ -965,6 +1017,7 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
             "Request a new confirmation.",
         ));
     }
+    check_generation(repo, pending)?;
     let root = repo.common_dir.join("adlc-next/archive");
     match std::fs::create_dir(&root) {
         Ok(()) => {}
@@ -988,6 +1041,10 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
     let destination = target.join("state");
     // Path-based opens and rename can still race. Unix checks file and directory
     // identities, but std has no openat-based move to close every race.
+    if let Err(error) = check_generation(repo, pending) {
+        let _ = std::fs::remove_dir(&target);
+        return Err(error);
+    }
     if let Err(error) = std::fs::rename(&source, &destination) {
         let _ = std::fs::remove_dir(&target);
         return Err(io_error(error));
@@ -1028,6 +1085,77 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         ));
     }
     Ok(json!({"ok":true,"run":run,"archive":destination}))
+}
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_CONSUME: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn install_after_consume_hook(hook: Box<dyn FnOnce()>) {
+    AFTER_CONSUME.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_after_consume_hook() {
+    if let Some(hook) = AFTER_CONSUME.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+}
+
+#[cfg(test)]
+mod serialization_tests {
+    use super::*;
+    use crate::{engine::Engine, steps, testutil};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn newer_request_after_consumption_refuses_the_old_action() {
+        let top = testutil::temp_repo("confirmation-serialization");
+        let engine = Engine::new(top.clone(), steps::stubs());
+        let started =
+            engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
+        let run = started["run"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{started}"))
+            .to_owned();
+        let prompt = engine.handle(&json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Restart"}));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+        let repo = crate::git::discover(&top).unwrap();
+        let input = prompt["confirmPage"].clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let old_repo = repo.clone();
+        let old = thread::spawn(move || {
+            install_after_consume_hook(Box::new(move || {
+                ready_tx.send(()).unwrap();
+                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            }));
+            chat(
+                &old_repo,
+                &json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"}}),
+            )
+        });
+        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let newer = engine.handle(&json!({"op":"confirm","session":"owner","kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}));
+        assert_eq!(newer["ok"], true, "{newer}");
+        resume_tx.send(()).unwrap();
+        let result = old.join().unwrap();
+        assert_eq!(
+            result["refusal"]["code"], "confirmation-superseded",
+            "{result}"
+        );
+        assert_eq!(
+            state::load(&repo.common_dir, &run).unwrap().status,
+            RunStatus::Open
+        );
+        let replay = chat(
+            &repo,
+            &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}}),
+        );
+        assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
+    }
 }
 
 #[cfg(test)]
