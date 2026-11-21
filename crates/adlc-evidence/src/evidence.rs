@@ -185,6 +185,37 @@ pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Er
     Ok(local)
 }
 
+/// Removes refs created since the snapshot, only while they still have the observed object ids.
+pub fn remove_created_refs(
+    repo: &Path,
+    ticket: &str,
+    before: &[(String, String)],
+    seen: &[(String, String)],
+) -> Result<(), Error> {
+    let allowed = refs(ticket)?;
+    if seen.iter().any(|(name, oid)| {
+        !allowed.contains(name)
+            || !matches!(oid.len(), 40 | 64)
+            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+            || oid.bytes().all(|b| b == b'0')
+    }) {
+        return Err(Error::new(
+            "A ref or object id is not a valid ticket evidence snapshot.",
+            "Read the ticket's local refs, then retry cleanup.",
+        ));
+    }
+    let mut failure = None;
+    for (name, oid) in seen {
+        if before.iter().any(|(old, _)| old == name) {
+            continue;
+        }
+        if let Err(error) = git::run(repo, &["update-ref", "-d", name, oid], &[]) {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
 /// Publishes the run's differing refs once. Local-only repositories need no push.
 pub fn publish(repo: &Path, ticket: &str) -> Result<(), Error> {
     let publisher = crate::program::Publisher::new(repo)?;
@@ -518,4 +549,33 @@ fn push_destinations(
         ));
     }
     Ok((destinations, local))
+}
+
+#[cfg(test)]
+mod remove_created_refs_tests {
+    use super::*;
+    use crate::git::fixtures::{Repo, git};
+
+    #[test]
+    fn remove_created_refs_preserves_ownership_and_changed_oids() {
+        let repo = Repo::new();
+        let old = git(&repo.0, &["rev-parse", "HEAD"]);
+        let kept = "refs/adlc/cert/T-one";
+        let changed = "refs/adlc/reviewed/T-one";
+        let created = refs("T-one").unwrap()[2].clone();
+        let other = "refs/adlc/cert/T-other";
+        git(&repo.0, &["update-ref", kept, &old]);
+        git(&repo.0, &["update-ref", other, &old]);
+        let before = local_refs(&repo.0, "T-one").unwrap();
+        git(&repo.0, &["update-ref", changed, &old]);
+        git(&repo.0, &["update-ref", &created, &old]);
+        let seen = local_refs(&repo.0, "T-one").unwrap();
+        let current = repo.commit("later.txt", "later\n");
+        git(&repo.0, &["update-ref", changed, &current]);
+        assert!(remove_created_refs(&repo.0, "T-one", &before, &seen).is_err());
+        assert_eq!(git::resolve(&repo.0, kept).unwrap(), Some(old.clone()));
+        assert_eq!(git::resolve(&repo.0, changed).unwrap(), Some(current));
+        assert_eq!(git::resolve(&repo.0, &created).unwrap(), None);
+        assert_eq!(git::resolve(&repo.0, other).unwrap(), Some(old));
+    }
 }

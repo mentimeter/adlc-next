@@ -907,6 +907,8 @@ impl Engine {
             })
         };
         let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
+        let before = adlc_evidence::local_refs(&repo.top, &run);
+        let id = run.clone();
         let mut result: Result<_, Refusal> = (|| {
             let recorded = if let Some(work) = &existing_work {
                 adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
@@ -1018,6 +1020,39 @@ impl Engine {
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {
+            match adlc_evidence::local_refs(&repo.top, &id) {
+                Ok(seen) => {
+                    if let Ok(before) = &before {
+                        if adlc_evidence::remove_created_refs(&repo.top, &id, before, &seen)
+                            .is_err()
+                        {
+                            let remaining = adlc_evidence::local_refs(&repo.top, &id)
+                                .unwrap_or_else(|_| seen.clone());
+                            let names: Vec<_> = remaining
+                                .iter()
+                                .filter(|(name, _)| !before.iter().any(|(old, _)| old == name))
+                                .map(|(name, _)| name.as_str())
+                                .collect();
+                            refusal.next.push_str(&format!(
+                                " Could not remove local evidence refs; check: {}.",
+                                names.join(", ")
+                            ));
+                        }
+                    } else {
+                        refusal.next.push_str(" Could not snapshot local evidence refs before start; check them by hand.");
+                    }
+                    if !seen.is_empty() && crate::publication::has_origin(repo).unwrap_or(false) {
+                        let names: Vec<_> = seen.iter().map(|(name, _)| name.as_str()).collect();
+                        refusal.next.push_str(&format!(
+                            " Origin may still hold this start's evidence refs: {}.",
+                            names.join(", ")
+                        ));
+                    }
+                }
+                Err(_) => refusal.next.push_str(
+                    " Could not read local evidence refs after start; check them by hand.",
+                ),
+            }
             let spend = dir.join("spend.jsonl");
             if spend.try_exists().unwrap_or(true) {
                 let id = dir.file_name().unwrap().to_string_lossy();
