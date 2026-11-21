@@ -273,6 +273,62 @@ fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
 }
 
 #[test]
+fn spent_away_failure_waits_for_the_owner_without_a_handover() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("spent-away-settings", "5m");
+    model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
+        let reply = model.one(Call::send("turn-ended"));
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .is_some_and(|nudge| nudge
+                    .contains("Away answers could not be taken: Cannot read settings at ")),
+            "{reply}"
+        );
+        let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(state["nudges"]["questions"], count);
+    }
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let questions = state["questions"].as_array().unwrap();
+    assert!(
+        questions.iter().any(|question| question["id"] == "D1"),
+        "{state}"
+    );
+    assert!(
+        questions
+            .iter()
+            .all(|question| !question["id"].as_str().unwrap().starts_with("handover-")),
+        "{state}"
+    );
+    assert!(state["answers"].as_array().unwrap().is_empty(), "{state}");
+    assert_eq!(state["waiting_for"], "owner", "{state}");
+    assert_eq!(
+        state["nudges"]["questions"],
+        adlc_core::engine::adapter::NUDGE_LIMIT,
+        "{state}"
+    );
+    let answer = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV"}),
+    ));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["answers"][0]["question"], "D1", "{state}");
+    assert_eq!(state["answers"][0]["by"], "owner", "{state}");
+    let ticket: Value = serde_json::from_slice(
+        &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ticket["decisions"][0]["answer"], "TSV", "{ticket}");
+}
+
+#[test]
 fn away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-scheduled-error", "5m");
