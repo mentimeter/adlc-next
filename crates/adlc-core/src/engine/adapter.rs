@@ -128,6 +128,7 @@ impl Engine {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if crate::ids::is_ticket_id(&name)
                     && let Ok(st) = state::load(&repo.common_dir, &name)
+                    && st.run == name
                     && let Some(distance) = chain
                         .iter()
                         .position(|id| id == &st.session || st.sessions.contains(id))
