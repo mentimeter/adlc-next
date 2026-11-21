@@ -194,7 +194,10 @@ fn close(
             time: time::now(),
         },
     };
+    let known = crate::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
     if let Some(bytes) = usage
+        && evidence::usage_bytes_safe(bytes, &known)
         && let Ok(mut entry) =
             evidence::put_evidence(req.repo, req.ticket, crate::EvidenceKind::TestOutput, bytes)
     {

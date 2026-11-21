@@ -143,19 +143,8 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Option<Vec<u8>> {
     let text = result.unwrap_or_else(|reason| {
         serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":reason}).to_string()
     });
-    // The evidence writer scrubs the serialized text again. Never let that alter JSON syntax.
-    let escaped = known
-        .iter()
-        .map(serde_json::to_string)
-        .collect::<Result<Vec<_>, _>>();
-    let Ok(escaped) = escaped else { return None };
-    let safe = |text: &str| {
-        adlc_evidence::scrub(text, &known) == text
-            && known.iter().all(|secret| !text.contains(secret))
-            && escaped
-                .iter()
-                .all(|secret| !text.contains(&secret[1..secret.len() - 1]))
-    };
+    // The evidence writer validates and scrubs these same bytes before storing them.
+    let safe = |text: &str| adlc_evidence::usage_bytes_safe(text.as_bytes(), &known);
     let fallback = r#"{"schema":"adlc.usage/1","usage":"unknown","reason":"scrub-changed-json"}"#;
     let text = if safe(&text) {
         text.as_str()

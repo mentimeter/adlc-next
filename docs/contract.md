@@ -2766,6 +2766,7 @@ Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the
 close continues without the entry.
 The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
 A retry stores no new usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
+A signing or statement-append failure after storing usage can leave an unreferenced usage blob.
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
 pin the references; the [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their digests.
 
