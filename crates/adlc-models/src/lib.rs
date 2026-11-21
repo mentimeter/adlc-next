@@ -19,6 +19,7 @@ pub mod route;
 pub mod spend;
 #[cfg(feature = "stub")]
 pub mod stub;
+pub mod usage;
 
 pub use call::{JudgeAnswer, JudgeSource, call_judge, call_role, judge_source};
 pub use config::{ConfigError, ModelsConfig};
@@ -31,3 +32,4 @@ pub use resolve::{Resolution, resolve, resolve_reviewer, resolve_second_opinion}
 pub use role::{ModelId, Role, Strength};
 pub use route::{Dispatch, Route, route};
 pub use spend::{SpendSummary, Totals, record, summary};
+pub use usage::{DispatchRecord, UsageLog, UsageRecord};

@@ -26,6 +26,141 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn usage_accepts_descendants_and_late_reports_but_refuses_unrelated_sessions() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let run = start["run"].as_str().unwrap();
+    let dir = repo.join(format!(".git/adlc-next/runs/{run}"));
+    let report = |parent: Value| {
+        json!({"parentSession":parent,"source":"opencode","semantics":"opencode-v2",
+        "dispatch":null,"messages":[{"id":"m1","time":{"created":1},"error":false}]})
+    };
+    assert_eq!(ask(&e, "child", "usage", report(json!("s-1")))["ok"], true);
+    assert_eq!(
+        ask(&e, "grandchild", "usage", report(json!("child")))["ok"],
+        true
+    );
+    let before = std::fs::read(dir.join("usage.jsonl")).unwrap();
+    let refused = ask(&e, "stranger", "usage", report(Value::Null));
+    assert_eq!(refused["ok"], false);
+    for key in ["code", "message", "next"] {
+        assert!(
+            refused["refusal"][key]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+    assert_eq!(before, std::fs::read(dir.join("usage.jsonl")).unwrap());
+    let status = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(status["usage"]["harness"]["status"], "recorded");
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["status"] = json!("finished");
+    std::fs::write(path, state.to_string()).unwrap();
+    assert_eq!(ask(&e, "late", "usage", report(json!("child")))["ok"], true);
+}
+
+#[test]
+fn usage_does_not_append_if_parent_cannot_be_recorded() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let dir = repo.join(format!(
+        ".git/adlc-next/runs/{}",
+        start["run"].as_str().unwrap()
+    ));
+    std::fs::write(repo.join(".git/adlc-next/sessions"), "not a directory").unwrap();
+    let report = json!({"parentSession":"s-1","source":"opencode","semantics":"opencode-v2",
+        "dispatch":null,"messages":[{"id":"m","time":{"created":1},"error":false}]});
+    assert_eq!(ask(&e, "child", "usage", report)["ok"], false);
+    assert!(!dir.join("usage.jsonl").exists());
+}
+
+#[test]
+fn usage_for_a_holder_of_two_runs_goes_to_the_newest_matching_run() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let old = repo.join(format!(
+        ".git/adlc-next/runs/{}",
+        start["run"].as_str().unwrap()
+    ));
+    let new_id = "T-7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
+    let new = repo.join(format!(".git/adlc-next/runs/{new_id}"));
+    std::fs::create_dir(&new).unwrap();
+    let mut st: Value =
+        serde_json::from_slice(&std::fs::read(old.join("state.json")).unwrap()).unwrap();
+    st["run"] = json!(new_id);
+    std::fs::write(new.join("state.json"), st.to_string()).unwrap();
+    let report = json!({"parentSession":null,"source":"opencode","semantics":"opencode-v2",
+        "dispatch":null,"messages":[{"id":"m","time":{"created":1},"error":false}]});
+    assert_eq!(ask(&e, "s-1", "usage", report)["ok"], true);
+    assert!(new.join("usage.jsonl").exists());
+    assert!(!old.join("usage.jsonl").exists());
+}
+
+#[test]
+fn usage_refuses_messages_more_than_ten_minutes_after_finish() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let dir = repo.join(format!(
+        ".git/adlc-next/runs/{}",
+        start["run"].as_str().unwrap()
+    ));
+    let path = dir.join("state.json");
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["status"] = json!("finished");
+    std::fs::write(path, st.to_string()).unwrap();
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("log.jsonl"))
+            .unwrap(),
+        "{}",
+        json!({"ts":1000,"request":{"op":"stop"},"reply":{"ok":true,"status":"stopped"}})
+    )
+    .unwrap();
+    let report = |at| {
+        json!({"parentSession":null,"source":"opencode","semantics":"opencode-v2",
+        "dispatch":null,"messages":[{"id":"m","time":{"created":at},"error":false}]})
+    };
+    assert_eq!(ask(&e, "s-1", "usage", report(601000))["ok"], true);
+    let before = std::fs::read(dir.join("usage.jsonl")).unwrap();
+    let refused = ask(&e, "s-1", "usage", report(601001));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(std::fs::read(dir.join("usage.jsonl")).unwrap(), before);
+}
+
+#[test]
+fn usage_follows_recorded_parents_without_intermediate_usage() {
+    let (_, e) = engine();
+    started(&e);
+    ask(
+        &e,
+        "middle",
+        "tool-before",
+        json!({"parentSession":"s-1","tool":"read","args":{}}),
+    );
+    let report = json!({"parentSession":"middle","source":"opencode","semantics":"opencode-v2",
+        "dispatch":null,"messages":[{"id":"m1","time":{"created":18446744073709551600u64},"error":false}]});
+    assert_eq!(ask(&e, "child", "usage", report)["ok"], true);
+    let status = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(status["usage"]["harness"]["outsideRun"], 1, "{status}");
+}
+
+#[test]
+fn status_usage_handles_old_and_unreadable_files() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let run = start["run"].as_str().unwrap();
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/usage.jsonl"));
+    let old = ask(&e, "s-1", "status", json!({}));
+    assert_eq!(old["usage"]["harness"]["status"], "not-recorded");
+    assert_eq!(old["usage"]["core"]["run"]["calls"], 0);
+    std::fs::write(path, "invalid\n").unwrap();
+    assert!(ask(&e, "s-1", "status", json!({}))["usage"].is_null());
+}
+
+#[test]
 fn command_reply_preserves_only_run_start_arguments() {
     let (_, e) = engine();
     for arguments in [

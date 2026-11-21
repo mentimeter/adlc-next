@@ -118,7 +118,7 @@ struct StepTiming {
     commands_unknown: bool,
 }
 
-pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
     let mut steps = BTreeMap::<String, StepTiming>::new();
     let mut current: Option<String> = None;
     for entry in entries {
@@ -213,7 +213,47 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
                 .get_or_insert(entry["ts"].as_u64());
         }
     }
-    Value::Object(steps.into_iter().map(|(step, timing)| {
+    steps
+}
+
+/// The closing boundary of a run, if one was recorded.
+pub(crate) fn finish_time(entries: &[Value]) -> Option<u64> {
+    entries
+        .iter()
+        .find(|e| {
+            let op = e["request"]["op"].as_str().unwrap_or("");
+            let r = &e["reply"];
+            r["ok"] == true
+                && (op == "stop" && r["status"] == "stopped"
+                    || matches!(op, "start" | "next" | "done" | "answer" | "turn-ended")
+                        && (r["finished"] == true
+                            || r["status"] == "finished"
+                            || r.get("step") == Some(&Value::Null)
+                                && r["position"]
+                                    .as_array()
+                                    .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
+        })
+        .and_then(|e| e["ts"].as_u64())
+}
+
+type Windows = Vec<(String, u64, u64)>;
+
+/// The exact anchors used by the wall-time summary and the run's finish time.
+pub(crate) fn windows(entries: &[Value], now: u64) -> Option<(Windows, Option<u64>)> {
+    let finished = finish_time(entries);
+    let now = finished.unwrap_or(now);
+    let mut windows = Vec::new();
+    for (step, timing) in step_timings(entries) {
+        let since = timing.since?;
+        let until = timing.until.unwrap_or(Some(now))?;
+        windows.push((step, since, until));
+    }
+    windows.sort_by_key(|(_, since, _)| *since);
+    Some((windows, finished))
+}
+
+pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
+    Value::Object(step_timings(entries).into_iter().map(|(step, timing)| {
         let wall = timing.since.zip(timing.until.unwrap_or(Some(now)))
             .map(|(since, until)| until.saturating_sub(since));
         (step, json!({

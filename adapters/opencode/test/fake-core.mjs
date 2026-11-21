@@ -57,6 +57,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
+  if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
   if (mode === "session-titles" && r.op !== "tool-before") {
     reply.sessionTitle = {
       start: "#123 · plan", next: "#123 · build", status: "#123 · build",

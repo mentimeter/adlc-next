@@ -1,9 +1,9 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 2] = ["command", "turn-ended"];
+pub const ADAPTER_OPS: [&str; 3] = ["command", "turn-ended", "usage"];
 pub const NUDGE_LIMIT: u32 = 3;
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 9] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -12,6 +12,7 @@ pub const CAPABILITIES: [&str; 8] = [
     "notifications",
     "commandExpansion",
     "approvalPrompt",
+    "usage",
 ];
 
 pub fn command_text(arguments: &str) -> String {
@@ -83,8 +84,74 @@ impl Engine {
                 )),
             }),
             "turn-ended" => Some(self.turn_ended(session, obj)),
+            "usage" => Some(self.usage(session, obj)),
             _ => None,
         }
+    }
+
+    fn usage(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let repo = git::discover(&self.cwd)?;
+        let parent = match obj.get("parentSession") {
+            Some(Value::Null) => None,
+            Some(Value::String(parent)) if !parent.trim().is_empty() && parent != session => {
+                Some(parent.as_str())
+            }
+            _ => {
+                return Err(bad_request(
+                    "Invalid `parentSession`.",
+                    "Pass the parent session id or null, then retry.",
+                ));
+            }
+        };
+        let known = state::parent_of(&repo.common_dir, session);
+        if parent.zip(known.as_deref()).is_some_and(|(a, b)| a != b) {
+            return Err(bad_request(
+                "The session parent does not match the recorded parent.",
+                "Use the recorded parent and retry.",
+            ));
+        }
+        let mut chain = vec![session.to_owned()];
+        let mut current = parent.or(known.as_deref()).map(str::to_owned);
+        while let Some(id) = current {
+            if chain.len() > 32 || chain.contains(&id) {
+                return Err(bad_request(
+                    "The session parent chain is invalid.",
+                    "Fix the session ancestry and retry.",
+                ));
+            }
+            current = state::parent_of(&repo.common_dir, &id);
+            chain.push(id);
+        }
+        let mut runs = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if crate::ids::is_ticket_id(&name)
+                    && let Ok(st) = state::load(&repo.common_dir, &name)
+                    && st.run == name
+                    && let Some(distance) = chain
+                        .iter()
+                        .position(|id| id == &st.session || st.sessions.contains(id))
+                {
+                    runs.push((distance, st));
+                }
+            }
+        }
+        runs.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| y.run.cmp(&x.run)));
+        let Some((_, st)) = runs.into_iter().next() else {
+            return Err(Refusal::new(
+                "usage-run-not-found",
+                "The reporting session does not belong to a run.",
+                "Report usage from a run session or its child, then retry.",
+            ));
+        };
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let _lock = state::lock(&dir)?;
+        if let Some(parent) = parent {
+            state::record_parent(&repo.common_dir, session, parent)
+                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        }
+        crate::run_usage::record(&dir, &Value::Object(obj.clone()))
     }
 
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
