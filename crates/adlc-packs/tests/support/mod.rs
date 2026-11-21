@@ -121,9 +121,9 @@ pub fn needs_node(name: &str, tools: bool) -> bool {
     {
         Some("node not found; install Node 24".to_owned())
     } else if tools
-        && ["typescript/bin/tsc", "oxlint/bin/oxlint"]
-            .iter()
-            .any(|file| !typescript_repo().join("node_modules").join(file).is_file())
+        && !typescript_repo()
+            .join("node_modules/typescript/bin/tsc")
+            .is_file()
     {
         Some("run npm ci --ignore-scripts --no-audit --no-fund in conformance/packs/typescript/test-repo".to_owned())
     } else {

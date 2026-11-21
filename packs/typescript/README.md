@@ -16,7 +16,7 @@ node node_modules/typescript/bin/tsc --noEmit
 ```
 
 Install TypeScript and `@types/node` as development dependencies in your repository and commit the lock file and a
-`tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2; its old lint dependency remains until #187.
+`tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2.
 The default type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
 
 If doctor reports `pack-tools typescript: missing` or a step refuses with `setup`, install the repository's
