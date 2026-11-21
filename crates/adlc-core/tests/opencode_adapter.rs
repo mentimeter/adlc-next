@@ -1826,10 +1826,10 @@ fn slow_preflight_start(label: &str, repo: &Path, request: &str) -> Option<(Vec<
             }}),
             json!({"kind":"timers"}),
         ],
-    )?;
+    );
     let delayed = !marker.exists();
     std::fs::remove_dir_all(&dir).ok();
-    Some((replies, delayed))
+    Some((replies?, delayed))
 }
 
 #[cfg(unix)]
