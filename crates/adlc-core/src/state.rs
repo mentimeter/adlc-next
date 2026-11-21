@@ -399,7 +399,7 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
         Refusal::new(
             "state-unreadable",
             format!("The state of run {run} is not valid ({}): {e}.", path.display()),
-            "Do not edit the file by hand. Ask the owner with the `confirm` action `archive`, then call start <request> again.",
+            "Do not edit the file by hand. Ask the owner to move the run folder outside the runs folder, then call start <request> again.",
         )
     })
 }

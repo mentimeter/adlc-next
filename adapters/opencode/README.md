@@ -38,7 +38,7 @@ The core supplies command text, write decisions and session-scoped nudges.
 To stop an open run, ask the agent to request `confirm` with kind `stop`, or type `adlc-next stop` in a terminal and
 confirm with `stop`. Use `--run ID` from another branch or worktree in the same clone. The `stop` command itself is not
 an agent action or a serve operation, and the guard denies agent calls to it, including shell wrappers. The confirmation
-prompt performs no action until the owner's exact option is returned. Stopping releases this run's guard, not any other
+prompt performs no action until the owner presses the exact option on the core's page. Stopping releases this run's guard, not any other
 open run's guard. See [the contract](../../docs/contract.md#71-for-people).
 
 On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
@@ -64,8 +64,10 @@ question result or is appended to a page result, so the page's answer remains av
 on the current page's `Approve` choice, after the existing approval
 checks. Other pages sign nothing. A nonempty approval-page note goes to the judge.
 
-The `confirm` action returns `confirmPrompt` and `confirmPage`; it does not perform the action. An exact current option
-from the owner's form or page confirms once. Away answers must be off. A child's request requires an ancestor to answer.
+The `confirm` action returns `confirmPrompt` and `confirmPage`; it does not perform the action. Only an exact button
+on the current core page confirms once. An answered question form never confirms; show the page or use a terminal.
+Away answers must be off. A child's request requires an ancestor to answer. An unreadable run state cannot be archived
+through chat; the owner must move that run folder manually.
 Commit-with-hooks confirmation is not available; keep the normal hook-free or terminal path. A guarded-setting name in a
 `gh issue list` search is still denied: the settings guard cannot establish that call as a data-only shell command.
 

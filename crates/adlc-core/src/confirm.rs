@@ -118,6 +118,20 @@ fn is_related(repo: &Repo, st: &RunState, requester: &str) -> bool {
     ancestor(repo, &st.session, requester) || ancestor(repo, requester, &st.session)
 }
 
+fn archive_state(repo: &Repo, run: &str) -> Result<RunState, Refusal> {
+    state::load(&repo.common_dir, run).map_err(|error| {
+        if error.code == "unknown-run" {
+            refused(
+                "state-unreadable",
+                format!("Cannot read the state of run {run}."),
+                "Do not edit the file by hand. Ask the owner to move the run folder outside the runs folder, then call start <request> again.",
+            )
+        } else {
+            error
+        }
+    })
+}
+
 fn run_id<'a>(obj: &'a serde_json::Map<String, Value>, params: &'a Value) -> Option<&'a str> {
     params
         .get("run")
@@ -181,7 +195,7 @@ pub(crate) fn request(
         ));
     }
     let mut run = None;
-    let mut snapshot = None;
+    let snapshot;
     let mut plan_digest = None;
     let mut review_digest = None;
     let (detail, yes, no) = match kind {
@@ -342,41 +356,25 @@ pub(crate) fn request(
             if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
                 return Err(io_error("the run folder is not a regular directory"));
             }
-            match state::load(&repo.common_dir, id) {
-                Ok(st) => {
-                    if st.eval {
-                        return Err(crate::approve::eval_refusal());
-                    }
-                    if st.status == RunStatus::Open {
-                        return Err(refused(
-                            "run-open",
-                            "A readable open run cannot be archived.",
-                            "Stop the run first.",
-                        ));
-                    }
-                    if !is_related(repo, &st, session) {
-                        return Err(refused(
-                            "confirmation-session",
-                            "This session does not hold the run.",
-                            "Ask in the run's session or an ancestor.",
-                        ));
-                    }
-                    snapshot = Some(state_digest(&st));
-                }
-                Err(_) => {
-                    if state::parent_checked(&repo.common_dir, session)
-                        .map_err(io_error)?
-                        .is_some()
-                    {
-                        return Err(refused(
-                            "confirmation-session",
-                            "An unreadable run can only be archived from a top-level session.",
-                            "Ask in the person's root chat.",
-                        ));
-                    }
-                    refuse_eval_marker(&dir)?;
-                }
+            let st = archive_state(repo, id)?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
             }
+            if st.status == RunStatus::Open {
+                return Err(refused(
+                    "run-open",
+                    "A readable open run cannot be archived.",
+                    "Stop the run first.",
+                ));
+            }
+            if !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session does not hold the run.",
+                    "Ask in the run's session or an ancestor.",
+                ));
+            }
+            snapshot = Some(state_digest(&st));
             let target = repo.common_dir.join("adlc-next/archive").join(id);
             if target.exists() {
                 return Err(refused(
@@ -454,11 +452,6 @@ pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> b
     if child && (answerer == requester || !ancestor(repo, requester, answerer)) {
         return false;
     }
-    if pending["kind"] == "archive" && pending["snapshot"].is_null() {
-        return !child
-            && matches!(state::parent_checked(&repo.common_dir, answerer), Ok(None))
-            && answerer == requester;
-    }
     if let Some(run) = pending["run"].as_str() {
         let Ok(st) = state::load(&repo.common_dir, run) else {
             return false;
@@ -472,7 +465,7 @@ pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> b
     }
 }
 
-/// Route a completed confirmation question or page. Inputs are compared exactly.
+/// Route a completed confirmation page. Page arguments are compared exactly.
 pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
     match chat_result(repo, request) {
         Ok(Some(reply)) => reply,
@@ -490,22 +483,23 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     let question = input["questions"]
         .as_array()
         .is_some_and(|questions| questions.iter().any(|q| q["header"] == HEADER));
+    if question {
+        return Ok(Some(
+            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."}),
+        ));
+    }
     let is_page = input["action"] == "render.page"
         && input["parameters"]["title"] == "Owner confirmation"
         && input["parameters"]["html"]
             .as_str()
             .is_some_and(|html| html.contains("Confirmation C-"));
-    if !question && !is_page {
+    if !is_page {
         return Ok(None);
     }
     away_off()?;
-    let matches = request["tool"].as_str().is_some_and(|tool| {
-        if question {
-            tool.eq_ignore_ascii_case("question")
-        } else {
-            adlc_paths::tools::is_render_tool(tool)
-        }
-    });
+    let matches = request["tool"]
+        .as_str()
+        .is_some_and(adlc_paths::tools::is_render_tool);
     if !matches {
         return Err(refused(
             "confirmation-invalid",
@@ -523,59 +517,25 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                 "Request a new confirmation.",
             )
         })?;
-    if question
-        && (input["questions"].as_array().map(Vec::len) != Some(1)
-            || input["questions"][0]["multiple"] != false)
+    if !request["data"]
+        .get("note")
+        .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
     {
         return Err(refused(
-            "confirmation-invalid",
-            "The confirmation form is not valid.",
-            "Request a new confirmation.",
+            "confirmation-note",
+            "A page note does not confirm an action.",
+            "Request a new confirmation without a note.",
         ));
     }
-    let answer = if question {
-        match request["answers"].as_array().map(Vec::as_slice) {
-            Some([]) => None,
-            Some([Value::Array(picked)]) => match picked.as_slice() {
-                [] => None,
-                [Value::String(answer)] => Some(answer.as_str()),
-                _ => {
-                    return Err(refused(
-                        "confirmation-invalid",
-                        "The confirmation has more than one choice.",
-                        "Request a new confirmation.",
-                    ));
-                }
-            },
-            _ => {
-                return Err(refused(
-                    "confirmation-invalid",
-                    "The confirmation has no readable choice.",
-                    "Request a new confirmation.",
-                ));
-            }
-        }
-    } else {
-        if !request["data"]
-            .get("note")
-            .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
-        {
+    let answer = match request.get("data") {
+        None | Some(Value::Null) => None,
+        Some(data) if data["button"].is_string() => data["button"].as_str(),
+        _ => {
             return Err(refused(
-                "confirmation-note",
-                "A page note does not confirm an action.",
-                "Request a new confirmation without a note.",
+                "confirmation-invalid",
+                "The confirmation has no readable choice.",
+                "Request a new confirmation.",
             ));
-        }
-        match request.get("data") {
-            None | Some(Value::Null) => None,
-            Some(data) if data["button"].is_string() => data["button"].as_str(),
-            _ => {
-                return Err(refused(
-                    "confirmation-invalid",
-                    "The confirmation has no readable choice.",
-                    "Request a new confirmation.",
-                ));
-            }
         }
     };
     let dir = folder(repo)?;
@@ -594,11 +554,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         let pending: Value =
             serde_json::from_slice(&std::fs::read(entry.path()).map_err(io_error)?)
                 .map_err(io_error)?;
-        let same = if question {
-            pending["question"] == *input
-        } else {
-            pending["page"] == *input
-        };
+        let same = pending["page"] == *input;
         if same {
             if found.is_some() {
                 return Err(io_error("ambiguous pending confirmations"));
@@ -613,7 +569,20 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Request a new confirmation.",
         ));
     };
+    if pending["kind"] == "archive" {
+        let run = pending["run"]
+            .as_str()
+            .filter(|run| crate::ids::is_ticket_id(run))
+            .ok_or_else(|| io_error("invalid run"))?;
+        archive_state(repo, run)?;
+    }
     if !allowed_session(repo, &pending, answerer) {
+        if pending["kind"] == "archive" {
+            let run = pending["run"]
+                .as_str()
+                .ok_or_else(|| io_error("invalid run"))?;
+            archive_state(repo, run)?;
+        }
         return Err(refused(
             "confirmation-session",
             "This session cannot confirm the request.",
@@ -780,6 +749,7 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
     }
     let _lock = state::lock(&source)?;
     away_off()?;
+    let st = archive_state(repo, run)?;
     if !allowed_session(repo, pending, answerer) {
         return Err(refused(
             "confirmation-session",
@@ -788,34 +758,22 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         ));
     }
     refuse_eval_marker(&source)?;
-    match state::load(&repo.common_dir, run) {
-        Ok(st) => {
-            if st.eval {
-                return Err(crate::approve::eval_refusal());
-            }
-            if st.status == RunStatus::Open {
-                return Err(refused(
-                    "run-open",
-                    "A readable open run cannot be archived.",
-                    "Stop the run first.",
-                ));
-            }
-            if pending["snapshot"].as_str() != Some(state_digest(&st).as_str()) {
-                return Err(refused(
-                    "confirmation-stale",
-                    "The run changed after the confirmation was shown.",
-                    "Request a new confirmation.",
-                ));
-            }
-        }
-        Err(_) if !pending["snapshot"].is_null() => {
-            return Err(refused(
-                "confirmation-stale",
-                "The run changed after the confirmation was shown.",
-                "Request a new confirmation.",
-            ));
-        }
-        Err(_) => {}
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status == RunStatus::Open {
+        return Err(refused(
+            "run-open",
+            "A readable open run cannot be archived.",
+            "Stop the run first.",
+        ));
+    }
+    if pending["snapshot"].as_str() != Some(state_digest(&st).as_str()) {
+        return Err(refused(
+            "confirmation-stale",
+            "The run changed after the confirmation was shown.",
+            "Request a new confirmation.",
+        ));
     }
     let root = repo.common_dir.join("adlc-next/archive");
     std::fs::create_dir_all(&root).map_err(io_error)?;

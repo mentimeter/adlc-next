@@ -42,6 +42,17 @@ fn chat(model: &Model, input: &Value, answer: &str) -> Value {
     chat_from(model, "s-1", input, answer)
 }
 
+fn page_from(model: &Model, session: &str, input: &Value, button: &str) -> Value {
+    chat_request(
+        model,
+        json!({"session":session,"tool":"openchamber_render","input":input,"data":{"button":button}}),
+    )
+}
+
+fn page(model: &Model, input: &Value, button: &str) -> Value {
+    page_from(model, "s-1", input, button)
+}
+
 fn current(model: &Model, run: &str) -> Value {
     serde_json::from_slice(
         &std::fs::read(
@@ -103,7 +114,27 @@ fn stop_requires_exact_option_once_and_rejects_older_prompts() {
         chat(&model, form, answer);
         assert_eq!(current(&model, &run)["status"], "open", "{answer}");
     }
-    let approved = chat(&model, input, "Yes, stop this run");
+    let exact_form = chat(&model, input, "Yes, stop this run");
+    assert!(
+        exact_form["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Nothing was confirmed")),
+        "{exact_form}"
+    );
+    assert_eq!(current(&model, &run)["status"], "open");
+    let current_page = &fresh["confirmPage"];
+    for answer in [
+        "stop the run",
+        "Yes, stop this run.",
+        " Yes, stop this run",
+        "1",
+        "D1 1",
+    ] {
+        let refused = page(&model, current_page, answer);
+        assert_eq!(refused["ok"], false, "{answer}: {refused}");
+        assert_eq!(current(&model, &run)["status"], "open");
+    }
+    let approved = page(&model, current_page, "Yes, stop this run");
     assert_eq!(approved["ok"], true, "{approved}");
     assert!(approved["sessions"].is_array(), "{approved}");
     assert!(approved["notice"].is_string(), "{approved}");
@@ -114,7 +145,8 @@ fn stop_requires_exact_option_once_and_rejects_older_prompts() {
             .iter()
             .any(|entry| entry["request"]["op"] == "stop" && entry["request"]["source"] == "chat")
     );
-    chat(&model, input, "Yes, stop this run");
+    let replay = page(&model, current_page, "Yes, stop this run");
+    assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(model.log(&run), log_before);
 }
 
@@ -153,7 +185,7 @@ fn page_and_form_mismatches_never_stop_the_run() {
 }
 
 #[test]
-fn archive_requires_a_root_session_for_unreadable_state() {
+fn archive_refuses_unreadable_state_even_from_a_root_session() {
     let mut model = Model::new("owner-confirm-archive").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
@@ -174,29 +206,24 @@ fn archive_requires_a_root_session_for_unreadable_state() {
         model.one(Call::send_with("confirm", child_request))["ok"],
         false
     );
-    let prompt = model.one(Call::send_with("confirm", request));
-    assert_eq!(prompt["ok"], true, "{prompt}");
+    let refusal = model.one(Call::send_with("confirm", request));
+    assert_eq!(refusal["refusal"]["code"], "state-unreadable", "{refusal}");
     assert!(
-        prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        refusal["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains(&run)
+            .contains("move"),
+        "{refusal}"
     );
-    let result = chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, archive this run",
-    );
-    assert_eq!(result["ok"], true, "{result}");
-    assert!(!dir.exists());
     assert_eq!(
-        std::fs::read_to_string(
-            model
-                .repo
-                .join(format!(".git/adlc-next/archive/{run}/state/state.json"))
-        )
-        .unwrap(),
+        std::fs::read_to_string(dir.join("state.json")).unwrap(),
         "{"
+    );
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/archive/{run}"))
+            .exists()
     );
 }
 
@@ -218,7 +245,10 @@ fn archive_never_overwrites_an_existing_target() {
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
     let source = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(source.join("state.json"), "{").unwrap();
+    let path = source.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["status"] = json!("stopped");
+    std::fs::write(path, state.to_string()).unwrap();
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"archive","params":{"run":run},"reason":"Repair"}),
@@ -227,11 +257,7 @@ fn archive_never_overwrites_an_existing_target() {
     let target = model.repo.join(format!(".git/adlc-next/archive/{run}"));
     std::fs::create_dir_all(&target).unwrap();
     std::fs::write(target.join("keep"), "existing").unwrap();
-    let reply = chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, archive this run",
-    );
+    let reply = page(&model, &prompt["confirmPage"], "Yes, archive this run");
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(source.is_dir());
     assert_eq!(
@@ -254,13 +280,15 @@ fn child_request_requires_a_strict_ancestor() {
         json!({"session":"child","kind":"stop","params":{"run":run},"reason":"Restart"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let input = &prompt["confirmPrompt"]["args"];
+    let input = &prompt["confirmPage"];
     model.one(Call::send_with("tool-before", json!({"session":"sibling","parentSession":"s-1","tool":"read","args":{"path":"README.md"}})));
     for session in ["child", "sibling", "other"] {
-        chat_from(&model, session, input, "Yes, stop this run");
+        let denied = page_from(&model, session, input, "Yes, stop this run");
+        assert_eq!(denied["ok"], false, "{session}: {denied}");
         assert_eq!(current(&model, &run)["status"], "open", "{session}");
     }
-    chat_from(&model, "s-1", input, "Yes, stop this run");
+    let accepted = page_from(&model, "s-1", input, "Yes, stop this run");
+    assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(current(&model, &run)["status"], "stopped");
 }
 
@@ -280,12 +308,8 @@ fn cyclic_session_ancestry_cannot_confirm() {
     assert_eq!(prompt["ok"], true, "{prompt}");
     let repo = adlc_core::git::discover(&model.repo).unwrap();
     adlc_core::state::record_parent(&repo.common_dir, "s-1", "child").unwrap();
-    chat_from(
-        &model,
-        "s-1",
-        &prompt["confirmPrompt"]["args"],
-        "Yes, stop this run",
-    );
+    let reply = page_from(&model, "s-1", &prompt["confirmPage"], "Yes, stop this run");
+    assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(current(&model, &run)["status"], "open");
 }
 
@@ -302,15 +326,16 @@ fn child_setting_confirmation_requires_its_ancestor() {
     ));
     let prompt = model.one(Call::send_with("confirm", request));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let input = &prompt["confirmPrompt"]["args"];
+    let input = &prompt["confirmPage"];
     for session in ["child", "sibling", "other"] {
-        chat_from(&model, session, input, "Yes, change this setting");
+        let denied = page_from(&model, session, input, "Yes, change this setting");
+        assert_eq!(denied["ok"], false, "{session}: {denied}");
         assert!(
             !model.repo.join(".git/personal/settings.json").exists(),
             "{session}"
         );
     }
-    let reply = chat_from(&model, "s-1", input, "Yes, change this setting");
+    let reply = page_from(&model, "s-1", input, "Yes, change this setting");
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
@@ -319,8 +344,9 @@ fn setting_confirmation_works_without_a_run() {
     let mut model = Model::new("owner-confirm-setting").with_personal_settings();
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Use express"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let input = &prompt["confirmPrompt"]["args"];
-    chat(&model, input, "Yes, change this setting");
+    let input = &prompt["confirmPage"];
+    let reply = page(&model, input, "Yes, change this setting");
+    assert_eq!(reply["ok"], true, "{reply}");
     let saved: Value = serde_json::from_slice(
         &std::fs::read(model.repo.join(".git/personal/settings.json")).unwrap(),
     )
@@ -370,14 +396,14 @@ fn dismissed_or_cancelled_stop_never_acts() {
     let mut model = Model::new("owner-confirm-cancel").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
-    for answers in [json!([]), json!([[]]), json!([["Keep the run going"]])] {
+    for data in [Value::Null, json!({"button":"Keep the run going"})] {
         let prompt = model.one(Call::send_with(
             "confirm",
             json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
         ));
         let reply = chat_request(
             &model,
-            json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":answers}),
+            json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":data}),
         );
         assert_eq!(reply["refusal"]["code"], "stop-cancelled", "{reply}");
         assert_eq!(current(&model, &run)["status"], "open");
@@ -409,7 +435,7 @@ fn simultaneous_confirmations_act_at_most_once() {
         "confirm",
         json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
     ));
-    let request = json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, stop this run"]]});
+    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}});
     let repo = &model.repo;
     let (first, second) = std::thread::scope(|scope| {
         let a = scope.spawn(|| invoke_chat(repo, request.clone()));
@@ -436,11 +462,7 @@ fn changed_setting_invalidates_the_confirmation() {
         ".git/personal/settings.json",
         r#"{"approval":{"express":true}}"#,
     )]);
-    let reply = chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, change this setting",
-    );
+    let reply = page(&model, &prompt["confirmPage"], "Yes, change this setting");
     assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
 }
 
@@ -459,11 +481,7 @@ fn locked_settings_cannot_be_changed_by_confirmation() {
     .unwrap();
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, change this setting",
-    );
+    let reply = page(&model, &prompt["confirmPage"], "Yes, change this setting");
     assert_eq!(reply["refusal"]["code"], "setting-locked", "{reply}");
     assert!(!model.repo.join(".git/personal/settings.json").exists());
 }
@@ -526,11 +544,7 @@ fn away_answers_cannot_consume_a_confirmation() {
         ".git/personal/settings.json",
         r#"{"owner":{"away":"5m"}}"#,
     )]);
-    let rejected = chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, stop this run",
-    );
+    let rejected = page(&model, &prompt["confirmPage"], "Yes, stop this run");
     assert!(
         rejected.to_string().to_lowercase().contains("away"),
         "{rejected}"
@@ -540,10 +554,7 @@ fn away_answers_cannot_consume_a_confirmation() {
         ".git/personal/settings.json",
         r#"{"owner":{"away":"off"}}"#,
     )]);
-    chat(
-        &model,
-        &prompt["confirmPrompt"]["args"],
-        "Yes, stop this run",
-    );
+    let accepted = page(&model, &prompt["confirmPage"], "Yes, stop this run");
+    assert_eq!(accepted["ok"], true, "{accepted}");
     assert_eq!(current(&model, &run)["status"], "stopped");
 }

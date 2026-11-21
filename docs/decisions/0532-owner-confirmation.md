@@ -5,14 +5,15 @@ A planner question may use an available ask tool, a form or chat. After asking i
 While away answers are on, it prefers chat or a page that lets the turn end. It submits the owner's words unchanged.
 
 `confirm` asks for a stop, setting change, team-review skip or archive. It does not act when requested. The current
-prompt has a nonce and is used at most once. An exact option label returned by the person's question form counts,
-including an indistinguishable typed exact label; every other string confirms nothing. An exact core page can also
-confirm its chosen button. A page note never confirms an action. Away answers must be off.
+prompt has a nonce and is used at most once. A question form cannot prove a click, so it never confirms an action,
+even when its answer exactly matches an option. The person must press the exact button on the current core page,
+or use a terminal. A page note never confirms an action. Away answers must be off.
 
 A child request needs a strict ancestor's answer. For a run-bound action the answerer must be the holder or its
-ancestor. An unreadable run state has no reliable holder: only a top-level requester and answerer with no recorded
-parent may authorize its archive. The archive moves the state folder under the common Git directory, never a readable
-open run, and never replaces an existing archive. It does not remove the change folder or change the branch.
+ancestor. An unreadable run state has no reliable holder, so chat archive refuses; the owner must move that run
+folder manually. Chat archive requires readable state and a verified holder or ancestor. It moves the state folder
+under the common Git directory, never a readable open run, and never replaces an existing archive. It does not remove
+the change folder or change the branch.
 
 Plan approval can use the current core page. The core rechecks the exact page and covered digest under the run lock;
 notes go to the judge. Eval refuses confirmations and answer-seeking pages.

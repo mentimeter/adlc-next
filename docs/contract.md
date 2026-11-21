@@ -984,9 +984,9 @@ The chat prompt check requires this block inside the shown plan text.
   terminal to approve. The signed statement is unchanged. The `plan-approved` run log entry has `source: chat-typed`
   and `words` with the cleaned, capped answer, plus `judge` with the model ID when the judge decided. A click still
   logs `source: chat`. The adapter sends only the answer text, so the exact option label `Approve` is treated as
-  a click. **Proposed (#532).** For an owner confirmation, only the exact option label in the person's question form
-  counts; an indistinguishable typed exact label counts as a click. Every other string confirms nothing. Eval runs and
-  eval processes cannot use chat approval or confirmations.
+  a click. **Proposed (#532).** Owner confirmations are stricter: a question form cannot prove a click, so no answer
+  to it confirms an action. Only the exact button on the current core-rendered confirmation page can confirm. Eval runs
+  and eval processes cannot use chat approval or confirmations.
 
   Malformed answers are reported separately from a stopped prompt. If the person stops the prompt or types `approve`
   outside it, the agent says nothing was signed, then shows the same prompt again or offers `adlc-next approve`.
@@ -1191,11 +1191,12 @@ No verb or serve op writes a `plan-approval` statement. `answer` with `approve` 
 chat prompt and `adlc-next approve`.
 
 **Proposed (#532).** `confirm` asks the owner to approve a stop, setting change, team-review skip or run archive; it
-never acts on request. A newer prompt replaces the session's pending prompt. The exact current form or page may be used
-once, and its result must name the matching question or render tool. Away answers must be off. A child's request can be confirmed only by a strict ancestor. Run-bound actions require
-the holder or an ancestor. For an unreadable run state, archive instead requires a top-level requester and answerer
-with no recorded parent. It moves only the state folder into the common directory's archive; it never moves a readable
-open run or replaces an existing archive.
+never acts on request. A newer prompt replaces the session's pending prompt. Only the exact current page can confirm,
+once, and its result must name the render tool. An answered question form confirms nothing. Away answers must be off.
+A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
+An unreadable run state has no verifiable holder, so archive refuses and tells the owner to move the run folder manually.
+Chat archive moves only a readable state folder into the common directory's archive; it never moves an open run or
+replaces an existing archive.
 
 **Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
 Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;

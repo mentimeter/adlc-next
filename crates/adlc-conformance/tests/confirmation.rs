@@ -1,11 +1,11 @@
-//! Contract 7.2: only an exact, current confirmation option acts once.
+//! Contract 7.2: only an exact, current confirmation page button acts once.
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
 
-fn chat(bin: &Path, repo: &Path, settings: &Path, input: &Value, answer: &str) -> Value {
+fn chat(bin: &Path, repo: &Path, settings: &Path, request: Value) -> Value {
     let mut child = core::isolated_command(bin)
         .current_dir(repo)
         .env("ADLC_NEXT_SETTINGS", settings)
@@ -18,18 +18,14 @@ fn chat(bin: &Path, repo: &Path, settings: &Path, input: &Value, answer: &str) -
         .stdin
         .take()
         .unwrap()
-        .write_all(
-            json!({"session":"owner","tool":"question","input":input,"answers":[[answer]]})
-                .to_string()
-                .as_bytes(),
-        )
+        .write_all(request.to_string().as_bytes())
         .unwrap();
     serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
 }
 
 #[test]
-fn confirmation_accepts_the_exact_form_label_once() {
-    let Some(bin) = core::bin_or_skip("confirmation_accepts_the_exact_form_label_once") else {
+fn confirmation_requires_the_exact_page_button_once() {
+    let Some(bin) = core::bin_or_skip("confirmation_requires_the_exact_page_button_once") else {
         return;
     };
     let repo = fixture::Repo::new();
@@ -60,13 +56,23 @@ fn confirmation_accepts_the_exact_form_label_once() {
         json!({"id":"confirm","session":"owner","op":"confirm","kind":"stop","params":{"run":run},"reason":"Restart"}),
     );
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let input = &prompt["confirmPrompt"]["args"];
+    let form = json!({"session":"owner","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, stop this run"]]});
+    let reply = chat(&bin, &repo.0, &settings, form);
+    assert!(
+        reply["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Nothing was confirmed")),
+        "{reply}"
+    );
+    let input = &prompt["confirmPage"];
     for answer in ["stop the run", "Yes, stop this run.", " Yes, stop this run"] {
-        let reply = chat(&bin, &repo.0, &settings, input, answer);
+        let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":answer}});
+        let reply = chat(&bin, &repo.0, &settings, request);
         assert_eq!(reply["ok"], false, "{answer}: {reply}");
     }
-    let reply = chat(&bin, &repo.0, &settings, input, "Yes, stop this run");
+    let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"}});
+    let reply = chat(&bin, &repo.0, &settings, request.clone());
     assert_eq!(reply["status"], "stopped", "{reply}");
-    let replay = chat(&bin, &repo.0, &settings, input, "Yes, stop this run");
+    let replay = chat(&bin, &repo.0, &settings, request);
     assert_eq!(replay["ok"], false, "{replay}");
 }
