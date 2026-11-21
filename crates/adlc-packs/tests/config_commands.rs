@@ -105,5 +105,8 @@ fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
     )
     .unwrap();
     assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
+    // A file that is not JSON is left to the step that runs the test command.
+    std::fs::write(&config, "{").unwrap();
+    assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
     std::fs::remove_dir_all(&root).unwrap();
 }
