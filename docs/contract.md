@@ -1130,7 +1130,7 @@ may include tool runs and can overstate model time. With no messages, `modelMs` 
 missing. A dispatch without usage has null usage and reason `no-usage-reported`. `unattributedMessages` counts in-run
 messages outside the available step windows. A missing usage file gives harness `status: not-recorded`; an unreadable
 usage file or log gives `usage: null`. A missing spend file keeps the empty core totals. The certificate does not
-reference the usage summary yet; a follow-up issue adds it.
+reference the usage summary yet; #534 adds it.
 
 **Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
 `round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
