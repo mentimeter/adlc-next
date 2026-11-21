@@ -246,6 +246,55 @@ fn judge_timeout_preserves_spend_without_an_active_ticket_when_archive_is_blocke
 }
 
 #[cfg(unix)]
+#[test]
+fn publication_failure_archives_paid_start() {
+    if signing_fixture::isolated("publication_failure_archives_paid_start") {
+        return;
+    }
+    let mut r = Run::new("signals-publication-failure-spend");
+    let root = r.repo.join(".git/adlc-next");
+    let missing_remote = r.repo.join(".git/missing-remote.git");
+    signing_fixture::git(
+        &r.repo,
+        &["remote", "add", "origin", missing_remote.to_str().unwrap()],
+    );
+    r.stub = Stub::start(vec![judge_completion(json!([
+        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
+        {"signal":"unclear-request","verdict":"none","reason":"clear"}
+    ]))]);
+
+    let reply = r.call(&["start", "Edit README.md"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(r.stub.requests().len(), 1, "the judge reply was billed");
+    let runs: Vec<_> = std::fs::read_dir(root.join("runs"))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .collect();
+    assert!(
+        !runs
+            .iter()
+            .any(|e| adlc_core::ids::is_ticket_id(&e.file_name().to_string_lossy())),
+        "no partial ticket directory: {runs:?}"
+    );
+    let archives: Vec<_> = std::fs::read_dir(root.join("refused-starts"))
+        .expect("paid start evidence was lost")
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(archives.len(), 1);
+    assert!(archives[0].is_file());
+    let spend = adlc_models::summary(&archives[0]).unwrap();
+    assert_eq!(spend.run.calls, 1);
+    assert_eq!(spend.run.cost_usd, 0.01);
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&format!(" Paid usage is in {}.", archives[0].display())),
+        "{reply}"
+    );
+}
+
+#[cfg(unix)]
 fn check_paid_existing_work_start(block_archive: bool) {
     let mut r = Run::new("signals-refused-start-spend");
     let root = r.repo.join(".git/adlc-next");
