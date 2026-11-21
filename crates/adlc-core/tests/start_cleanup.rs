@@ -99,6 +99,85 @@ fn start_log_persistence_failure_leaves_no_run_directory() {
 }
 
 #[cfg(unix)]
+struct RestoreRunPermissions(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for RestoreRunPermissions {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Ok(entries) = std::fs::read_dir(&self.0) {
+            for entry in entries.flatten() {
+                let _ =
+                    std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn block_state_and_cleanup(ctx: &CheckCtx) -> Option<Dispatch> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let result = block_state(ctx);
+    std::fs::write(ctx.state_dir.join("state.json/keep"), "block removal").unwrap();
+    std::fs::set_permissions(ctx.state_dir, std::fs::Permissions::from_mode(0o333)).unwrap();
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_state_removal_names_manual_cleanup() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can list a directory with mode 333");
+        return;
+    }
+
+    let repo = repo_fixture::Repo::new();
+    let runs = repo.0.join(".git/adlc-next/runs");
+    let _restore = RestoreRunPermissions(runs.clone());
+    let request = json!({"op":"start", "session":"s-1", "request":"Export rows"});
+    let reply = engine(&repo.0, Some(block_state_and_cleanup)).handle(&request);
+    let dirs: Vec<_> = std::fs::read_dir(&runs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 1, "failed cleanup must leave its directory");
+    let dir = &dirs[0];
+    assert!(
+        std::fs::read_dir(dir).is_err(),
+        "cleanup must fail to list the run directory"
+    );
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let state = dir.canonicalize().unwrap().join("state.json");
+    assert!(state.join("keep").is_file());
+    let error = std::fs::rename(dir.join("state.json.tmp"), &state).unwrap_err();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "state-io", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        format!(
+            "Could not write the run state at {}: {error}.",
+            dir.canonicalize().unwrap().display()
+        ),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        format!(
+            "Check that the folder is writable and the disk is not full, then repeat the request. Remove {} by hand before retrying start; otherwise start refuses run-open.",
+            state.display()
+        ),
+        "{reply}"
+    );
+}
+
+#[cfg(unix)]
 fn block_log_and_cleanup(ctx: &CheckCtx) -> Option<Dispatch> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -123,6 +202,7 @@ fn failed_cleanup_does_not_leave_an_open_run() {
 
     let repo = repo_fixture::Repo::new();
     let runs = repo.0.join(".git/adlc-next/runs");
+    let _restore = RestoreRunPermissions(runs.clone());
     let request = json!({"op":"start", "session":"s-1", "request":"Export rows"});
     let first = engine(&repo.0, Some(block_log_and_cleanup)).handle(&request);
     let dirs: Vec<_> = std::fs::read_dir(&runs)
