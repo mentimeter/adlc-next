@@ -169,6 +169,61 @@ fn rust_test_first(name: &str, test: &str, source: &str, check: impl FnOnce(&Ctx
     check(&ctx, adlc_packs::steps::test_first(&ctx));
 }
 
+#[test]
+fn test_first_rust_security_lint_refuses_run_data_reference() {
+    let test = format!(
+        "#[test]\nfn fee() {{\n    let _folder = \"{}/changes/\";\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}}\n",
+        ".adlc"
+    );
+    rust_test_first(
+        "test_first_rust_security_lint_refuses_run_data_reference",
+        &test,
+        "",
+        |ctx, verdict| {
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("expected security lint refusal, got {verdict:?}");
+            };
+            assert!(message.contains("rust/security-lint"), "{message}");
+            assert!(message.contains("run-data-reference"), "{message}");
+            assert!(
+                message.replace('\\', "/").contains("tests/new.rs"),
+                "{message}"
+            );
+            assert!(!ctx.run_dir.join("frozen.json").exists());
+        },
+    );
+}
+
+#[test]
+fn test_first_rust_security_lint_accepts_reasoned_ignore() {
+    let test = format!(
+        "#[test]\nfn fee() {{\n    // adlc-lint-ignore run-data-reference -- This fixture only names the run folder\n    let _folder = \"{}/changes/\";\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}}\n",
+        ".adlc"
+    );
+    rust_test_first(
+        "test_first_rust_security_lint_accepts_reasoned_ignore",
+        &test,
+        "",
+        |ctx, verdict| {
+            assert_eq!(verdict, Verdict::Pass);
+            assert!(ctx.run_dir.join("frozen.json").exists());
+        },
+    );
+}
+
+#[test]
+fn test_first_rust_security_lint_accepts_clean_test() {
+    rust_test_first(
+        "test_first_rust_security_lint_accepts_clean_test",
+        "#[test]\nfn fee() {\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}\n",
+        "",
+        |ctx, verdict| {
+            assert_eq!(verdict, Verdict::Pass);
+            assert!(ctx.run_dir.join("frozen.json").exists());
+        },
+    );
+}
+
 fn test_first_log(ctx: &Ctx, name: &str) -> String {
     std::fs::read_to_string(ctx.run_dir.join(format!("output/test-first/{name}.log"))).unwrap()
 }

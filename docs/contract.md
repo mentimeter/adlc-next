@@ -667,8 +667,9 @@ E0432 and E0433 can still hide a typo in an external crate path; E0599 and E0609
 E0308 (mismatched types) and Clippy lint errors on changed tests are refused. A refusal shows the error block,
 subject to the diagnostic output limit. The final `static-checks` step does not apply these exceptions.
 
-For in-process lint, error findings on changed test files refuse the step;
-lint rules still decide whether they apply to tests. The refusal shows the check, command and failing lines, and asks
+The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. For in-process lint, error findings
+on changed test files refuse the step; lint rules still decide whether they apply to tests. The refusal shows the check,
+command and failing lines, and asks
 the builder to fix the tests, commit only the test files and call done.
 
 Failures in static checks only outside changed test files and static check programs that cannot start or are not found
