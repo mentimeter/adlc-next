@@ -145,11 +145,11 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Option<Vec<u8>> {
     });
     // The evidence writer validates and scrubs these same bytes before storing them.
     let safe = |text: &str| adlc_evidence::usage_bytes_safe(text.as_bytes(), &known);
-    let fallback = r#"{"schema":"adlc.usage/1","usage":"unknown","reason":"scrub-changed-json"}"#;
+    let fallback = serde_json::json!({"schema":"adlc.usage/1","usage":"unknown","reason":"scrub-changed-json"}).to_string();
     let text = if safe(&text) {
         text.as_str()
-    } else if safe(fallback) {
-        fallback
+    } else if safe(&fallback) {
+        fallback.as_str()
     } else {
         return None;
     };
@@ -1043,6 +1043,15 @@ mod tests {
             return;
         }
         let usage = usage.expect("usage bytes");
+        let parsed: Value = serde_json::from_slice(&usage).unwrap();
+        assert_eq!(
+            usage,
+            serde_json::to_vec(&parsed).unwrap(),
+            "core bytes must be canonical"
+        );
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        assert!(adlc_evidence::usage_bytes_safe(&usage, &known));
         let entry = adlc_evidence::put_evidence(
             &repo.top,
             &st.run,

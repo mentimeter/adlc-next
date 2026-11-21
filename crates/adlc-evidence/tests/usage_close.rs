@@ -6,6 +6,82 @@ const FIRST_USAGE: &[u8] = br#"{"schema":"adlc.usage/1","usage":"first"}"#;
 const NEXT_USAGE: &[u8] = br#"{"schema":"adlc.usage/1","usage":"next"}"#;
 
 #[test]
+fn canonical_decoded_keys_and_values_reject_known_values() {
+    let secret = ["[", "redacted", "]", "opaque", "value"].concat();
+    for usage in [
+        serde_json::json!({"nested":[secret]}),
+        serde_json::json!({secret.clone():"synthetic"}),
+    ] {
+        let bytes = serde_json::to_vec(&serde_json::json!({"schema":"adlc.usage/1","usage":usage}))
+            .unwrap();
+        assert!(usage_bytes_safe(&bytes, &[""]));
+        assert!(!usage_bytes_safe(&bytes, &[&secret]));
+    }
+}
+
+#[test]
+fn unicode_escaped_known_secret_is_not_stored() {
+    let name = "unicode_escaped_known_secret_is_not_stored";
+    let secret = ["synthetic", "private", "value"].join("-");
+    if std::env::var("ADLC_TEST_USAGE_UNICODE").as_deref() != Ok(name) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_TEST_USAGE_UNICODE", name)
+            .env("GH_TOKEN", &secret)
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env_remove("ADLC_JUDGE_API_KEY")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let escaped: String = secret
+        .bytes()
+        .map(|byte| format!("\\u{byte:04x}"))
+        .collect();
+    let bytes = format!(r#"{{"schema":"adlc.usage/1","usage":"{escaped}"}}"#);
+    let repo = Repo::new();
+    let req = CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &[],
+        signer: &Signer::Unsigned,
+    };
+    let result = close_run_with_usage(&req, &[], Some(bytes.as_bytes()));
+    assert_eq!(result.event, "certificate");
+    let chain = read_chain(&repo.0, TICKET).unwrap();
+    let st: Statement = serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    assert!(st.predicate.evidence.is_empty());
+    assert!(git(&repo.0, &["for-each-ref", "refs/adlc/evidence/"]).is_empty());
+}
+
+#[test]
+fn duplicate_usage_keys_are_not_stored() {
+    let bytes = br#"{"schema":"wrong","schema":"adlc.usage/1","usage":"synthetic"}"#;
+    let repo = Repo::new();
+    let req = CloseRun {
+        repo: &repo.0,
+        ticket: TICKET,
+        branch: None,
+        signals: &[],
+        signer: &Signer::Unsigned,
+    };
+    let result = close_run_with_usage(&req, &[], Some(bytes));
+    assert_eq!(result.event, "certificate");
+    let chain = read_chain(&repo.0, TICKET).unwrap();
+    let st: Statement = serde_json::from_slice(&chain.last().unwrap().1).unwrap();
+    assert!(st.predicate.evidence.is_empty());
+    assert!(git(&repo.0, &["for-each-ref", "refs/adlc/evidence/"]).is_empty());
+}
+
+#[test]
 fn invalid_usage_schema_is_not_stored() {
     for bytes in [
         br#"{"usage":"synthetic"}"#.as_slice(),
