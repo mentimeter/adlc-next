@@ -59,8 +59,8 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   isRead(tool); if (!((c?.failure && error === c.failure) || error?.late) || (!read && (tool === "adlc_next" || await openRun(sessionID)))) { finish(e);
   throw error;}if(!read&&!notices.has(sessionID)){notices.add(sessionID);const text=`${error.message} Tools still work because no adlc-next run is open here.`;
   void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true;
-  calls.set(id, entry); } if (tool === "subagent") { const { agent, model, prompt } = e.input ?? {}; entry.dispatch = { call: e.id, agent: agent ?? null,
-  model: model ?? null, briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null }; } });
+  calls.set(id, entry); } if (tool === "subagent") { const { agent, model, prompt } = e.input ?? {}; entry.dispatch = { call: e.id, startedAt: entry.at,
+  agent: agent ?? null, model: model ?? null, briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null }; } });
   // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
 const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
   p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));

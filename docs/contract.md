@@ -2433,17 +2433,18 @@ what was missing, and a policy can require capabilities where the gate enforces 
 **Proposed (#365).** `usage` reports raw harness usage for a session belonging to the run, including a child whose
 parent chain reaches a run holder. Late reports for finished runs are accepted. Unrelated sessions are refused. The
 operation carries `session`, `parentSession` (or null), `source: opencode`, `semantics: opencode-v2`, a `dispatch`
-(or null), and `messages`. A dispatch has `call`, `agent`, `model`, and `briefSha256` of the exact prompt; it does not
-carry the prompt. Each assistant message carries `id`, `model`, `agent`, `time`, `finish`, `error`, `tokens`, and
+(or null), and `messages`. A dispatch has `call`, `agent`, `model`, `startedAt` in Unix milliseconds, and
+`briefSha256` of the exact prompt; it does not carry the prompt. The adapter captures `startedAt` in the subagent
+before-hook. Older reports may omit it. Each assistant message carries `id`, `model`, `agent`, `time`, `finish`, `error`, `tokens`, and
 `cost` as exposed by the harness. The adapter sends new or changed messages after a successful turn and an empty
 message list when a subagent returns a child id. It sends messages in batches of at most 200 and remembers each batch
 after any core reply, including a refusal; a transport failure remains retryable. The core skips invalid messages and
 returns their count in `skipped` and their indexes and reasons in `skipReasons`, while retaining valid messages. It caps `usage.jsonl` at 16 MiB; a full
 file refuses `usage-file-full` and marks the harness summary incomplete with that reason. Messages created more than
 ten minutes after a recorded run finish are refused. The core appends records to `usage.jsonl` and keeps the last record
-per source, session and message or dispatch call on read. Each message matches the latest dispatch received at or
-before its creation time. The adapter reports a dispatch on return, so messages created before that report have no
-matching dispatch and may have an unknown role. A message is complete when its completion time, finish or
+per source, session and message or dispatch call on read. One dispatch claims all its session's messages. For several
+dispatches, each message matches the latest dispatch started at or before its creation, or the earliest dispatch if it
+predates them all. If `startedAt` is absent, receipt time is used instead. A message is complete when its completion time, finish or
 error is present. Missing fields carry `not-exposed` or `message-incomplete`; zero cost reported with tokens stays
 unknown with `zero-cost-reported` and retains the raw value. OpenCode input excludes cache reads and writes; the
 relation of reasoning to output is unknown. The core assigns steps by message creation time and roles by holder,

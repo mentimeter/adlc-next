@@ -43,6 +43,7 @@ pub struct DispatchRecord {
     pub agent: Option<String>,
     pub model: Option<String>,
     pub brief_sha256: Option<String>,
+    pub started_at: Option<u64>,
     /// Receipt time. When available, the first usage marks the dispatch's step instead.
     pub reported_at: u64,
 }
@@ -203,6 +204,7 @@ impl DispatchRecord {
             agent: optional(v, "agent", Value::as_str)?.map(str::to_owned),
             model: optional(v, "model", Value::as_str)?.map(str::to_owned),
             brief_sha256: optional(v, "briefSha256", Value::as_str)?.map(str::to_owned),
+            started_at: optional(v, "startedAt", Value::as_u64)?,
             reported_at,
         })
     }
@@ -212,7 +214,7 @@ impl DispatchRecord {
         json!({
             "source": s.source, "semantics": s.semantics, "session": s.session, "parentSession": s.parent_session,
             "call": self.call, "agent": self.agent, "model": self.model, "briefSha256": self.brief_sha256,
-            "reportedAt": self.reported_at,
+            "startedAt": self.started_at, "reportedAt": self.reported_at,
         })
     }
 }
@@ -709,11 +711,16 @@ pub fn summarize_with_parents(
             .get(&session(&r.scope))
             .map(Vec::as_slice)
             .unwrap_or_default();
+        let key = |&i: &usize| {
+            let d = &log.dispatches[i];
+            (d.started_at.unwrap_or(d.reported_at), &d.call)
+        };
         let selected = dispatch
             .iter()
             .copied()
-            .filter(|&i| log.dispatches[i].reported_at <= r.created)
-            .max_by_key(|&i| (log.dispatches[i].reported_at, &log.dispatches[i].call));
+            .filter(|i| key(i).0 <= r.created)
+            .max_by_key(key)
+            .or_else(|| dispatch.iter().copied().min_by_key(key));
         let matched = selected.map(|i| {
             let (totals, first) = &mut usage[i];
             totals.add(r);
@@ -753,7 +760,7 @@ pub fn summarize_with_parents(
         .filter(|(_, d)| belongs(&d.scope))
     {
         let (totals, first) = &usage[i];
-        let at = first.unwrap_or(d.reported_at);
+        let at = first.unwrap_or(d.started_at.unwrap_or(d.reported_at));
         if !in_run(at) {
             continue;
         }

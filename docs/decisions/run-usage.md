@@ -12,7 +12,8 @@ The [OpenCode adapter](../../adapters/opencode/index.ts) sends a `usage` operati
 `session`, `parentSession`, `dispatch` and `messages`. After a successful session execution it forwards the raw
 usage fields of new or changed assistant messages. Rust interprets those fields. The adapter also reports a
 subagent dispatch as soon as the tool returns a child session ID.
-The dispatch includes the call ID, agent, model and SHA-256 of the exact prompt. It does not include the prompt.
+The dispatch includes the call ID, agent, model, `startedAt` (Unix milliseconds captured in the subagent before-hook)
+and SHA-256 of the exact prompt. It does not include the prompt. Older reports can omit `startedAt`.
 
 The [usage reader](../../crates/adlc-models/src/usage.rs) keeps the last line for each source, session and message
 ID, or source, session and dispatch call ID. A message is complete when it has a completion time, a finish value or
@@ -25,8 +26,10 @@ Keep the direct and harness totals separate. Add only their known costs, and mar
 both parts are complete.
 
 Use session ancestry to find the run. Exclude messages created outside the run. Assign a message to the step
-that was open when it started. A holder session has role `main`. Match a child dispatch to a brief issued
-in that step by prompt digest, then by a unique model match. Otherwise report role `unknown` and say why.
+that was open when it started. A holder session has role `main`. One dispatch claims all its session's messages.
+For multiple dispatches, use the latest start not after the message, or the earliest start for earlier messages;
+when a start is absent, use receipt time. Match a child dispatch to a brief issued in that step by prompt digest,
+then by a unique model match. Otherwise report role `unknown` and say why.
 A dispatch with no messages still appears with null usage and reason `no-usage-reported`.
 
 In OpenCode V2, input excludes both cache fields. Peak context is the largest single complete message's input

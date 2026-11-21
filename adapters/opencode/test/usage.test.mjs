@@ -70,9 +70,10 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
   const cleanup = await plugin.setup(fake.ctx);
   try {
     await fake.drive({ args: { action: "start" } });
-    const prompt = " \r\nCheck café.\n";
+    const prompt = " \r\nCheck café.\n", beforeDispatch = Date.now();
     await fake.drive({ tool: "subagent", args: { agent: "general", model: "pool/example", prompt },
       result: { output: { sessionID: "child", status: "completed", output: "done" }, content: [] } });
+    const afterDispatch = Date.now();
     await fake.drive({ tool: "subagent", args: { agent: "general", prompt }, result: { content: [] } });
     await fake.drive({ tool: "subagent", args: { agent: "general", prompt },
       result: { metadata: { sessionID: "another-child" }, content: [] } });
@@ -83,9 +84,11 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
     assert.equal(dispatch.parentSession, "s-1");
     assert.deepEqual(dispatch.messages, []);
     assert.deepEqual(dispatch.dispatch, {
-      call: "call-2", agent: "general", model: "pool/example",
+      call: "call-2", agent: "general", model: "pool/example", startedAt: dispatch.dispatch.startedAt,
       briefSha256: createHash("sha256").update(prompt).digest("hex"),
     });
+    assert.ok(Number.isInteger(dispatch.dispatch.startedAt));
+    assert.ok(dispatch.dispatch.startedAt >= beforeDispatch && dispatch.dispatch.startedAt <= afterDispatch);
     assert.equal(fallback.session, "another-child");
     assert.equal(fallback.dispatch.model, null);
     assert.equal(usage.source, "opencode");

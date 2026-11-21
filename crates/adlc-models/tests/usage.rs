@@ -310,20 +310,115 @@ fn reused_child_messages_follow_the_latest_prior_dispatch() {
 }
 
 #[test]
-fn dispatch_received_after_message_does_not_claim_it() {
-    let mut late = dispatch("child", "late", "one");
-    if let Record::Dispatch(d) = &mut late {
-        d.reported_at = 50;
-    }
-    let v = summarize(vec![late, message("child", "m", json!({}))], &[]);
-    assert_eq!(
-        v["byRole"]["unknown"]["attribution"]["no-matching-dispatch"],
-        1
+fn reused_session_matches_dispatch_start_and_keeps_earlier_messages() {
+    let at = |call, digest, started| {
+        usage::normalize(&json!({
+        "source":"opencode", "semantics":"opencode-v2", "session":"child", "parentSession":"holder",
+        "dispatch":{"call":call,"agent":"general","model":"pool/example","briefSha256":digest,"startedAt":started},"messages":[]
+    }), 80).unwrap().pop().unwrap()
+    };
+    let a = at("a", "one", 30);
+    let b = at("b", "two", 55);
+    assert_eq!(Record::from_json(&a.to_json()).unwrap(), a);
+    let briefs = [
+        IssuedBrief {
+            step: "build",
+            sha256: "one",
+            role: "builder",
+            model: "pool/example",
+        },
+        IssuedBrief {
+            step: "build",
+            sha256: "two",
+            role: "reviewer",
+            model: "pool/example",
+        },
+    ];
+    let v = summarize(
+        vec![
+            a,
+            b,
+            message("child", "before", json!({"created":20,"completed":25})),
+            message("child", "first", json!({"created":35,"completed":40})),
+            message("child", "second", json!({"created":60,"completed":70})),
+        ],
+        &briefs,
     );
+    assert_eq!(v["byRole"]["builder"]["messages"], 2);
+    assert_eq!(v["byRole"]["reviewer"]["messages"], 1);
+}
+
+#[test]
+fn old_dispatch_without_start_time_remains_readable() {
+    let original = dispatch("child", "old", "one");
+    let mut saved = original.to_json();
+    saved.as_object_mut().unwrap().remove("startedAt");
+    assert_eq!(Record::from_json(&saved).unwrap(), original);
+    saved["startedAt"] = json!("invalid");
+    assert!(Record::from_json(&saved).is_err());
+}
+
+#[test]
+fn unreported_dispatch_uses_start_time_when_reported_after_run() {
+    let dispatch = usage::normalize(&json!({
+        "source":"opencode", "semantics":"opencode-v2", "session":"child", "parentSession":"holder",
+        "dispatch":{"call":"a","agent":"general","model":"pool/example","briefSha256":null,"startedAt":30},"messages":[]
+    }), 100).unwrap().pop().unwrap();
+    let v = summarize(vec![dispatch], &[]);
     assert_eq!(
         v["byStep"]["build"]["dispatches"][0]["reason"],
         "no-usage-reported"
     );
+}
+
+#[test]
+fn multiple_dispatches_without_start_times_use_receipt_times() {
+    let at = |call, time| {
+        usage::normalize(&json!({
+        "source":"opencode", "semantics":"opencode-v2", "session":"child", "parentSession":"holder",
+        "dispatch":{"call":call,"agent":"general","model":"pool/example","briefSha256":null},"messages":[]
+    }), time).unwrap().pop().unwrap()
+    };
+    let v = summarize(
+        vec![
+            at("a", 30),
+            at("b", 55),
+            message("child", "before", json!({"created":20,"completed":25})),
+            message("child", "first", json!({"created":35,"completed":40})),
+            message("child", "second", json!({"created":60,"completed":70})),
+        ],
+        &[],
+    );
+    let dispatches = v["byStep"]["build"]["dispatches"].as_array().unwrap();
+    assert_eq!(
+        dispatches.iter().find(|d| d["call"] == "a").unwrap()["usage"]["messages"],
+        2
+    );
+    assert_eq!(
+        dispatches.iter().find(|d| d["call"] == "b").unwrap()["usage"]["messages"],
+        1
+    );
+}
+
+#[test]
+fn single_dispatch_received_after_message_still_claims_it() {
+    let mut late = dispatch("child", "late", "one");
+    if let Record::Dispatch(d) = &mut late {
+        d.reported_at = 50;
+    }
+    let briefs = [IssuedBrief {
+        step: "build",
+        sha256: "one",
+        role: "builder",
+        model: "pool/example",
+    }];
+    let v = summarize(vec![late, message("child", "m", json!({}))], &briefs);
+    assert_eq!(v["byRole"]["builder"]["messages"], 1);
+    assert_eq!(
+        v["byStep"]["build"]["dispatches"][0]["usage"]["messages"],
+        1
+    );
+    assert!(v["byStep"]["build"]["dispatches"][0]["reason"].is_null());
 }
 
 #[test]
