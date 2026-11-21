@@ -210,6 +210,26 @@ fn summaries_keep_sources_separate_attribute_and_union_time() {
         ),
     )
     .unwrap();
+    // Match dispatch receipt times to this synthetic run's clock.
+    let path = dir.0.join("usage.jsonl");
+    let mut entries: Vec<Value> = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for entry in &mut entries {
+        if entry["call"] == "c1" {
+            entry["reportedAt"] = json!(120);
+        }
+        if entry["call"] == "c2" {
+            entry["reportedAt"] = json!(205);
+        }
+    }
+    fs::write(
+        &path,
+        entries.iter().map(|e| format!("{e}\n")).collect::<String>(),
+    )
+    .unwrap();
     let result = run_usage::summary(&dir.0, &log(), &state(), 350);
     assert_eq!(result["core"]["run"]["calls"], 1);
     assert_eq!(result["harness"]["run"]["messages"], 4);

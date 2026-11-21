@@ -35,7 +35,7 @@ fn dispatch(session: &str, call: &str, digest: &str) -> Record {
         "source":"opencode", "semantics":"opencode-v2", "session":session, "parentSession":"holder",
         "dispatch":{"call":call,"agent":"general","model":"pool/example","briefSha256":digest},
         "messages":[]
-    }), 50).unwrap().pop().unwrap()
+    }), 10).unwrap().pop().unwrap()
 }
 
 fn summarize(entries: Vec<Record>, briefs: &[IssuedBrief<'_>]) -> Value {
@@ -307,6 +307,23 @@ fn reused_child_messages_follow_the_latest_prior_dispatch() {
     for dispatch in v["byStep"]["build"]["dispatches"].as_array().unwrap() {
         assert_eq!(dispatch["usage"]["messages"], 1);
     }
+}
+
+#[test]
+fn dispatch_received_after_message_does_not_claim_it() {
+    let mut late = dispatch("child", "late", "one");
+    if let Record::Dispatch(d) = &mut late {
+        d.reported_at = 50;
+    }
+    let v = summarize(vec![late, message("child", "m", json!({}))], &[]);
+    assert_eq!(
+        v["byRole"]["unknown"]["attribution"]["no-matching-dispatch"],
+        1
+    );
+    assert_eq!(
+        v["byStep"]["build"]["dispatches"][0]["reason"],
+        "no-usage-reported"
+    );
 }
 
 #[test]

@@ -2441,8 +2441,9 @@ after any core reply, including a refusal; a transport failure remains retryable
 returns their count in `skipped` and their indexes and reasons in `skipReasons`, while retaining valid messages. It caps `usage.jsonl` at 16 MiB; a full
 file refuses `usage-file-full` and marks the harness summary incomplete with that reason. Messages created more than
 ten minutes after a recorded run finish are refused. The core appends records to `usage.jsonl` and keeps the last record
-per source, session and message or dispatch call on read. For a reused child session, each message matches the latest
-dispatch received at or before its creation time. A message is complete when its completion time, finish or
+per source, session and message or dispatch call on read. Each message matches the latest dispatch received at or
+before its creation time. The adapter reports a dispatch on return, so messages created before that report have no
+matching dispatch and may have an unknown role. A message is complete when its completion time, finish or
 error is present. Missing fields carry `not-exposed` or `message-incomplete`; zero cost reported with tokens stays
 unknown with `zero-cost-reported` and retains the raw value. OpenCode input excludes cache reads and writes; the
 relation of reasoning to output is unknown. The core assigns steps by message creation time and roles by holder,

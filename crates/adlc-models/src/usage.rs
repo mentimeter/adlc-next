@@ -713,8 +713,7 @@ pub fn summarize_with_parents(
             .iter()
             .copied()
             .filter(|&i| log.dispatches[i].reported_at <= r.created)
-            .max_by_key(|&i| (log.dispatches[i].reported_at, &log.dispatches[i].call))
-            .or_else(|| (dispatch.len() == 1).then(|| dispatch[0]));
+            .max_by_key(|&i| (log.dispatches[i].reported_at, &log.dispatches[i].call));
         let matched = selected.map(|i| {
             let (totals, first) = &mut usage[i];
             totals.add(r);
