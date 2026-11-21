@@ -995,6 +995,10 @@ The chat prompt check requires this block inside the shown plan text.
   **Proposed (#459, #532).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
   that ask for an answer when the harness has not reported `approvalPage`, and points the agent to the packet's `approvalPrompt`
   or to `adlc-next approve` in a terminal. A page's arguments never constitute consent.
+  **Proposed (#532).** A harness with `approvalPage` receives exact page arguments for the covered plan and its notices.
+  The core accepts `Approve` only from that current page's completed result, rechecks it under the run lock and rejects
+  old or ambiguous pages. A nonempty note goes to the judge. `Change` opens the normal change flow. An unrelated page
+  signs nothing; plain chat approval still signs nothing.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).

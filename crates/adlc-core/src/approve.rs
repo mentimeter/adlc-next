@@ -156,6 +156,44 @@ pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) ->
     }]})
 }
 
+/// Exact page arguments for the current covered plan and its notices.
+pub(crate) fn page_args(
+    repo: &Repo,
+    st: &state::RunState,
+    covered: &Covered,
+) -> Result<Value, Refusal> {
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    let title = crate::planning::plan_title(&repo.top, &st.run).unwrap_or_else(|| "Plan".into());
+    let body = format!(
+        "{title}\n\n{}\n\nApproval: {id}\nCovered digest: {}",
+        required_prompt_body(covered, repo, st)?,
+        covered.hash()
+    );
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}textarea{{display:block;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>{}</pre><label>Optional note<textarea id="note"></textarea></label><button data-choice="Approve">Approve</button><button data-choice="Change">Change</button><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{await openchamber.submit({{button:button.dataset.choice,note:document.querySelector('#note').value}},button.dataset.choice);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
+        crate::confirm::html_escape(&body)
+    );
+    let page = json!({"action":"render.page","parameters":{"title":"Plan approval","html":html,"awaitAnswer":true}});
+    let context = adlc_paths::decide::StepContext {
+        harness: "opencode".into(),
+        root: repo.top.to_string_lossy().into(),
+        step: "build".into(),
+        may_write: vec![],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    if adlc_paths::decide::decide(&context, "openchamber_render", &page)
+        != adlc_paths::decide::Decision::Allow
+    {
+        return Err(Refusal::new(
+            "approval-page-content",
+            "The plan cannot be shown safely on a page.",
+            "Use the approval question or a terminal.",
+        ));
+    }
+    Ok(page)
+}
+
 /// Terminal approval.
 pub fn approve(repo: &Repo, run: &str, confirm: &mut dyn Confirm) -> Result<String, Refusal> {
     approve_from(repo, run, Source::Terminal, confirm)
@@ -393,6 +431,7 @@ struct ChatConfirm<'a> {
     shown: &'a str,
     session: &'a str,
     bound_digest: Option<String>,
+    page: Option<&'a Value>,
 }
 
 impl ChatConfirm<'_> {
@@ -439,6 +478,27 @@ impl Confirm for ChatConfirm<'_> {
         }
         if !self.shows(covered, st) {
             return Err(prompt_mismatch());
+        }
+        if let Some(page) = self.page {
+            if st.capabilities.get("approvalPage") != Some(&true)
+                || page_args(self.repo, st, covered).ok().as_ref() != Some(page)
+            {
+                return Err(prompt_mismatch());
+            }
+            let id = format!("approval-{}", &covered.hash()[7..19]);
+            let dir = state::run_dir(&self.repo.common_dir, &st.run);
+            match approval::any_other_request(&dir, &id, |old| {
+                page_args(self.repo, st, old).ok().as_ref() == Some(page)
+            }) {
+                Ok(false) => {}
+                Ok(true) | Err(_) => {
+                    return Err(Refusal::new(
+                        "approval-page-ambiguous",
+                        "The page may also match an older plan, so nothing was signed.",
+                        "Use the question prompt or a terminal.",
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -547,10 +607,99 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
                 .iter()
                 .any(|q| q["header"] == "Owner confirmation")
         })
-        || request["input"]["action"] == "render.page"
     {
         return crate::confirm::chat(repo, request);
     }
+    if request["input"]["action"] == "render.page"
+        || request["tool"]
+            .as_str()
+            .is_some_and(adlc_paths::tools::is_render_tool)
+    {
+        let confirmation = crate::confirm::chat(repo, request);
+        if !confirmation["text"].is_null() {
+            return confirmation;
+        }
+        return page_with_judge(repo, request, judge);
+    }
+    chat_question(repo, request, judge, None)
+}
+
+fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
+    let refusal = |message: &str| json!({"ok":true,"text":format!("{message} Nothing was signed. Call next for the current approval request.")});
+    let Some(session) = request["session"]
+        .as_str()
+        .filter(|session| !session.trim().is_empty())
+    else {
+        return refusal("The page has no session.");
+    };
+    let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+        return refusal("This chat has no open run.");
+    };
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
+        return json!({"ok":true,"text":null});
+    }
+    if st.eval {
+        return eval_refusal().to_json();
+    }
+    if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+        return refusal("This chat cannot approve the run.");
+    }
+    let Ok(covered) = planning::covered_plan(&repo.top, &st.run) else {
+        return refusal("The current plan cannot be read.");
+    };
+    let digest = covered.hash();
+    let id = format!("approval-{}", &digest[7..19]);
+    if st.capabilities.get("approvalPage") != Some(&true)
+        || !st.questions.iter().any(|question| question.id == id)
+        || page_args(repo, &st, &covered).ok().as_ref() != Some(&request["input"])
+    {
+        return refusal("This page is not the current approval page.");
+    }
+    let Some(button) = request["data"]["button"].as_str() else {
+        return refusal("The page returned no choice.");
+    };
+    if !["Approve", "Change"].contains(&button) {
+        return refusal("The page returned an unknown choice.");
+    }
+    let note = match request["data"].get("note") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(note)) => note.as_str(),
+        _ => return refusal("The page returned an unreadable note."),
+    };
+    let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
+    let title = planning::plan_title(&repo.top, &st.run);
+    let mut input = prompt(&spec, title.as_deref(), &covered);
+    let Some(text) = input["questions"][0]["question"].as_str() else {
+        return refusal("The approval prompt cannot be read.");
+    };
+    let Ok(body) = required_prompt_body(&covered, repo, &st) else {
+        return refusal("The approval notice cannot be read.");
+    };
+    input["questions"][0]["question"] = json!(text.replacen(&prompt_body(&covered), &body, 1));
+    let answer = if button == "Approve" && !note.is_empty() {
+        format!("Approve {note}")
+    } else {
+        button.to_string()
+    };
+    let synthetic = json!({"session":session,"input":input,"answers":[[answer]]});
+    let mut reply = chat_question(repo, &synthetic, judge, Some((&request["input"], digest)));
+    if button == "Change" && !note.is_empty()
+        && let Some(text) = reply["text"].as_str()
+    {
+        reply["text"] = json!(format!(
+            "{text} The page note was not submitted; ask the owner to provide it in the follow-up."
+        ));
+    }
+    reply
+}
+
+fn chat_question(
+    repo: &Repo,
+    request: &Value,
+    judge: impl FnOnce() -> Option<Judge>,
+    page: Option<(&Value, String)>,
+) -> Value {
     let text = |text: String| json!({"ok": true, "text": text});
     // A refusal reaches the person through the agent, so ask for it word for word.
     let refuse = |message: String| {
@@ -634,7 +783,8 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
         run: &st.run,
         shown,
         session,
-        bound_digest: None,
+        bound_digest: page.as_ref().map(|(_, digest)| digest.clone()),
+        page: page.as_ref().map(|(page, _)| *page),
     };
     let typed = answer != "Approve";
     let mut model = None;
@@ -665,7 +815,7 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
             Err(_) => return refuse("The core could not check whether this prompt matches an older plan, so nothing was signed. Ask the owner to run `adlc-next approve` in their terminal.".into()),
         }
         confirm.bound_digest = Some(digest);
-        if !matches!(word.as_str(), "approve" | "approved") {
+        if page.is_some() || !matches!(word.as_str(), "approve" | "approved") {
             // This call runs before approve_from takes the run lock.
             match judge_approval(judge(), &dir, &cleaned) {
                 Ok((used, candidate)) => {

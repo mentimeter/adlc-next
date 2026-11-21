@@ -76,7 +76,7 @@ fn refuse_eval_marker(dir: &std::path::Path) -> Result<(), Refusal> {
     }
 }
 
-fn html_escape(text: &str) -> String {
+pub(crate) fn html_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

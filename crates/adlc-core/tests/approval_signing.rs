@@ -866,6 +866,155 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
 }
 
 #[test]
+fn exact_current_approval_page_can_sign_once() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let page = &packet["approvalPage"];
+    assert!(page.is_object(), "{packet}");
+    let repository = git::discover(&repo).unwrap();
+    let mut altered = page.clone();
+    altered["parameters"]["title"] = json!("Different");
+    let mismatch = approve::chat(
+        &repository,
+        &json!({"session":"synthetic","input":altered,"data":{"button":"Approve"}}),
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{mismatch}");
+    let result = approve::chat(
+        &repository,
+        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+    );
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{result}");
+    let first = read_chain(&repo, &run).unwrap();
+    approve::chat(
+        &repository,
+        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+    );
+    assert_eq!(read_chain(&repo, &run).unwrap().len(), first.len());
+}
+
+#[test]
+fn approval_page_rejects_a_stale_plan_and_passes_signing_scan() {
+    let (engine, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let page = &packet["approvalPage"];
+    let html = page["parameters"]["html"].as_str().unwrap();
+    assert!(!html.contains("adlc-next approve") && !html.contains("adlc-next stop"));
+    let decision = ask(
+        &engine,
+        "tool-before",
+        json!({"tool":"openchamber_render","args":page}),
+    );
+    assert_eq!(decision["decision"], "allow", "{decision}");
+    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        path,
+        spec.replace("Empty input works.", "Empty input is rejected."),
+    )
+    .unwrap();
+    let reply = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert!(
+        reply["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("Nothing was signed")),
+        "{reply}"
+    );
+}
+
+#[test]
+fn approval_page_note_cannot_bypass_the_judge() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    for note in ["Please change the plan", " ", "!!!"] {
+        let result = approve::chat(
+            &git::discover(&repo).unwrap(),
+            &json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve","note":note}}),
+        );
+        assert!(
+            !planning::has_approval(&repo, &run).unwrap(),
+            "{note:?}: {result}"
+        );
+    }
+}
+
+#[test]
+fn approval_page_refuses_an_eval_run() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    let mut st = state::load(&repository.common_dir, &run).unwrap();
+    st.eval = true;
+    state::save_atomic(&dir, &st).unwrap();
+    let reply = approve::chat(
+        &repository,
+        &json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve"}}),
+    );
+    assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn approval_page_sends_a_nonempty_note_to_the_judge() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let judge = fake_approval_judge(&repo, json!({"approve":true,"note":"Looks good"}));
+    let request = json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve","note":"Looks good"}});
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert_eq!(judge.requests().len(), 1);
+}
+
+#[test]
+fn approval_page_rejects_other_sessions_and_changes() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let repository = git::discover(&repo).unwrap();
+    state::record_parent(&repository.common_dir, "synthetic", "root").unwrap();
+    state::record_parent(&repository.common_dir, "sibling", "root").unwrap();
+    state::record_parent(&repository.common_dir, "child", "synthetic").unwrap();
+    let page = &packet["approvalPage"];
+    let change = approve::chat(
+        &repository,
+        &json!({"session":"synthetic","input":page,"data":{"button":"Change"}}),
+    );
+    assert!(
+        change["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("submit `change`")),
+        "{change}"
+    );
+    for request in [
+        json!({"session":"unrelated","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"sibling","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"child","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"synthetic","input":page,"data":{"button":"approve"}}),
+        json!({"session":"synthetic","input":page,"data":{"button":"Change"}}),
+        json!({"session":"synthetic","input":page,"data":{"button":"Approve","note":42}}),
+    ] {
+        let reply = approve::chat(&repository, &request);
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    }
+}
+
+#[test]
 fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
     let (engine, _, _, _) = setup_chat();
     for (tool, args) in [

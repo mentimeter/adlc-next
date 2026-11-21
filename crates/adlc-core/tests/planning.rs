@@ -2601,12 +2601,11 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     let reply = approval(&mut model, &run);
     let instruction = reply["instruction"].as_str().unwrap();
     assert!(
-        instruction.contains("stops that prompt or types approve"),
+        instruction.contains("Plain chat approval signs nothing"),
         "{instruction}"
     );
     assert!(
-        instruction
-            .contains("call the question tool again with the packet's approvalPrompt args exactly"),
+        instruction.contains("show the current prompt again"),
         "{instruction}"
     );
     assert!(adlc_core::steps::word_count(instruction) <= 300);

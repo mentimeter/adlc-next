@@ -728,6 +728,9 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
     .unwrap();
     assert_eq!(state["team_review_skip"], covered.hash());
     assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
+    assert!(next["approvalPrompt"].is_object(), "{next}");
     let approval = chat(&model, &host, &packet);
     assert!(
         approval["text"]
@@ -1023,7 +1026,7 @@ fn off_keeps_the_approval_packet() {
   },
   "dispatch": null,
   "id": "r-3",
-  "instruction": "Show the core's approval request. If the packet has approvalPrompt, call its tool with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. If the owner stops that prompt or types approve, nothing is signed: tell them, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal. If there is no approvalPrompt, or if the owner prefers, ask the owner to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
+  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. Plain chat approval signs nothing. If the owner stops the prompt, tell them nothing was signed and show the current prompt again, or ask them to use a terminal. If neither prompt is available, or the owner prefers, ask them to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [
     ".adlc/changes/<run>/**"
   ],

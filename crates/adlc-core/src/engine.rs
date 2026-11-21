@@ -580,7 +580,7 @@ impl Engine {
             let governing = runs.governing_runs();
             if let Some(run) = governing.iter().find(|run| {
                 self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
-                    && run.capabilities.get("approvalPage") != Some(&true)
+                    && approval_page(run, repo, Some("plan-approval")).is_none()
                     && open_covered_plan(run, repo).is_some()
             }) {
                 let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
@@ -1628,7 +1628,8 @@ impl Engine {
             return Ok(());
         }
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        crate::team_review::refresh(repo, st, &covered, false, || {
+        let skip = st.team_review_skip.as_deref() == Some(covered.hash().as_str());
+        crate::team_review::refresh(repo, st, &covered, skip, || {
             announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
         })?;
         Ok(())
@@ -2488,8 +2489,13 @@ impl Engine {
                 "Tell the owner: {} Then follow this instruction: {}",
                 refusal.message, refusal.next
             ));
-        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
-            packet["approvalPrompt"] = prompt;
+        } else {
+            if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+                packet["approvalPrompt"] = prompt;
+            }
+            if let Some(page) = approval_page(st, repo, step.as_str()) {
+                packet["approvalPage"] = page;
+            }
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
@@ -2588,6 +2594,17 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
         1
     ));
     Some(json!({"tool": "question", "args": args}))
+}
+
+fn approval_page(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
+    if st.eval
+        || step != Some("plan-approval")
+        || st.capabilities.get("approvalPage") != Some(&true)
+    {
+        return None;
+    }
+    let covered = open_covered_plan(st, repo)?;
+    crate::approve::page_args(repo, st, &covered).ok()
 }
 
 fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval::Covered> {
