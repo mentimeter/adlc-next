@@ -964,6 +964,11 @@ fn provenance_replay_after_unsuccessful_judge_is_refused() {
     request["nonces"] = json!([packet["forward"]]);
     let first = provenance_chat(&repo, &request);
     assert!(!planning::has_approval(&repo, &run).unwrap(), "{first}");
+    let repeated = provenance_chat(&repo, &request);
+    assert_eq!(
+        repeated["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request."
+    );
     request["answers"] = json!([["Approve"]]);
     let replay = provenance_chat(&repo, &request);
     assert!(
