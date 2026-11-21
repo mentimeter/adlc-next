@@ -205,6 +205,71 @@ mod usage_local_check {
     }
 
     #[test]
+    fn usage_local_check_out_of_order_tree_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let good = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let high = "f".repeat(64);
+        assert!(high.as_str() > &digest[7..]);
+        let subtree = literal_tree(
+            &repo,
+            &[("100644", &high, &good), ("100644", &digest[7..], &good)],
+        );
+        let root = make_tree(&repo, &format!("040000 tree {subtree}\tsha256\n"));
+        point_at_tree(&repo, &root);
+        let listing = git(&repo.0, &["ls-tree", &format!("{}:sha256", evidence_ref())]);
+        let names: Vec<_> = listing
+            .lines()
+            .map(|line| line.split_once('\t').unwrap().1)
+            .collect();
+        assert_eq!(names, [high.as_str(), &digest[7..]]);
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_noncanonical_blob_mode_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let good = git(
+            &repo.0,
+            &[
+                "rev-parse",
+                &format!("{}:sha256/{}", evidence_ref(), &digest[7..]),
+            ],
+        );
+        let subtree = literal_tree(&repo, &[("100664", &digest[7..], &good)]);
+        let root = make_tree(&repo, &format!("040000 tree {subtree}\tsha256\n"));
+        point_at_tree(&repo, &root);
+        let listing = git(&repo.0, &["ls-tree", &format!("{}:sha256", evidence_ref())]);
+        assert!(listing.starts_with("100644 blob "), "{listing}");
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
+    fn usage_local_check_noncanonical_root_mode_fails() {
+        let digest = sha256(BYTES);
+        let repo = fixture(Some(&digest));
+        put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, BYTES).unwrap();
+        let subtree = git(
+            &repo.0,
+            &["rev-parse", &format!("{}:sha256", evidence_ref())],
+        );
+        let root = literal_tree(&repo, &[("040000", "sha256", &subtree)]);
+        point_at_tree(&repo, &root);
+        let listing = git(&repo.0, &["ls-tree", &evidence_ref()]);
+        assert!(listing.starts_with("040000 tree "), "{listing}");
+        assert_usage_failure(&repo);
+    }
+
+    #[test]
     fn usage_local_check_duplicate_digest_entries_fail() {
         let digest = sha256(BYTES);
         let repo = fixture(Some(&digest));

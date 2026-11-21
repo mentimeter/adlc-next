@@ -146,10 +146,28 @@ pub fn check_usage_entries(
         return Err(bad().into());
     }
     let root_entry = root_entries[0];
-    if !root_entry.starts_with(b"040000 tree ") || !root_entry.ends_with(b"\tsha256") {
+    let Some(subtree_oid) = root_entry
+        .strip_prefix(b"040000 tree ")
+        .and_then(|rest| rest.strip_suffix(b"\tsha256"))
+        .and_then(|oid| std::str::from_utf8(oid).ok())
+    else {
+        return Err(bad().into());
+    };
+    let root_tree = git::text(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{tree}}"),
+        ],
+        &[],
+    )
+    .map_err(|_| bad())?;
+    if !canonical_tree(repo, &root_tree, &[("40000", "sha256", subtree_oid)])? {
         return Err(bad().into());
     }
-    let subtree = git::output(repo, &["ls-tree", "-z", &format!("{commit}:sha256")], &[])?;
+    let subtree = git::output(repo, &["ls-tree", "-z", subtree_oid], &[])?;
     if !subtree.status.success() {
         return Err(bad().into());
     }
@@ -169,6 +187,13 @@ pub fn check_usage_entries(
             return Err(bad().into());
         }
         blobs.insert(name, oid);
+    }
+    let parsed: Vec<_> = blobs
+        .iter()
+        .map(|(name, oid)| ("100644", *name, *oid))
+        .collect();
+    if !canonical_tree(repo, subtree_oid, &parsed)? {
+        return Err(bad().into());
     }
     for (name, oid) in &blobs {
         let kind = git::output(repo, &["cat-file", "-t", oid], &[])?;
@@ -195,6 +220,19 @@ pub fn check_usage_entries(
         let oid = blobs
             .get(hex.as_str())
             .ok_or_else(|| UsageError::Missing(missing()))?;
+        let lookup = git::output(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{commit}:sha256/{hex}"),
+            ],
+            &[],
+        )?;
+        if !lookup.status.success() || String::from_utf8_lossy(&lookup.stdout).trim() != *oid {
+            return Err(bad().into());
+        }
         let blob = git::output(repo, &["cat-file", "blob", oid], &[])?;
         if !blob.status.success() {
             return Err(UsageError::Missing(missing()));
@@ -207,6 +245,52 @@ pub fn check_usage_entries(
         }
     }
     Ok(UsageCheck::Checked)
+}
+
+/// Rebuilds a tree from parsed entries in git order and compares object ids.
+/// `hash-object` without `-w` computes the id only; it writes nothing.
+fn canonical_tree(repo: &Path, tree: &str, entries: &[(&str, &str, &str)]) -> Result<bool, Error> {
+    let mut sorted = entries.to_vec();
+    // Every entry here is a blob or the single root tree, so plain name order is git order.
+    sorted.sort_by(|a, b| a.1.cmp(b.1));
+    let mut bytes = Vec::new();
+    for (mode, name, oid) in sorted {
+        bytes.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+        if oid.len() % 2 != 0 {
+            return Ok(false);
+        }
+        for pair in oid.as_bytes().chunks_exact(2) {
+            let Some(byte) = std::str::from_utf8(pair)
+                .ok()
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            else {
+                return Ok(false);
+            };
+            bytes.push(byte);
+        }
+    }
+    let mut child = crate::git_read_command(repo)?
+        .args(["hash-object", "-t", "tree", "--no-filters", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            Error::new(
+                format!("Cannot run git: {e}."),
+                "Check that git is installed, then retry.",
+            )
+        })?;
+    let written = std::io::Write::write_all(&mut child.stdin.take().expect("piped stdin"), &bytes);
+    let out = child.wait_with_output().map_err(|e| {
+        Error::new(
+            format!("Cannot run git: {e}."),
+            "Check that git is installed, then retry.",
+        )
+    })?;
+    Ok(written.is_ok()
+        && out.status.success()
+        && String::from_utf8_lossy(&out.stdout).trim() == tree)
 }
 
 fn usage_ref_exists(repo: &Path, reference: &str) -> Result<bool, Error> {
