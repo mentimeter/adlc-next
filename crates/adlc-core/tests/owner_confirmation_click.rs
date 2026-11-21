@@ -57,7 +57,7 @@ fn provenance_confirmation_page_needs_nonce() {
     );
     assert_eq!(
         forged["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
     );
     request["nonces"] = json!([format!("wrong-{run}")]);
     let wrong = chat(&model.repo, request.clone());

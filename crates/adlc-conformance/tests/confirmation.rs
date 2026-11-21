@@ -71,7 +71,7 @@ fn confirmation_requires_the_exact_page_button_once() {
         let reply = chat(&bin, &repo.0, &settings, request);
         assert_eq!(
             reply["text"],
-            "Nothing was signed or confirmed. Call adlc_next with action next for the current request."
+            "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
         );
         let state = ask(
             &mut serve,
@@ -91,6 +91,6 @@ fn confirmation_requires_the_exact_page_button_once() {
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(
         replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
     );
 }

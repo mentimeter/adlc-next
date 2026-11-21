@@ -1012,7 +1012,7 @@ The chat prompt check requires this block inside the shown plan text.
   `adlc-next approve --chat`, which reads one JSON object on stdin:
   `{"session": S, "input": <question arguments>, "answers": [[label]], "nonces": [N]}`.
   Serve adds a fresh `forward` nonce to each approval or confirmation prompt or page reply. The adapter keeps the last
-  16 in memory, removes `forward` before the agent sees the reply, and forwards the nonces only on stdin.
+  64 in memory, removes `forward` before the agent sees the reply, and forwards the nonces only on stdin.
   It prints `{"ok": true, "text": T}`, where `T` replaces the tool result that the agent reads, or is `null` for a
   question that is not the approval prompt. A refusal text asks the agent to tell the person the message word for word.
   It signs only when all of these are true:
@@ -1261,9 +1261,11 @@ never acts on request. A newer prompt replaces the session's pending prompt. A l
 records so they no longer count toward the limit; cleanup can stop early on an error or at the scan limit. An expired
 page refuses `confirmation-expired`, or `confirmation-stale` once removed. Records expire after 24 hours or if their time is more than five minutes in the future.
 Only the exact current page can confirm, once, and its result must name the render tool. Approval prompts and pages and
-confirmation pages require a matching forwarded nonce; the core stores only its hash, replaces it when a new prompt is
-sent, and consumes it before the judge or action. Directory sync after consuming is best effort. Without a match,
-nothing is signed or confirmed. CLI replies never carry `forward`. A superseded confirmation is refused before it acts, but a small window
+confirmation pages require a matching forwarded nonce; the core stores only its hash and replaces it when a new prompt
+is sent. For approval, it checks the nonce before evaluating the answer and consumes it under the run lock immediately
+before signing. Non-signing approval answers leave it available. Confirmation consumes its nonce before acting.
+Directory sync after consuming is best effort. Without a match,
+nothing is signed or confirmed. Replies of CLI verbs other than `serve` never carry `forward`. A superseded confirmation is refused before it acts, but a small window
 remains between the check and the write. Counter directory sync is best effort, so monotonicity across power loss is not
 guaranteed. An answered question form confirms nothing. Away answers must be off.
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.

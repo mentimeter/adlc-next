@@ -48,6 +48,11 @@ pub trait Confirm {
     fn recheck(&self, _st: &state::RunState, _covered: &Covered) -> Result<(), Refusal> {
         Ok(())
     }
+
+    /// Consume forwarded consent while the run lock is held, immediately before signing.
+    fn before_sign(&self, _st: &state::RunState, _question: &str) -> Result<(), Refusal> {
+        Ok(())
+    }
 }
 
 /// The covered text that a person approves, the same in every source.
@@ -308,6 +313,7 @@ fn approve_person(
     check_team_review(repo, &st, &covered, skip)?;
     let signer = signing::load_for_approval(&repo.top)?.signer;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    confirm.before_sign(&st, &id)?;
     let commit =
         adlc_evidence::append_person_from(&repo.top, run, statement, &signer, source.signed())
             .map_err(signing::evidence_error)?;
@@ -432,6 +438,7 @@ struct ChatConfirm<'a> {
     session: &'a str,
     bound_digest: Option<String>,
     page: Option<&'a Value>,
+    forwarded: &'a Value,
 }
 
 impl ChatConfirm<'_> {
@@ -501,6 +508,19 @@ impl Confirm for ChatConfirm<'_> {
             }
         }
         Ok(())
+    }
+
+    fn before_sign(&self, st: &state::RunState, question: &str) -> Result<(), Refusal> {
+        let dir = state::run_dir(&self.repo.common_dir, &st.run);
+        if crate::forward::consume_approval_locked(&dir, question, self.forwarded)? {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                "forward-mismatch",
+                "Nothing was signed or confirmed.",
+                "Call adlc_next with action next for the current request, or request a new confirmation.",
+            ))
+        }
     }
 }
 
@@ -674,7 +694,16 @@ fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     let digest = covered.hash();
     let id = format!("approval-{}", &digest[7..19]);
     if !st.questions.iter().any(|question| question.id == id) {
-        return json!({"ok":true,"text":crate::forward::REFUSAL});
+        return refusal("This page is not the current approval page.");
+    }
+    match crate::forward::check_approval(repo, &st.run, &id, request) {
+        Ok(true) => {}
+        Ok(false) => return json!({"ok":true,"text":crate::forward::REFUSAL}),
+        Err(error) => {
+            let mut reply = error.to_json();
+            reply["text"] = json!(crate::forward::REFUSAL);
+            return reply;
+        }
     }
     if st.capabilities.get("approvalPage") != Some(&true)
         || page_args(repo, &st, &covered).ok().as_ref() != Some(&request["input"])
@@ -762,7 +791,7 @@ fn chat_question(
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
         return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
-    match crate::forward::consume_approval(repo, &st.run, &approval.id, request) {
+    match crate::forward::check_approval(repo, &st.run, &approval.id, request) {
         Ok(true) => {}
         Ok(false) => return text(crate::forward::REFUSAL.into()),
         Err(error) => {
@@ -821,6 +850,7 @@ fn chat_question(
         session,
         bound_digest: page.as_ref().map(|(_, digest)| digest.clone()),
         page: page.as_ref().map(|(page, _)| *page),
+        forwarded: request,
     };
     let typed = answer != "Approve";
     let mut model = None;
@@ -890,6 +920,7 @@ fn chat_question(
                 "{approved} The core wrote the signed plan-approval statement {commit}.{quote} Call adlc_next with action done."
             ))
         }
+        Err(refusal) if refusal.code == "forward-mismatch" => text(crate::forward::REFUSAL.into()),
         Err(refusal) if refusal.code == "team-review-pending" => {
             let mut reply = refusal.to_json();
             reply["text"] = json!(format!(

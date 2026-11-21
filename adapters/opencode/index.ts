@@ -66,13 +66,14 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !==
   "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
   session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool === "question" ? [] : result.content ?? []),
-  {type:"text",text:r.text}]; }); const titles=new Map(), writes=new Map(), applyTitle=(id,title,check=false) => { if(abort.signal.aborted || (!check &&
-  typeof title !== "string")) return; const key=`session-title:${id}`; writes.set(id,(writes.get(id) ?? Promise.resolve()).then(async () => { const last=
-  titles.get(id) ?? await ctx.storage?.get(key); if(last?.locked || (check ? !last?.grace : last?.title === title)) return; if(check) title=last.title;
-  const {title:current}=await ctx.session.get({sessionID:id}), changed=last && current !== last.title, locked=!check && changed && Date.now() >= last.grace;
-  if(!locked && (!check || changed)) await ctx.session.update({sessionID:id,title}); const saved=locked ? {...last,locked} : {title,grace:check || changed ?
-  0:last?.grace ?? Date.now()+30000}; titles.set(id,saved); if(!last) setTimeout(()=>applyTitle(id,null,true),30000).unref(); await ctx.storage?.set(key,saved);
-  }).catch(()=>{})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
+  {type:"text",text:r.text}]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check = false) => {
+  if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
+  (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
+  (check ? !last?.grace : last?.title === title)) return; if (check) title = last.title; const { title: current } = await ctx.session.get({ sessionID }),
+  changed = last && current !== last.title; const locked = !check && changed && Date.now() >= last.grace; if (!locked && (!check || changed)) await
+  ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
+  30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
+  }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
   transform(editor=>editor.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay questions and refusals "+
   "word for word.",input:{type:"object",properties:{action:{type:"string",enum:["start","next","done","answer","status","why","confirm"]},request:s(),run:s(),
@@ -84,16 +85,15 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   if(["start","next"].includes(action)){const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]))?.settings?.baseURL;if(typeof base==="string"){
-  const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} const r =
-  await ask(sessionID,action,{...args,...(action === "start" ? {capabilities} : {})}); if(typeof r.forward === "string") { nonces.push(r.forward);
-  if(nonces.length > 16) nonces.shift(); } delete r.forward; if(action === "start" && (r.ok === true || r.refusal?.code === "run-open"))
-  requests.delete(sessionID); if(action !== "why") applyTitle(sessionID,r.sessionTitle); return {content:JSON.stringify(r)}; } }));
-  await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.", execute: async ({ sessionID, prompt,
-  delivery }) => { const r = await ask(sessionID, "command", { arguments: prompt.text }); if (r.request != null) requests.set(sessionID, r.request); else
-  requests.delete(sessionID); if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`); await ctx.session.prompt({ ...prompt, sessionID, text:
-  r.text, delivery }); } })); const wake = async (sessionID, scheduled = false) => { try { clearTimeout(wakes.get(sessionID)); wakes.delete(sessionID); const
-  r = await ask(sessionID, "turn-ended", { wake: scheduled }), ms = r.wakeAfterMs; applyTitle(sessionID, r.sessionTitle); if (Number.isFinite(ms) && ms >= 0)
-  wakes.set(sessionID, setTimeout(() => void wake(sessionID, true), ms)); if (r.nudge) { try { await ctx.session.synthetic({ sessionID, text: r.nudge, resume:
-  true }); } catch { await ctx.session.prompt({ sessionID, text: r.nudge, delivery: "queue" }); } } } catch { /* The next write reports how to recover the
-  core. */ } }; void (async () => { for await (const e of ctx.event.subscribe({ types: ["session.execution.succeeded"], signal: abort.signal })) { await
-  wake(e.data.sessionID); reportTurn(e.data.sessionID); } })().catch(() => {}); return () => { abort.abort(); core.stop(); }; } };
+  const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} const r=await ask(sessionID,action,
+  {...args,...(action === "start" ? {capabilities} : {})}); if(typeof r.forward === "string") {nonces.push(r.forward);if(nonces.length > 64) nonces.shift();}
+  delete r.forward; if(action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); if(action !== "why")
+  applyTitle(sessionID,r.sessionTitle); return {content:JSON.stringify(r)}; } })); await ctx.command.transform(editor => editor.add({name:"adlc-next",
+  description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
+  if(r.request != null) requests.set(sessionID,r.request); else requests.delete(sessionID); if(!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
+  await ctx.session.prompt({...prompt,sessionID,text:r.text,delivery}); } })); const wake = async (sessionID,scheduled = false) => { try { clearTimeout(
+  wakes.get(sessionID)); wakes.delete(sessionID); const r=await ask(sessionID,"turn-ended",{wake:scheduled}), ms=r.wakeAfterMs; applyTitle(sessionID,
+  r.sessionTitle); if(Number.isFinite(ms) && ms >= 0) wakes.set(sessionID,setTimeout(()=>void wake(sessionID,true),ms)); if(r.nudge) { try { await
+  ctx.session.synthetic({sessionID,text:r.nudge,resume:true}); } catch { await ctx.session.prompt({sessionID,text:r.nudge,delivery:"queue"}); } } } catch {
+  /* The next write reports how to recover the core. */ } }; void(async()=>{ for await (const e of ctx.event.subscribe({types:["session.execution.succeeded"],
+  signal:abort.signal })) { await wake(e.data.sessionID); reportTurn(e.data.sessionID); } })().catch(()=>{}); return () => { abort.abort(); core.stop(); }; } };

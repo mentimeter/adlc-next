@@ -4,8 +4,7 @@ use serde_json::{Value, json};
 use std::io;
 
 const FILE: &str = "approval-forward.json";
-pub(crate) const REFUSAL: &str =
-    "Nothing was signed or confirmed. Call adlc_next with action next for the current request.";
+pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation.";
 
 // Unix reads 32 bytes from the OS. On other platforms, current std RandomState
 // uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied
@@ -117,7 +116,16 @@ pub(crate) fn invalidate_closed(dir: &std::path::Path, st: &state::RunState) {
     }
 }
 
-pub(crate) fn consume_approval(
+fn matches_approval(dir: &std::path::Path, question: &str, request: &Value) -> bool {
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| {
+            record["question"] == question && matches(record["hash"].as_str(), request)
+        })
+}
+
+pub(crate) fn check_approval(
     repo: &Repo,
     run: &str,
     question: &str,
@@ -126,21 +134,22 @@ pub(crate) fn consume_approval(
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let st = state::load(&repo.common_dir, run)?;
-    if st.status != state::RunStatus::Open || !st.questions.iter().any(|q| q.id == question) {
+    Ok(st.status == state::RunStatus::Open
+        && st.questions.iter().any(|q| q.id == question)
+        && matches_approval(&dir, question, request))
+}
+
+/// The caller holds the run lock, through the subsequent signature.
+pub(crate) fn consume_approval_locked(
+    dir: &std::path::Path,
+    question: &str,
+    request: &Value,
+) -> Result<bool, Refusal> {
+    if !matches_approval(dir, question, request) {
         return Ok(false);
     }
-    let path = dir.join(FILE);
-    let Some(record) = std::fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
-        return Ok(false);
-    };
-    if record["question"] != question || !matches(record["hash"].as_str(), request) {
-        return Ok(false);
-    }
-    std::fs::remove_file(path).map_err(io_error)?;
-    state::sync_dir(&dir);
+    std::fs::remove_file(dir.join(FILE)).map_err(io_error)?;
+    state::sync_dir(dir);
     Ok(true)
 }
 

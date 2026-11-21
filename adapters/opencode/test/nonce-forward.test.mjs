@@ -11,7 +11,7 @@ import { fakeContext } from "./fake-context.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
-test("keeps serve nonces out of agent-visible results and forwards the last 16 on stdin across sessions", async t => {
+test("keeps serve nonces out of agent-visible results and forwards the last 64 on stdin across sessions", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-nonce-forward-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
@@ -29,13 +29,13 @@ test("keeps serve nonces out of agent-visible results and forwards the last 16 o
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
     const expected = [];
-    for (let i = 0; i < 17; i++) {
+    for (let i = 0; i < 65; i++) {
       const reply = await fake.drive({ session: "child", args: { action: i % 2 ? "confirm" : "next" } });
       assert.equal(Object.hasOwn(reply.result, "forward"), false, JSON.stringify(reply.result));
       expected.push(`forward-${reply.result.id}`);
     }
     const result = await fake.drive({ session: "parent", tool: "question", args: { questions: [{ header: "Plan approval" }] }, result: { content: [], output: { answers: [["Approve"]] } } });
-    assert.deepEqual(JSON.parse(result.result.content[0].text), expected.slice(-16));
+    assert.deepEqual(JSON.parse(result.result.content[0].text), expected.slice(-64));
     const approval = calls.find(call => call.args[0] === "approve");
     assert.deepEqual(approval.args, ["approve", "--chat"]);
     assert.equal(approval.env, undefined);

@@ -169,7 +169,7 @@ impl Model {
                     assert_eq!(reply["id"], request["id"], "the id must come back");
                     if reply["forward"].is_string() {
                         self.nonces.push(reply["forward"].clone());
-                        if self.nonces.len() > 16 {
+                        if self.nonces.len() > 64 {
                             self.nonces.remove(0);
                         }
                     }
