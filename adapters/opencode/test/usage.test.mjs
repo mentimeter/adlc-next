@@ -7,6 +7,32 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
+test("chunks reports and remembers refused messages until they change", { timeout: 5000 }, async t => {
+  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  let closed;
+  const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
+    const child = spawn(process.execPath, [fixture, "refuse-usage"], opts), write = child.stdin.write;
+    child.stdin.write = function(chunk, ...args) { requests.push(JSON.parse(chunk)); return write.call(this, chunk, ...args); };
+    closed = new Promise(resolve => child.once("close", resolve)); return child;
+  });
+  syncBuiltinESMExports();
+  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
+  const { default: plugin } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const fake = fakeContext(process.cwd());
+  const messages = Array.from({length: 401}, (_, i) => ({type:"assistant", id:`m${i}`, time:{created:i}}));
+  fake.ctx.session.context = async ({sessionID}) => sessionID === "child" ? messages : [];
+  const turn = async () => { await fake.drive({kind:"turn", session:"child"}); await fake.drive({kind:"turn", session:"barrier"}); };
+  const cleanup = await plugin.setup(fake.ctx);
+  try {
+    await turn(); await turn();
+    const reports = () => requests.filter(r => r.op === "usage");
+    assert.deepEqual(reports().map(r => r.messages.length), [200, 200, 1]);
+    messages[0].time.completed = 10;
+    await turn();
+    assert.deepEqual(reports().map(r => r.messages.length), [200, 200, 1, 1]);
+  } finally { await cleanup(); await closed; mock.mock.restore(); syncBuiltinESMExports(); }
+});
+
 test("reports subagent dispatches and only new or changed assistant usage", { timeout: 5000 }, async t => {
   const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
   const spawn = childProcess.spawn, requests = [];

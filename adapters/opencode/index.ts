@@ -47,9 +47,10 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => { const parent = (await ctx.session.get({ sessionID })).parentID ?? null, messages =
   [], changed = new Map(); for (const { type, id, model, agent, time, finish, error, tokens, cost } of await ctx.session.context({ sessionID })) if (type ===
   "assistant") { const raw = { id, model, agent, time, finish, error: !!error, tokens, cost }, key = JSON.stringify([sessionID, id]), value =
-  JSON.stringify(raw); if (fingerprints.get(key) !== value) { messages.push(raw); changed.set(key, value); } } if (messages.length && !abort.signal.aborted &&
-  (await report(sessionID, parent, null, messages)).ok === true) for (const [key, value] of changed) fingerprints.set(key, value); }).catch(() =>
-  {}).finally(() => { if (reports.get(sessionID) === job) reports.delete(sessionID); }); reports.set(sessionID, job); }; await ctx.tool.hook("execute.before",
+  JSON.stringify(raw); if(fingerprints.get(key)!==value){messages.push(raw); changed.set(key, value); } } while(messages.length && !abort.signal.aborted) {
+  const batch = messages.splice(0, 200); await report(sessionID, parent, null, batch); for(const raw of batch){const key=JSON.stringify([sessionID, raw.id]);
+  fingerprints.set(key, changed.get(key)); } } }).catch(() => {}).finally(() => { if (reports.get(sessionID) === job) reports.delete(sessionID); });
+  reports.set(sessionID, job); }; await ctx.tool.hook("execute.before",
   async e => { prune(); const { sessionID, tool } = e, id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
   if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure; if (!parents.has(sessionID))
   parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID ?? null); const r = await ask(sessionID, "tool-before", { tool, args: e.input,

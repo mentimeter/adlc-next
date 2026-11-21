@@ -146,12 +146,11 @@ impl Engine {
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let _lock = state::lock(&dir)?;
-        let reply = crate::run_usage::record(&dir, &Value::Object(obj.clone()))?;
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        Ok(reply)
+        crate::run_usage::record(&dir, &Value::Object(obj.clone()))
     }
 
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {

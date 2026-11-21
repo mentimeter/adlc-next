@@ -53,10 +53,11 @@ fn record_validates_before_append_and_reports_next_action() {
         Value::Null,
         vec![message("one", 110, Some(120), 1)],
     );
-    request["messages"][0]["time"]["created"] = json!("bad");
+    request["source"] = json!("invalid");
     let refusal = run_usage::record(&dir.0, &request).unwrap_err();
     assert!(!refusal.code.is_empty() && !refusal.message.is_empty() && !refusal.next.is_empty());
     assert!(!dir.0.join("usage.jsonl").exists());
+    request["source"] = json!("opencode");
     request["messages"] = json!(vec![message("id", 110, Some(120), 1); 10001]);
     assert!(run_usage::record(&dir.0, &request).is_err());
     assert!(!dir.0.join("usage.jsonl").exists());
@@ -73,6 +74,97 @@ fn record_validates_before_append_and_reports_next_action() {
     assert!(run_usage::record(&dir.0, &bad).is_err());
     assert_eq!(fs::read(dir.0.join("usage.jsonl")).unwrap(), before);
 }
+#[test]
+fn invalid_messages_are_skipped_without_losing_valid_messages() {
+    let dir = Dir::new();
+    let mut bad = message("bad", 110, Some(120), 1);
+    bad["time"]["created"] = json!("invalid");
+    let result = run_usage::record(
+        &dir.0,
+        &report(
+            "holder",
+            None,
+            Value::Null,
+            vec![bad, message("good", 110, Some(120), 2)],
+        ),
+    )
+    .unwrap();
+    assert_eq!(result["skipped"], 1);
+    assert_eq!(result["skipReasons"][0]["reason"], "invalid-message");
+    assert_eq!(
+        run_usage::summary(&dir.0, &log(), &state(), 350)["harness"]["run"]["messages"],
+        1
+    );
+}
+
+#[test]
+fn full_usage_file_is_refused_and_marks_summary_incomplete() {
+    let dir = Dir::new();
+    let path = dir.0.join("usage.jsonl");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(16 * 1024 * 1024).unwrap();
+    let refusal = run_usage::record(
+        &dir.0,
+        &report(
+            "holder",
+            None,
+            Value::Null,
+            vec![message("x", 110, Some(120), 1)],
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, "usage-file-full");
+    fs::remove_file(path).unwrap();
+    let summary = run_usage::summary(&dir.0, &log(), &state(), 350);
+    assert_eq!(summary["harness"]["reason"], "usage-file-full");
+    assert_eq!(summary["costUsd"]["complete"], false);
+}
+
+#[test]
+fn finished_run_without_finish_log_keeps_usage_unknown() {
+    let dir = Dir::new();
+    run_usage::record(
+        &dir.0,
+        &report(
+            "holder",
+            None,
+            Value::Null,
+            vec![message("x", 110, Some(120), 1)],
+        ),
+    )
+    .unwrap();
+    let mut st = state();
+    st.status = adlc_core::state::RunStatus::Finished;
+    assert!(run_usage::summary(&dir.0, &log()[..2], &st, 350).is_null());
+}
+
+#[test]
+fn messages_in_a_revisited_step_are_not_silently_lost() {
+    let dir = Dir::new();
+    run_usage::record(
+        &dir.0,
+        &report(
+            "holder",
+            None,
+            Value::Null,
+            vec![message("x", 250, Some(260), 1)],
+        ),
+    )
+    .unwrap();
+    let entries = vec![
+        json!({"ts":100,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}}),
+        json!({"ts":200,"request":{"op":"done"},"reply":{"ok":true,"step":"review"}}),
+        json!({"ts":240,"request":{"op":"done"},"reply":{"ok":true,"step":"build"}}),
+        json!({"ts":300,"request":{"op":"done"},"reply":{"ok":true,"step":null,"position":[2,2]}}),
+    ];
+    let result = run_usage::summary(&dir.0, &entries, &state(), 350);
+    assert!(
+        result["harness"]["byStep"]["build"]["messages"] == 1
+            || result["harness"]["unattributedMessages"] == 1,
+        "{result}"
+    );
+}
+
 #[test]
 fn summaries_keep_sources_separate_attribute_and_union_time() {
     let dir = Dir::new();

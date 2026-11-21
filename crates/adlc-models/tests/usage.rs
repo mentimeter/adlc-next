@@ -272,6 +272,60 @@ fn role_uses_brief_before_unique_dispatch_model_and_lists_unreported_dispatches(
 }
 
 #[test]
+fn reused_child_messages_follow_the_latest_prior_dispatch() {
+    let at = |call, digest, time| {
+        usage::normalize(&json!({
+        "source":"opencode", "semantics":"opencode-v2", "session":"child", "parentSession":"holder",
+        "dispatch":{"call":call,"agent":"general","model":"pool/example","briefSha256":digest},"messages":[]
+    }), time).unwrap().pop().unwrap()
+    };
+    let briefs = [
+        IssuedBrief {
+            step: "build",
+            sha256: "one",
+            role: "builder",
+            model: "pool/example",
+        },
+        IssuedBrief {
+            step: "build",
+            sha256: "two",
+            role: "reviewer",
+            model: "pool/example",
+        },
+    ];
+    let v = summarize(
+        vec![
+            at("a", "one", 15),
+            at("b", "two", 50),
+            message("child", "first", json!({"created":20,"completed":30})),
+            message("child", "second", json!({"created":60,"completed":70})),
+        ],
+        &briefs,
+    );
+    assert_eq!(v["byRole"]["builder"]["messages"], 1);
+    assert_eq!(v["byRole"]["reviewer"]["messages"], 1);
+    for dispatch in v["byStep"]["build"]["dispatches"].as_array().unwrap() {
+        assert_eq!(dispatch["usage"]["messages"], 1);
+    }
+}
+
+#[test]
+fn empty_step_model_time_is_unknown() {
+    let v = summarize(vec![], &[]);
+    assert_eq!(
+        v["byStep"]["build"]["modelMs"],
+        json!({"value":null,"complete":false,"reason":"no-messages-reported"})
+    );
+    assert_eq!(v["byStep"]["build"]["otherMs"]["value"], Value::Null);
+}
+
+#[test]
+fn exactly_two_hundred_thousand_is_not_above_threshold() {
+    let v = summarize(vec![message("holder", "m", json!({"input":200000}))], &[]);
+    assert_eq!(v["byRole"]["main"]["context"]["over200k"], 0);
+}
+
+#[test]
 fn direct_and_harness_only_combine_cost() {
     let direct = SpendSummary {
         run: Totals {

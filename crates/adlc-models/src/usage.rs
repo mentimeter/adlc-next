@@ -505,12 +505,16 @@ impl StepTotals<'_> {
     fn json(mut self) -> Value {
         let mut result = self.aggregate.json();
         let model = union_ms(&mut self.intervals);
-        let complete = !self.timing_partial;
+        let no_messages = self.aggregate.messages == 0;
+        let complete = !self.timing_partial && !no_messages;
         let other = complete.then(|| self.wall - model);
         result["wallMs"] = json!(self.wall);
         result["modelMs"] = json!({
             "value":(complete || !self.intervals.is_empty()).then_some(model), "complete":complete
         });
+        if no_messages {
+            result["modelMs"]["reason"] = json!("no-messages-reported");
+        }
         result["otherMs"] =
             json!({"value":other,"reason":(!complete).then_some("model-time-partial")});
         result["dispatches"] = json!(self.dispatches);
@@ -689,8 +693,8 @@ pub fn summarize_with_parents(
         .iter()
         .map(|_| (Aggregate::default(), None))
         .collect();
-    let (mut run, mut roles, mut outside_run) =
-        (Aggregate::default(), BTreeMap::<_, RoleTotals>::new(), 0);
+    let (mut run, mut roles, mut outside_run, mut unattributed_messages) =
+        (Aggregate::default(), BTreeMap::<_, RoleTotals>::new(), 0, 0);
     for r in &log.records {
         if !belongs(&r.scope) {
             continue;
@@ -705,14 +709,25 @@ pub fn summarize_with_parents(
             .get(&session(&r.scope))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let mut matched = None;
-        if let [i] = dispatch {
-            let (totals, first) = &mut usage[*i];
+        let selected = dispatch
+            .iter()
+            .copied()
+            .filter(|&i| log.dispatches[i].reported_at <= r.created)
+            .max_by_key(|&i| (log.dispatches[i].reported_at, &log.dispatches[i].call))
+            .or_else(|| (dispatch.len() == 1).then(|| dispatch[0]));
+        let matched = selected.map(|i| {
+            let (totals, first) = &mut usage[i];
             totals.add(r);
             *first = Some(first.map_or(r.created, |at: u64| at.min(r.created)));
-            matched = Some(&log.dispatches[*i]);
-        }
-        let role = role(&r.scope, step, matched, dispatch.len() > 1, attribution);
+            &log.dispatches[i]
+        });
+        let role = role(
+            &r.scope,
+            step,
+            matched,
+            selected.is_none() && dispatch.len() > 1,
+            attribution,
+        );
         run.add(r);
         roles.entry(role.name).or_default().add(r, role);
         if let Some(i) = index {
@@ -727,6 +742,8 @@ pub fn summarize_with_parents(
             } else {
                 s.timing_partial = true;
             }
+        } else {
+            unattributed_messages += 1;
         }
     }
     let mut unplaced_dispatches = Vec::new();
@@ -776,7 +793,7 @@ pub fn summarize_with_parents(
         .map(|(w, s)| (w.step, s.json()))
         .collect();
     json!({"status":"recorded","run":run.json(),"byStep":by_step,"byRole":roles_json(&roles),
-        "outsideRun":outside_run,"dispatchesWithoutStep":unplaced_dispatches})
+        "outsideRun":outside_run,"unattributedMessages":unattributed_messages,"dispatchesWithoutStep":unplaced_dispatches})
 }
 
 pub fn combine_spend(core: &SpendSummary, harness: Value) -> Value {

@@ -1124,10 +1124,13 @@ amounts, cost, message and failure counts and completeness. There is no combined
 are never added. Only their known costs are added, and that sum is complete only when both parts are complete.
 Missing values remain unknown, not zero. Partial totals have `complete: false`. Per-role context has a peak of a
 single complete message's input plus cache reads and writes, counts strictly above 100k and 200k, and a missing count.
-Per-step `modelMs` unions overlapping message intervals clipped to the step's wall window; `otherMs` is unknown
-with reason `model-time-partial` if any interval or dispatch usage is missing. A dispatch without usage has null usage
-and reason `no-usage-reported`. A missing usage file gives harness `status: not-recorded`; an unreadable usage file or
-log gives `usage: null`. A missing spend file keeps the empty core totals.
+Per-step `modelMs` unions overlapping assistant message intervals clipped to the step's wall window. These intervals
+may include tool runs and can overstate model time. With no messages, `modelMs` is unknown with reason
+`no-messages-reported`. `otherMs` is unknown with reason `model-time-partial` if any interval or dispatch usage is
+missing. A dispatch without usage has null usage and reason `no-usage-reported`. `unattributedMessages` counts in-run
+messages outside the available step windows. A missing usage file gives harness `status: not-recorded`; an unreadable
+usage file or log gives `usage: null`. A missing spend file keeps the empty core totals. The certificate does not
+reference the usage summary yet; a follow-up issue adds it.
 
 **Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
 `round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
@@ -2433,8 +2436,13 @@ operation carries `session`, `parentSession` (or null), `source: opencode`, `sem
 (or null), and `messages`. A dispatch has `call`, `agent`, `model`, and `briefSha256` of the exact prompt; it does not
 carry the prompt. Each assistant message carries `id`, `model`, `agent`, `time`, `finish`, `error`, `tokens`, and
 `cost` as exposed by the harness. The adapter sends new or changed messages after a successful turn and an empty
-message list when a subagent returns a child id. The core appends records to `usage.jsonl` and keeps the last record
-per source, session and message or dispatch call on read. A message is complete when its completion time, finish or
+message list when a subagent returns a child id. It sends messages in batches of at most 200 and remembers each batch
+after any core reply, including a refusal; a transport failure remains retryable. The core skips invalid messages and
+returns their count in `skipped` and their indexes and reasons in `skipReasons`, while retaining valid messages. It caps `usage.jsonl` at 16 MiB; a full
+file refuses `usage-file-full` and marks the harness summary incomplete with that reason. Messages created more than
+ten minutes after a recorded run finish are refused. The core appends records to `usage.jsonl` and keeps the last record
+per source, session and message or dispatch call on read. For a reused child session, each message matches the latest
+dispatch received at or before its creation time. A message is complete when its completion time, finish or
 error is present. Missing fields carry `not-exposed` or `message-incomplete`; zero cost reported with tokens stays
 unknown with `zero-cost-reported` and retains the raw value. OpenCode input excludes cache reads and writes; the
 relation of reasoning to output is unknown. The core assigns steps by message creation time and roles by holder,

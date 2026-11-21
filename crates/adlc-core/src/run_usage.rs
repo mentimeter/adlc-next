@@ -16,6 +16,8 @@ use std::{collections::BTreeSet, path::Path};
 const MAX_MESSAGES: usize = 10_000;
 const MAX_FIELD: usize = 4096;
 const MAX_REPORT: usize = 4 * 1024 * 1024;
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+const FULL_MARKER: &str = "usage-file-full";
 
 fn bad_report() -> Refusal {
     Refusal::new(
@@ -56,7 +58,7 @@ fn valid_raw(message: &Value) -> bool {
     !matches!((created, completed), (Some(a), Some(b)) if b < a)
 }
 
-/// Validate the whole report before appending any records.
+/// Validate the report and append valid messages; malformed messages are skipped.
 pub fn record(run_dir: &Path, request: &Value) -> Result<Value, Refusal> {
     let required = [
         "session",
@@ -83,7 +85,7 @@ pub fn record(run_dir: &Path, request: &Value) -> Result<Value, Refusal> {
         return Err(bad_report());
     }
     let messages = request["messages"].as_array().ok_or_else(bad_report)?;
-    if messages.len() > MAX_MESSAGES || !messages.iter().all(valid_raw) {
+    if messages.len() > MAX_MESSAGES {
         return Err(bad_report());
     }
     let dispatch = &request["dispatch"];
@@ -104,15 +106,108 @@ pub fn record(run_dir: &Path, request: &Value) -> Result<Value, Refusal> {
             return Err(bad_report());
         }
     }
-    let records = usage::normalize(request, now_millis()).map_err(|_| bad_report())?;
-    usage::append(&run_dir.join("usage.jsonl"), &records).map_err(|e| {
+    let now = now_millis();
+    let mut base = request.clone();
+    base["messages"] = json!([]);
+    let mut records = usage::normalize(&base, now).map_err(|_| bad_report())?;
+    base["dispatch"] = Value::Null;
+    let mut skipped = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        base["messages"] = json!([message]);
+        match valid_raw(message)
+            .then(|| usage::normalize(&base, now))
+            .transpose()
+        {
+            Ok(Some(mut valid)) => records.append(&mut valid),
+            _ => skipped.push(json!({"index":index,"reason":"invalid-message"})),
+        }
+    }
+    let finish = std::fs::read_to_string(run_dir.join("log.jsonl"))
+        .ok()
+        .and_then(|log| {
+            let entries: Vec<Value> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect();
+            timing::finish_time(&entries)
+        });
+    if finish.is_some_and(|end| {
+        records.iter().any(
+            |r| matches!(r, usage::Record::Message(m) if m.created > end.saturating_add(600_000)),
+        )
+    }) {
+        return Err(Refusal::new(
+            "usage-too-late",
+            "A message was created more than ten minutes after the run ended.",
+            "Remove late messages and retry the report.",
+        ));
+    }
+    let path = run_dir.join("usage.jsonl");
+    let size = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata.len(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => {
+            return Err(Refusal::new(
+                "usage-io",
+                format!("Could not inspect usage evidence: {e}."),
+                "Restore access to the run folder and retry.",
+            ));
+        }
+    };
+    let added: u64 = records
+        .iter()
+        .map(|r| r.to_json().to_string().len() as u64 + 1)
+        .sum();
+    if size.saturating_add(added) > MAX_FILE || run_dir.join(FULL_MARKER).exists() {
+        std::fs::write(run_dir.join(FULL_MARKER), b"full\n").map_err(|e| {
+            Refusal::new(
+                "usage-io",
+                format!("Could not mark the usage file full: {e}."),
+                "Make the run folder writable and retry.",
+            )
+        })?;
+        return Err(Refusal::new(
+            "usage-file-full",
+            "The run usage file is full.",
+            "Keep the recorded usage and stop reporting to this run.",
+        ));
+    }
+    usage::append(&path, &records).map_err(|e| {
         Refusal::new(
             "usage-io",
             format!("Could not append usage evidence: {e}."),
             "Make the run folder writable and retry the report.",
         )
     })?;
-    Ok(json!({"ok":true}))
+    Ok(json!({"ok":true,"skipped":skipped.len(),"skipReasons":skipped}))
+}
+
+fn mark_full(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("complete") {
+                map.insert("complete".into(), json!(false));
+            }
+            for child in map.values_mut() {
+                mark_full(child);
+            }
+        }
+        Value::Array(array) => {
+            for child in array {
+                mark_full(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn with_full_marker(run_dir: &Path, mut harness: Value) -> Value {
+    if run_dir.join(FULL_MARKER).exists() {
+        mark_full(&mut harness);
+        harness["complete"] = json!(false);
+        harness["reason"] = json!("usage-file-full");
+    }
+    harness
 }
 
 /// Compute a read-only usage summary from the persisted run facts.
@@ -128,16 +223,19 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
     if log.is_none() {
         return usage::combine_spend(
             &core,
-            usage::summarize(
-                None,
-                &[],
-                &Attribution {
-                    holders: &[],
-                    started: 0,
-                    finished: None,
-                    briefs: &[],
-                },
-                now,
+            with_full_marker(
+                run_dir,
+                usage::summarize(
+                    None,
+                    &[],
+                    &Attribution {
+                        holders: &[],
+                        started: 0,
+                        finished: None,
+                        briefs: &[],
+                    },
+                    now,
+                ),
             ),
         );
     }
@@ -148,28 +246,12 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
     let Some(started) = started else {
         return Value::Null;
     };
-    let finished = entries
-        .iter()
-        .find(|e| {
-            let op = e["request"]["op"].as_str().unwrap_or("");
-            let r = &e["reply"];
-            r["ok"] == true
-                && (op == "stop" && r["status"] == "stopped"
-                    || matches!(op, "start" | "next" | "done" | "answer" | "turn-ended")
-                        && (r["finished"] == true
-                            || r["status"] == "finished"
-                            || r.get("step") == Some(&Value::Null)
-                                && r["position"]
-                                    .as_array()
-                                    .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
-        })
-        .and_then(|e| e["ts"].as_u64());
+    let Some((anchors, finished)) = timing::windows(entries, now) else {
+        return Value::Null;
+    };
     if state.status != RunStatus::Open && finished.is_none() {
         return Value::Null;
     }
-    let Some(anchors) = timing::windows(entries, finished.unwrap_or(now)) else {
-        return Value::Null;
-    };
     let windows: Vec<_> = anchors
         .iter()
         .map(|(step, since, until)| StepWindow {
@@ -230,11 +312,14 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
     };
     usage::combine_spend(
         &core,
-        usage::summarize_with_parents(log.as_ref(), &windows, &attribution, now, |session| {
-            run_dir
-                .ancestors()
-                .nth(3)
-                .and_then(|common| crate::state::parent_of(common, session))
-        }),
+        with_full_marker(
+            run_dir,
+            usage::summarize_with_parents(log.as_ref(), &windows, &attribution, now, |session| {
+                run_dir
+                    .ancestors()
+                    .nth(3)
+                    .and_then(|common| crate::state::parent_of(common, session))
+            }),
+        ),
     )
 }

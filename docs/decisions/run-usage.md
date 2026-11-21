@@ -33,10 +33,11 @@ In OpenCode V2, input excludes both cache fields. Peak context is the largest si
 plus cache reads and writes. Count messages strictly above 100,000 and 200,000 tokens, and count missing
 measurements separately. We do not assume how reasoning tokens relate to output.
 
-Clip model intervals to the step window and take their union across main and child sessions.
-Subtract that time from wall time only when the model intervals are complete and all known dispatches reported
-usage. Otherwise leave the remainder null with reason `model-time-partial`.
+Clip assistant message intervals to the step window and take their union across main and child sessions. A message
+interval may include tool runs, so `modelMs` can overstate model time. Subtract it from wall time only when the
+intervals are complete and all known dispatches reported usage. Otherwise leave the remainder null with reason
+`model-time-partial`. A step with no reported messages has unknown model time with reason `no-messages-reported`.
 
 Show the run, step and role summary in `status`, not `why`. For old runs, a missing `usage.jsonl` means
 `not-recorded`; an unreadable file gives `usage: null`. A missing `spend.jsonl` still gives empty direct totals.
-At certification, save `usage-summary.json` and its digest as raw evidence. The gate does not read it.
+The certificate does not reference the usage summary yet. A follow-up issue adds the reference.
