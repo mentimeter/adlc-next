@@ -2760,9 +2760,12 @@ writing a statement, even when the check itself reports failure. Planning checks
 An eval run's closing `certificate` or `minimal` statement carries one `eval-record` evidence entry.
 Its scrubbed JSON has `schema: "adlc.eval-record/1"`, `digest` (the startup config's SHA-256),
 `policies` (the policy-name map from `eval.json`) and `interventions` (counts at close).
-It contains no brief, model reply or key path. Real closing statements gain no entry and retain their bytes.
-The `statements.eval-record` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference;
-the [lifecycle test](../crates/adlc-core/tests/full_lifecycle.rs) checks the stored record and its digest.
+It contains no brief, model reply or key path. Each new closing statement also carries one `usage` evidence entry.
+Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the summary cannot be built,
+`usage` is `"unknown"` with a short `reason`. If the blob cannot be stored, close continues without the entry.
+The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
+The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
+pin the references; the [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their digests.
 
 ### 9.3 Signing
 

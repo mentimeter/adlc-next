@@ -49,6 +49,17 @@ fn scenario_with_owner_model(pack: &str, held: bool, eval: bool, owner_model: bo
     scenario_with_signals(pack, held, eval, owner_model, eval);
 }
 fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, unclear: bool) {
+    scenario_with_usage(pack, held, eval, owner_model, unclear, None);
+}
+
+fn scenario_with_usage(
+    pack: &str,
+    held: bool,
+    eval: bool,
+    owner_model: bool,
+    unclear: bool,
+    usage_case: Option<&str>,
+) {
     assert!(eval || !unclear, "the real scenario has no unclear request");
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../conformance/packs/{pack}/test-repo"));
@@ -146,6 +157,7 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(&settings, json!({"pullRequest":{"hold":held}}).to_string()).unwrap();
     let token = ["synthetic", "read", "token"].join("-");
+    let secret = ["synthetic", "quoted\"value", "secret"].join("-");
     // Keep artifacts private to this fixture copy, including when nextest runs
     // the Rust scenarios in separate parallel processes with the same package name.
     let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -182,7 +194,14 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
             (adlc_models::ApiKey::ENV, &token),
             ("GITHUB_API_URL", &server.url),
             ("GITHUB_REPOSITORY", "example/project"),
-            ("GH_TOKEN", &token),
+            (
+                "GH_TOKEN",
+                if usage_case == Some("secret") {
+                    &secret
+                } else {
+                    &token
+                },
+            ),
             ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
             ("CARGO_TARGET_DIR", target.to_str().unwrap()),
             ("ADLC_NEXT_EVAL", &eval_config),
@@ -380,6 +399,23 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
         )
         .unwrap();
         commit(&repo.0);
+        if usage_case == Some("failure") {
+            std::fs::write(dir.join("usage.jsonl"), "not json\n").unwrap();
+        }
+        if usage_case == Some("secret") {
+            use std::io::Write;
+            let mut spend = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("spend.jsonl"))
+                .unwrap();
+            writeln!(
+                spend,
+                "{}",
+                json!({"step":secret,"tokens_in":1,"tokens_out":1,"cost_usd":0})
+            )
+            .unwrap();
+        }
         reviewed = ask(&mut serve, "done");
     }
     if held {
@@ -426,6 +462,57 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
         .into_iter()
         .map(|(_, b)| serde_json::from_slice(&b).unwrap())
         .collect();
+    if let Some(case) = usage_case {
+        let closing = chain.last().unwrap();
+        let entries: Vec<_> = closing
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name == "usage")
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "closing statement must contain one usage entry"
+        );
+        let entry = entries[0];
+        let hex = entry.digest.strip_prefix("sha256:").unwrap();
+        let bytes = git(
+            &repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{run}:sha256/{hex}",
+                    adlc_evidence::shard(run)
+                ),
+            ],
+        );
+        assert_eq!(adlc_evidence::sha256(bytes.as_bytes()), entry.digest);
+        let value: Value = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(value["schema"], "adlc.usage/1");
+        if case == "failure" {
+            assert_eq!(value["usage"], "unknown");
+            assert!(!value["reason"].as_str().unwrap().is_empty());
+        } else {
+            assert!(value["usage"].is_object(), "{value}");
+        }
+        if case == "secret" {
+            assert!(!bytes.contains(&secret));
+            let encoded = serde_json::to_string(&secret).unwrap();
+            assert!(!bytes.contains(&encoded[1..encoded.len() - 1]));
+            assert!(bytes.contains("[redacted]"), "{bytes}");
+        }
+        if eval {
+            assert!(
+                closing
+                    .predicate
+                    .evidence
+                    .iter()
+                    .any(|entry| entry.name == "eval-record")
+            );
+        }
+        adlc_evidence::check_chain(&repo.0, run, &adlc_evidence::Verify::Unsigned).unwrap();
+    }
     let mutation = chain
         .iter()
         .find(|s| s.predicate.step == "mutation")
@@ -670,6 +757,26 @@ fn scenario_with_signals(pack: &str, held: bool, eval: bool, owner_model: bool, 
         );
     }
 }
+#[test]
+fn usage_real_certificate() {
+    scenario_with_usage("rust", true, false, false, false, Some("real"));
+}
+
+#[test]
+fn usage_eval_certificate() {
+    scenario_with_usage("rust", true, true, false, true, Some("eval"));
+}
+
+#[test]
+fn usage_failure_still_closes() {
+    scenario_with_usage("rust", true, false, false, false, Some("failure"));
+}
+
+#[test]
+fn usage_secret_is_scrubbed() {
+    scenario_with_usage("rust", true, false, false, false, Some("secret"));
+}
+
 #[test]
 fn rust_fixture_runs_every_step_to_a_pull_request() {
     scenario("rust", false);

@@ -95,6 +95,50 @@ pub(crate) fn eval_record_evidence(
     )?])
 }
 
+pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::EvidenceRef> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let result = std::fs::read_to_string(dir.join("log.jsonl"))
+        .map_err(|_| "log-unavailable")
+        .and_then(|log| {
+            let entries = log
+                .lines()
+                .filter_map(|line| serde_json::from_str(line).ok())
+                .collect::<Vec<Value>>();
+            let summary =
+                crate::run_usage::summary(&dir, &entries, st, crate::engine::now_millis());
+            if summary.is_null() {
+                Err("summary-unavailable")
+            } else {
+                Ok(summary)
+            }
+        })
+        .and_then(|summary| {
+            serde_json::to_string(&serde_json::json!({"schema":"adlc.usage/1", "usage":summary}))
+                .map_err(|_| "serialization-failed")
+        });
+    let text = result.unwrap_or_else(|reason| {
+        serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":reason}).to_string()
+    });
+    let mut known = adlc_evidence::known_from_env();
+    let escaped: Vec<_> = known
+        .iter()
+        .filter_map(|secret| serde_json::to_string(secret).ok())
+        .map(|quoted| quoted[1..quoted.len() - 1].to_owned())
+        .collect();
+    known.extend(escaped);
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    let text = adlc_evidence::scrub(&text, &known);
+    let text = if serde_json::from_str::<Value>(&text).is_ok() {
+        text
+    } else {
+        serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":"scrub-failed"})
+            .to_string()
+    };
+    structured_evidence(&repo.top, &st.run, "usage", text.as_bytes())
+        .into_iter()
+        .collect()
+}
+
 fn git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     git_with_input(top, args, None)
 }

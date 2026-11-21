@@ -921,6 +921,42 @@ fn convert_to_eval(f: &Fixture) {
     }
 }
 #[test]
+fn usage_entry_does_not_change_eval_gate() {
+    let f = Fixture::new(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
+    );
+    let mut usage = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        br#"{"schema":"adlc.usage/1","usage":"unknown","reason":"synthetic"}"#,
+    )
+    .unwrap();
+    usage.name = "usage".into();
+    f.chain_steps(STEPS, false, |_, st| {
+        if st.predicate.step == "certificate" {
+            st.predicate.evidence.push(usage.clone());
+        }
+    });
+    convert_to_eval(&f);
+    check_chain(&f.repo.0, ID, &Verify::Unsigned).unwrap();
+    let report = verify_with_eval(
+        Input {
+            base: &f.base,
+            head: &f.head,
+            pr: 7,
+            mode: Some(Mode::Enforce),
+            secret: &Secret::new(String::new()),
+        },
+        &SafeGit(f.repo.0.clone()),
+        &Host("author@example.org"),
+        &f.comments,
+        true,
+    );
+    assert_eq!(report.verdict, Verdict::Eval, "{}", report.text);
+}
+
+#[test]
 fn gate_refuses_an_eval_certificate() {
     let f = Fixture::standard();
     replace_with_eval(&f);

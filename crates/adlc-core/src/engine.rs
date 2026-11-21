@@ -1589,6 +1589,7 @@ impl Engine {
                         st,
                         self.eval.as_ref(),
                     )?);
+                    evidence.extend(crate::statements::usage_evidence(repo, st));
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     before_publish();

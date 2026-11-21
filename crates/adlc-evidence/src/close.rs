@@ -9,7 +9,7 @@ pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
 }
 
-/// Close a run with the core's structured evidence. Ordinary runs pass no entries.
+/// Close a run with the core's structured evidence.
 pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRef]) -> CloseReport {
     let reference = req.branch.map_or_else(
         || "HEAD^{commit}".into(),
@@ -130,13 +130,14 @@ fn close(req: &CloseRun<'_>, head: &str, evidence: &[crate::EvidenceRef]) -> Res
     }
     let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
         .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
-    let evidence = if signals.iter().any(|signal| signal == "existing-work")
-        || matches!(req.signer, crate::Signer::Eval { .. })
-    {
-        evidence.to_vec()
-    } else {
-        vec![]
-    };
+    let keep_other = signals.iter().any(|signal| signal == "existing-work")
+        || matches!(req.signer, crate::Signer::Eval { .. });
+    let evidence = evidence
+        .iter()
+        .filter(|entry| entry.name != "usage" && keep_other)
+        .chain(evidence.iter().filter(|entry| entry.name == "usage"))
+        .cloned()
+        .collect();
     let st = Statement {
         _type: STATEMENT_TYPE.into(),
         subject: vec![Subject {
