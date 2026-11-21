@@ -827,14 +827,56 @@ pub(crate) fn record(
             "Run `git remote set-head origin --auto`, then retry done.",
         ));
     }
-    let base = base.filter(|base| git(&repo.top, &["merge-base", base, &head]).is_ok());
-    if origin && base.is_none() {
-        return Err(Refusal::new(
-            "evidence",
-            "The origin default branch and the run branch have no usable shared history.",
-            "Fetch missing history; for a shallow clone, run `git fetch --unshallow origin`. If fetching does not help, check that the default branch and run branch share history. Repair the history, then retry done.",
-        ));
-    }
+    let base = if !origin {
+        base.filter(|base| git(&repo.top, &["merge-base", base, &head]).is_ok())
+    } else if let Some(base) = base {
+        let output = adlc_evidence::git_read_command(&repo.top)
+            .map_err(failure)?
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(["merge-base", &base, &head])
+            .output()
+            .map_err(|error| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot run git: {error}."),
+                    "Install git and put it on PATH, then retry done.",
+                )
+            })?;
+        if output.status.success() {
+            Some(base)
+        } else if output.status.code() == Some(1) {
+            let shallow = git(&repo.top, &["rev-parse", "--is-shallow-repository"])?;
+            let (message, next) = match shallow.as_str() {
+                "true" => (
+                    "The origin default branch and the run branch have no shared history in this shallow clone.",
+                    "Run `git fetch --unshallow origin`, then retry done.",
+                ),
+                "false" => (
+                    "The origin default branch and the run branch have no shared history.",
+                    "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then retry done.",
+                ),
+                _ => {
+                    return Err(Refusal::new(
+                        "evidence",
+                        "Git could not determine whether the repository is shallow.",
+                        "Fix the Git error above, then retry done.",
+                    ));
+                }
+            };
+            return Err(Refusal::new("evidence", message, next));
+        } else {
+            return Err(Refusal::new(
+                "evidence",
+                format!(
+                    "git merge-base failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                "Fix the Git error above, then retry done.",
+            ));
+        }
+    } else {
+        None
+    };
     let digest = adlc_evidence::subject(
         &repo.top,
         &head,
