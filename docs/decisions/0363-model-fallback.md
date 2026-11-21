@@ -31,9 +31,12 @@ available. A missing or non-language model switches to the first listed language
 reviewer family ordering and effort preserved. Discovery has a two-second packet deadline and fails open. The dispatch
 note and a deduplicated, scrubbed log event record the switch. Verifier and fixer models can change at dispatch time.
 
-Provider-prefix dispatches do not check the catalogue: the core does not know whether that provider is the gateway.
-The OpenCode shim uses provider-prefix naming. A future adapter fact such as `modelSource: "gateway"` could close this gap.
-Doctor's harness-role lines stay unchanged.
+## Amendment: provider-prefix dispatch (#555)
+
+A provider-prefix dispatch can check the catalogue when the adapter reports a `modelBaseURL` that matches the core's
+gateway base. The adapter forwards the selected provider's base stripped to origin and path; the core compares valid
+bases without holding a provider name. An absent, malformed or mismatched base makes no catalogue request. The selected
+fallback keeps the provider prefix and effort. Doctor's harness-role lines stay unchanged.
 
 ## Deferred
 

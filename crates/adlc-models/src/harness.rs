@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harness {
     pub model_provider: Option<String>,
+    pub model_base_url: Option<String>,
     pub model_naming: ModelNaming,
     pub agents: Vec<String>,
     pub default_agent: Option<String>,
@@ -22,10 +23,17 @@ impl Harness {
             .as_object()
             .ok_or_else(|| invalid("expected an object".into()))?;
         for field in object.keys() {
-            if !["modelProvider", "modelNaming", "agents", "defaultAgent"].contains(&field.as_str())
+            if ![
+                "modelProvider",
+                "modelBaseURL",
+                "modelNaming",
+                "agents",
+                "defaultAgent",
+            ]
+            .contains(&field.as_str())
             {
                 return Err(invalid(format!(
-                    "unknown field `{field}`, expected one of `modelProvider`, `modelNaming`, `agents`, `defaultAgent`"
+                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`"
                 )));
             }
         }
@@ -62,6 +70,7 @@ impl Harness {
             .collect::<Result<Vec<_>, _>>()?;
         let report = Self {
             model_provider: optional_text("modelProvider")?,
+            model_base_url: optional_text("modelBaseURL")?.and_then(|base| normalize_base(&base)),
             model_naming,
             agents,
             default_agent: optional_text("defaultAgent")?,
@@ -92,11 +101,40 @@ impl Harness {
         if let Some(provider) = &self.model_provider {
             value["modelProvider"] = json!(provider);
         }
+        if let Some(base) = &self.model_base_url {
+            value["modelBaseURL"] = json!(base);
+        }
         if let Some(agent) = &self.default_agent {
             value["defaultAgent"] = json!(agent);
         }
         value
     }
+}
+
+// Keep the path as reported, but normalize the origin before storing it.
+fn normalize_base(base: &str) -> Option<String> {
+    if base.len() > 2048 || crate::curl::validate_base(base).is_err() {
+        return None;
+    }
+    let (scheme, rest) = base.split_once("://")?;
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority.find(']')? + 1;
+        (&authority[..end], authority[end..].strip_prefix(':'))
+    } else {
+        authority
+            .split_once(':')
+            .map_or((authority, None), |(host, port)| (host, Some(port)))
+    };
+    let port = port.and_then(|port| port.parse::<u16>().ok());
+    let port = match (scheme, port) {
+        ("https", Some(443)) | ("http", Some(80)) | (_, None) => String::new(),
+        (_, Some(port)) => format!(":{port}"),
+    };
+    Some(format!(
+        "{scheme}://{}{port}{path}",
+        host.to_ascii_lowercase()
+    ))
 }
 
 /// Build a harness-ready packet. Missing naming facts always name a repair action.

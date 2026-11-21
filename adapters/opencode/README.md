@@ -42,7 +42,8 @@ prompt performs no action until the owner presses the exact option on the core's
 open run's guard. See [the contract](../../docs/contract.md#71-for-people).
 
 On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
-`model.providerID`, reports provider-prefix model naming and the `general` default agent. The core produces
+`model.providerID`, reports provider-prefix model naming and the `general` default agent. It forwards the selected
+provider's `baseURL` as `modelBaseURL`, stripped to origin and path, when available. The core produces
 harness-ready `dispatch.model` and `dispatch.agent`; `gatewayModel` and `role` keep the workflow names. Pass the
 harness-ready fields and brief as given. Never search the model list or substitute another model or variant;
 if the harness refuses the named model, call `next` and relay the refusal. Follow `unmapped` actions before dispatching.
