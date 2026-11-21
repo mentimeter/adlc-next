@@ -2,6 +2,49 @@ use crate::{Error, EvidenceKind, EvidenceRef, Signer, git, sha, sign};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+fn contains_known(value: &serde_json::Value, known: &[&str]) -> bool {
+    let matches = |text: &str| {
+        known
+            .iter()
+            .any(|secret| !secret.is_empty() && text.contains(secret))
+    };
+    match value {
+        serde_json::Value::String(text) => matches(text),
+        serde_json::Value::Array(items) => items.iter().any(|item| contains_known(item, known)),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| matches(key) || contains_known(value, known)),
+        _ => false,
+    }
+}
+
+/// Checks that usage bytes are canonical JSON and safe to store without changing them.
+pub fn usage_bytes_safe(bytes: &[u8], known: &[&str]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    if !value.is_object()
+        || value["schema"] != "adlc.usage/1"
+        || serde_json::to_string(&value).ok().as_deref() != Some(text)
+        || contains_known(&value, known)
+        || crate::scrub(text, known) != text
+    {
+        return false;
+    }
+    known
+        .iter()
+        .filter(|secret| !secret.is_empty())
+        .all(|secret| {
+            let Ok(escaped) = serde_json::to_string(secret) else {
+                return false;
+            };
+            !text.contains(secret) && !text.contains(&escaped[1..escaped.len() - 1])
+        })
+}
+
 /// Stores raw bytes by SHA-256, retaining existing files. Diff copies are refused.
 pub fn put_evidence(
     repo: &Path,

@@ -206,6 +206,27 @@ impl Fixture {
 }
 
 #[test]
+fn usage_entry_does_not_change_existing_work_gate() {
+    let f = Fixture::new();
+    let mut usage = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        br#"{"schema":"adlc.usage/1","usage":"unknown","reason":"synthetic"}"#,
+    )
+    .unwrap();
+    usage.name = "usage".into();
+    f.chain(STEPS, |st| {
+        if st.predicate.step == "certificate" {
+            st.predicate.evidence.push(usage.clone());
+        }
+    });
+    check_chain(&f.repo.0, ID, &Verify::Unsigned).unwrap();
+    let report = f.report();
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+}
+
+#[test]
 fn existing_work_chain_passes() {
     let f = Fixture::new();
     f.chain(STEPS, |_| {});

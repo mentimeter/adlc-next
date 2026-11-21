@@ -182,6 +182,99 @@ fn unborn_head_is_logged_and_run_finishes() {
 }
 
 #[test]
+fn deleted_run_branch_leaves_no_usage_ref() {
+    let repo = Repo::new();
+    let engine = engine(&repo);
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_owned();
+    git(&repo.0, &["checkout", "-q", "-b", "other"]);
+    git(&repo.0, &["branch", "-D", "main"]);
+    adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session":"test","op":"done","run":run}))
+    });
+    assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
+    assert_eq!(
+        events(&repo, &run).last().unwrap()["event"],
+        "certificate-skipped"
+    );
+}
+
+#[test]
+fn invalid_signing_settings_leave_no_usage_ref() {
+    let repo = Repo::new();
+    let engine = engine(&repo);
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_owned();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"invalid"}}"#,
+    )
+    .unwrap();
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "signing-config", "{reply}");
+    assert!(
+        git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty(),
+        "{run}"
+    );
+}
+
+#[test]
+fn retry_close_does_not_store_another_usage_blob() {
+    let repo = Repo::new();
+    repo.bare();
+    let engine = tail_engine(&repo);
+    let start = ask(&engine, "start");
+    let run = start["run"].as_str().unwrap();
+    let common = repo.0.join(".git");
+    let state = adlc_core::state::load(&common, run).unwrap();
+    assert_eq!(ask(&engine, "done")["step"], "pull-request");
+    let reference = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
+    let before = git(&repo.0, &["rev-parse", &reference]);
+    let cert = git(&repo.0, &["rev-parse", &format!("refs/adlc/cert/{run}")]);
+    std::fs::write(
+        adlc_core::state::run_dir(&common, run).join("spend.jsonl"),
+        format!(
+            "{}\n",
+            json!({"step":"synthetic","tokens_in":7,"tokens_out":2,"cost_usd":0})
+        ),
+    )
+    .unwrap();
+    adlc_core::state::save_atomic(&adlc_core::state::run_dir(&common, run), &state).unwrap();
+    assert_eq!(ask(&engine, "done")["step"], "pull-request");
+    assert_eq!(git(&repo.0, &["rev-parse", &reference]), before);
+    assert_eq!(
+        git(&repo.0, &["rev-parse", &format!("refs/adlc/cert/{run}")]),
+        cert
+    );
+}
+
+#[test]
+fn unborn_checkout_with_existing_run_branch_has_usage_if_closed() {
+    let repo = Repo::new();
+    let engine = engine(&repo);
+    let run = ask(&engine, "start")["run"].as_str().unwrap().to_owned();
+    git(&repo.0, &["checkout", "--orphan", "unborn"]);
+    adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session":"test","op":"done","run":run}))
+    });
+    let reference = format!("refs/adlc/cert/{run}");
+    if git(&repo.0, &["for-each-ref", &reference]).is_empty() {
+        assert!(git(&repo.0, &["for-each-ref", "refs/adlc/"]).is_empty());
+    } else {
+        let st: Value = serde_json::from_str(&git(
+            &repo.0,
+            &["show", &format!("{reference}:statement.json")],
+        ))
+        .unwrap();
+        assert!(
+            st["predicate"]["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "usage")
+        );
+    }
+}
+
+#[test]
 fn certificate_event_has_numeric_timestamp() {
     let repo = Repo::new();
     let (_, run) = finish(&repo);

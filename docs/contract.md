@@ -1148,8 +1148,8 @@ may include tool runs and can overstate model time. With no messages, `modelMs` 
 `no-messages-reported`. `otherMs` is unknown with reason `model-time-partial` if any interval or dispatch usage is
 missing. A dispatch without usage has null usage and reason `no-usage-reported`. `unattributedMessages` counts in-run
 messages outside the available step windows. A missing usage file gives harness `status: not-recorded`; an unreadable
-usage file or log gives `usage: null`. A missing spend file keeps the empty core totals. The certificate does not
-reference the usage summary yet; #534 adds it.
+usage file or log gives `usage: null`. A missing spend file keeps the empty core totals. The closing statement
+references a scrubbed copy of the summary as its `usage` evidence entry (§9.2).
 
 **Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
 `round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
@@ -2770,9 +2770,15 @@ writing a statement, even when the check itself reports failure. Planning checks
 An eval run's closing `certificate` or `minimal` statement carries one `eval-record` evidence entry.
 Its scrubbed JSON has `schema: "adlc.eval-record/1"`, `digest` (the startup config's SHA-256),
 `policies` (the policy-name map from `eval.json`) and `interventions` (counts at close).
-It contains no brief, model reply or key path. Real closing statements gain no entry and retain their bytes.
-The `statements.eval-record` [vector](../conformance/vectors/evidence/statements.jsonl) pins the reference;
-the [lifecycle test](../crates/adlc-core/tests/full_lifecycle.rs) checks the stored record and its digest.
+It contains no brief, model reply or key path. Each new closing statement also carries one `usage` evidence entry.
+Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the summary cannot be built,
+`usage` is `"unknown"` with a short `reason`. If even the fallback cannot be stored safely, or the blob cannot be stored,
+close continues without the entry.
+The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
+A retry stores no new usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
+A signing or statement-append failure after storing usage can leave an unreferenced usage blob.
+The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
+pin the references; the [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their digests.
 
 ### 9.3 Signing
 
