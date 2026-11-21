@@ -1595,16 +1595,30 @@ Rules for `done` (**decided**, spike 6):
   [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs).
 - In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
-  `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
-  `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
-  repository root, then `done` again. When the ticket is frozen at approval, it instead asks the owner to commit only
-  `spec.md` and restore any other changed files. Repeating `done` produces the same ticket and signals bytes. The core rewrites
-  `ticket.json` only when a run field differs in value from its own; equal values keep the planner's bytes, and the
-  core seals those bytes. The brief's ticket shape holds the core's current run fields. For a new plan, the planner
+  `uncommitted-changes` and leaves the step open. The first such refusal at a step adds no try. A repeat with the same
+  message adds a try and hands over at the normal limit, even if HEAD moved or an end-of-turn try counted the same
+  refusal. A different dirty message starts a new free refusal. A clean run-folder check, an owner's `retry`, or a
+  counted try with a different message at that step clears the saved message. Refusals that leave run state unchanged,
+  such as unreadable signals, do not clear it. The handover keeps the dirty message and its next action.
+  The next action names `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run
+  separately from the repository root, then `done` again. When the ticket is frozen at approval, it instead asks the
+  owner to commit only `spec.md` and restore any other changed files. Repeating `done` produces the same ticket and
+  signals bytes. The core rewrites `ticket.json` only when a run field differs in value from its own; equal values keep
+  the planner's bytes, and the core seals those bytes. The brief's ticket shape holds the core's current run fields. For
+  a new plan, the planner
   returns without committing; the coordinator calls `done` first, commits the resulting files on `uncommitted-changes`,
   then calls `done` again. This lets the coordinator make one initial plan commit even when the core updates run fields;
   the workflow never amends a pushed or unrelated commit. A later owner decision or plan revision may need its own
-  commit. A committed draft that keeps the supplied fields can still pass on its first `done`. At `done` for any planning
+  commit. A committed draft that keeps the supplied fields can still pass on its first `done`. The pinning tests are
+  `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
+  `planning_dirty_counted_try_resets_marker`, `planning_dirty_normal_commit_then_pass_is_free`,
+  `planning_dirty_early_refusal_keeps_marker`, `planning_dirty_pass_clears_marker`,
+  `planning_dirty_questions_and_approval_count_repeats`, `planning_dirty_review_turn_ended_keeps_repeat`,
+  `planning_dirty_review_clean_before_test_command_question`, `planning_dirty_review_skip_worktree_repeat_counts` and
+  `planning_dirty_review_same_paths_after_commit_counts` in
+  [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs), and
+  `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
+  [`planning.rs`](../crates/adlc-conformance/tests/planning.rs). At `done` for any planning
   step, and before refreshing plan approval on `next`, the core refuses `plan-extra-files` for files not in
   [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs), symlinks and other non-regular artifacts.
   It lists the paths, including ignored and nested files, without following symlinks. The next action keeps the three
@@ -2485,10 +2499,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per try at a step, then the handover of
-  §7.2. A refused `done` that counts as a flail (§7.2) starts a new count; a refusal that does not count, such as
-  `uncommitted-changes`, keeps it. On resume
-  the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded
-  [until the run finishes or stops](#71-for-people).
+  §7.2. A refused `done` that counts as a flail (§7.2) starts a new count; a refusal that does not count, such as a
+  first planning `uncommitted-changes` refusal, keeps it. On resume the core adopts the new session. Every holder, its
+  recorded ancestors, and their subagents stay guarded [until the run finishes or stops](#71-for-people).
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
   parent chain belongs to. All must allow the call; the first denial supplies the reason and next action. With several
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.

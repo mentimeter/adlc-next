@@ -84,6 +84,12 @@ pub struct SignalBase {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanningDirty {
+    pub step: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountedRefusal {
     pub step: String,
     pub message: String,
@@ -181,6 +187,9 @@ pub struct RunState {
     /// Last counted refusal, until another `done` or handover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub counted_refusal: Option<CountedRefusal>,
+    /// Last dirty run-folder refusal at a planning step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planning_dirty: Option<PlanningDirty>,
     /// Commit that introduced the command settling the test-command question, if found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command_commit: Option<String>,
@@ -778,6 +787,7 @@ mod tests {
             setup_refusals: BTreeMap::new(),
             waits: BTreeMap::new(),
             counted_refusal: None,
+            planning_dirty: None,
             test_command_commit: None,
             test_command_recovery: false,
             waiting_for: WaitingFor::Agent,

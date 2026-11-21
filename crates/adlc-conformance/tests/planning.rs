@@ -167,6 +167,145 @@ fn duplicate_ticket_keys_are_refused_before_sealing() {
     }
 }
 
+/// Contract 7.2: repeated identical dirty planning refusals reach the owner.
+#[test]
+fn planning_dirty_handover_contract() {
+    let Some(bin) = core::bin_or_skip("planning_dirty_handover_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    std::fs::write(change.join("questions.json"), "[]").unwrap();
+    let first = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let message = first["refusal"]["message"].as_str().unwrap();
+    let next = first["refusal"]["next"].as_str().unwrap();
+    assert_eq!(
+        ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
+        0
+    );
+    for count in 1..=3 {
+        let refusal = ask(&mut serve, &mut id, "done", json!({}));
+        assert_eq!(refusal["refusal"]["message"], message, "{refusal}");
+        let status = ask(&mut serve, &mut id, "status", json!({}));
+        assert_eq!(status["flail"]["count"], count, "{status}");
+    }
+    let packet = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+    let question = &packet["questions"][0];
+    assert_eq!(question["id"], "handover-plan", "{packet}");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert!(question["text"].as_str().unwrap().contains(message));
+    assert!(question["text"].as_str().unwrap().contains(next));
+    let answer = ask(
+        &mut serve,
+        &mut id,
+        "answer",
+        json!({"question":"handover-plan","text":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let again = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(again["refusal"]["message"], message, "{again}");
+    assert_eq!(
+        ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
+        0
+    );
+}
+
+/// Contract 7.2: a counted turn does not make the next dirty refusal free.
+#[test]
+fn planning_dirty_turn_handover_contract() {
+    let Some(bin) = core::bin_or_skip("planning_dirty_turn_handover_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    std::fs::write(change.join("questions.json"), "[]").unwrap();
+    let first = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let repeat = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(
+        ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
+        1
+    );
+    let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+    assert_eq!(turn["ok"], true, "{turn}");
+    assert_eq!(
+        ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
+        2
+    );
+    let repeat = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    let status = ask(&mut serve, &mut id, "status", json!({}));
+    assert_eq!(status["flail"]["count"], 3, "{status}");
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    let packet = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+}
+
 /// Contract 7.2 (#501): a number picks a planner option, and an unclear reply asks again.
 #[test]
 fn numbered_and_unclear_answers_contract() {
