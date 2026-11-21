@@ -460,15 +460,23 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
 fn expiry_many_expired_records_do_not_block_request() {
     let (repo, _) = fixture();
     let dir = folder(&repo).unwrap();
+    ask(&repo, setting(&repo));
+    let mut pending: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(name("owner"))).unwrap()).unwrap();
+    pending["time"] = json!(0);
     for i in 0..1025 {
-        std::fs::write(
-            dir.join(format!("old-{i}.json")),
-            json!({"session":format!("old-{i}"),"time":0}).to_string(),
-        )
-        .unwrap();
+        pending["session"] = json!(format!("old-{i}"));
+        std::fs::write(dir.join(format!("old-{i}.json")), pending.to_string()).unwrap();
     }
+    let incomplete = dir.join("incomplete.json");
+    let incomplete_record = json!({"session":"incomplete","time":0}).to_string();
+    std::fs::write(&incomplete, &incomplete_record).unwrap();
     let reply = request(&repo, setting(&repo).as_object().unwrap(), "owner");
     assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(
+        std::fs::read_to_string(incomplete).unwrap(),
+        incomplete_record
+    );
     assert_eq!(
         std::fs::read_dir(&dir)
             .unwrap()
@@ -479,7 +487,7 @@ fn expiry_many_expired_records_do_not_block_request() {
                 .extension()
                 .is_some_and(|ext| ext == "json"))
             .count(),
-        1
+        2
     );
 }
 
@@ -532,8 +540,8 @@ fn expiry_chat_preserves_generation_when_counter_is_missing() {
 }
 
 #[test]
-fn expiry_malformed_records_keep_their_existing_handling() {
-    let (repo, _) = fixture();
+fn expiry_malformed_records_refuse_and_are_preserved() {
+    let (repo, run) = fixture();
     let dir = folder(&repo).unwrap();
     let path = dir.join("malformed.json");
     std::fs::write(&path, "not json").unwrap();
@@ -541,13 +549,26 @@ fn expiry_malformed_records_keep_their_existing_handling() {
     assert_eq!(error.code, "confirmation-io");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json");
     std::fs::remove_file(path).unwrap();
-    let prompt = ask(&repo, setting(&repo));
+    let state_path = state::run_dir(&repo.common_dir, &run).join("state.json");
+    let before = std::fs::read(&state_path).unwrap();
+    let prompt = ask(
+        &repo,
+        json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
+    );
     let path = set_pending_time(&repo, 0);
     let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     pending["time"] = json!("old");
-    std::fs::write(&path, pending.to_string()).unwrap();
-    let reply = click(&repo, &prompt, CHANGE);
-    assert_eq!(reply["ok"], true, "{reply}");
+    let record = pending.to_string();
+    std::fs::write(&path, &record).unwrap();
+    let reply = click(&repo, &prompt, STOP);
+    assert_eq!(reply["refusal"]["code"], "confirmation-invalid", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "This confirmation record is damaged."
+    );
+    assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+    assert_eq!(std::fs::read(state_path).unwrap(), before);
 }
 
 #[cfg(unix)]
