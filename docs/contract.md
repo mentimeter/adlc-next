@@ -1587,8 +1587,10 @@ Rules for `done` (**decided**, spike 6):
   #417. It adds no try. Scheduled wakes, builder turns, other sessions and eval runs never open it. `retry` starts a
   new nudge count, as below.
   **Proposed (#569).** A failed away take (§7.2 away answers) also stays silent once the step's nudges are spent and
-  opens no handover. It cannot loop: away answers apply only while planning questions are open and the run waits for
-  the owner, and the owner's own answer still works when away answers cannot be taken.
+  opens no handover. For a settings or existing-work failure this cannot loop: away answers apply only while planning
+  questions are open and the run waits for the owner, and the owner's own answer still works. A step-table binding
+  failure is different: it also refuses the owner's answer, with `table-mismatch` and its repair action, and stays
+  open in #569.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
