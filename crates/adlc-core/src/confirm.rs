@@ -218,12 +218,28 @@ fn save_confirmation(
         options.custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&temporary).map_err(io_error)?;
-    let text = serde_json::to_string_pretty(value).map_err(io_error)? + "\n";
-    file.write_all(text.as_bytes()).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
+    let written = (|| -> Result<(), Refusal> {
+        #[cfg(test)]
+        run_after_temp_create_hook(&temporary).map_err(io_error)?;
+        let text = serde_json::to_string_pretty(value).map_err(io_error)? + "\n";
+        file.write_all(text.as_bytes()).map_err(io_error)?;
+        file.sync_all().map_err(io_error)
+    })();
+    let identity = file.metadata().ok().map(|meta| directory_identity(&meta));
     drop(file);
-    regular_file(&target)?;
-    std::fs::rename(&temporary, &target).map_err(io_error)?;
+    let result = written.and_then(|()| {
+        regular_file(&target)?;
+        std::fs::rename(&temporary, &target).map_err(io_error)
+    });
+    if result.is_err()
+        && let Ok(meta) = std::fs::symlink_metadata(&temporary)
+        && meta.file_type().is_file()
+        && identity.is_some_and(|identity| directory_identity(&meta) == identity)
+    {
+        // Never remove a pre-existing temp; on Unix also refuse a replacement file.
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result?;
     // Directory sync is best effort: monotonicity across power loss is not guaranteed.
     if let Ok(directory) = std::fs::File::open(dir) {
         let _ = directory.sync_all();
@@ -1182,6 +1198,27 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         ));
     }
     Ok(json!({"ok":true,"run":run,"archive":destination}))
+}
+
+#[cfg(test)]
+type TempCreateHook = Box<dyn FnOnce(&Path) -> std::io::Result<()>>;
+
+#[cfg(test)]
+thread_local! {
+    static AFTER_TEMP_CREATE: std::cell::RefCell<Option<TempCreateHook>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn install_after_temp_create_hook(hook: TempCreateHook) {
+    AFTER_TEMP_CREATE.with(|slot| *slot.borrow_mut() = Some(hook));
+}
+
+#[cfg(test)]
+fn run_after_temp_create_hook(path: &Path) -> std::io::Result<()> {
+    match AFTER_TEMP_CREATE.with(|slot| slot.borrow_mut().take()) {
+        Some(hook) => hook(path),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

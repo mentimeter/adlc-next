@@ -209,6 +209,60 @@ fn security_counter_tmp_link_is_refused_without_truncation() {
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
 }
 
+#[test]
+fn security_failed_temp_write_is_cleaned_and_request_can_retry() {
+    let (repo, _) = fixture();
+    let dir = folder(&repo).unwrap();
+    let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
+    install_after_temp_create_hook(Box::new(|_| {
+        Err(std::io::Error::other("synthetic write failure"))
+    }));
+    let result = request(&repo, setting(&repo).as_object().unwrap(), "owner");
+    assert!(result.is_err());
+    assert!(
+        !temporary.exists(),
+        "failed write left its temporary file behind"
+    );
+    assert_eq!(ask(&repo, setting(&repo))["ok"], true);
+}
+
+#[test]
+fn security_preexisting_temp_file_is_refused_and_preserved() {
+    let (repo, _) = fixture();
+    let dir = folder(&repo).unwrap();
+    let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
+    std::fs::write(&temporary, "unchanged").unwrap();
+    let result = request(&repo, setting(&repo).as_object().unwrap(), "owner");
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(temporary).unwrap(), "unchanged");
+}
+
+#[cfg(unix)]
+#[test]
+fn security_failed_temp_write_preserves_replaced_link() {
+    use std::os::unix::fs::symlink;
+    let (repo, _) = fixture();
+    let dir = folder(&repo).unwrap();
+    let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
+    let outside = repo.top.join("sentinel");
+    std::fs::write(&outside, "unchanged").unwrap();
+    let target = outside.clone();
+    install_after_temp_create_hook(Box::new(move |path| {
+        std::fs::remove_file(path).unwrap();
+        symlink(&target, path).unwrap();
+        Err(std::io::Error::other("synthetic write failure"))
+    }));
+    let result = request(&repo, setting(&repo).as_object().unwrap(), "owner");
+    assert!(result.is_err());
+    assert!(
+        std::fs::symlink_metadata(temporary)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
+}
+
 #[cfg(unix)]
 #[test]
 fn security_linked_adlc_parent_is_refused() {
