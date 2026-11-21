@@ -91,7 +91,7 @@ impl Harness {
         Ok(report)
     }
 
-    /// The stored report omits optional names that were not supplied.
+    /// The stored report omits the base and optional names that were not supplied.
     pub fn to_value(&self) -> Value {
         let naming = match self.model_naming {
             ModelNaming::ProviderPrefix => "provider-prefix",
@@ -101,9 +101,6 @@ impl Harness {
         if let Some(provider) = &self.model_provider {
             value["modelProvider"] = json!(provider);
         }
-        if let Some(base) = &self.model_base_url {
-            value["modelBaseURL"] = json!(base);
-        }
         if let Some(agent) = &self.default_agent {
             value["defaultAgent"] = json!(agent);
         }
@@ -111,7 +108,7 @@ impl Harness {
     }
 }
 
-// Keep the path as reported, but normalize the origin before storing it.
+// Keep the reported path while normalizing the origin for comparison.
 fn normalize_base(base: &str) -> Option<String> {
     if base.len() > 2048 || crate::curl::validate_base(base).is_err() {
         return None;

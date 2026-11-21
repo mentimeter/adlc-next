@@ -56,6 +56,13 @@ pub fn parse_harness(value: Option<&Value>) -> Result<Option<adlc_models::Harnes
     })
 }
 
+pub(super) fn harness_base_gateway(harness: &adlc_models::Harness) -> bool {
+    harness.model_naming == adlc_models::harness::ModelNaming::ProviderPrefix
+        && harness.model_base_url.as_deref().is_some_and(|url| {
+            adlc_models::GatewayProvider::from_env().is_ok_and(|provider| provider.serves(url))
+        })
+}
+
 impl Engine {
     pub(super) fn adapter_handle(
         &self,
