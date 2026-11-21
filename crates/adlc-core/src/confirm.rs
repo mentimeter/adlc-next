@@ -218,6 +218,8 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
 }
 
 pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
+    // As in #570, this reads without the confirmations lock. A newer request can
+    // race the handover check; expiry does not change that window.
     let Ok(dir) = folder(repo) else {
         return true;
     };
@@ -361,13 +363,46 @@ fn damaged_refusal() -> Refusal {
 }
 
 fn pending_fields(pending: &Value) -> Option<(&str, u64, u64)> {
-    let session = pending["session"].as_str()?;
-    let generation = pending["generation"].as_u64().filter(|value| *value > 0)?;
-    pending["kind"].as_str()?;
-    pending["page"].as_object()?;
-    pending["yes"].as_str()?;
-    pending["no"].as_str()?;
-    Some((session, generation, pending["time"].as_u64()?))
+    let session = pending.get("session")?.as_str()?;
+    let generation = pending
+        .get("generation")?
+        .as_u64()
+        .filter(|value| *value > 0)?;
+    pending.get("kind")?.as_str()?;
+    let params = pending.get("params")?;
+    if !params.is_object() && !params.is_null() {
+        return None;
+    }
+    for field in ["run", "snapshot", "planDigest", "reviewDigest"] {
+        let value = pending.get(field)?;
+        if !value.is_string() && !value.is_null() {
+            return None;
+        }
+    }
+    let question = pending.get("question")?.get("questions")?.as_array()?;
+    let [question] = question.as_slice() else {
+        return None;
+    };
+    question.get("header")?.as_str()?;
+    question.get("question")?.as_str()?;
+    question.get("multiple")?.as_bool()?;
+    let options = question.get("options")?.as_array()?;
+    let [yes, no] = options.as_slice() else {
+        return None;
+    };
+    for option in [yes, no] {
+        option.get("label")?.as_str()?;
+        option.get("description")?.as_str()?;
+    }
+    let page = pending.get("page")?;
+    page.get("action")?.as_str()?;
+    let parameters = page.get("parameters")?;
+    parameters.get("html")?.as_str()?;
+    parameters.get("title")?.as_str()?;
+    parameters.get("awaitAnswer")?.as_bool()?;
+    pending.get("yes")?.as_str()?;
+    pending.get("no")?.as_str()?;
+    Some((session, generation, pending.get("time")?.as_u64()?))
 }
 
 fn expire_pending(
@@ -1037,10 +1072,10 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     if expired(time, now) {
         return Err(expired_refusal());
     }
+    let pending_run_id = pending_run(&pending)?;
     if pending_fields(&pending).is_none() {
         return Err(damaged_refusal());
     }
-    let pending_run_id = pending_run(&pending)?;
     let mut archive_eval = false;
     let allowed = if pending["kind"] == "archive" {
         let run = pending_run_id.ok_or_else(|| io_error("invalid run"))?;

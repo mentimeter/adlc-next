@@ -1191,9 +1191,9 @@ No verb or serve op writes a `plan-approval` statement. `answer` with `approve` 
 chat prompt and `adlc-next approve`.
 
 **Proposed (#532).** `confirm` asks the owner to approve a stop, setting change, team-review skip or run archive; it
-never acts on request. A newer prompt replaces the session's pending prompt. Expired records are removed at the next
-request or answer and no longer count toward the limit; an expired page refuses `confirmation-expired`, or
-`confirmation-stale` once removed. Records expire after 24 hours or if their time is more than five minutes in the future.
+never acts on request. A newer prompt replaces the session's pending prompt. A later request or answer removes expired
+records so they no longer count toward the limit; cleanup can stop early on an error or at the scan limit. An expired
+page refuses `confirmation-expired`, or `confirmation-stale` once removed. Records expire after 24 hours or if their time is more than five minutes in the future.
 Only the exact current page can confirm, once, and its result must name the render tool. A superseded confirmation is refused before it acts, but a small window
 remains between the check and the write. Counter directory sync is best effort, so monotonicity across power loss is not
 guaranteed. An answered question form confirms nothing. Away answers must be off.

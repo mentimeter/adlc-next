@@ -35,6 +35,107 @@ fn edit_pending(repo: &Repo, edit: impl FnOnce(&mut Value)) -> PathBuf {
     path
 }
 
+fn ask_setting(repo: &Repo, session: &str) -> Value {
+    request(
+        repo,
+        json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}).as_object().unwrap(),
+        session,
+    ).unwrap()
+}
+
+#[test]
+fn full_record_missing_params_stays_pending() {
+    let (repo, _) = fixture();
+    ask_setting(&repo, "owner");
+    let path = edit_pending(&repo, |record| {
+        record["time"] = json!(0);
+        record.as_object_mut().unwrap().remove("params");
+    });
+    let before = std::fs::read(&path).unwrap();
+    assert!(pending(&repo, "owner"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn full_record_missing_params_is_not_removed() {
+    let (repo, _) = fixture();
+    ask_setting(&repo, "owner");
+    let path = edit_pending(&repo, |record| {
+        record["time"] = json!(0);
+        record.as_object_mut().unwrap().remove("params");
+    });
+    let before = std::fs::read(&path).unwrap();
+    ask_setting(&repo, "other");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(pending(&repo, "owner"));
+}
+
+#[test]
+fn full_record_expired_setting_is_not_pending_and_is_removed_on_request() {
+    let (repo, _) = fixture();
+    ask_setting(&repo, "owner");
+    let path = edit_pending(&repo, |record| record["time"] = json!(0));
+    assert!(!pending(&repo, "owner"));
+    assert!(path.exists());
+    ask_setting(&repo, "other");
+    assert!(!path.exists());
+    assert!(!pending(&repo, "owner"));
+}
+
+#[test]
+fn full_record_requires_each_field_and_nested_page_and_question_shapes() {
+    let (repo, _) = fixture();
+    ask_setting(&repo, "owner");
+    let path = folder(&repo).unwrap().join(name("owner"));
+    let valid: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(pending_fields(&valid).is_some());
+    for field in [
+        "session",
+        "generation",
+        "kind",
+        "params",
+        "run",
+        "snapshot",
+        "planDigest",
+        "reviewDigest",
+        "question",
+        "page",
+        "yes",
+        "no",
+        "time",
+    ] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(pending_fields(&missing).is_none(), "missing {field}");
+        let mut mistyped = valid.clone();
+        mistyped[field] = json!(true);
+        assert!(pending_fields(&mistyped).is_none(), "mistyped {field}");
+    }
+    for pointer in [
+        "/page/action",
+        "/page/parameters",
+        "/page/parameters/html",
+        "/page/parameters/title",
+        "/page/parameters/awaitAnswer",
+        "/question/questions",
+        "/question/questions/0/header",
+        "/question/questions/0/question",
+        "/question/questions/0/multiple",
+        "/question/questions/0/options",
+        "/question/questions/0/options/0/label",
+        "/question/questions/0/options/1/description",
+    ] {
+        let mut mistyped = valid.clone();
+        *mistyped.pointer_mut(pointer).unwrap() = Value::Null;
+        assert!(pending_fields(&mistyped).is_none(), "mistyped {pointer}");
+    }
+    for field in ["params", "run", "snapshot", "planDigest", "reviewDigest"] {
+        let mut nullable = valid.clone();
+        nullable[field] = Value::Null;
+        assert!(pending_fields(&nullable).is_some(), "null {field}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn followup_swapped_confirmation_folders_do_not_delete_pending() {
