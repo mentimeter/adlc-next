@@ -1190,10 +1190,10 @@ the core takes due recommendations through the same answer path as the owner, wi
 An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
 run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
-While questions are open and away answers are on, the packet tells the agent to show them in chat and end its turn,
-not call a blocking question tool. That turn end arms the wake. **Proposed (#502).** Otherwise it may offer the
-harness form described under `questionPrompt` below. Irrelevant questions do not load settings; a broken settings file never
-blocks the owner's own answer.
+**Proposed (#532).** The agent may ask through any available ask tool or form, or in chat. After asking in chat,
+it ends its turn. While away answers are on, the packet prefers chat or a page that lets the turn end; that turn end
+arms the wake. **Proposed (#502).** The packet may offer the harness form described under `questionPrompt` below.
+Irrelevant questions do not load settings; a broken settings file never blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
 
 **Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring

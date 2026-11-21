@@ -2193,14 +2193,13 @@ impl Engine {
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may pick an option by its text or its number, and may answer several questions in one reply, such as `D1 2, D2 1`. Submit the owner's reply word for word with answer, once for each question it answers. Never pick an option for the owner: submit an unclear reply such as `yes` as written, and the core says what to ask. Then follow the next packet.";
+            const SURFACE: &str = "Use any available ask tool or form, or ask in chat. Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             instruction = if question_prompt.is_some() {
                 format!(
-                    "Call the tool in the packet's questionPrompt with its args exactly, so the owner gets a form and a notice. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat with each question's options numbered from 1 in the packet's order, and end your turn. {REPLY}"
+                    "{SURFACE} To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat and end your turn. {REPLY}"
                 )
             } else {
-                format!(
-                    "Show the questions, recommended answer and reason in chat, with each question's options numbered from 1 in the packet's order. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. {REPLY}"
-                )
+                format!("{SURFACE} {REPLY}")
             };
         }
         let test_command_question = crate::test_command::pending(st);

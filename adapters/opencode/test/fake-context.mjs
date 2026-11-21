@@ -100,7 +100,7 @@ export function fakeContext(directory, options = {}) {
     }
     if (action.kind === "relay-questions") {
       const packet = (await call({ args: { action: "next" } })).result;
-      if (!packet.instruction?.includes("Do not use a blocking question tool") || !packet.instruction.includes("End your turn")) {
+      if (!packet.instruction?.includes("After asking in chat, end your turn") || !packet.instruction.includes("When away answers are on, prefer chat or a page that lets the turn end")) {
         throw new Error("The question relay would block instead of ending its turn.");
       }
       const prompted = new Promise(resolve => { onPrompt = resolve; });

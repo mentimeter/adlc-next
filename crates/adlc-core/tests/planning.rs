@@ -768,6 +768,15 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
         "{instruction}"
     );
     assert!(
+        instruction.contains("any available ask tool or form"),
+        "{instruction}"
+    );
+    assert!(
+        instruction
+            .contains("When away answers are on, prefer chat or a page that lets the turn end"),
+        "{instruction}"
+    );
+    assert!(
         instruction.contains("dismisses the form or replies in chat"),
         "{instruction}"
     );
@@ -829,7 +838,20 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
         assert!(reply.get("questionPrompt").is_none(), "{label}: {reply}");
         let instruction = reply["instruction"].as_str().unwrap();
         assert!(
-            instruction.contains("Do not use a blocking question tool"),
+            instruction.contains("any available ask tool or form"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction
+                .contains("When away answers are on, prefer chat or a page that lets the turn end"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            !instruction.contains("Do not use a blocking question tool"),
+            "{label}: {instruction}"
+        );
+        assert!(
+            instruction.contains("Submit the owner's reply word for word"),
             "{label}: {instruction}"
         );
         assert!(
