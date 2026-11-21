@@ -33,6 +33,7 @@ dependencies = [
  "adlc-review",
  "adlc-signals",
  "adlc-ticket",
+ "libc",
  "serde",
  "serde_json",
  "sha2",

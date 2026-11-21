@@ -553,17 +553,18 @@ fn repair_does_not_create_an_unborn_branch_commit() {
 }
 
 #[test]
-fn personal_session_title_is_start_only_scrubbed_and_bounded() {
+fn personal_session_title_is_scrubbed_and_bounded_on_start_and_next() {
     let settings = ".git/personal/settings.json";
-    let mut plain = Model::new("session-title-default").with_personal_settings();
+    let mut plain = Model::new("session-title-off").with_personal_settings();
     plain.replay(vec![Call::write(
         settings,
         r#"{"session":{"titleRule":""}}"#,
     )]);
     let packet = plain.one(Call::send_with("start", json!({"request":"Export rows"})));
     assert!(packet.get("sessionTitle").is_none(), "{packet}");
+    assert!(plain.one(Call::send("next")).get("sessionTitle").is_none());
 
-    let mut model = Model::new("session-title-rule").with_personal_settings();
+    let mut model = Model::new("title").with_personal_settings();
     model.replay(vec![Call::write(
         settings,
         r#"{"session":{"titleRule":"{request} · {run} · {repo}"}}"#,
@@ -574,14 +575,465 @@ fn personal_session_title_is_start_only_scrubbed_and_bounded() {
     let title = packet["sessionTitle"].as_str().unwrap();
     assert!(
         title.starts_with(&format!(
-            "Export Bearer [redacted] · {} · session-title-rule-",
+            "Export Bearer [redacted] · {} · title-",
             packet["run"].as_str().unwrap()
         )),
         "{title}"
     );
     assert_eq!(title.chars().count(), 80);
-    assert!(title.ends_with('…'), "{title}");
-    assert!(model.one(Call::send("next")).get("sessionTitle").is_none());
+    assert!(title.ends_with("… · stub-one"), "{title}");
+    assert_eq!(model.one(Call::send("next"))["sessionTitle"], title);
+}
+
+#[test]
+fn default_session_title_uses_the_issue_and_adds_the_ticket_title() {
+    let mut model = Model::builtin("session-title-issue").with_personal_settings();
+    let start = model.one(Call::send_with(
+        "start",
+        json!({"request":"Start the export for #123."}),
+    ));
+    assert_eq!(start["sessionTitle"], "#123 · plan", "{start}");
+    let run = start["run"].as_str().unwrap();
+    support::planning::write_ticket(&model.repo, run);
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["sessionTitle"], "#123 · plan · Export rows", "{next}");
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"session":{"titleRule":"Change: {label}"}}"#,
+    )]);
+    let next = model.one(Call::send("next"));
+    assert_eq!(
+        next["sessionTitle"], "Change: #123 · Export rows · plan",
+        "{next}"
+    );
+}
+
+#[test]
+fn session_title_uses_request_words_when_ticket_title_is_unsafe_or_oversized() {
+    let mut model = Model::builtin("session-title-oversized-ticket");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows for #123 with headers today"}),
+    ));
+    assert_eq!(started["sessionTitle"], "#123 · plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    support::planning::write_ticket(&model.repo, run);
+    let ticket = model.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let original = std::fs::read_to_string(&ticket).unwrap();
+    std::fs::write(&ticket, original.clone() + &" ".repeat(64 * 1024)).unwrap();
+    let expected = "Export rows for #123 with headers · plan";
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    #[cfg(unix)]
+    {
+        let target = ticket.with_file_name("saved-ticket.json");
+        std::fs::write(&target, original).unwrap();
+        std::fs::remove_file(&ticket).unwrap();
+        std::os::unix::fs::symlink(target, &ticket).unwrap();
+        let reply = model.one(Call::send("status"));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    }
+}
+
+#[test]
+fn root_session_title_tracks_waiting_retry_and_stop() {
+    let mut model = Model::new("session-title-wait");
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = start["run"].as_str().unwrap();
+    assert_eq!(start["sessionTitle"], "Export rows · stub-one");
+    for _ in 0..3 {
+        model.one(Call::send("done"));
+    }
+    for op in ["next", "status", "turn-ended"] {
+        let reply = model.one(Call::send(op));
+        assert_eq!(
+            reply["sessionTitle"], "⏳ Export rows · stub-one",
+            "{reply}"
+        );
+    }
+    assert!(model.one(Call::send("why")).get("sessionTitle").is_none());
+    let answer = |model: &mut Model, text| {
+        model.one(Call::send_with(
+            "answer",
+            json!({"question":"handover-stub-one","text":text}),
+        ))
+    };
+    assert_eq!(
+        answer(&mut model, "retry")["sessionTitle"],
+        "Export rows · stub-one"
+    );
+    for _ in 0..3 {
+        model.one(Call::send("done"));
+    }
+    assert_eq!(
+        answer(&mut model, "stop")["sessionTitle"],
+        "Export rows · stopped"
+    );
+    assert_eq!(
+        model.one(Call::send("turn-ended"))["sessionTitle"],
+        "Export rows · stopped"
+    );
+    assert_eq!(
+        model.one(Call::send_with("status", json!({"run":run})))["sessionTitle"],
+        "Export rows · stopped"
+    );
+}
+
+#[test]
+fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled() {
+    let mut model = Model::new("session-title-adopt")
+        .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    let step = started["step"].as_str().unwrap();
+    assert_eq!(started["dispatch"]["title"], format!("{step} · builder"));
+    assert!(
+        started["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("dispatch.title")
+    );
+    let call =
+        |model: &mut Model, op, session| model.one(Call::send_with(op, json!({"session":session})));
+    call(&mut model, "status", "s-1");
+    let child = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
+    ));
+    assert_eq!(child["decision"], "allow", "{child}");
+    for op in ["next", "status", "turn-ended"] {
+        let reply = call(&mut model, op, "child");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+    for op in ["status", "turn-ended"] {
+        let reply = call(&mut model, op, "s-1");
+        assert_eq!(
+            reply["sessionTitle"],
+            format!("Export rows · {step}"),
+            "{reply}"
+        );
+    }
+    let log = model.log(run);
+    let adoption = log
+        .iter()
+        .find(|entry| entry["event"] == "session-adopted")
+        .unwrap();
+    assert_eq!(adoption["role"], "builder", "{adoption}");
+    assert_eq!(adoption["step"], step, "{adoption}");
+
+    let builder = call(&mut model, "next", "child");
+    assert!(builder["dispatch"].is_null(), "{builder}");
+    let returned = call(&mut model, "next", "s-1");
+    assert_eq!(returned["sessionTitle"], format!("Export rows · {step}"));
+    let log = model.log(run);
+    let hand_back = log
+        .iter()
+        .find(|entry| entry["event"] == "session-adopted" && entry["from"] == "child")
+        .unwrap();
+    assert_eq!(hand_back["role"], "builder", "{hand_back}");
+    assert_eq!(hand_back["step"], step, "{hand_back}");
+
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        state.as_object_mut().unwrap().remove("root_session"),
+        Some(json!("s-1"))
+    );
+    std::fs::write(path, state.to_string()).unwrap();
+    for op in ["next", "status", "turn-ended"] {
+        let reply = call(&mut model, op, "s-1");
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn session_title_moves_only_when_the_next_call_is_outside_the_run_tree() {
+    let mut model = Model::new("session-title-resume-tree");
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(start["sessionTitle"], "Export rows · stub-one");
+    for (session, parent) in [
+        ("child", "s-1"),
+        ("grandchild", "child"),
+        ("replacement", "outside"),
+    ] {
+        let checked = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":"read","args":{}}),
+        ));
+        assert_eq!(checked["decision"], "allow", "{checked}");
+    }
+    let next = model.one(Call::send_with("next", json!({"session":"grandchild"})));
+    support::model::assert_untitled_packet(&next, "stub-one", [1, 3]);
+    let next = model.one(Call::send_with("next", json!({"session":"replacement"})));
+    assert_eq!(next["sessionTitle"], "Export rows · stub-one", "{next}");
+    let old = model.one(Call::send_with("status", json!({"session":"s-1"})));
+    assert!(old.get("sessionTitle").is_none(), "{old}");
+}
+
+#[test]
+fn session_title_is_omitted_for_unreadable_personal_settings() {
+    let mut model = Model::new("session-title-broken-settings").with_personal_settings();
+    let file = ".git/personal/settings.json";
+    let write = |text: &str| Call::write(file, text);
+    let broken = r#"{"session":{"titleRule":""},"notify":{"waiting":"broken"}}"#;
+    model.replay(vec![write(broken)]);
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    support::model::assert_untitled_packet(&start, "stub-one", [1, 3]);
+    model.replay(vec![write("{}")]);
+    assert_eq!(
+        model.one(Call::send("status"))["sessionTitle"],
+        "Export rows · stub-one"
+    );
+    model.replay(vec![write(broken)]);
+    for op in ["next", "status", "turn-ended"] {
+        let reply = model.one(Call::send(op));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn finished_session_title_reports_pull_request_and_local_certification() {
+    let mut model = Model::new("session-title-pr");
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = start["run"].as_str().unwrap();
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["status"] = json!("finished");
+    std::fs::write(&path, state.to_string()).unwrap();
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&model.repo)
+        .output()
+        .unwrap();
+    assert!(head.status.success(), "{head:?}");
+    let head = String::from_utf8(head.stdout).unwrap();
+    let pr = dir.join("pull-request.json");
+    std::fs::write(&pr, json!({"number":470,"headSha":head.trim()}).to_string()).unwrap();
+    let status = |model: &mut Model| model.one(Call::send("status"));
+    assert_eq!(
+        status(&mut model)["sessionTitle"],
+        "Export rows · PR #470 · not certified"
+    );
+    let certificate = adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: &model.repo,
+        ticket: run,
+        branch: state["branch"].as_str(),
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+    });
+    assert_eq!(certificate.event, "certificate", "{certificate:?}");
+    assert_eq!(
+        status(&mut model)["sessionTitle"],
+        "Export rows · PR #470 · not certified"
+    );
+    std::fs::remove_file(pr).unwrap();
+    assert_eq!(status(&mut model)["sessionTitle"], "Export rows · finished");
+    state["pullRequestHeld"] = json!(true);
+    std::fs::write(path, state.to_string()).unwrap();
+    assert_eq!(
+        status(&mut model)["sessionTitle"],
+        "Export rows · not certified"
+    );
+}
+
+fn finish_for_session_title(model: &mut Model) -> String {
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        assert_eq!(finish(model, run, step)["ok"], true);
+    }
+    run.to_owned()
+}
+
+#[test]
+fn session_title_failed_close_clears_an_earlier_pass() {
+    let mut model = Model::new("session-title-failed-close");
+    let run = finish_for_session_title(&mut model);
+    let repo = run_documents_fixture::Repo(model.repo.clone());
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("pull-request.json"), r#"{"number":470}"#).unwrap();
+    assert_eq!(
+        model.one(Call::send("status"))["sessionTitle"],
+        "Export rows · PR #470 · certified"
+    );
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["close"]["result"], "pass", "{state}");
+    // Simulate reopening the final step without moving the branch tip. The
+    // certificate must be issued again, rather than reusing the existing ref.
+    state["status"] = json!("open");
+    state["open"] = json!(2);
+    state["waiting_for"] = json!("agent");
+    std::fs::write(&path, state.to_string()).unwrap();
+    repo.git(&["update-ref", "-d", &format!("refs/adlc/cert/{run}")]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"invalid"}}"#,
+    )]);
+    assert_refusal(&model.one(Call::send("done")), "signing-config");
+    let refused: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(refused["close"]["result"], "pass", "{refused}");
+    // Repeat from the same earlier pass, with a signer that fails during close.
+    std::fs::write(&path, state.to_string()).unwrap();
+    repo.git(&["config", "gpg.format", "openpgp"]);
+    let missing = model.repo.join(".git/nonexistent-signing-program");
+    repo.git(&["config", "gpg.program", missing.to_str().unwrap()]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"git"}}"#,
+    )]);
+
+    let last = model.one(Call::send("done"));
+    assert_eq!(last["ok"], true, "{last}");
+    assert!(last["step"].is_null(), "{last}");
+    let log = model.log(&run);
+    assert!(
+        log.iter()
+            .any(|entry| entry["event"] == "certificate-failed"),
+        "{log:?}"
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(saved["close"]["result"], "pass", "{saved}");
+    assert_eq!(
+        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{last}"
+    );
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["sessionTitle"], last["sessionTitle"], "{status}");
+}
+
+#[test]
+fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
+    let mut model = Model::new("session-title-recorded-close");
+    let run = finish_for_session_title(&mut model);
+    let repo = run_documents_fixture::Repo(model.repo.clone());
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["status"], "finished");
+    let branch = state["branch"].as_str().unwrap();
+    let branch_ref = format!("refs/heads/{branch}");
+    let head = repo.git(&["rev-parse", &branch_ref]).trim().to_owned();
+    let pr = dir.join("pull-request.json");
+    let record =
+        |sha: &str| std::fs::write(&pr, json!({"number":470,"headSha":sha}).to_string()).unwrap();
+    let title = |model: &mut Model, expected: &str| {
+        let status = model.one(Call::send_with("status", json!({"run":run})));
+        assert_eq!(status["ok"], true, "{status}");
+        assert_eq!(status["sessionTitle"], expected, "{status}");
+    };
+    let certified = "Export rows · PR #470 · certified";
+    let not_certified = "Export rows · PR #470 · not certified";
+    record(&head);
+    title(&mut model, certified);
+    title(&mut model, certified);
+    assert!(!dir.join("close-result.json").exists());
+    let saved = state.as_object_mut().unwrap().remove("close").unwrap();
+    std::fs::write(&path, state.to_string()).unwrap();
+    // An older state without the field cannot borrow a pass from a sidecar.
+    std::fs::write(dir.join("close-result.json"), saved.to_string()).unwrap();
+    title(&mut model, not_certified);
+    state["close"] = json!({"result":"failed"});
+    std::fs::write(&path, state.to_string()).unwrap();
+    title(&mut model, not_certified);
+    state["close"] = saved;
+    std::fs::write(&path, state.to_string()).unwrap();
+    title(&mut model, certified);
+
+    repo.git(&[
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "New commit",
+    ]);
+    title(&mut model, not_certified);
+    let new_head = repo.git(&["rev-parse", &branch_ref]).trim().to_owned();
+    record(&new_head);
+    title(&mut model, not_certified);
+    // The cached PR head is not a certification input.
+    repo.git(&["update-ref", &branch_ref, &head]);
+    title(&mut model, certified);
+    repo.git(&[
+        "commit",
+        "--amend",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "Amended base",
+    ]);
+    title(&mut model, not_certified);
+    repo.git(&["reset", "--soft", &new_head]);
+    title(&mut model, not_certified);
+    repo.git(&["update-ref", &branch_ref, &head]);
+    title(&mut model, certified);
+    let branch_file = model.repo.join(".git").join(&branch_ref);
+    std::fs::write(
+        &branch_file,
+        format!("{:0>width$}\n", "1", width = head.len()),
+    )
+    .unwrap();
+    let failed = repo
+        .command("git")
+        .args(["for-each-ref", "--format=%(objecttype)", &branch_ref])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
+    title(&mut model, not_certified);
+    std::fs::write(branch_file, format!("{head}\n")).unwrap();
+
+    std::fs::remove_file(pr).unwrap();
+    title(&mut model, "Export rows · finished");
+    state["pullRequestHeld"] = json!(true);
+    std::fs::write(path, state.to_string()).unwrap();
+    title(&mut model, "Export rows · certified");
+}
+
+#[cfg(unix)]
+#[test]
+fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
+    let mut model = Model::new("session-title-unsafe-records");
+    let run = finish_for_session_title(&mut model);
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let pr = dir.join("pull-request.json");
+    let original_pr = dir.join("saved-pr.json");
+    std::fs::write(&original_pr, r#"{"number":470}"#).unwrap();
+    let assert_uncertified = |model: &mut Model, expected| {
+        let started = std::time::Instant::now();
+        let reply = model.one(Call::send("status"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{reply}"
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    };
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pr)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_uncertified(&mut model, "Export rows · not certified");
+    std::fs::remove_file(&pr).unwrap();
+    std::os::unix::fs::symlink(&original_pr, &pr).unwrap();
+    assert_uncertified(&mut model, "Export rows · not certified");
+    std::fs::remove_file(&pr).unwrap();
+    std::fs::copy(&original_pr, pr).unwrap();
+    std::os::unix::fs::symlink(original_pr, dir.join("close-result.json")).unwrap();
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["sessionTitle"], "Export rows · PR #470 · certified");
 }
 
 #[test]
@@ -968,10 +1420,12 @@ fn kill_mid_step_resumes_with_new_session() {
     ]);
     let resumed = model.one(Call::send("next"));
     assert_packet(&resumed, "stub-two", [2, 3]);
+    assert_eq!(resumed["sessionTitle"], "Keep line breaks · stub-two");
     assert_eq!(resumed["run"], run.as_str());
     let status = model.one(Call::send("status"));
     assert_eq!(status["session"], "s-2", "{status}");
     assert_eq!(status["step"], "stub-two", "{status}");
+    assert_eq!(status["sessionTitle"], resumed["sessionTitle"]);
 
     let log = model.log(&run);
     let exchanges: Vec<&Value> = log.iter().filter(|e| e.get("request").is_some()).collect();

@@ -1,5 +1,7 @@
 //! Notifications describe persisted run transitions, not packet reads.
-use super::{HANDOVER_PREFIX, Repo, RunState, RunStatus, WaitingFor, now_millis, persist, state};
+use super::{
+    Adoption, HANDOVER_PREFIX, Repo, RunState, RunStatus, WaitingFor, now_millis, persist, state,
+};
 use crate::refusal::Refusal;
 use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 use serde_json::{Value, json};
@@ -106,7 +108,7 @@ impl Transition {
         st: &mut RunState,
         request: &Value,
         reply: &mut Value,
-        adopted: Option<(String, String)>,
+        adopted: Option<Adoption>,
     ) -> Result<(), Refusal> {
         let moment = (self.enabled && !st.eval)
             .then(|| Moment::current(dir, st))

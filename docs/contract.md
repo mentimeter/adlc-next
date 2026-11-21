@@ -1396,6 +1396,7 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   "mayWrite": ["**/*.test.ts"],
   "dispatch": {
     "role": "builder",
+    "title": "test-first · builder",
     "gatewayModel": "acme/builder",
     "model": "bridge/acme/builder#high",
     "agent": "general",
@@ -1419,13 +1420,18 @@ A **step packet**, the answer to `start`, `next` and a successful `done`:
   An unmappable field is `null`; `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`.
   When both map, `unmapped` is `null`. Repair the named mapping before dispatching. Without `modelPerDispatch`,
   `gatewayModel` and `model` are `null`, with an explicit unmapped-model action, not a silent default.
-- `questions`, when present, is a list of `{ id, text, options, recommended?, reason? }`. Planner entries in
+  Pass `dispatch.title` as the subagent tool's `description`. It is `<step> · <role>`, using the reviewer ID
+  for reviewers, such as `review · correctness`. Omitting the description does not refuse the call.
+- `questions`, when present, is a list of `{ id, text, options, recommended?, reason?, dispatch? }`. Planner entries in
   `questions.json` require `recommended`, one non-empty string, and `reason`, one non-empty line. With options,
   the recommendation must match exactly one option byte for byte; options cannot repeat. With `options: []`,
   it is a suggested free-text answer. Invalid recommendations are refused to the planner, naming the question
   and the fix. Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
   The agent shows each recommendation and reason and submits each answer with
   `answer`. A reply that is not an answer keeps the question open (**decided**).
+  When relaying a single question through a child session, pass that question's `dispatch.title` as the
+  description. It is `question: ` and about six scrubbed words of the question, without options or code.
+  The signed plan approval prompt is not a child dispatch.
 - `waitingFor` is `agent`, `owner`, `ci` or `engineer`. **Proposed (#491):** a reply may also say `subagent`;
   this value is not saved in run state.
 - **Proposed (#491).** The core records each planner or builder offer separately from run state. An offer alone is not
@@ -2409,8 +2415,19 @@ At `start` the adapter reports the harness's **capabilities**: `toolHook`, `suba
 the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
 
-**Proposed (#468, #469).** When a `start` reply carries `sessionTitle`, the adapter sets the session's title to it and
-does nothing else with it. `notifications` means the adapter shows a reply's `notification` with the harness's own
+**Session titles (#520).** Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry
+`sessionTitle` only for the root session. `start` sets it. When `next` resumes the run from a different
+session whose recorded parent chain does not reach any run member, that session becomes the root. A child
+inside the run never becomes the root. `why` never carries a title. Old runs without a root and real runs
+with unreadable personal settings do not get title updates. The adapter remembers the last title in memory
+and, when available, plugin storage. It replaces any existing title on its first write and skips unchanged
+titles thereafter. It repairs at most one difference during the first 30 seconds, including a one-time check
+at the end of that window, to account for the harness auto-title. Any later difference means a person
+renamed the session, so the adapter stops writing to it. Title updates run in the background; failures do not
+delay or change replies. The adapter does not rename child sessions. Worktree task names are not covered:
+the plugin API has no way to set them.
+
+**Proposed (#469).** `notifications` means the adapter shows a reply's `notification` with the harness's own
 notifications; the OpenCode plugin API has none, so the OpenCode adapter reports `false` and the core notifies.
 
 At `start` and `next`, the adapter may also report a top-level `harness` object, separate from boolean capabilities:
@@ -3176,21 +3193,31 @@ the key only the other way. A lock value that is not a boolean refuses `settings
 the key. No lock turns `approval.express` on. Locks stay advisory: runs never read them, and the gate's
 `gate.allowExpress` (§10) and the `by: express` record remain the controls.
 
-**Proposed (#468, #469).** More personal keys, each listed in the settings JSON after those above, each with a
-default that keeps today's behaviour, and each ignored by eval runs, which use their own policies (§7.5):
+**Proposed (#468, #469), with session titles updated in #520.** More personal keys, listed in the settings JSON
+after those above. Eval runs ignore these personal choices and use their own policies (§7.5).
+They use the built-in session title rule regardless of personal overrides.
 
 | Key | Values | Default | Effect |
 |---|---|---|---|
 | `pullRequest.draft` | boolean | `false` | `true` makes the `pull-request` step name `gh pr create --draft`; with a draft that team review opened (§6), `false` names `gh pr ready` and `true` leaves it a draft. The check already accepts a draft. |
 | `pullRequest.titleRule` | text | empty | The planner and builder briefs, and the `minimal` and `pull-request` instructions, end with `Title rule: <text>` for commit subjects and the pull request title. |
 | `branch.nameRule` | text | empty | Read and validated; how a run names a branch it creates belongs to #325, like `worktree.mode`. |
-| `session.titleRule` | text with `{request}`, `{repo}`, `{run}` | empty | The `start` reply carries `sessionTitle`, the rule filled in (§8). Empty leaves the harness's own title and the field absent. |
+| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | Fills the label inside each root session title (§8). An explicit empty string turns title updates off. |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | The planner brief at `plan` and `questions` adds one sentence: `close-calls` asks only questions without a clear recommended answer and records the other choices in the spec; `every-choice` asks about each choice the spec makes. Core-owned questions and the steps that signals schedule do not change. |
 | `notify.waiting` | boolean | `false` | Notifications, below. |
 
-A text value is one line of at most 200 characters with no control characters; an empty value clears it. Other
-placeholders in `session.titleRule` refuse `setting-value`. Filled-in titles take the first line of the request,
-scrubbed (§9.4), without backticks, at most 80 characters with `…` when cut.
+A text value is one line of at most 200 characters with no control characters. An empty value clears the other
+text rules. For session titles, a missing rule
+uses `{label}`; `adlc-next settings set session.titleRule ""` writes the explicit opt-out. Other placeholders,
+including `{step}`, refuse `setting-value`. `{request}` is the scrubbed first line of the request without backticks.
+`{label}` uses the first `#N` or GitHub issue URL in the request, shown as `#N`, with the ticket title when known.
+Otherwise it uses about six scrubbed words from the request. A running title can read
+`#123 · build · Scoped review reruns`. While waiting for the owner, it starts with `⏳`, for example
+`⏳ #123 · plan approval · Scoped review reruns`. A completed pull request shows `#123 · PR #470 · certified`
+or `· not certified`. A recorded hold shows `#123 · certified` or `#123 · not certified` without a pull request;
+otherwise a run without a PR record shows `finished`. The title reports the core's close result for the current
+commit. The gate's verdict on the pull request is the authority. A stopped run shows `#123 · stopped`.
+Titles fit 80 characters: shorten the label with `…`, never the state.
 
 **Notifications (#469, proposed).** With `notify.waiting` on, in a real run, the core sends one notification when the
 run starts waiting for its owner or an engineer (a planning or intent question, plan approval, team review, a
@@ -3338,6 +3365,10 @@ their sort key. A state change invalidates a saved position even within the same
 - `state.json` stores `sessions`: holders and their known ancestors recorded at start or adoption. Older state without
   it counts `session` alone. At lookup, recorded ancestors of every member count too. Parent walks stop at 32 links or
   a repeated session. `tool-before` does not save run state.
+- `state.json` stores `root_session`, the title owner set at start or moved on `next` from outside the run's
+  session tree. Adopting a child does not change it. The
+  `session-adopted` event records `from`, `to`, `role` and `step`; role and step describe the open dispatch
+  before the adopting call and are `null` when unknown.
 
 - `state.json` stores `builder`: the session that adopted the run through `next`, `done` or `answer` as a direct child
   of the previous holder while `test-first`, `build`, `static-checks` or `mutation` was open.

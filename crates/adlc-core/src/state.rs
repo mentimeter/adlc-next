@@ -102,6 +102,14 @@ pub struct NamedIssue {
     pub read: bool,
 }
 
+/// The core's local close result for the recorded branch and subject.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum CloseResult {
+    Pass { branch: String, subject: String },
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -134,6 +142,9 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// The title owner: set at start, or moved when next resumes from outside the run tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session: Option<String>,
     /// The direct child that adopted the run during a builder step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builder: Option<String>,
@@ -149,6 +160,16 @@ pub struct RunState {
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
+    /// Saved with the step's state, never independently of its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) close: Option<CloseResult>,
+    /// The run finished with the pull request held, not merely without a record.
+    #[serde(
+        default,
+        rename = "pullRequestHeld",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub pull_request_held: bool,
     /// Counted tries, by step id.
     pub flail: BTreeMap<String, u32>,
     /// Setup refusals, by step id. These are not tries.
@@ -219,6 +240,16 @@ impl RunState {
     /// Keeps a holder and its known ancestors guarded after the next adoption.
     pub fn include_session(&mut self, common_dir: &Path, session: &str) {
         self.sessions.extend(session_chain(common_dir, session));
+    }
+
+    pub(crate) fn has_recorded_ancestor(&self, common_dir: &Path, session: &str) -> bool {
+        parent_of(common_dir, session).is_some_and(|parent| {
+            session_chain(common_dir, &parent).iter().any(|ancestor| {
+                ancestor == &self.session
+                    || self.root_session.as_ref() == Some(ancestor)
+                    || self.sessions.contains(ancestor)
+            })
+        })
     }
 
     fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
@@ -546,11 +577,14 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            root_session: None,
             builder: None,
             builder_step: None,
             sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
+            close: None,
+            pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),
             waits: BTreeMap::new(),

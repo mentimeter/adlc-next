@@ -379,6 +379,14 @@ fn check_serve_reply(step: &Value, reply: &Value) -> Option<String> {
     if expect.get("nudge").is_some() && !reply["nudge"].is_null() {
         return Some("there should be no nudge".into());
     }
+    if let Some(title) = expect.get("sessionTitle") {
+        let expected = (!title.is_null()).then_some(title);
+        if reply.get("sessionTitle") != expected {
+            return Some(format!(
+                "sessionTitle should be {title:?} (null means absent)"
+            ));
+        }
+    }
     if let Some(needles) = expect["nudgeIncludes"].as_array() {
         let Some(nudge) = reply["nudge"].as_str() else {
             return Some("nudge should be a string".into());

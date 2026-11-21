@@ -510,9 +510,12 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
         reply = run.call("done");
     }
     assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    assert_eq!(reply["dispatch"]["title"], "review · verifier", "{reply}");
     run.write_verdicts("confirmed");
     run.commit();
-    assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
+    let fixer = run.call("done");
+    assert_eq!(fixer["dispatch"]["role"], "fixer");
+    assert_eq!(fixer["dispatch"]["title"], "review · fixer");
     run.repo.write("guide.md", "# Fixed synthetic guide\n");
     run.commit();
     let reply = run.call("done");

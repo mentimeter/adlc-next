@@ -1,8 +1,8 @@
 //! The engine: one request in, one reply out. It owns the four verbs, `status`
 //! and `why`, the `tool-before` check, and the flail counter.
 //!
-//! Every request looks up the repository and the run again, so nothing lives
-//! in memory between requests: a killed process loses nothing.
+//! Every request looks up the repository and the run again. In-memory caches
+//! are advisory: a killed process loses no run state.
 
 use crate::git::{self, Repo};
 use crate::ids;
@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
 mod notifier;
+mod session_titles;
 
 /// How many refused `done` calls on one step before the run hands over to the owner.
 pub const FLAIL_LIMIT: u32 = 3;
@@ -40,12 +41,14 @@ pub const OPS: [&str; 7] = [
 
 const HANDOVER_PREFIX: &str = "handover-";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
+const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's description.";
 
 pub struct Engine {
     cwd: PathBuf,
     table: StepTable,
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
+    title_certificates: session_titles::CertificateMemo,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -114,6 +117,7 @@ impl Engine {
             table,
             repo_list: None,
             eval: None,
+            title_certificates: Default::default(),
         }
     }
 
@@ -223,7 +227,7 @@ impl Engine {
             ));
         }
         if st.eval && matches!(op, "next" | "done") && st.status == RunStatus::Stopped {
-            return Err(Refusal::new(
+            let mut reply = Refusal::new(
                 "run-stopped",
                 if st.stopped.as_ref().is_some_and(|s| s["by"] == "eval") {
                     "The eval policy stopped this run."
@@ -231,7 +235,10 @@ impl Engine {
                     "The owner stopped this run."
                 },
                 "Call start <request> to begin a new run.",
-            ));
+            )
+            .to_json();
+            self.add_session_title(&mut reply, &st, &repo, &session, None);
+            return Ok(reply);
         }
         self.table.check_binding(&dir)?;
         crate::signals::ids(&dir, &self.table)?;
@@ -239,8 +246,11 @@ impl Engine {
         if matches!(op, "done" | "answer") {
             crate::existing_work::local::check_moved(&repo, &st)?;
         }
-        let notifications =
-            notifier::Transition::before(&dir, &st, Self::packet_settings(&st).notify_waiting);
+        let settings = Self::open_personal_settings(&st);
+        let notify = settings
+            .as_ref()
+            .is_some_and(|value| value.as_ref().is_ok_and(|settings| settings.notify_waiting));
+        let notifications = notifier::Transition::before(&dir, &st, notify);
         if !st.eval && matches!(op, "next" | "done" | "answer" | "status") {
             let except = (op == "answer")
                 .then(|| obj.get("question").and_then(Value::as_str))
@@ -257,9 +267,25 @@ impl Engine {
         if let Some(harness) = harness {
             st.harness = Some(harness);
         }
-        let mut adopted = (matches!(op, "next" | "done" | "answer") && st.session != session)
-            .then(|| (st.session.clone(), session.clone()));
-        if let Some((old, new)) = &adopted {
+        // Check before including the new holder and its ancestors in the run.
+        if op == "next"
+            && st
+                .root_session
+                .as_deref()
+                .is_some_and(|root| root != session)
+            && !st.has_recorded_ancestor(&repo.common_dir, &session)
+        {
+            st.root_session = Some(session.clone());
+        }
+        let mut adopted =
+            (matches!(op, "next" | "done" | "answer") && st.session != session).then(|| {
+                let step = self.open_step(&st, &repo).map(|s| s.id);
+                Adoption::new(&dir, &st.session, &session, step)
+            });
+        if let Some(Adoption {
+            from: old, to: new, ..
+        }) = &adopted
+        {
             if !crate::dispatch_state::in_flight(&dir, st.open, now_millis())
                 .is_some_and(|flight| flight.held_by(new))
                 && st.builder.as_deref() != Some(old.as_str())
@@ -281,7 +307,7 @@ impl Engine {
             // Add the old holder too: older states lack it, and its ancestors may be newly known.
             st.include_session(&repo.common_dir, &st.session.clone());
             st.include_session(&repo.common_dir, &session);
-            st.session = session;
+            st.session.clone_from(&session);
         }
         let refresh_approval = matches!(op, "next" | "done")
             && !st
@@ -387,7 +413,10 @@ impl Engine {
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
+            let close = st.close.take();
             st = original;
+            // A refused close must not revive the previous pass on rollback.
+            st.close = close;
             if op == "done" {
                 st.counted_refusal = None;
             }
@@ -430,6 +459,9 @@ impl Engine {
                 reply["notice"] = json!(notice);
             }
             crate::eval::update_reply(&mut reply, &st);
+        }
+        if op != "why" {
+            self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         let _ = record_dispatch(&dir, &st, &reply);
@@ -819,7 +851,10 @@ impl Engine {
         let settings = if self.eval.is_some() {
             Settings::default()
         } else {
-            Settings::load().unwrap_or_default()
+            Settings::load().unwrap_or_else(|_| Settings {
+                session_title_rule: String::new(),
+                ..Settings::default()
+            })
         };
         let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
         let mut result: Result<_, Refusal> = (|| {
@@ -844,11 +879,14 @@ impl Engine {
                 request,
                 branch: Some(branch.clone()),
                 session: session.to_string(),
+                root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
+                close: None,
+                pull_request_held: false,
                 flail: BTreeMap::new(),
                 setup_refusals: BTreeMap::new(),
                 waits: BTreeMap::new(),
@@ -919,9 +957,7 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            if let Some(title) = settings.session_title(&st.request, &repo.top, &st.run) {
-                reply["sessionTitle"] = json!(title);
-            }
+            self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
@@ -1061,6 +1097,10 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        let closing = closes_before_tail(&steps, st.open);
+        if closing && open.id != "pull-request" {
+            st.close = None;
+        }
         if open.id == "plan"
             && crate::existing_work::planning_read::first_done(repo, st, || {
                 announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
@@ -1144,7 +1184,6 @@ impl Engine {
                 refusal.next,
             ));
         }
-        let closing = closes_before_tail(&steps, st.open);
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
@@ -1305,7 +1344,14 @@ impl Engine {
                     );
                     let prefix = stale
                         .map_or_else(String::new, |flight| format!("{} ", flight.stale_prefix()));
-                    packet["instruction"] = json!(format!("{prefix}{message} {WAIT_FOR_DISPATCH}"));
+                    let description = if packet["dispatch"]["title"].is_string() {
+                        DISPATCH_DESCRIPTION
+                    } else {
+                        ""
+                    };
+                    packet["instruction"] = json!(format!(
+                        "{prefix}{message}{description} {WAIT_FOR_DISPATCH}"
+                    ));
                 }
                 Ok(packet)
             }
@@ -1342,7 +1388,7 @@ impl Engine {
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
-            pass @ (Outcome::Pass | Outcome::MutationPassed { .. }) => {
+            pass @ (Outcome::Pass | Outcome::PullRequestHeld | Outcome::MutationPassed { .. }) => {
                 let mutation = match &pass {
                     Outcome::MutationPassed { totals } => Some(totals),
                     _ => None,
@@ -1351,6 +1397,7 @@ impl Engine {
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;
+                    st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
                     st.waiting_for = WaitingFor::Owner;
                     st.open += 1;
                     return self.packet(st, repo);
@@ -1455,7 +1502,10 @@ impl Engine {
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }
+                let mut closed = None;
                 if last {
+                    // The schedule can change during the check and make this the closing step.
+                    st.close = None;
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
@@ -1492,8 +1542,20 @@ impl Engine {
                     {
                         return Err(Refusal::new("evidence", report.message, report.next));
                     }
+                    if !st.eval
+                        && report.event == "certificate"
+                        && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
+                    {
+                        closed = Some(state::CloseResult::Pass {
+                            branch: branch.clone(),
+                            subject,
+                        });
+                    }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;
+                        // A signal-driven table schedules its pull-request tail unless held.
+                        st.pull_request_held = self.table.index_of("pull-request").is_some()
+                            && !remaining.iter().any(|step| step == "pull-request");
                         st.waiting_for = WaitingFor::Owner;
                     }
                     if report.pushed {
@@ -1506,7 +1568,11 @@ impl Engine {
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                packet(st)
+                let reply = packet(st)?;
+                if let Some(closed) = closed {
+                    st.close = Some(closed);
+                }
+                Ok(reply)
             }
         }
     }
@@ -1982,11 +2048,13 @@ impl Engine {
     }
 
     fn packet_settings(st: &RunState) -> Settings {
-        if st.eval || st.status != RunStatus::Open {
-            Settings::default()
-        } else {
-            Settings::load().unwrap_or_default()
-        }
+        Self::open_personal_settings(st)
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    }
+
+    fn open_personal_settings(st: &RunState) -> Option<Result<Settings, Refusal>> {
+        (!st.eval && st.status == RunStatus::Open).then(Settings::load)
     }
 
     fn packet_inner(
@@ -2021,6 +2089,8 @@ impl Engine {
                 settings.pull_request_draft,
             );
         }
+        // Plan approval belongs to the owner's exact prompt, not a relay child.
+        let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -2040,7 +2110,13 @@ impl Engine {
                                 .text
                                 .push_str(&crate::test_command::repair_text(repo, st));
                         }
-                        question
+                        let mut value = json!(question);
+                        if can_relay(&question) {
+                            value["dispatch"] = json!({
+                                "title": crate::session_title::question_title(&question.text)
+                            });
+                        }
+                        value
                     })
                     .collect::<Vec<_>>()
             )
@@ -2087,7 +2163,8 @@ impl Engine {
         } else {
             crate::build_steps::EXISTING_BUILD_BRIEF
         };
-        if step == "build" && st.existing_work.is_some() {
+        let existing_build = step == "build" && st.existing_work.is_some();
+        if existing_build {
             instruction = existing_build_brief.replace("{run}", &st.run);
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
@@ -2152,7 +2229,7 @@ impl Engine {
                 dispatch.brief = crate::build_steps::test_first_brief(joined, late_test_first);
                 dispatch
             })
-        } else if step == "build" && st.existing_work.is_some() {
+        } else if existing_build {
             dispatch.map(|mut dispatch| {
                 dispatch.brief = existing_build_brief;
                 dispatch
@@ -2218,7 +2295,7 @@ impl Engine {
         if let Some(stale) = stale {
             instruction = format!("{} {instruction}", stale.stale_prefix());
         }
-        let dispatch = dispatch
+        let mut dispatch = dispatch
             .as_ref()
             .map(|d| -> Result<Value, Refusal> {
                 let harness = adapter::parse_harness(st.harness.as_ref())?;
@@ -2310,6 +2387,14 @@ impl Engine {
                 }
             })
             .transpose()?;
+        if let Some(dispatch) = dispatch.as_mut() {
+            let role = dispatch["role"].as_str().expect("dispatch role");
+            let role = role.strip_prefix("reviewer.").unwrap_or(role);
+            dispatch["title"] = json!(crate::session_title::dispatch_title(
+                step.as_str().expect("dispatch step"),
+                role
+            ));
+        }
         if let Some(dispatch) = &dispatch
             && let Some(id) = dispatch["role"]
                 .as_str()
@@ -2388,6 +2473,23 @@ impl Engine {
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
+        }
+        let relay = st.questions.iter().any(can_relay);
+        // Existing-work build asks the holder to call done directly. It publishes a
+        // builder brief for fallback without asking the holder to dispatch.
+        let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
+        if describe_dispatch || relay {
+            let mut instruction = packet["instruction"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if describe_dispatch {
+                instruction.push_str(DISPATCH_DESCRIPTION);
+            }
+            if relay {
+                instruction.push_str(" If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner.");
+            }
+            packet["instruction"] = json!(instruction);
         }
         Ok(packet)
     }
@@ -2547,6 +2649,38 @@ pub(crate) fn now_millis() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+pub(crate) struct Adoption {
+    from: String,
+    to: String,
+    role: Option<String>,
+    step: Option<&'static str>,
+}
+
+impl Adoption {
+    fn new(dir: &Path, from: &str, to: &str, step: Option<&'static str>) -> Self {
+        // Use the latest dispatch for the open step. A builder's own packet
+        // omits it even while the builder is still doing the dispatched job.
+        let role = step.and_then(|step| {
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).ok()?;
+            log.lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|entry| entry["reply"]["step"] == step)
+                .find_map(|entry| {
+                    entry["reply"]["dispatch"]["role"]
+                        .as_str()
+                        .map(str::to_owned)
+                })
+        });
+        Self {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            role,
+            step,
+        }
+    }
+}
+
 /// Saves the state, then logs the request and its reply. The reply goes out
 /// only after both are on disk.
 pub(crate) fn persist(
@@ -2554,14 +2688,20 @@ pub(crate) fn persist(
     st: &RunState,
     request: &Value,
     reply: &Value,
-    adopted: Option<(String, String)>,
+    adopted: Option<Adoption>,
 ) -> Result<(), Refusal> {
     let write = || -> io::Result<()> {
         state::save_atomic(dir, st)?;
-        if let Some((from, to)) = &adopted {
+        if let Some(Adoption {
+            from,
+            to,
+            role,
+            step,
+        }) = &adopted
+        {
             state::append_log(
                 dir,
-                &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to }),
+                &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to, "role": role, "step": step }),
             )?;
         }
         let mut line = json!({ "ts": now_millis(), "request": request, "reply": reply });

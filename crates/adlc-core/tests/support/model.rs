@@ -218,8 +218,17 @@ pub fn note_path(run: &str, step: &str) -> String {
     format!(".adlc/changes/{run}/{step}.md")
 }
 
-/// Asserts `reply` is a step packet with exactly the fields of contract 7.2.
+/// Asserts `reply` is a root step packet with exactly the fields of contract 7.2.
 pub fn assert_packet(reply: &Value, step: &str, position: [u64; 2]) {
+    assert_packet_shape(reply, step, position, true);
+}
+
+/// Asserts the same fields, with no title for a session that did not start the run.
+pub fn assert_untitled_packet(reply: &Value, step: &str, position: [u64; 2]) {
+    assert_packet_shape(reply, step, position, false);
+}
+
+fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bool) {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], step, "{reply}");
     assert_eq!(reply["position"], json!(position), "{reply}");
@@ -241,6 +250,15 @@ pub fn assert_packet(reply: &Value, step: &str, position: [u64; 2]) {
         "step",
         "waitingFor",
     ];
+    if titled {
+        want.push("sessionTitle");
+        assert!(
+            reply["sessionTitle"]
+                .as_str()
+                .is_some_and(|title| { !title.trim().is_empty() && title.chars().count() <= 80 }),
+            "{reply}"
+        );
+    }
     want.sort_unstable();
     assert_eq!(keys, want, "a packet has exactly the 7.2 fields: {reply}");
     assert!(

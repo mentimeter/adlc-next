@@ -10,6 +10,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+const DEFAULT_SESSION_TITLE_RULE: &str = "{label}";
+
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum WorktreeMode {
@@ -54,7 +56,7 @@ impl Default for Settings {
             pull_request_draft: false,
             pull_request_title_rule: String::new(),
             branch_name_rule: String::new(),
-            session_title_rule: String::new(),
+            session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             questions_level: QuestionsLevel::default(),
             notify_waiting: false,
         }
@@ -221,11 +223,14 @@ fn definitions() -> Vec<Definition> {
             "Branch name rule",
             "Type a rule for branch names. It is saved but does not name branches yet. An empty answer clears it.",
         ),
-        text(
-            "session.titleRule",
-            "Session title rule",
-            "Type a title template using {request}, {repo} or {run}. An empty answer keeps the harness title.",
-        ),
+        Definition {
+            default: json!(DEFAULT_SESSION_TITLE_RULE),
+            ..text(
+                "session.titleRule",
+                "Session title rule",
+                "Type a label template using {label}, {request}, {repo} or {run}. An empty answer turns off automatic session titles.",
+            )
+        },
         Definition {
             key: "questions.level",
             title: "Planning questions",
@@ -281,15 +286,22 @@ fn valid_text(key: &str, text: &str) -> bool {
     {
         return false;
     }
-    key != "session.titleRule" || fill_session_rule(text, "", "", "").is_some()
+    key != "session.titleRule" || fill_session_rule(text, "", "", "", "").is_some()
 }
 
-fn fill_session_rule(mut rule: &str, request: &str, repo: &str, run: &str) -> Option<String> {
+fn fill_session_rule(
+    mut rule: &str,
+    label: &str,
+    request: &str,
+    repo: &str,
+    run: &str,
+) -> Option<String> {
     let mut title = String::new();
     while let Some(index) = rule.find(['{', '}']) {
         title.push_str(&rule[..index]);
         let (placeholder, rest) = rule[index..].split_once('}')?;
         title.push_str(match placeholder {
+            "{label" => label,
             "{request" => request,
             "{repo" => repo,
             "{run" => run,
@@ -306,7 +318,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, and default, close-calls or every-choice for questions.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, and default, close-calls or every-choice for questions.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -452,7 +464,13 @@ impl Settings {
         Self::read_for_run(path, false)
     }
 
-    pub(crate) fn session_title(&self, request: &str, repo: &Path, run: &str) -> Option<String> {
+    pub(crate) fn session_title(
+        &self,
+        request: &str,
+        repo: &Path,
+        run: &str,
+        ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
+    ) -> Option<String> {
         if self.session_title_rule.is_empty() {
             return None;
         }
@@ -460,8 +478,17 @@ impl Settings {
             .file_name()
             .map(|name| name.to_string_lossy())
             .unwrap_or_default();
-        let request = scrub_title(first_title_line(request));
-        let title = fill_session_rule(&self.session_title_rule, &request, &repo, run)?;
+        let label = if self.session_title_rule.contains("{label}") {
+            crate::session_title::request_label(request, ticket_title)
+        } else {
+            String::new()
+        };
+        let request = if self.session_title_rule.contains("{request}") {
+            scrub_title(first_title_line(request))
+        } else {
+            String::new()
+        };
+        let title = fill_session_rule(&self.session_title_rule, &label, &request, &repo, run)?;
         Some(short_title(&title))
     }
     fn read_for_run(path: &Path, legacy_only: bool) -> Result<Self, Refusal> {
@@ -934,7 +961,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
     let value = match_answer(&definition, answer).ok_or_else(|| {
         if definition.is_text() {
             let placeholders = if key == "session.titleRule" {
-                " Use only {request}, {repo} and {run} as placeholders."
+                " Use only {label}, {request}, {repo} and {run} as placeholders."
             } else {
                 ""
             };

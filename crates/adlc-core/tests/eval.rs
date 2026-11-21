@@ -38,7 +38,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         file,
         r#"{
         "pullRequest":{"draft":true,"titleRule":"Start with a verb"},
-        "branch":{"nameRule":"topic"},"session":{"titleRule":"{request}"},
+        "branch":{"nameRule":"topic"},"session":{"titleRule":"Personal override"},
         "questions":{"level":"every-choice"},"notify":{"waiting":true}
     }"#,
     )]);
@@ -47,7 +47,7 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         json!({"request":"Export rows"}),
     ));
     assert_eq!(started["ok"], true, "{started}");
-    assert!(started.get("sessionTitle").is_none(), "{started}");
+    assert_eq!(started["sessionTitle"], "Export rows · plan", "{started}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
@@ -60,8 +60,14 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         ))
     };
     let configured = next(&mut model);
-    model.replay(vec![support::model::Call::write(file, "{}")]);
-    assert_eq!(next(&mut model), configured);
+    assert_eq!(
+        configured["sessionTitle"], started["sessionTitle"],
+        "{configured}"
+    );
+    for settings in [r#"{"session":{"titleRule":""}}"#, "{}"] {
+        model.replay(vec![support::model::Call::write(file, settings)]);
+        assert_eq!(next(&mut model), configured);
+    }
 }
 
 #[cfg(unix)]
@@ -98,6 +104,48 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
     assert!(last["step"].is_null(), "{last}");
     stub.expect(&model.repo, &[]);
     assert!(events(model.log(run)).is_empty());
+}
+
+#[test]
+fn finished_eval_session_title_rejects_even_a_recorded_pass() {
+    use support::model::{Call, Model, note_path};
+    let model = Model::new("eval-finished-title");
+    let (_, config) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let mut model = model.with_env(vec![("ADLC_NEXT_EVAL", config.to_str().unwrap().into())]);
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    let repo = git::discover(&model.repo).unwrap();
+    let dir = state::run_dir(&repo.common_dir, run);
+    let head = git_text(&model.repo, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        dir.join("pull-request.json"),
+        json!({"number":470,"headSha":head.trim()}).to_string(),
+    )
+    .unwrap();
+    let mut last = Value::Null;
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        model.replay(vec![Call::write(note_path(run, step), "finished\n")]);
+        last = model.one(Call::send("done"));
+        assert_eq!(last["ok"], true, "{last}");
+    }
+    assert!(last["step"].is_null(), "{last}");
+    assert_eq!(
+        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{last}"
+    );
+    let state = dir.join("state.json");
+    let mut recorded: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_ne!(recorded["close"]["result"], "pass", "{recorded}");
+    recorded["close"] =
+        json!({"result":"pass","branch":repo.branch.unwrap(),"subject":head.trim()});
+    std::fs::write(state, recorded.to_string()).unwrap();
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(
+        status["sessionTitle"], "Export rows · PR #470 · not certified",
+        "{status}"
+    );
 }
 
 #[test]
@@ -1254,7 +1302,10 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             assert_eq!(answers[0].by, state::AnswerBy::Eval);
         } else {
             assert_eq!(reply["waitingFor"], "owner", "{reply}");
-            assert_eq!(reply["questions"], json!([question]), "{reply}");
+            let mut expected = question.clone();
+            expected["dispatch"] =
+                json!({"title":"question: In src/rows.rs, empty input returns None,"});
+            assert_eq!(reply["questions"], json!([expected]), "{reply}");
         }
     }
 }
@@ -2344,7 +2395,10 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     let reply = ask(&e, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["dispatch"]["model"].is_null(), "{reply}");
-    assert_eq!(reply["instruction"], "Continue with the builder.");
+    assert_eq!(
+        reply["instruction"],
+        "Continue with the builder. Pass dispatch.title as the subagent tool's description."
+    );
     assert_eq!(reply["dispatch"]["role"], "builder");
     assert_eq!(reply["step"], "questions");
     assert_eq!(reply["position"], json!([1, 1]));

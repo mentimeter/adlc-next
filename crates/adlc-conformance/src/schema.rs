@@ -380,6 +380,7 @@ pub const SPECS: &[Spec] = &[
                 &[
                     req("gatewayModel", nullable("gatewayModel")),
                     req("role", Ty::NonEmptyStr),
+                    req("title", Ty::NonEmptyStr),
                     req("model", nullable("model")),
                     req("agent", nullable("agent")),
                     req("effort", nullable("effort")),
@@ -1297,6 +1298,14 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 // `"nudge": null` means the reply must hold no nudge.
                 opt("nudge", Ty::Null),
                 opt("nudgeIncludes", Ty::StrList),
+                opt(
+                    "sessionTitle",
+                    if step["expect"]["sessionTitle"].is_null() {
+                        Ty::Null
+                    } else {
+                        Ty::NonEmptyStr
+                    },
+                ),
                 opt("textNonEmpty", Ty::Bool),
                 opt("refusal", Ty::Bool),
                 opt("nextIncludes", Ty::StrList),

@@ -443,6 +443,11 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
             "{reply}"
         );
         assert_eq!(
+            reply["dispatch"]["title"],
+            format!("review · {id}"),
+            "{reply}"
+        );
+        assert_eq!(
             reply["dispatch"]["model"].is_null(),
             expected == "unknown",
             "{reply}"

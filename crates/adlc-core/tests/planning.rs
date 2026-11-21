@@ -679,6 +679,33 @@ fn two_formats() -> Value {
 }
 
 #[test]
+fn planning_packet_names_its_planner_and_each_question_dispatch() {
+    let (mut model, run) = start("planning-dispatch-titles");
+    assert_eq!(
+        model.one(Call::send("next"))["dispatch"]["title"],
+        "plan · planner"
+    );
+    let mut questions = two_formats();
+    questions[0]["text"] = json!("Which `file_format()` should we export?");
+    option_questions(&mut model, &run, questions);
+    let packet = model.one(Call::send("next"));
+    assert_eq!(
+        packet["questions"][0]["dispatch"]["title"],
+        "question: Which should we export?"
+    );
+    assert_eq!(
+        packet["questions"][1]["dispatch"]["title"],
+        "question: Add a header row?"
+    );
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("question's dispatch.title")
+    );
+}
+
+#[test]
 fn packet_tells_the_agent_to_number_options_and_never_choose() {
     let (mut model, run) = start("planning-numbered-instruction");
     option_questions(&mut model, &run, two_formats());
@@ -1769,7 +1796,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "done",
         json!({"step":"plan", "session":"s-retry"}),
     ));
-    assert_packet(&reply, "questions", [2, 7]);
+    support::model::assert_untitled_packet(&reply, "questions", [2, 7]);
     assert_eq!(reply["questions"][0]["id"], "D1");
     assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
 }

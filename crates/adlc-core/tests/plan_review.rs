@@ -965,6 +965,7 @@ fn off_keeps_the_approval_packet() {
     }
   ],
   "run": "<run>",
+  "sessionTitle": "⏳ Export rows · plan approval",
   "step": "plan-approval",
   "waitingFor": "owner"
 }"####;

@@ -130,6 +130,10 @@ The override wins if both are set. A script is only as safe as the files it read
 7. `adlc-next dashboard` in a terminal lists your runs and shows which ones wait for you.
 8. `adlc-next stop` in a terminal, on the run's branch, stops its open run. Type `stop` to confirm.
 
+The session title shows the issue or request, the live step, and `⏳` while waiting for you. After the pull-request
+step it shows the PR number and whether the run is certified. Renamed titles stay after the first 30 seconds of
+automatic titling. To turn off updates, run `adlc-next settings set session.titleRule ""`.
+
 ## Going back to the earlier tool
 
 You can go back to the earlier tool at any time. adlc-next does not change it, and both can stay installed.

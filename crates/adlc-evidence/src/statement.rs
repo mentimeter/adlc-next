@@ -125,6 +125,9 @@ pub struct CloseRun<'a> {
 pub struct CloseReport {
     pub event: String,
     pub commit: Option<String>,
+    /// The exact change commit used when issuing this certificate.
+    #[serde(skip)]
+    pub subject: Option<String>,
     pub pushed: bool,
     pub message: String,
     pub next: String,

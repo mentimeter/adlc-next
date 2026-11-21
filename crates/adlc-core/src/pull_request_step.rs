@@ -518,7 +518,7 @@ pub fn check(ctx: &CheckCtx) -> Outcome {
         .eval
         .map_or(settings.pull_request_hold, |m| m.holds_pull_request())
     {
-        return Outcome::Pass;
+        return Outcome::PullRequestHeld;
     }
     match GitHubPullRequests::from_env(ctx.top) {
         Ok(host) => check_with(ctx, &host, &settings),

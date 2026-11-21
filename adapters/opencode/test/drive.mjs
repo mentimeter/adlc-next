@@ -59,11 +59,18 @@ syncBuiltinESMExports();
 const scale = options.clockScale ?? 1, epoch = nativeNow();
 const real = new Set(options.realTimeouts ?? []);
 let timerCount = 0, manualTime = options.manualClock ? epoch : undefined;
+const graceTimers = [];
 // Backoff tests advance Date.now() without changing request timers or action deadlines.
 Date.now = () => manualTime ?? epoch + (nativeNow() - epoch) / scale;
 globalThis.setTimeout = (callback, ms, ...args) => {
   const unscaled = timerCount++ < (options.realFirst ?? 0) || real.has(ms);
-  timers.push(ms); return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
+  timers.push(ms);
+  if (manualTime !== undefined && ms === 30000) {
+    const timer = { due: manualTime + ms, fire: () => callback(...args), unrefed: false, unref() { this.unrefed = true; return this; } };
+    graceTimers.push(timer);
+    return timer;
+  }
+  return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
 };
 // A data URL runs plain JavaScript in index.ts on Node without a TS loader.
 const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
@@ -80,6 +87,13 @@ try {
       if (action.kind === "advance-clock") {
         if (manualTime === undefined) throw new Error("advance-clock requires manualClock");
         manualTime += action.ms;
+        for (let i = graceTimers.length - 1; i >= 0; i--) {
+          if (graceTimers[i].due > manualTime) continue;
+          const [timer] = graceTimers.splice(i, 1);
+          if (!timer.unrefed) throw new Error("The grace timer must not keep the adapter alive");
+          timer.fire();
+        }
+        await new Promise(setImmediate);
       }
       const value = action.kind === "clock" || action.kind === "advance-clock" ? Date.now() : action.kind === "timers" ? timers.splice(0) : action.kind === "core" ? core.splice(0) : await Promise.race([
         action.kind === "serve-spawns" ? spawns : fake.drive(action), new Promise((_, reject) => {

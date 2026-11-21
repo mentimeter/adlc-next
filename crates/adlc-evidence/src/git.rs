@@ -2,6 +2,7 @@ use crate::{Digest, Error};
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {
@@ -51,6 +52,54 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         written.map_err(io_error)?;
     }
     Ok(out)
+}
+
+fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<Output> {
+    use std::io::{self, Read};
+    use std::sync::mpsc;
+    const LIMIT: usize = 64 * 1024;
+    let timed_out = || io::Error::from(io::ErrorKind::TimedOut);
+    if Instant::now() >= deadline {
+        return Err(timed_out());
+    }
+    let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (send, receive) = mpsc::channel();
+    let result = (|| {
+        std::thread::Builder::new().spawn(move || {
+            let mut bytes = Vec::new();
+            let read = stdout.take((LIMIT + 1) as u64).read_to_end(&mut bytes);
+            let _ = send.send(read.map(|_| bytes));
+        })?;
+        let stdout = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timed_out())??;
+        if stdout.len() > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Git read exceeded its output limit",
+            ));
+        }
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: vec![],
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timed_out());
+            }
+            std::thread::sleep(Duration::from_millis(2).min(remaining));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = std::thread::Builder::new().spawn(move || child.wait());
+    }
+    result
 }
 
 fn io_error(e: std::io::Error) -> Error {
@@ -148,6 +197,35 @@ pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Er
         ),
         "Repair the ref or repository, then retry.",
     ))
+}
+
+/// Read an exact, current commit ref locally and within the caller's deadline.
+pub fn local_commit_ref(
+    repo: &Path,
+    name: &str,
+    deadline: Instant,
+) -> Result<Option<String>, Error> {
+    let mut command = crate::git_read_command(repo)?;
+    command
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objecttype) %(objectname)",
+            "--",
+            name,
+        ])
+        .stdout(Stdio::piped());
+    let out = bounded_output(&mut command, deadline).map_err(io_error)?;
+    if !out.status.success() {
+        return Err(io_error(std::io::Error::other(
+            "Cannot resolve the local ref",
+        )));
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|e| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+    Ok(text.lines().find_map(|line| {
+        let (actual, oid) = line.split_once(" commit ")?;
+        (actual == name).then(|| oid.to_owned())
+    }))
 }
 
 pub(crate) fn update(
@@ -300,6 +378,17 @@ pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_git_output_stops_at_the_deadline() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 30"]).stdout(Stdio::piped());
+        let started = Instant::now();
+        let error = bounded_output(&mut command, started + Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 
     fn subject(repo: &Path, head: &str, base: Option<&str>) -> Result<Digest, Error> {
         super::subject(

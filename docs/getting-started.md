@@ -107,6 +107,12 @@ In OpenCode, or in OpenChamber connected to that server, type:
 ```
 
 The agent plans, writes tests and code, and handles review. The core runs checks itself.
+The session title shows the issue or request and the current step. `⏳` means the run is waiting for you.
+After the pull-request step the title shows the PR number and whether the run is certified.
+The first update replaces any title set before the run started. If you rename the session after the 30-second
+auto-title grace period, the adapter keeps your title.
+To turn off updates, run `adlc-next settings set session.titleRule ""`.
+
 Answer questions when asked. When the plan needs your approval, OpenCode shows an approval prompt in the chat
 that started the run. It lists the part of the plan you approve and links to the full spec.
 Pick **Approve** to sign the plan with your git signing key, or **Change** to ask for edits.

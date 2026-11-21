@@ -57,6 +57,13 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
+  if (mode === "session-titles" && r.op !== "tool-before") {
+    reply.sessionTitle = {
+      start: "#123 · plan", next: "#123 · build", status: "#123 · build",
+      done: "#123 · review", answer: "#123 · verify", why: "Not a title update",
+      "turn-ended": "#123 · PR #470 · certified",
+    }[r.op];
+  }
   if ((mode === "away-wake" || mode === "late-away-wake") && r.op === "turn-ended") {
     if (!awayAsked) { reply.wakeAfterMs = 5000; awayAsked = true; }
     else reply.nudge = "Answered while you were away: D1: CSV. Call adlc_next with action next.";
