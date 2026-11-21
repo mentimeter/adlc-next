@@ -1426,3 +1426,45 @@ fn snapshot_supports_a_repository_without_head() {
 }
 #[path = "support/lint_packet.rs"]
 mod lint_packet;
+
+#[test]
+fn large_generated_diffs_become_a_stub_next_to_their_source() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "dist/** linguist-generated\n");
+    repo.write("dist/big.js", "old\n");
+    repo.write("dist/small.js", "old\n");
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Generated base",
+        ],
+    );
+    let base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    let big = "x".repeat(adlc_review::packet::GENERATED_STUB_BYTES);
+    repo.write("dist/big.js", &format!("{big}\n"));
+    repo.write("dist/small.js", "new\n");
+    let diff = |packet: &Packet, path: &str| {
+        packet
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .diff
+            .clone()
+    };
+    // A generated-only change may be a hand edit, so it stays in full.
+    let alone = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert!(diff(&alone, "dist/big.js").contains(&big));
+    repo.write("src/a.rs", "source change\n");
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    let stub = diff(&packet, "dist/big.js");
+    assert!(stub.contains("linguist-generated"), "{stub}");
+    assert!(!stub.contains(&big));
+    assert!(diff(&packet, "dist/small.js").contains("+new"));
+    assert!(diff(&packet, "src/a.rs").contains("+source change"));
+}

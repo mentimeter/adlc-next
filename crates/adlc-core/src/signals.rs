@@ -1189,12 +1189,13 @@ pub(crate) fn start(
             from: Source::Branch,
             reason: "This branch already has committed work that no run has checked.".into(),
         }]);
-        let diff = adlc_signals::diff_between(
+        let mut diff = adlc_signals::diff_between(
             &repo.top,
             work["base"].as_str().unwrap(),
             work["head"].as_str().unwrap(),
         )
         .map_err(diff_failure)?;
+        adlc_signals::mark_generated(&repo.top, work["base"].as_str().unwrap(), &mut diff);
         if !existing_test_change_details(&diff)?.is_empty() {
             signals.merge([existing_test_signal()]);
         }
@@ -1359,7 +1360,10 @@ pub(crate) fn after_judgment(
     if current.is_none() {
         added.push(adlc_signals::config_unavailable());
     }
-    let diff = adlc_signals::read_diff(&repo.top, base).map_err(diff_failure)?;
+    let mut diff = adlc_signals::read_diff(&repo.top, base).map_err(diff_failure)?;
+    if let Some(base) = base {
+        adlc_signals::mark_generated(&repo.top, base, &mut diff);
+    }
     let mut outcome = adlc_signals::diff_rules(&diff, &rules);
     outcome.undecided.retain(|u| {
         !run.signals
@@ -1915,6 +1919,7 @@ mod existing_test_change_tests {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                generated: false,
             }],
         }
     }

@@ -9,7 +9,9 @@ pub mod steps;
 pub use adlc_paths::config::ConfigError;
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
-pub use diff::{WorkingFileError, diff_between, diff_between_matching};
+pub use diff::{
+    WorkingFileError, diff_between, diff_between_matching, generated_paths, mark_generated,
+};
 pub use rules::{
     config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,
     spec_path_signals,
@@ -229,6 +231,8 @@ pub struct FileChange {
     pub binary: bool,
     pub mode_changed: bool,
     pub symlink_changed: bool,
+    /// The run's base marks the path `linguist-generated`. A `.gitattributes` file never is.
+    pub generated: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {

@@ -192,6 +192,7 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             binary,
             mode_changed,
             symlink_changed: modes.get(path).is_some_and(|mode| mode == b"120000"),
+            generated: false,
         });
     }
     Ok(Some(DiffSnapshot {

@@ -11,6 +11,7 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                generated: false,
             }],
         },
         &RepoRules::default(),

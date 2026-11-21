@@ -128,9 +128,51 @@ pub fn diff_between_matching(
             binary,
             mode_changed,
             symlink_changed: symlink_changed(before, after),
+            generated: false,
         });
     }
     Ok(Diff { files })
+}
+
+/// Sets [`FileChange::generated`] from the base's `linguist-generated` marks. Only the
+/// signal rules need it, so the diff readers leave it unset. A failed read marks nothing.
+pub fn mark_generated(top: &Path, base: &str, diff: &mut Diff) {
+    if let Ok(reader) = Git::new(top)
+        && let Ok(rules) = CommittedRules::new(&reader, base)
+    {
+        rules.mark_generated(diff);
+    }
+}
+
+/// The changed paths that the base marks generated, when another changed path is not.
+/// A failed read gives none, so every path follows the normal rules.
+pub fn generated_paths(
+    top: &Path,
+    base: &str,
+    paths: &[String],
+) -> std::collections::BTreeSet<String> {
+    let mut diff = Diff {
+        files: paths
+            .iter()
+            .map(|path| FileChange {
+                path: path.clone(),
+                status: Status::Modified,
+                old: None,
+                new: None,
+                binary: false,
+                mode_changed: false,
+                symlink_changed: false,
+                generated: false,
+            })
+            .collect(),
+    };
+    mark_generated(top, base, &mut diff);
+    let exempt = crate::rules::generated_exempt(&diff);
+    diff.files
+        .into_iter()
+        .filter(|file| exempt && file.generated)
+        .map(|file| file.path)
+        .collect()
 }
 
 fn symlink_changed(before: &str, after: &str) -> bool {
@@ -475,6 +517,47 @@ impl CommittedRules {
         Ok(transformed)
     }
 
+    /// Paths the base marks `linguist-generated`, from the base's own attribute files.
+    fn generated(&self, paths: &[u8]) -> io::Result<HashSet<Vec<u8>>> {
+        let output = self.git.run_input(
+            &[
+                "check-attr",
+                "--cached",
+                "--stdin",
+                "-z",
+                "linguist-generated",
+            ],
+            Some(paths),
+        )?;
+        let fields: Vec<_> = output.split(|b| *b == 0).collect();
+        Ok(fields[..fields.len().saturating_sub(1)]
+            .chunks_exact(3)
+            .filter(|triple| !matches!(triple[2], b"unspecified" | b"unset" | b"false"))
+            .filter(|triple| {
+                triple[0].rsplit(|b| *b == b'/').next() != Some(b".gitattributes".as_slice())
+            })
+            .map(|triple| triple[0].to_vec())
+            .collect())
+    }
+
+    /// A failed attribute read marks no path, so every file follows the normal rules.
+    fn mark_generated(&self, diff: &mut Diff) {
+        let mut paths = vec![];
+        for file in &diff.files {
+            paths.extend_from_slice(file.path.as_bytes());
+            paths.push(0);
+        }
+        if paths.is_empty() {
+            return;
+        }
+        let Ok(generated) = self.generated(&paths) else {
+            return;
+        };
+        for file in &mut diff.files {
+            file.generated = generated.contains(file.path.as_bytes());
+        }
+    }
+
     fn working_reader(&self, reader: &Git) -> io::Result<Git> {
         let path = reader.run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
         let path = path.strip_suffix(b"\n").unwrap_or(&path);
@@ -798,6 +881,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 binary: true,
                 mode_changed,
                 symlink_changed: symlink_changed(old_mode, new_mode),
+                generated: false,
             });
             continue;
         }
@@ -854,6 +938,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             binary,
             mode_changed,
             symlink_changed: symlink_changed(old_mode, new_mode),
+            generated: false,
         });
     }
     let mut untracked = git(&["ls-files", "--others", "-z"])?;
@@ -900,6 +985,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 binary: true,
                 mode_changed: false,
                 symlink_changed: false,
+                generated: false,
             });
             continue;
         }
@@ -914,6 +1000,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             binary,
             mode_changed,
             symlink_changed: false,
+            generated: false,
         });
     }
     Ok(Diff { files })

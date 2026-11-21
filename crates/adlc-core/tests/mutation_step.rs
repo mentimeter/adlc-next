@@ -335,6 +335,52 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
 }
 
 #[test]
+fn files_the_base_marks_generated_are_not_mutated() {
+    let mut s = Scenario::with_files(
+        "mutation-generated",
+        true,
+        "",
+        &[
+            (".gitattributes", "src/generated.rs linguist-generated\n"),
+            ("src/generated.rs", "pub fn table() -> u8 {\n    1\n}\n"),
+        ],
+    );
+    std::fs::write(s.top.join("tests/free.rs"),"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert!(shipping_fee(0, false) < 100);\n}\n").unwrap();
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
+    assert_eq!(s.done()["step"], "build");
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    std::fs::write(
+        s.top.join("src/generated.rs"),
+        "pub fn table() -> u8 {\n    2\n}\n",
+    )
+    .unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    assert_eq!(s.done()["step"], "mutation");
+    s.done();
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
+            .unwrap();
+    assert!(
+        report["skipped"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"file":"src/generated.rs","reason":"generated"})),
+        "{report}"
+    );
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty(), "{report}");
+    assert!(
+        mutants.iter().all(|m| m["file"] != "src/generated.rs"),
+        "{report}"
+    );
+}
+
+#[test]
 fn existing_unfrozen_test_cannot_be_edited_during_mutation() {
     let mut s = prepared("mutation-existing-test");
     let file = s.top.join("tests/passing.rs");

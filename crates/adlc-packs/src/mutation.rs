@@ -876,18 +876,26 @@ fn check_inner(
             ).with_cause("code-changed"));
         }
         let paths = changed.paths.clone();
+        let marked = adlc_signals::generated_paths(ctx.top, &base, &paths);
         let lines = paths
             .iter()
-            .filter(|file| !is_test(packs, file) && packs.iter().any(|pack| pack.owns(file)))
+            .filter(|file| {
+                !is_test(packs, file)
+                    && !marked.contains(*file)
+                    && packs.iter().any(|pack| pack.owns(file))
+            })
             .map(|file| Ok((file, changed.changed_lines(file)?)))
             .collect::<Result<BTreeMap<_, _>, PackError>>()?;
         let mut generated = Generated::default();
-        generated.skipped.extend(
-            paths
-                .iter()
-                .filter(|file| is_test(packs, file))
-                .map(|file| skipped_test(file)),
-        );
+        generated.skipped.extend(paths.iter().filter_map(|file| {
+            if is_test(packs, file) {
+                Some(skipped_test(file))
+            } else if marked.contains(file) {
+                Some(json!({"file":file,"reason":"generated"}))
+            } else {
+                None
+            }
+        }));
         for pack in packs {
             let mut inputs = Vec::new();
             for (file, lines) in &lines {

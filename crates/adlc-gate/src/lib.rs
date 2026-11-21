@@ -74,12 +74,14 @@ fn verify_scoped(
     let mut eval_seen = false;
     let checked = (|| {
         let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
-        let diff = adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
-            git::error(
-                "Cannot read the committed diff; fetch base and head objects.",
-                git::HISTORY_NEXT,
-            )
-        })?;
+        let mut diff =
+            adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
+                git::error(
+                    "Cannot read the committed diff; fetch base and head objects.",
+                    git::HISTORY_NEXT,
+                )
+            })?;
+        adlc_signals::mark_generated(&view.path, &merge, &mut diff);
         let (id, ticket) = ticket::find(&view.path, &view.head, &diff)?;
         git.certificate(&view.path, &id)?;
         eval_seen = adlc_evidence::read_chain(&view.path, &id)?

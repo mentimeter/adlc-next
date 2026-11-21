@@ -97,6 +97,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                generated: false,
             },
             FileChange {
                 path: "copy.rs".into(),
@@ -106,6 +107,7 @@ fn rule_signal_is_never_asked_or_dropped() {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                generated: false,
             },
         ],
     };
