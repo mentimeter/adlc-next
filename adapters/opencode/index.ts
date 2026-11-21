@@ -1,8 +1,7 @@
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
   "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
-  async setup(ctx) { const install =
-  "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. The plugin retries on a later call."; const recover =
-  "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done."; const slow = op =>
+  async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
+  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done."; const slow = op =>
   `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`; const cwd =
   ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false }); const bin = () => { try
   { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => { const p = JSON.parse(text(new
@@ -61,14 +60,14 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true;
   calls.set(id, entry); } if (tool === "subagent") { const { agent, model, prompt } = e.input ?? {}; entry.dispatch = { call: e.id, startedAt: entry.at,
   agent: agent ?? null, model: model ?? null, briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null }; } });
-  // A person's answer to the core's approval prompt goes to `adlc-next approve --chat`; its text replaces the tool result.
 const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
   p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
   p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); }); await ctx.tool.hook("execute.after", async e => {
-  const dispatch = calls.get(callID(e))?.dispatch; finish(e); const { result } = e, child = e.tool === "subagent" && (result?.output?.sessionID ??
-  result?.metadata?.sessionID); if (dispatch && typeof child === "string" && child) void report(child, e.sessionID, dispatch, []).catch(() => {}); if (e.tool
-  !== "question" || e.status !== "completed" || !result) return; const r = await chat({ session: e.sessionID, input: e.input, answers: result.output?.answers
-  }); if (r?.text) result.content = [{ type: "text", text: r.text }]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check
+  const dispatch = calls.get(callID(e))?.dispatch; finish(e); const { result, sessionID } = e, child = e.tool === "subagent" && (result?.output?.sessionID ??
+  result?.metadata?.sessionID); if (dispatch && typeof child === "string" && child) void report(child, sessionID, dispatch, []).catch(() => {}); if
+  (e.status !== "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r = await chat({
+  ...result.output, session: sessionID, tool: e.tool, input: e.input }); if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []),
+  { type: "text", text: r.text }]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check
   = false) => { if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
   (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
   (check ? !last?.grace : last?.title === title)) return; if (check) title = last.title; const { title: current } = await ctx.session.get({ sessionID }),
@@ -76,10 +75,11 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
   30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
   }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
-  false, commandExpansion: true, approvalPrompt: true, usage: true }; await ctx.tool.transform(editor => editor.add({ name: "adlc_next", options: { codemode:
-  false }, description: "Follow the core's step packet. Relay questions and refusals word for word.", input: { type: "object", properties: { action: { type:
-  "string", enum: ["start", "next", "done", "answer", "status", "why"] }, request: { type: "string" }, run: { type: "string" }, step: { type: "string" },
-  question: { type: "string" }, text: { type: "string" }, }, required: ["action"], additionalProperties: false }, execute: async ({ action, ...args },
+  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; await ctx.tool.transform(editor => editor.add({
+  name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.", input: { type:
+  "object", properties: { action: { type: "string", enum: ["start", "next", "done", "answer", "status", "why", "confirm"] }, request: { type: "string" },
+  run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" }, kind: { type: "string" },
+  params: { type: "object" }, reason: { type: "string" }, }, required: ["action"], additionalProperties: false }, execute: async ({ action, ...args },
   context) => { const { sessionID } = context; if (action === "start" && requests.has(sessionID)) args.request = requests.get(sessionID); if (action ===
   "done") { const key = scope(context), until = Date.now() + 120000; try { await new Promise(resolve => setTimeout(resolve, 0)); for (;;) { prune(); if
   (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break; if (context.signal.aborted) throw new

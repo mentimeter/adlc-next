@@ -648,7 +648,7 @@ fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
             timeout(baseline).as_millis(),
             received
         ),
-        "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run.",
+        "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run with the `confirm` action.",
     )
 }
 pub(crate) fn resumes(cached: Option<&Value>, key: &str) -> bool {

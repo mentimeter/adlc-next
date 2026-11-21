@@ -747,6 +747,67 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
 }
 
 #[test]
+fn eval_process_refuses_confirmations() {
+    let repo = support::scratch_repo("eval-confirmation");
+    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&e);
+    for kind in ["stop", "setting", "archive", "skip-team-review"] {
+        let reply = ask(
+            &e,
+            "confirm",
+            json!({"kind":kind,"params":{},"reason":"Test"}),
+        );
+        assert_eq!(reply["refusal"]["code"], "eval-approval", "{kind}: {reply}");
+    }
+}
+
+#[test]
+fn real_process_cannot_request_settings_confirmation_for_an_eval_session() {
+    let repo = support::scratch_repo("eval-real-confirmation");
+    let (eval, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&eval);
+    let real = Engine::new(repo, steps::stubs());
+    let reply = ask(
+        &real,
+        "confirm",
+        json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}),
+    );
+    assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
+}
+
+#[test]
+fn guard_denies_answer_seeking_pages_in_an_eval_run() {
+    let repo = support::scratch_repo("eval-guard-page");
+    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&e);
+    for args in [
+        json!({"parameters":{"awaitAnswer":true}}),
+        json!({"answerLater":true}),
+        json!({"share":{"recipients":["reader"]}}),
+    ] {
+        let reply = ask(
+            &e,
+            "tool-before",
+            json!({"tool":"openchamber_render","args":args}),
+        );
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Eval runs cannot ask"),
+            "{reply}"
+        );
+    }
+    let status = ask(&e, "status", json!({}));
+    assert_eq!(
+        status["interventions"],
+        json!({"harness-question":{"deny":3}}),
+        "{status}"
+    );
+}
+
+#[test]
 fn guard_denies_harness_questions_without_waiting_for_a_busy_eval_run() {
     let repo = support::scratch_repo("eval-guard-busy");
     let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));

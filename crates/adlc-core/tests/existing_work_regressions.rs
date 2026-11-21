@@ -30,7 +30,7 @@ fn extra_work_tests_that_pass_at_head_are_refused() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, stop this run, commit these tests, and start again."
+        "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, ask the owner to stop this run with the `confirm` action, commit these tests, and start again."
     );
     assert!(run.dir().join("output/base-proof/run-c1.log").exists());
     assert!(run.dir().join("output/base-proof/run-c2.log").exists());

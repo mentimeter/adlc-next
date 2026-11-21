@@ -912,12 +912,12 @@ The shell guard's allowance requires that exact core path (quoted or unquoted), 
 value or label matching the CLI; multiword labels require quotes. `worktree.mode` is allowed with or without an open
 run. `pullRequest.hold` and `owner.away off` are allowed only when neither the session nor any ancestor holds an open run.
 The guard denies an agent's `settings set owner.away` to any value but `off`, including without an open run; the denial
-names the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
+names the `confirm` action and the person's terminal command. This guard reads the command text. The agent runs as the same user, so it is not a
 trust boundary: an away answer is marked `by: away` and is listed in the approval request, which a person still signs.
 The same check covers shell wrappers and command-like arguments of unmapped tools. At `questions` and `plan-approval`,
 a recognized read-only session call (§8) can name a setting in its search data without being a settings change.
 The call still passes all other checks. A session with a parent cannot change any personal setting, including when no
-run is open. These denials tell the person to run the command in a terminal, or retry without an open run. Bare binary
+run is open. These denials name `confirm`, the terminal command, or retrying without an open run. Bare binary
 names, assignments, wrappers and chained commands keep the usual guard.
 
 **Proposed (#464, #465, #468, #469).** One entry point holds the settings flow: the skill `adlc-next-user-config`,
@@ -932,7 +932,7 @@ answer only, and their `apply.args` end with the placeholder `<text>`, which the
 answer as one shell-quoted word. The guard allows a text setting for any single quoted value, with the same
 open-run rule as `pullRequest.hold`. Settings that weaken a check are a person's: like `owner.away`, the guard denies
 an agent's `settings set approval.express` to any value but `false`, and `settings set planReview.team` to any
-value but `true`, with or without an open run; the denial names the person's terminal command. The guard reads
+value but `true`, with or without an open run; the denial names `confirm` and the person's terminal command. The guard reads
 the unquoted shell words of a `settings set` command, and denies agent writes to the resolved personal settings
 file, with or without an open run. It is still not a trust boundary: the gate's `gate.allowExpress` (§10) and the
 `by: express` record are.
@@ -944,9 +944,9 @@ The chat prompt check requires this block inside the shown plan text.
 
 - **Terminal:** `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the person to
   type `approve`. **Proposed (#464).** `adlc-next approve --without-team-review` first records that the owner continues
-  without the open team review (§6), then asks for the same approval. Only a person in a terminal can choose it; the
-  shell guard denies it to agents as it denies `approve`. The choice holds for the current covered plan, even when the
-  person then cancels; it is not part of the statement.
+  without the open team review (§6), then asks for the same approval. The shell guard denies it to agents as it denies
+  `approve`. **Proposed (#532).** The owner can instead confirm `skip-team-review` in chat. Either choice holds for the
+  current covered plan, even when the person then cancels approval; it is not part of the statement.
 - **Chat (proposed, #276):** with an adapter that reports `approvalPrompt` (§8), the step packet carries the prompt
   (§7.2). The agent shows it with the harness's own question prompt, which only the person's client answers. The
   person answers in the chat that holds the run, or in an ancestor of it (the chat that started the
@@ -984,14 +984,21 @@ The chat prompt check requires this block inside the shown plan text.
   terminal to approve. The signed statement is unchanged. The `plan-approved` run log entry has `source: chat-typed`
   and `words` with the cleaned, capped answer, plus `judge` with the model ID when the judge decided. A click still
   logs `source: chat`. The adapter sends only the answer text, so the exact option label `Approve` is treated as
-  a click. Eval runs and eval processes cannot use chat approval.
+  a click. **Proposed (#532).** Owner confirmations are stricter: a question form cannot prove a click, so no answer
+  to it confirms an action. Only the exact button on the current core-rendered confirmation page can confirm. Eval runs
+  and eval processes cannot use chat approval or confirmations.
 
   Malformed answers are reported separately from a stopped prompt. If the person stops the prompt or types `approve`
   outside it, the agent says nothing was signed, then shows the same prompt again or offers `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
-  **Proposed (#459).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
-  that ask for an answer and points the agent to the packet's `approvalPrompt` or to `adlc-next approve` in a terminal.
+  **Proposed (#459, #532).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
+  that ask for an answer when the harness has not reported `approvalPage`, and points the agent to the packet's `approvalPrompt`
+  or to `adlc-next approve` in a terminal. A page's arguments never constitute consent.
+  **Proposed (#532).** A harness with `approvalPage` receives exact page arguments for the covered plan and its notices.
+  The core accepts `Approve` only from that current page's completed render-tool result, rechecks it under the run lock and rejects
+  old or ambiguous pages. A nonempty note goes to the judge. `Change` opens the normal change flow. An unrelated page
+  signs nothing; plain chat approval still signs nothing.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
@@ -1098,6 +1105,8 @@ does not hide a readable open step. A refusal prints JSON and exits one.
 Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
 absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
 certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
+**Proposed (#532).** A person may instead confirm a stop in the chat. The confirmation shows the run, branch, step,
+request and consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path.
 
 ### 7.2 For the agent
 
@@ -1109,7 +1118,7 @@ do not re-evaluate rules. Reasons use `by`: `signal` (with `signal`), `listed`, 
 or `size` (with `rule`, `count`, `source`). Sources are `built-in`, `base` or `working`. Record the first matching
 path per rule. Unknown ids refuse `unknown-reviewer` and list known ids. Old state without choices remains readable.
 
-Four verbs (**decided**), on the command line or over the adapter:
+Agent actions (**decided**), on the command line or over the adapter: (the `confirm` action is adapter-only).
 
 | Verb | Meaning |
 |---|---|
@@ -1118,6 +1127,7 @@ Four verbs (**decided**), on the command line or over the adapter:
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | The agent reports the open step finished. The core runs its check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer, word for word. |
+| `confirm` (**Proposed #532**) | Ask the owner to confirm a stop, setting change, team-review skip or archive; the request never acts. |
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
@@ -1180,19 +1190,27 @@ catalogue omits the type, keep the existing fallback behavior. Explicit pins are
 No verb or serve op writes a `plan-approval` statement. `answer` with `approve` is refused; its next action names the
 chat prompt and `adlc-next approve`.
 
+**Proposed (#532).** `confirm` asks the owner to approve a stop, setting change, team-review skip or run archive; it
+never acts on request. A newer prompt replaces the session's pending prompt. Only the exact current page can confirm,
+once, and its result must name the render tool. An answered question form confirms nothing. Away answers must be off.
+A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
+An unreadable run state has no verifiable holder, so archive refuses and tells the owner to move the run folder manually.
+Chat archive moves only a readable state folder into the common directory's archive; it never moves an open run or
+replaces an existing archive.
+
 **Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
 Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;
 a question is due at that time plus the wait, even if away is enabled later. An already elapsed wait is due on the
-next request. Only a person in a terminal can enable away; an agent may only turn it off.
+next request. Only the owner can enable away, in a terminal or through an exact confirmation; an agent may only turn it off directly.
 At the start of `next`, `done`, `answer`, `status` and `turn-ended`,
 the core takes due recommendations through the same answer path as the owner, with `by: away`.
 An `answer` for a due question wins in that request. There is no core timer; without `turnEnded`, another
 run request must arrive. Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 Eligibility requires a matching planner question from validated `questions.json`, not just a recommendation in state.
-While questions are open and away answers are on, the packet tells the agent to show them in chat and end its turn,
-not call a blocking question tool. That turn end arms the wake. **Proposed (#502).** Otherwise it may offer the
-harness form described under `questionPrompt` below. Irrelevant questions do not load settings; a broken settings file never
-blocks the owner's own answer.
+**Proposed (#532).** The agent may ask through any available ask tool or form, or in chat. After asking in chat,
+it ends its turn. While away answers are on, the packet prefers chat or a page that lets the turn end; that turn end
+arms the wake. **Proposed (#502).** The packet may offer the harness form described under `questionPrompt` below.
+Irrelevant questions do not load settings; a broken settings file never blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
 
 **Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring
@@ -1806,6 +1824,8 @@ and `public_key` (derived at process start). Real runs have neither the eval mar
 The process and run must agree in both directions
 (`eval-mismatch`), and the config's bytes must still match the startup digest (`eval-config-changed`).
 No later operation changes the run's mode. Eval runs ignore `owner.away`.
+**Proposed (#532).** Eval processes and eval runs refuse owner confirmations. Eval runs also deny rendered pages
+that wait for or request an answer; they count these as harness-question denials.
 Changing the key file refuses `eval-key-changed`. Signing takes the key path from the process's
 `EvalMode`, never from `eval.json`. Approval lookup and run checks verify every configured-key eval
 commit with SSH allowed-signers against that process's derived public key. Unsigned commits are
@@ -1998,8 +2018,15 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
   every step, including planning.
 
 **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
-wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action asks the owner
-to run `adlc-next stop` in their terminal. Only the verb position is reserved: `answer handover-<step> stop` stays allowed.
+wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action names the `confirm`
+action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. **Proposed (#532).** A dynamic
+verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
+argument is denied, including an inherited variable or one with a known value. Only the early-exit `help`, `--help`, `-h`,
+`--version` and `-V` options allow simple variable arguments with no recorded value or an unknown value. Known values
+naming a reserved action or signing text stay denied. `status` and `why` can write run state; `dashboard`, `dash` and
+`version` pass through eval setup, which can create a temporary signing file. `report` bypasses eval setup but launches
+programs through PATH, so it is not proven read-only. Its `--run` option may appear before or after the verb; a variable
+in either position is denied. Other shell and scope checks still apply.
 
 Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
 that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.
@@ -2057,6 +2084,8 @@ Test runners, package runners and scripts are denied, even when their files are 
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
 The read tools include `question`, which shows the chat approval prompt, and `task` (`subagent` in OpenCode 2).
+**Proposed (#532).** Tools whose names end in `openchamber_render` are read tools in every step. Their arguments
+still pass the signing scan; an answer-seeking page is denied in an eval run. Rendered arguments are not consent.
 
 **Proposed (#503).** One more call is allowed in these steps: read-only session discovery. The direct form is the
 tool `openchamber` (any letter case) with arguments that hold only `action` and, if present, a `parameters` object.
@@ -2141,11 +2170,11 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
 | Duty | Request to the core | The core answers |
 |---|---|---|
-| Expose the four verbs as one tool | `start`, `next`, `done`, `answer` | A step packet or a refusal |
+| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `confirm` | A step packet, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Supply the command text | `command` | The text of `/adlc-next` |
-| Forward an answered approval prompt (proposed, #276) | `adlc-next approve --chat` with the session, the `question` arguments and the answers | Text that replaces the tool result, or `null` |
+| Forward completed questions and rendered pages (proposed, #276, #532) | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 
 - A `command` reply includes `request` only when its arguments start a run, not for empty or whitespace-only
   arguments, `bug-report`, or settings. It preserves the arguments word for word, without trimming. The adapter
@@ -2471,7 +2500,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   the adapter uses the built-in `question` tool. The client shows the session as waiting for that form.
 
 At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
-`questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `usage`. A run on a harness that lacks one still runs.
+`questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `approvalPage`, `confirmPrompt`, `usage`.
+A run on a harness that lacks one still runs. The adapter does not report `innerToolHooks`; the planning-step Code Mode
+restriction above remains in force.
 **Proposed (#502).** `questions` means the harness has a `question` form that only the person's client answers;
 the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
@@ -3250,8 +3281,13 @@ omitted from both `questions.select` and `questions.ask`. These working-tree def
 `settings` output and `settings set` refusals. The lock advises and never changes a run. Engine, signals and pull-request
 steps load only the personal file, validate `worktree.mode`, and read `pullRequest.hold` and `owner.away` only there.
 `owner.away` uses `{"owner":{"away":"10m"}}`, not an object with an `after` field.
-Only a person in a terminal enables it. The wait counts from the first asked time, even when enabled later.
+Only the owner enables it, in a terminal or through confirmation while away answers are off. The wait counts from the first asked time, even when enabled later.
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
+
+**Proposed (#532).** The settings guard may treat a guarded key as data in a narrowly parsed shell command.
+This skips only the extra key-mention match; the normal tool guard still checks the command, its workdir,
+runners, links and write scope. It does not prove that the command has no side effects. Unknown commands,
+GitHub CLI calls, Git options, redirects, assignments and shell expansions do not qualify.
 
 **Proposed (#464, #465).** The settings JSON also lists `planReview.team` and `approval.express`, after the three
 keys above. `.adlc/config.json` may hold `{"planReview":{"team":true,"reviewers":["<login>",…]}}`: `team` is a
@@ -3263,7 +3299,8 @@ reviewers from the config at the run's base commit, so a run cannot change them 
 `repository` when the working tree's config turns it on and no personal value is set. `approval.express` is personal
 only; no repository or policy key turns it on. An invalid personal settings file counts as both keys off where
 they are read, and keeps the refusals that `start` and `settings` already had; without recorded team review state,
-an unreadable base config does not block a person's approval.
+an unreadable base config does not block a person's approval. **Proposed (#532).** A confirmed setting change uses the
+same settings writer and policy checks as the terminal command. A change to the shown setting or its lock after the prompt refuses.
 
 **Proposed (#477).** An organisation policy `lock` on these two keys counts only in the direction that keeps a
 check. A lock of `approval.express` to `false` or of `planReview.team` to `true` works as other locks do: `lockedBy`
@@ -3491,7 +3528,8 @@ their sort key. A state change invalidates a saved position even within the same
   [`dashboard.rs`](../crates/adlc-core/tests/dashboard.rs)'s `timing_fields_do_not_change_the_snapshot` pins
   reader compatibility.
 - **Proposed (#240).** A confirmed stop appends `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
-  with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged.
+  with the stop reply from §7.1. Cancelled or refused stops leave state and log unchanged. **Proposed (#532).** A chat
+  stop records the answering session and `source: chat`; a team-review skip records its covered digest and chat source.
 - Build and static checks take frozen tests and config from the last passing test-first or base-proof (**Proposed #324**) statement's subject commit,
   and the built tree from the last passing build statement (or a fresh checked minimal run). `frozen.json`
   and `built.json` are caches, not authority: dropping a frozen path or replacing its hash refuses; replacing a build

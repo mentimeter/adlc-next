@@ -944,6 +944,26 @@ fn match_answer(definition: &Definition, answer: &str) -> Option<Value> {
         .map(|option| option.value.clone())
 }
 
+pub(crate) fn validate_confirmation(key: &str, answer: &str) -> Result<Value, Refusal> {
+    let definition = definitions()
+        .into_iter()
+        .find(|definition| definition.key == key)
+        .ok_or_else(|| {
+            Refusal::new(
+                "setting-unknown",
+                format!("Unknown setting: {key}."),
+                "Use a known setting key.",
+            )
+        })?;
+    match_answer(&definition, answer).ok_or_else(|| {
+        Refusal::new(
+            "setting-value",
+            format!("Invalid value for {key}."),
+            "Choose a value from settings.",
+        )
+    })
+}
+
 pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
     let definition = definitions()
         .into_iter()

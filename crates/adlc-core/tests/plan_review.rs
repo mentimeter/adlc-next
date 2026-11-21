@@ -695,6 +695,125 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
 
 #[cfg(unix)]
 #[test]
+fn chat_team_review_skip_is_bound_to_the_covered_plan() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed without waiting"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        shown.contains(&adlc_core::approve::prompt_body(&covered)),
+        "{shown}"
+    );
+    let send = |request: Value| {
+        let mut child = cli(&model, &host)
+            .args(["approve", "--chat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let typed = send(
+        json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}),
+    );
+    let text = typed["text"].as_str().unwrap_or_default().to_lowercase();
+    assert!(
+        text.contains("nothing") && text.contains("page") && text.contains("terminal"),
+        "{typed}"
+    );
+    let pending_state: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pending_state.get("team_review_skip").is_none(),
+        "{pending_state}"
+    );
+    let reply = send(
+        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["team_review_skip"], covered.hash());
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
+    assert!(next["approvalPrompt"].is_object(), "{next}");
+    let approval = chat(&model, &host, &packet);
+    assert!(
+        approval["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("approved the plan")),
+        "{approval}"
+    );
+}
+
+#[test]
+fn team_review_skip_does_not_cover_a_changed_plan() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let mut child = cli(&model, &host)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}).to_string().as_bytes()).unwrap();
+    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        old.replace("Rows are exported.", "Rows are exported safely."),
+    )
+    .unwrap();
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}/spec.md"));
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "waiting", "{next}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+}
+
+#[test]
 fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);
@@ -945,7 +1064,7 @@ fn off_keeps_the_approval_packet() {
   },
   "dispatch": null,
   "id": "r-3",
-  "instruction": "Show the core's approval request. If the packet has approvalPrompt, call its tool with its args exactly, so the owner can approve in this chat. Never answer that prompt yourself. If the owner stops that prompt or types approve, nothing is signed: tell them, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal. If there is no approvalPrompt, or if the owner prefers, ask the owner to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
+  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. Plain chat approval signs nothing. If the owner stops the prompt, tell them nothing was signed and show the current prompt again, or ask them to use a terminal. If neither prompt is available, or the owner prefers, ask them to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [
     ".adlc/changes/<run>/**"
   ],

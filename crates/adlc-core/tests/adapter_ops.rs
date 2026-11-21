@@ -348,7 +348,7 @@ fn an_agent_cannot_enable_away_without_an_open_run() {
         assert_eq!(
             reply["next"],
             format!(
-                "Ask the owner to run `adlc-next settings set owner.away {args}` in their terminal. An agent may only set owner.away to off."
+                "Ask the owner with the `confirm` action, or to run `adlc-next settings set owner.away {args}` in their terminal. An agent may only set owner.away to off."
             )
         );
     }
@@ -395,14 +395,14 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
             );
             assert_eq!(
                 reply["next"],
-                "Ask the owner to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
+                "Ask the owner with the `confirm` action, ask them to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
             );
         }
         if suffix == "owner.away off" {
             assert_eq!(reply["reason"], "An open run must not change owner.away.");
             assert_eq!(
                 reply["next"],
-                "Ask the owner to run `adlc-next settings set owner.away 'off'` in their terminal, or retry when no run is open."
+                "Ask the owner with the `confirm` action, ask them to run `adlc-next settings set owner.away 'off'` in their terminal, or retry when no run is open."
             );
         }
     }
@@ -447,7 +447,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         assert_eq!(
             reply["next"],
             format!(
-                "Ask the owner to run `adlc-next settings set {terminal_args}` in their terminal."
+                "Ask the owner with the `confirm` action, or to run `adlc-next settings set {terminal_args}` in their terminal."
             )
         );
         let reply = ask(
@@ -467,7 +467,7 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert_eq!(
         reply["next"],
-        "Ask the owner to run `adlc-next settings set owner.away <value>` in their terminal."
+        "Ask the owner with the `confirm` action, or to run `adlc-next settings set owner.away <value>` in their terminal."
     );
 }
 

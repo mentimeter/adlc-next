@@ -1,5 +1,12 @@
 # Live OpenCode check
 
+## Confirmation follow-up
+
+The confirmation and approval-page paths have scripted coverage, not a new live check. The adapter does not report
+`innerToolHooks`: the fake context runs nested calls through hooks, but this document cites no OpenCode source proving
+that every inner Code Mode call does so. Check that behavior live and cite the source before reporting the capability.
+Commit-with-hooks confirmation remains unavailable.
+
 Checked for #41 on 2026-11-12 with **`opencode v2.2.7`**. The release binary and the
 installed adapter were unchanged. This was a real model-backed OpenCode session,
 not the fake-context test.

@@ -126,11 +126,11 @@ impl Review {
         };
         let next = if self.state == State::Failed {
             format!(
-                "Call next to see the recorded failure again. Only the owner can continue: run `{SKIP}` in a terminal."
+                "Call next to see the recorded failure again. Ask the owner with the `confirm` action `skip-team-review`, or run `{SKIP}` in a terminal."
             )
         } else {
             format!(
-                "Call next to check again. Only the owner can continue without team review by running `{SKIP}` in a terminal."
+                "Call next to check again. Ask the owner with the `confirm` action `skip-team-review`, or run `{SKIP}` in a terminal."
             )
         };
         Refusal::new("team-review-pending", message, next)

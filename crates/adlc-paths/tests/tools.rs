@@ -54,10 +54,20 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
         "adlc-next $(echo stop)",
     ] {
         let decision = decide(&ctx, "bash", &json!({"command":command}));
+        let (expected_reason, expected_next) = if command == "x=stop; adlc-next $x" {
+            (
+                "Cannot establish that this adlc-next command avoids a reserved action.",
+                "Write the verb and reserved arguments literally; use the `confirm` action for owner decisions.",
+            )
+        } else {
+            (
+                "Stopping a run is reserved for the person.",
+                "Ask the owner to use the `confirm` action to stop the run.",
+            )
+        };
         match decision {
             Decision::Deny { reason, next }
-                if reason == "Stopping a run is reserved for the person."
-                    && next == "Ask the owner to run `adlc-next stop` in their terminal." => {}
+                if reason == expected_reason && next == expected_next => {}
             other => failures.push(format!("{command}: {other:?}")),
         }
     }

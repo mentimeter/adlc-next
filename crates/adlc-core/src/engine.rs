@@ -12,7 +12,9 @@ use crate::settings::Settings;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
-use adlc_paths::decide::{Decision, RunLookup, decide_for_session, eval_question_denial};
+use adlc_paths::decide::{
+    Decision, RunLookup, decide_for_session, eval_question_denial, rendered_page_asks_for_answer,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
@@ -29,7 +31,8 @@ pub const FLAIL_LIMIT: u32 = 3;
 const WAIT_LIMIT: u32 = 10;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 7] = [
+pub const OPS: [&str; 8] = [
+    "confirm",
     "start",
     "next",
     "done",
@@ -213,6 +216,33 @@ impl Engine {
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
+        }
+        if op == "confirm" {
+            if self.eval.is_some() {
+                return Err(crate::approve::eval_refusal());
+            }
+            match obj.get("parentSession") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(parent)) if !parent.trim().is_empty() && parent != &session => {
+                    let existing =
+                        state::parent_checked(&repo.common_dir, &session).map_err(|error| {
+                            state_io(&state::sessions_dir(&repo.common_dir), &error)
+                        })?;
+                    if existing.as_deref() != Some(parent.as_str()) {
+                        return Err(bad_request(
+                            "The parent is not recorded for this session.",
+                            "Use the harness's recorded session ancestry, then request confirmation again.",
+                        ));
+                    }
+                }
+                Some(_) => {
+                    return Err(bad_request(
+                        "`parentSession` must name a different session.",
+                        "Pass the session that started this one, or omit it.",
+                    ));
+                }
+            }
+            return crate::confirm::request(&repo, obj, &session);
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -544,7 +574,7 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool) {
+        if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool, args) {
             let governing = runs.governing_runs();
             let mut eval_runs = governing.iter().filter(|run| run.eval).peekable();
             if let Some(run) = eval_runs.peek() {
@@ -571,6 +601,7 @@ impl Engine {
             let governing = runs.governing_runs();
             if let Some(run) = governing.iter().find(|run| {
                 self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
+                    && approval_page(run, repo, Some("plan-approval")).is_none()
                     && open_covered_plan(run, repo).is_some()
             }) {
                 let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
@@ -592,7 +623,7 @@ impl Engine {
             })
         {
             return Ok(
-                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the settings skill or ask the owner to change the setting in a terminal."}),
+                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action for the setting, or ask the owner to change it in a terminal."}),
             );
         }
         let setting = match crate::settings::literal_command(tool, args) {
@@ -611,7 +642,16 @@ impl Engine {
             self.open_step(run, repo)
                 .is_some_and(|step| matches!(step.id, "questions" | "plan-approval"))
         });
+        let setting_is_data = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            && setting.is_none()
+            && adlc_paths::tools::command_texts(args).is_ok_and(|commands| {
+                !commands.is_empty()
+                    && commands
+                        .iter()
+                        .all(|command| adlc_paths::shell::names_setting_only_as_data(command))
+            });
         let guarded_setting = if !planning_session_read
+            && !setting_is_data
             && (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 || !adlc_paths::tools::known_tool(tool))
         {
@@ -663,7 +703,7 @@ impl Engine {
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal.")})
         } else if let Some((guarded, _, safe, action)) = &guarded_setting
             && setting
                 .as_ref()
@@ -673,7 +713,7 @@ impl Engine {
             let safe = safe
                 .as_str()
                 .map_or_else(|| safe.to_string(), str::to_owned);
-            json!({"decision":"deny", "reason":format!("Only the person in a terminal can {action}."), "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
+            json!({"decision":"deny", "reason":format!("Only the owner can {action}."), "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
@@ -688,7 +728,7 @@ impl Engine {
                     ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `{command}` in their terminal, or retry when no run is open.")})
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action, ask them to run `{command}` in their terminal, or retry when no run is open.")})
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
@@ -896,6 +936,7 @@ impl Engine {
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
+                team_review_skip: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
                 capabilities,
@@ -1617,7 +1658,8 @@ impl Engine {
             return Ok(());
         }
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
-        crate::team_review::refresh(repo, st, &covered, false, || {
+        let skip = st.team_review_skip.as_deref() == Some(covered.hash().as_str());
+        crate::team_review::refresh(repo, st, &covered, skip, || {
             announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
         })?;
         Ok(())
@@ -2191,14 +2233,13 @@ impl Engine {
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may pick an option by its text or its number, and may answer several questions in one reply, such as `D1 2, D2 1`. Submit the owner's reply word for word with answer, once for each question it answers. Never pick an option for the owner: submit an unclear reply such as `yes` as written, and the core says what to ask. Then follow the next packet.";
+            const SURFACE: &str = "Use any available ask tool or form, or ask in chat. Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             instruction = if question_prompt.is_some() {
                 format!(
-                    "Call the tool in the packet's questionPrompt with its args exactly, so the owner gets a form and a notice. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat with each question's options numbered from 1 in the packet's order, and end your turn. {REPLY}"
+                    "{SURFACE} To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat and end your turn. {REPLY}"
                 )
             } else {
-                format!(
-                    "Show the questions, recommended answer and reason in chat, with each question's options numbered from 1 in the packet's order. Do not use a blocking question tool. End your turn and do nothing else until the owner replies or the core wakes you. {REPLY}"
-                )
+                format!("{SURFACE} {REPLY}")
             };
         }
         let test_command_question = crate::test_command::pending(st);
@@ -2529,8 +2570,13 @@ impl Engine {
                 "Tell the owner: {} Then follow this instruction: {}",
                 refusal.message, refusal.next
             ));
-        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
-            packet["approvalPrompt"] = prompt;
+        } else {
+            if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+                packet["approvalPrompt"] = prompt;
+            }
+            if let Some(page) = approval_page(st, repo, step.as_str()) {
+                packet["approvalPage"] = page;
+            }
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
@@ -2631,20 +2677,21 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     Some(json!({"tool": "question", "args": args}))
 }
 
+fn approval_page(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
+    if st.eval
+        || step != Some("plan-approval")
+        || st.capabilities.get("approvalPage") != Some(&true)
+    {
+        return None;
+    }
+    let covered = open_covered_plan(st, repo)?;
+    crate::approve::page_args(repo, st, &covered).ok()
+}
+
 fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval::Covered> {
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
-}
-
-fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
-    tool.to_ascii_lowercase().ends_with("openchamber_render")
-        && [args, &args["parameters"]].into_iter().any(|flags| {
-            flags["awaitAnswer"].as_bool() == Some(true)
-                || flags["answerLater"].as_bool() == Some(true)
-                || (flags["share"].is_object()
-                    && flags["share"]["expectAnswer"].as_bool() != Some(false))
-        })
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

@@ -7,7 +7,7 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   const r = JSON.parse(input), header = r.input?.questions?.[0]?.header;
   await new Promise(resolve => setTimeout(resolve, Number(process.argv[5] ?? 0)));
   if (mode === "chat-junk") { console.log("not JSON"); process.exit(0); }
-  console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : null }));
+  console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : r.tool?.endsWith("openchamber_render") ? `page ${r.session} ${JSON.stringify(r.input)} ${JSON.stringify(r.data)}` : header === "Owner confirmation" ? `confirmation ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
 }
 const latency = Number(process.argv[3] ?? 0);
@@ -57,6 +57,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
+  if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
+  if (mode === "capture" && r.op === "confirm") reply.request = r;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
   if (mode === "session-titles" && r.op !== "tool-before") {
     reply.sessionTitle = {

@@ -490,7 +490,7 @@ impl Packet {
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {
-            return Err("Review packet exceeds 512 KiB. Split the change into smaller runs; ask the owner to stop this run and start a new one.".into());
+            return Err("Review packet exceeds 512 KiB. Split the change into smaller runs; ask the owner to stop this run and start a new one (stop it with the `confirm` action).".into());
         }
         Ok(rendered)
     }

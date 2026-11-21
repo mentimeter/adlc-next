@@ -54,10 +54,16 @@ const READ_TOOLS: &[&str] = &[
     "question",
 ];
 
+/// A harness page renderer, independent of its namespace prefix.
+pub fn is_render_tool(tool: &str) -> bool {
+    tool.to_ascii_lowercase().ends_with("openchamber_render")
+}
+
 /// Tools with an explicit mapping, including the adapter's own entry point.
 pub fn known_tool(tool: &str) -> bool {
     let name = tool.to_ascii_lowercase();
-    READ_TOOLS.contains(&name.as_str())
+    is_render_tool(tool)
+        || READ_TOOLS.contains(&name.as_str())
         || name.starts_with("lsp")
         || matches!(
             name.as_str(),
@@ -75,7 +81,7 @@ pub fn known_tool(tool: &str) -> bool {
 /// The adapter does not enumerate LSP tools. Keep their read classification,
 /// but do not let an arbitrary LSP-prefixed tool bypass command checks.
 pub(crate) fn check_command_arguments(tool: &str) -> bool {
-    !known_tool(tool) || tool.to_ascii_lowercase().starts_with("lsp")
+    !known_tool(tool) || tool.to_ascii_lowercase().starts_with("lsp") || is_render_tool(tool)
 }
 
 fn command_key(key: &str) -> String {
@@ -242,7 +248,7 @@ pub(crate) fn classify_for_step(
     }
     let name = tool.to_ascii_lowercase();
     match name.as_str() {
-        n if READ_TOOLS.contains(&n) || n.starts_with("lsp") => Access::Read,
+        n if READ_TOOLS.contains(&n) || n.starts_with("lsp") || is_render_tool(n) => Access::Read,
         "write" | "edit" | "multiedit" => write_access(&name, args),
         "apply_patch" | "patch" => match text(args, "patchText") {
             Some(patch_text) => match patch::targets(patch_text) {

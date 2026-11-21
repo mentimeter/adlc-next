@@ -253,7 +253,7 @@ impl StepTable {
                     "table-unknown",
                     "This run has no recorded step table. It may have been started by an older binary.",
                     format!(
-                        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Do not guess its step table.",
+                        "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Do not guess its step table.",
                         run_dir.display()
                     ),
                 ));
@@ -305,7 +305,7 @@ impl StepTable {
 
 fn fixture_table_next(name: &str, run_dir: &Path) -> String {
     format!(
-        "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+        "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
         run_dir.display()
     )
 }
@@ -483,7 +483,7 @@ mod tests {
             assert_eq!(
                 next,
                 format!(
-                    "Ask the owner to move the run folder `{}` outside the runs folder to archive it, then call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+                    "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
                     run_dir.display()
                 )
             );

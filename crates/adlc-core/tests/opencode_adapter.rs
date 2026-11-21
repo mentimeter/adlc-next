@@ -490,7 +490,49 @@ fn opencode_shim_drives_a_run() {
     assert_eq!(state["capabilities"]["toolHook"], true);
     assert_eq!(state["capabilities"]["notifications"], false);
     assert_eq!(state["capabilities"]["approvalPrompt"], true);
+    assert_eq!(state["capabilities"]["approvalPage"], true);
+    assert_eq!(state["capabilities"]["confirmPrompt"], true);
+    assert!(state["capabilities"].get("innerToolHooks").is_none());
 }
+#[test]
+fn opencode_requires_a_page_to_confirm_a_stop() {
+    for (kind, expected) in [
+        ("confirmed-stop", "open"),
+        ("confirmed-stop-page", "stopped"),
+    ] {
+        let repo = scratch_repo("shim-confirm-stop");
+        let Some(replies) = drive(
+            "confirm-stop",
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"args":{"action":"start","request":"Synthetic change"}}),
+                json!({"kind":kind}),
+            ],
+        ) else {
+            return;
+        };
+        let run = replies[0]["result"]["run"].as_str().unwrap();
+        assert_eq!(
+            replies[1]["pending"]["result"]["ok"], true,
+            "{kind}: {replies:?}"
+        );
+        let state: Value = serde_json::from_slice(
+            &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["status"], expected, "{kind}: {replies:?}");
+        if kind == "confirmed-stop" {
+            assert!(
+                replies[1]["answered"]["result"]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Nothing was confirmed")),
+                "{replies:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn opencode_done_waits_for_the_turns_other_calls() {
     let repo = scratch_repo("shim-done");

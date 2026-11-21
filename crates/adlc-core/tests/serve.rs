@@ -57,7 +57,9 @@ fn unknown_op_is_refused_with_next() {
     assert_eq!(reply["id"], "u-1");
     assert_refusal(&reply, "unknown-op");
     let next = reply["refusal"]["next"].as_str().unwrap();
-    for op in ["start", "next", "done", "answer", "status", "why"] {
+    for op in [
+        "start", "next", "done", "answer", "confirm", "status", "why",
+    ] {
         assert!(next.contains(op), "{next}");
     }
 }

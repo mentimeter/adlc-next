@@ -32,13 +32,14 @@ The tool accepts a no-request start; its first plan packet asks for `done` befor
 See [the existing-work rules](../../docs/contract.md#72-for-the-agent).
 Use `/adlc-next bug-report` to load and follow the `adlc-next-report-issue` skill without starting a run.
 Use the `adlc-next-user-config` skill to view or change personal settings.
-The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
+The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `confirm`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
 
-To stop an open run, type `adlc-next stop` in your terminal and confirm with `stop`. Use `--run ID` from another
-branch or worktree in the same clone. This is not an `adlc_next` action or a serve operation. The core denies agent
-tool calls that invoke it, including shell wrappers; relaying a person's handover answer `stop` stays allowed.
-Stopping releases this run's guard, not any other open run's guard. See [the contract](../../docs/contract.md#71-for-people).
+To stop an open run, ask the agent to request `confirm` with kind `stop`, or type `adlc-next stop` in a terminal and
+confirm with `stop`. Use `--run ID` from another branch or worktree in the same clone. The `stop` command itself is not
+an agent action or a serve operation, and the guard denies agent calls to it, including shell wrappers. The confirmation
+prompt performs no action until the owner presses the exact option on the core's page. Stopping releases this run's guard, not any other
+open run's guard. See [the contract](../../docs/contract.md#71-for-people).
 
 On `start` and `next`, the shim reports harness naming separately from capabilities. It forwards the session's
 `model.providerID`, reports provider-prefix model naming and the `general` default agent. The core produces
@@ -56,12 +57,19 @@ Use your configured provider id instead of `bridge`. The session provider takes 
 the core returns `model: null` and a repair action; it never assumes a provider. Call `next` after repair to replace
 the run's saved report. The dispatch fix has scripted coverage and is **pending a live re-run**.
 
-At `plan-approval` the packet carries `approvalPrompt`: arguments for OpenCode's built-in `question` tool, with the
-covered plan as Markdown lists and a link to the spec. The agent shows that prompt in the chat. When a `question`
-call completes, the plugin gives its arguments and answers to `adlc-next approve --chat` and shows the core's reply
-text to the agent in place of the tool result. The core signs only an `Approve` answer to its own prompt, in the chat that holds the run.
-OpenCode 2.3.0 does not let a plugin create a form, and auto-accept modes answer permission requests, so the
-plugin uses the `question` tool. While the prompt is open, the client shows the session as waiting for it.
+At `plan-approval` the packet carries `approvalPrompt` and, when it can pass the guard, `approvalPage`. Both show the
+covered plan and away-answer notice. The agent uses the exact arguments. The plugin forwards each completed `question`
+or rendered-page result to `adlc-next approve --chat`; the core decides what it means. Returned text replaces a
+question result or is appended to a page result, so the page's answer remains available. An approval page signs only
+on the current page's `Approve` choice, after the existing approval
+checks. Other pages sign nothing. A nonempty approval-page note goes to the judge.
+
+The `confirm` action returns `confirmPrompt` and `confirmPage`; it does not perform the action. Only an exact button
+on the current core page confirms once. An answered question form never confirms; show the page or use a terminal.
+Away answers must be off. A child's request requires an ancestor to answer. An unreadable run state cannot be archived
+through chat; the owner must move that run folder manually.
+Commit-with-hooks confirmation is not available; keep the normal hook-free or terminal path. A guarded-setting name in a
+`gh issue list` search is still denied: the settings guard cannot establish that call as a data-only shell command.
 
 The plugin asks the core before every tool call, including child sessions. It reports
 `session.execution.succeeded` as a turn ending. Nudges use `session.synthetic` with `resume: true`;
@@ -72,7 +80,8 @@ See [Run usage](../../docs/decisions/run-usage.md) for how the core counts the r
 At `questions` and `plan-approval` the core denies Code Mode `execute`, except one literal
 `search({"namespace":"openchamber"})` call or one literal `tools.openchamber({...})` call with a read-only session action
 such as `session.list` ([contract §8](../../docs/contract.md#8-the-adapter)). It checks the outer `execute` call and the nested `openchamber` call.
-`adlc_next` is a direct tool, outside Code Mode. `done` waits for other calls from the same session and message,
+The adapter does not report `innerToolHooks`: the fake context models nested hooks, but no cited OpenCode source here
+proves that every inner call runs one. A manual live check remains a follow-up. `adlc_next` is a direct tool, outside Code Mode. `done` waits for other calls from the same session and message,
 up to 120 seconds. It does not wait for the outer Code Mode `execute` wrapper. Only entries whose before-hook
 has not allowed the call expire after 10 seconds. Admitted calls stay tracked until they finish or the 120-second
 `done` wait ends. A later hook can reject an admitted call without an after-hook, so such an orphan may delay one

@@ -238,7 +238,7 @@ fn stop_requires_a_terminal_and_keeps_state() {
         assert_eq!(reply["refusal"]["code"], "person-stop-required");
         assert_eq!(
             reply["refusal"]["next"],
-            "Run adlc-next stop in your terminal."
+            "Ask the owner to use the confirm action to stop the run, or run adlc-next stop in a terminal."
         );
         assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
     }

@@ -200,6 +200,46 @@ pub(crate) fn decide_guarded(
     {
         return signing_denial(denial);
     }
+    if crate::tools::is_render_tool(tool) {
+        fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
+            *count += 1;
+            if depth > 8 || *count > 1024 {
+                return Err(());
+            }
+            match value {
+                Value::String(text) => {
+                    Ok(shell::signing_markers(text) || shell::reserved_signing(text))
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        if scan(value, depth + 1, count)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                Value::Object(values) => {
+                    for value in values.values() {
+                        if scan(value, depth + 1, count)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                _ => Ok(false),
+            }
+        }
+        match scan(args, 0, &mut 0) {
+            Ok(true) => return signing_denial(shell::SigningDenial::Command),
+            Err(()) => {
+                return deny(
+                    "Cannot read this page's arguments.".into(),
+                    "Send a smaller, shallower page.".into(),
+                );
+            }
+            Ok(false) => {}
+        }
+    }
     if ctx.harness != "opencode" {
         return deny(
             format!("The harness `{}` is not supported.", ctx.harness),
@@ -575,7 +615,8 @@ fn signing_denial(denial: shell::SigningDenial) -> Decision {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
-        shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to run `adlc-next stop` in their terminal.".into()),
+        shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action to stop the run.".into()),
+        shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally; use the `confirm` action for owner decisions.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "Ask the owner to approve in the chat prompt or to run `adlc-next approve` in their terminal; do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::ParseError => deny("Cannot read this shell command containing reserved signing text.".into(), "Rewrite the command without $(…), backticks or a here-document, so the core can read it.".into()),
         shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
@@ -1593,15 +1634,32 @@ fn eval_denial(next: &str) -> Decision {
     )
 }
 
-/// Denies a direct harness prompt in a governed eval run. The core settles its
-/// own owner moments without calling the harness question tool.
-pub fn eval_question_denial(tool: &str) -> Option<Decision> {
-    is_question(tool).then(|| {
-        deny(
+/// Whether the renderer asks someone to answer.
+pub fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
+    crate::tools::is_render_tool(tool)
+        && [args, &args["parameters"]].into_iter().any(|flags| {
+            flags["awaitAnswer"].as_bool() == Some(true)
+                || flags["answerLater"].as_bool() == Some(true)
+                || (flags["share"].is_object()
+                    && flags["share"]["expectAnswer"].as_bool() != Some(false))
+        })
+}
+
+/// Denies answer-seeking harness prompts in a governed eval run.
+pub fn eval_question_denial(tool: &str, args: &Value) -> Option<Decision> {
+    if is_question(tool) {
+        Some(deny(
             "Eval runs cannot ask a person through the harness question tool.".into(),
             "Decide for yourself or call done to report what is blocked.".into(),
-        )
-    })
+        ))
+    } else if rendered_page_asks_for_answer(tool, args) {
+        Some(deny(
+            "Eval runs cannot ask a person through a rendered page.".into(),
+            "Decide for yourself or call done to report what is blocked.".into(),
+        ))
+    } else {
+        None
+    }
 }
 
 fn is_question(tool: &str) -> bool {

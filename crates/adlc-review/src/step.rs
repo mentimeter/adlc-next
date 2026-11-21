@@ -407,7 +407,7 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     if !ctx.reopen {
         return Err(format!(
-            "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
+            "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action).",
             ctx.kind.id()
         ));
     }
@@ -438,14 +438,14 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
         state.phase = Phase::NotRun;
         state.not_run_reason = Some(format!(
-            "No {} provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.",
+            "No {} provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one (stop it with the `confirm` action).",
             ctx.kind.id()
         ));
         return Ok(Action::NotRun);
     }
     if crate::snapshot::tree(ctx.top)? != state.to {
         return Err(format!(
-            "The change moved during {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one.",
+            "The change moved during {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action).",
             ctx.kind.id()
         ));
     }
@@ -656,7 +656,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx,
             state,
             &format!(
-                "The change moved while {} ran. Ask the owner to stop this run and start a new one; the saved answers apply only to the earlier packet.",
+                "The change moved while {} ran. Ask the owner to stop this run and start a new one (stop it with the `confirm` action); the saved answers apply only to the earlier packet.",
                 if ctx.kind == Kind::Review {
                     "reviewers"
                 } else {
@@ -698,7 +698,7 @@ fn start_harness(
         .iter()
         .any(|r| matches!(r.status, Status::Failed))
     {
-        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers; otherwise ask the owner to stop this run and start a new one.".into());
+        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action).".into());
     }
     // Prepare every full request before writing any packet file.
     let packets = ids
@@ -1055,7 +1055,7 @@ pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> 
         state.granted_rounds.checked_add(1),
     ) else {
         return Err(format!(
-            "{} cannot grant more rounds. Ask the owner to stop this run and start a new one.",
+            "{} cannot grant more rounds. Ask the owner to stop this run and start a new one (stop it with the `confirm` action).",
             kind.title()
         ));
     };
@@ -1096,7 +1096,7 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     let result = match state.phase {
         Phase::Passed => adlc_evidence::StepResult::Pass,
         Phase::Owner => adlc_evidence::StepResult::NeedsAttention,
-        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: state.not_run_reason.clone().unwrap_or_else(|| "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one.".into()) },
+        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: state.not_run_reason.clone().unwrap_or_else(|| "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one (stop it with the `confirm` action).".into()) },
         _ => return Ok(None),
     };
     let all = state
