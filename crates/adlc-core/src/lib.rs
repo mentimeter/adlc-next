@@ -5,6 +5,7 @@ pub mod approve;
 pub mod away;
 mod build_steps;
 pub mod cli;
+mod confirm;
 pub mod conformance;
 pub mod dashboard;
 pub mod debug;

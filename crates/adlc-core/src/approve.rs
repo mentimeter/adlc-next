@@ -332,6 +332,7 @@ fn check_team_review(
     covered: &Covered,
     skip: bool,
 ) -> Result<(), Refusal> {
+    let skip = skip || st.team_review_skip.as_deref() == Some(covered.hash().as_str());
     if let Some(review) = crate::team_review::refresh(repo, st, covered, skip, || {})?
         && review.blocks_approval()
     {
@@ -539,6 +540,17 @@ pub(crate) fn chat_from_cli(repo: &Repo, request: &Value) -> Value {
 }
 
 fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
+    if request["input"]["questions"]
+        .as_array()
+        .is_some_and(|questions| {
+            questions
+                .iter()
+                .any(|q| q["header"] == "Owner confirmation")
+        })
+        || request["input"]["action"] == "render.page"
+    {
+        return crate::confirm::chat(repo, request);
+    }
     let text = |text: String| json!({"ok": true, "text": text});
     // A refusal reaches the person through the agent, so ask for it word for word.
     let refuse = |message: String| {

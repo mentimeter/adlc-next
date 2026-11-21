@@ -695,6 +695,84 @@ fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &st
 
 #[cfg(unix)]
 #[test]
+fn chat_team_review_skip_is_bound_to_the_covered_plan() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed without waiting"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let mut child = cli(&model, &host)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
+    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["team_review_skip"], covered.hash());
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    let approval = chat(&model, &host, &packet);
+    assert!(
+        approval["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("approved the plan")),
+        "{approval}"
+    );
+}
+
+#[test]
+fn team_review_skip_does_not_cover_a_changed_plan() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let mut child = cli(&model, &host)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
+    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        old.replace("Rows are exported.", "Rows are exported safely."),
+    )
+    .unwrap();
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}/spec.md"));
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "waiting", "{next}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+}
+
+#[test]
 fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);

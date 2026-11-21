@@ -1,4 +1,4 @@
-//! Person-only run stopping. No engine or serve operation calls this module.
+//! Person-only run stopping from the terminal or a confirmed chat prompt.
 use crate::{
     engine::persist,
     git::Repo,
@@ -68,14 +68,24 @@ pub(crate) fn stop_with_eval(
         ));
     }
     // Time only the core's work, not the person's confirmation.
-    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval))
+    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval, StopSource::Terminal))
 }
 
-fn stop_confirmed(
+pub(crate) enum StopSource<'a> {
+    Terminal,
+    Chat {
+        session: &'a str,
+        snapshot: &'a str,
+        pending: &'a Value,
+    },
+}
+
+pub(crate) fn stop_confirmed(
     repo: &Repo,
     dir: &std::path::Path,
     run: &str,
     eval: Option<&crate::eval::EvalMode>,
+    source: StopSource<'_>,
 ) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
@@ -90,6 +100,26 @@ fn stop_confirmed(
     let mut st = state::load(&repo.common_dir, run)?;
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
+    let (source, session) = match source {
+        StopSource::Terminal => ("terminal", "cli"),
+        StopSource::Chat {
+            session,
+            snapshot,
+            pending,
+        } => {
+            crate::confirm::away_off()?;
+            if crate::confirm::state_digest(&st) != snapshot
+                || !crate::confirm::allowed_session(repo, pending, session)
+            {
+                return Err(Refusal::new(
+                    "confirmation-stale",
+                    "The run or session changed after the confirmation was shown.",
+                    "Request a new confirmation.",
+                ));
+            }
+            ("chat", session)
+        }
+    };
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
@@ -99,7 +129,7 @@ fn stop_confirmed(
     st.questions.clear();
     let notice = crate::restart::stop_notice(repo, run);
     let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
-    let request = json!({"op":"stop","session":"cli","run":st.run,"source":"terminal"});
+    let request = json!({"op":"stop","session":session,"run":st.run,"source":source});
     persist(dir, &st, &request, &reply, None)?;
     Ok(reply)
 }

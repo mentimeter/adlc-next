@@ -31,7 +31,8 @@ pub const FLAIL_LIMIT: u32 = 3;
 const WAIT_LIMIT: u32 = 10;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 7] = [
+pub const OPS: [&str; 8] = [
+    "confirm",
     "start",
     "next",
     "done",
@@ -215,6 +216,12 @@ impl Engine {
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
+        }
+        if op == "confirm" {
+            if self.eval.is_some() {
+                return Err(crate::approve::eval_refusal());
+            }
+            return crate::confirm::request(&repo, obj, &session);
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -595,7 +602,7 @@ impl Engine {
             })
         {
             return Ok(
-                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the settings skill or ask the owner to change the setting in a terminal."}),
+                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action for the setting, or ask the owner to change it in a terminal."}),
             );
         }
         let setting = match crate::settings::literal_command(tool, args) {
@@ -675,7 +682,7 @@ impl Engine {
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner to run `{command}` in their terminal.")})
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal.")})
         } else if let Some((guarded, _, safe, action)) = &guarded_setting
             && setting
                 .as_ref()
@@ -685,7 +692,7 @@ impl Engine {
             let safe = safe
                 .as_str()
                 .map_or_else(|| safe.to_string(), str::to_owned);
-            json!({"decision":"deny", "reason":format!("Only the person in a terminal can {action}."), "next":format!("Ask the owner to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
+            json!({"decision":"deny", "reason":format!("Only the owner can {action}."), "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
@@ -700,7 +707,7 @@ impl Engine {
                     ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner to run `{command}` in their terminal, or retry when no run is open.")})
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action, ask them to run `{command}` in their terminal, or retry when no run is open.")})
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
@@ -908,6 +915,7 @@ impl Engine {
                 waiting_for: WaitingFor::Agent,
                 questions: Vec::new(),
                 answers: Vec::new(),
+                team_review_skip: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
                 capabilities,

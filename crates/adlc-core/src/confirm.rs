@@ -1,0 +1,812 @@
+//! Owner confirmations. A pending prompt does not perform its action.
+use crate::{
+    git::Repo,
+    refusal::Refusal,
+    settings::Settings,
+    state::{self, RunState, RunStatus},
+};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+const HEADER: &str = "Owner confirmation";
+const STOP: &str = "Yes, stop this run";
+const KEEP: &str = "Keep the run going";
+const CHANGE: &str = "Yes, change this setting";
+const KEEP_SETTING: &str = "Keep the current setting";
+const ARCHIVE: &str = "Yes, archive this run";
+const KEEP_ARCHIVE: &str = "Keep the run folder";
+const SKIP_TEAM: &str = "Yes, skip this team review";
+const KEEP_TEAM: &str = "Wait for the team review";
+
+fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
+    Refusal::new(code, message, next)
+}
+
+fn io_error(error: impl std::fmt::Display) -> Refusal {
+    refused(
+        "confirmation-io",
+        format!("Cannot read or save the confirmation: {error}."),
+        "Check the common Git directory, then request a new confirmation.",
+    )
+}
+
+fn folder(repo: &Repo) -> Result<PathBuf, Refusal> {
+    let dir = repo.common_dir.join("adlc-next/confirmations");
+    std::fs::create_dir_all(&dir).map_err(io_error)?;
+    let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(io_error(
+            "the confirmation folder is not a regular directory",
+        ));
+    }
+    Ok(dir)
+}
+
+fn name(session: &str) -> String {
+    format!(
+        "{}.json",
+        session
+            .bytes()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+pub(crate) fn state_digest(state: &RunState) -> String {
+    adlc_evidence::sha256(&serde_json::to_vec(state).expect("run state serializes"))
+}
+
+pub(crate) fn away_off() -> Result<(), Refusal> {
+    let settings = Settings::load()?;
+    if settings.owner_away != "off" {
+        return Err(refused(
+            "confirmation-away",
+            "Away answers are on, so this action cannot be confirmed.",
+            "Turn away answers off, then confirm again.",
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_eval_marker(dir: &std::path::Path) -> Result<(), Refusal> {
+    match std::fs::symlink_metadata(dir.join("eval.json")) {
+        Ok(_) => Err(crate::approve::eval_refusal()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn html_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn page(question: &str, yes: &str, no: &str) -> Value {
+    let html = format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>{}</pre><button data-choice="{}">{}</button><button data-choice="{}">{}</button><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{await openchamber.submit({{button:button.dataset.choice}},button.dataset.choice);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
+        html_escape(question),
+        html_escape(yes),
+        html_escape(yes),
+        html_escape(no),
+        html_escape(no)
+    );
+    json!({"action":"render.page","parameters":{"html":html,"title":"Owner confirmation","awaitAnswer":true}})
+}
+
+fn ancestor(repo: &Repo, holder: &str, session: &str) -> bool {
+    let mut current = holder.to_string();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut matched = false;
+    for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+        if !seen.insert(current.clone()) {
+            return false;
+        }
+        matched |= current == session;
+        match state::parent_checked(&repo.common_dir, &current) {
+            Ok(Some(parent)) => current = parent,
+            Ok(None) => return matched,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+fn is_related(repo: &Repo, st: &RunState, requester: &str) -> bool {
+    ancestor(repo, &st.session, requester) || ancestor(repo, requester, &st.session)
+}
+
+fn run_id<'a>(obj: &'a serde_json::Map<String, Value>, params: &'a Value) -> Option<&'a str> {
+    params
+        .get("run")
+        .or_else(|| obj.get("run"))
+        .and_then(Value::as_str)
+}
+
+fn get_run(repo: &Repo, id: Option<&str>) -> Result<RunState, Refusal> {
+    match id {
+        Some(id) if crate::ids::is_ticket_id(id) => state::load(&repo.common_dir, id),
+        Some(_) => Err(refused(
+            "bad-request",
+            "The run id is not a ticket id.",
+            "Use a run id returned by start.",
+        )),
+        None => repo
+            .branch
+            .as_deref()
+            .and_then(|branch| state::find_run(&repo.common_dir, branch))
+            .ok_or_else(|| refused("no-run", "No run on this branch.", "Provide the run id.")),
+    }
+}
+
+/// Save one current confirmation for this session. Nothing is acted on here.
+pub(crate) fn request(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+) -> Result<Value, Refusal> {
+    if state::find_open_runs_of(&repo.common_dir, session)
+        .iter()
+        .any(|run| run.eval)
+    {
+        return Err(crate::approve::eval_refusal());
+    }
+    away_off()?;
+    let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
+        refused(
+            "bad-request",
+            "A confirmation needs a kind.",
+            "Pass the action kind.",
+        )
+    })?;
+    let reason = obj
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && s.len() <= 2000)
+        .ok_or_else(|| {
+            refused(
+                "bad-request",
+                "A confirmation needs a reason.",
+                "Pass a short reason.",
+            )
+        })?;
+    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    if !params.is_object() {
+        return Err(refused(
+            "bad-request",
+            "Confirmation params must be an object.",
+            "Pass an object as params.",
+        ));
+    }
+    let mut run = None;
+    let mut snapshot = None;
+    let mut plan_digest = None;
+    let mut review_digest = None;
+    let (detail, yes, no) = match kind {
+        "stop" => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            match st.status {
+                RunStatus::Finished => {
+                    return Err(refused(
+                        "run-finished",
+                        "The run has finished.",
+                        "Start a new run if needed.",
+                    ));
+                }
+                RunStatus::Stopped => {
+                    return Err(refused(
+                        "run-stopped",
+                        "The run is already stopped.",
+                        "Start a new run if needed.",
+                    ));
+                }
+                RunStatus::Open => {}
+            }
+            if !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session does not hold the run.",
+                    "Ask in the run's session or an ancestor.",
+                ));
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
+            let detail = format!(
+                "Run: {}\nBranch: {}\nStep: {}\nRequest: {}\nReason: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing.",
+                st.run,
+                st.branch.as_deref().unwrap_or("detached"),
+                step,
+                st.request,
+                reason
+            );
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (detail, STOP, KEEP)
+        }
+        "setting" => {
+            let key = params["key"].as_str().ok_or_else(|| {
+                refused(
+                    "bad-request",
+                    "A setting confirmation needs a key.",
+                    "Pass key and value in params.",
+                )
+            })?;
+            let value = match &params["value"] {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                _ => {
+                    return Err(refused(
+                        "bad-request",
+                        "The setting value is not text or a boolean.",
+                        "Pass a supported setting value.",
+                    ));
+                }
+            };
+            let list = crate::settings::list(&repo.top)?;
+            let setting = list["settings"]
+                .as_array()
+                .and_then(|all| all.iter().find(|entry| entry["key"] == key))
+                .ok_or_else(|| {
+                    refused(
+                        "setting-unknown",
+                        "The setting is not known.",
+                        "Use a key from settings.",
+                    )
+                })?;
+            let resolved = crate::settings::validate_confirmation(key, &value)?;
+            let effect = setting["options"]
+                .as_array()
+                .and_then(|options| options.iter().find(|option| option["value"] == resolved))
+                .and_then(|option| option["description"].as_str())
+                .unwrap_or("");
+            let detail = format!(
+                "Setting: {key}\nCurrent: {}\nNew: {resolved}\nMeaning: {}\nEffect: {effect}\nReason: {reason}",
+                setting["current"],
+                setting["meaning"].as_str().unwrap_or("")
+            );
+            snapshot = Some(adlc_evidence::sha256(
+                &serde_json::to_vec(setting).expect("setting serializes"),
+            ));
+            (detail, CHANGE, KEEP_SETTING)
+        }
+        "skip-team-review" => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session cannot request a team-review skip for the run.",
+                    "Ask in the session that holds the open run.",
+                ));
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
+                return Err(refused(
+                    "confirmation-step",
+                    "The run is not waiting for plan approval.",
+                    "Call next to see the current step.",
+                ));
+            }
+            let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
+            let approval = format!("approval-{}", &covered.hash()[7..19]);
+            if !st.questions.iter().any(|question| question.id == approval) {
+                return Err(refused(
+                    "confirmation-stale",
+                    "The current plan has no open approval.",
+                    "Call next to refresh the plan.",
+                ));
+            }
+            let review = crate::team_review::stored(&dir)
+                .filter(|review| review.blocks_approval() && review.matches_question(&approval))
+                .ok_or_else(|| {
+                    refused(
+                        "team-review-unavailable",
+                        "There is no readable pending review for the current plan.",
+                        "Call next to check team review.",
+                    )
+                })?;
+            let detail = format!(
+                "Run: {}\nCovered plan: {}\nTeam review: {}\nReason: {reason}\nThe normal plan approval still follows.",
+                st.run,
+                covered.hash(),
+                review.packet()
+            );
+            plan_digest = Some(covered.hash());
+            review_digest = Some(adlc_evidence::sha256(
+                &serde_json::to_vec(&review.packet()).expect("review packet serializes"),
+            ));
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (detail, SKIP_TEAM, KEEP_TEAM)
+        }
+        "archive" => {
+            let id = run_id(obj, &params)
+                .filter(|id| crate::ids::is_ticket_id(id))
+                .ok_or_else(|| {
+                    refused(
+                        "bad-request",
+                        "Archive needs a run id.",
+                        "Pass the run id in params.",
+                    )
+                })?;
+            let dir = state::run_dir(&repo.common_dir, id);
+            let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
+            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+                return Err(io_error("the run folder is not a regular directory"));
+            }
+            match state::load(&repo.common_dir, id) {
+                Ok(st) => {
+                    if st.eval {
+                        return Err(crate::approve::eval_refusal());
+                    }
+                    if st.status == RunStatus::Open {
+                        return Err(refused(
+                            "run-open",
+                            "A readable open run cannot be archived.",
+                            "Stop the run first.",
+                        ));
+                    }
+                    if !is_related(repo, &st, session) {
+                        return Err(refused(
+                            "confirmation-session",
+                            "This session does not hold the run.",
+                            "Ask in the run's session or an ancestor.",
+                        ));
+                    }
+                    snapshot = Some(state_digest(&st));
+                }
+                Err(_) => {
+                    if state::parent_checked(&repo.common_dir, session)
+                        .map_err(io_error)?
+                        .is_some()
+                    {
+                        return Err(refused(
+                            "confirmation-session",
+                            "An unreadable run can only be archived from a top-level session.",
+                            "Ask in the person's root chat.",
+                        ));
+                    }
+                    refuse_eval_marker(&dir)?;
+                }
+            }
+            let target = repo.common_dir.join("adlc-next/archive").join(id);
+            if target.exists() {
+                return Err(refused(
+                    "archive-exists",
+                    "An archive for this run already exists.",
+                    "Inspect the archive before retrying.",
+                ));
+            }
+            run = Some(id.to_string());
+            (
+                format!(
+                    "Run: {id}\nRun folder: {}\nArchive folder: {}\nReason: {reason}\nThis moves the state folder only. It does not delete files or change the branch.",
+                    dir.display(),
+                    target.join("state").display()
+                ),
+                ARCHIVE,
+                KEEP_ARCHIVE,
+            )
+        }
+        _ => {
+            return Err(refused(
+                "confirmation-kind",
+                "This confirmation kind is not available.",
+                "Use a supported confirmation kind.",
+            ));
+        }
+    };
+    let nonce = crate::ids::new_ticket_id()
+        .trim_start_matches("T-")
+        .to_string();
+    let text = format!("Confirmation C-{nonce}\n\n{detail}");
+    let question = json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]});
+    let rendered = page(&text, yes, no);
+    let ctx = adlc_paths::decide::StepContext {
+        harness: "opencode".into(),
+        root: repo.top.to_string_lossy().into(),
+        step: "build".into(),
+        may_write: vec![],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    if adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
+        != adlc_paths::decide::Decision::Allow
+    {
+        return Err(refused(
+            "confirmation-content",
+            "The confirmation cannot be shown safely.",
+            "Use a shorter reason without reserved command text.",
+        ));
+    }
+    let dir = folder(repo)?;
+    let _lock = state::lock(&dir)?;
+    let pending = json!({"session":session,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
+    state::save_json_atomic(&dir, &name(session), &pending).map_err(io_error)?;
+    Ok(
+        json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"]}),
+    )
+}
+
+pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> bool {
+    let Some(requester) = pending["session"].as_str() else {
+        return false;
+    };
+    let Ok(parent) = state::parent_checked(&repo.common_dir, requester) else {
+        return false;
+    };
+    let child = parent.is_some();
+    if child && (answerer == requester || !ancestor(repo, requester, answerer)) {
+        return false;
+    }
+    if pending["kind"] == "archive" && pending["snapshot"].is_null() {
+        return !child
+            && matches!(state::parent_checked(&repo.common_dir, answerer), Ok(None))
+            && answerer == requester;
+    }
+    if let Some(run) = pending["run"].as_str() {
+        let Ok(st) = state::load(&repo.common_dir, run) else {
+            return false;
+        };
+        return ancestor(repo, &st.session, answerer);
+    }
+    if child {
+        ancestor(repo, requester, answerer)
+    } else {
+        answerer == requester
+    }
+}
+
+/// Route a completed confirmation question or page. Inputs are compared exactly.
+pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
+    match chat_result(repo, request) {
+        Ok(Some(reply)) => reply,
+        Ok(None) => json!({"ok":true,"text":null}),
+        Err(error) => {
+            let mut reply = error.to_json();
+            reply["text"] = json!(format!("{} {}", error.message, error.next));
+            reply
+        }
+    }
+}
+
+fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
+    let input = &request["input"];
+    let question = input["questions"]
+        .as_array()
+        .is_some_and(|questions| questions.iter().any(|q| q["header"] == HEADER));
+    let is_page = input["action"] == "render.page"
+        && input["parameters"]["title"] == "Owner confirmation"
+        && input["parameters"]["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("Confirmation C-"));
+    if !question && !is_page {
+        return Ok(None);
+    }
+    away_off()?;
+    let answerer = request["session"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            refused(
+                "confirmation-session",
+                "The confirmation has no session.",
+                "Request a new confirmation.",
+            )
+        })?;
+    if question
+        && (input["questions"].as_array().map(Vec::len) != Some(1)
+            || input["questions"][0]["multiple"] != false)
+    {
+        return Err(refused(
+            "confirmation-invalid",
+            "The confirmation form is not valid.",
+            "Request a new confirmation.",
+        ));
+    }
+    let answer = if question {
+        match request["answers"].as_array().map(Vec::as_slice) {
+            Some([]) => None,
+            Some([Value::Array(picked)]) => match picked.as_slice() {
+                [] => None,
+                [Value::String(answer)] => Some(answer.as_str()),
+                _ => {
+                    return Err(refused(
+                        "confirmation-invalid",
+                        "The confirmation has more than one choice.",
+                        "Request a new confirmation.",
+                    ));
+                }
+            },
+            _ => {
+                return Err(refused(
+                    "confirmation-invalid",
+                    "The confirmation has no readable choice.",
+                    "Request a new confirmation.",
+                ));
+            }
+        }
+    } else {
+        if !request["data"]
+            .get("note")
+            .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
+        {
+            return Err(refused(
+                "confirmation-note",
+                "A page note does not confirm an action.",
+                "Request a new confirmation without a note.",
+            ));
+        }
+        match request.get("data") {
+            None | Some(Value::Null) => None,
+            Some(data) if data["button"].is_string() => data["button"].as_str(),
+            _ => {
+                return Err(refused(
+                    "confirmation-invalid",
+                    "The confirmation has no readable choice.",
+                    "Request a new confirmation.",
+                ));
+            }
+        }
+    };
+    let dir = folder(repo)?;
+    let lock = state::lock(&dir)?;
+    let mut found = None;
+    let mut count = 0;
+    for entry in std::fs::read_dir(&dir).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        count += 1;
+        if count > 1024 {
+            return Err(io_error("too many pending confirmations"));
+        }
+        let pending: Value =
+            serde_json::from_slice(&std::fs::read(entry.path()).map_err(io_error)?)
+                .map_err(io_error)?;
+        let same = if question {
+            pending["question"] == *input
+        } else {
+            pending["page"] == *input
+        };
+        if same {
+            if found.is_some() {
+                return Err(io_error("ambiguous pending confirmations"));
+            }
+            found = Some((entry.path(), pending));
+        }
+    }
+    let Some((path, pending)) = found else {
+        return Err(refused(
+            "confirmation-stale",
+            "This confirmation is no longer current.",
+            "Request a new confirmation.",
+        ));
+    };
+    if !allowed_session(repo, &pending, answerer) {
+        return Err(refused(
+            "confirmation-session",
+            "This session cannot confirm the request.",
+            "Ask the owner in an eligible ancestor session.",
+        ));
+    }
+    if state::find_open_runs_of(&repo.common_dir, answerer)
+        .iter()
+        .any(|run| run.eval)
+        || pending["session"].as_str().is_some_and(|session| {
+            state::find_open_runs_of(&repo.common_dir, session)
+                .iter()
+                .any(|run| run.eval)
+        })
+    {
+        return Err(crate::approve::eval_refusal());
+    }
+    away_off()?;
+    if answer.is_some_and(|answer| answer != pending["yes"] && answer != pending["no"]) {
+        return Err(refused(
+            "confirmation-invalid",
+            "That answer does not confirm the action.",
+            "Choose an exact option on the current prompt.",
+        ));
+    }
+    std::fs::remove_file(&path).map_err(io_error)?;
+    drop(lock);
+    if answer.is_none_or(|answer| answer == pending["no"]) {
+        let code = if pending["kind"] == "stop" {
+            "stop-cancelled"
+        } else {
+            "confirmation-cancelled"
+        };
+        return Err(refused(
+            code,
+            "The action was not performed.",
+            "Request another confirmation if needed.",
+        ));
+    }
+    let result = match pending["kind"].as_str() {
+        Some("stop") => {
+            let run = pending["run"]
+                .as_str()
+                .ok_or_else(|| io_error("missing run"))?;
+            crate::stop::stop_confirmed(
+                repo,
+                &state::run_dir(&repo.common_dir, run),
+                run,
+                None,
+                crate::stop::StopSource::Chat {
+                    session: answerer,
+                    snapshot: pending["snapshot"]
+                        .as_str()
+                        .ok_or_else(|| io_error("missing snapshot"))?,
+                    pending: &pending,
+                },
+            )?
+        }
+        Some("setting") => {
+            if !allowed_session(repo, &pending, answerer) {
+                return Err(refused(
+                    "confirmation-session",
+                    "The session can no longer confirm this setting.",
+                    "Request a new confirmation.",
+                ));
+            }
+            away_off()?;
+            let key = pending["params"]["key"]
+                .as_str()
+                .ok_or_else(|| io_error("missing key"))?;
+            let value = match &pending["params"]["value"] {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                _ => return Err(io_error("invalid setting value")),
+            };
+            let list = crate::settings::list(&repo.top)?;
+            let setting = list["settings"]
+                .as_array()
+                .and_then(|all| all.iter().find(|entry| entry["key"] == key))
+                .ok_or_else(|| io_error("missing setting"))?;
+            let digest =
+                adlc_evidence::sha256(&serde_json::to_vec(setting).expect("setting serializes"));
+            if pending["snapshot"].as_str() != Some(digest.as_str()) {
+                return Err(refused(
+                    "confirmation-stale",
+                    "The setting changed after the confirmation was shown.",
+                    "Request a new confirmation.",
+                ));
+            }
+            crate::settings::set(&repo.top, key, &value)?
+        }
+        Some("skip-team-review") => skip_team_review(repo, &pending, answerer)?,
+        Some("archive") => archive(repo, &pending, answerer)?,
+        _ => return Err(io_error("unknown confirmation kind")),
+    };
+    let mut reply = result;
+    reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
+    Ok(Some(reply))
+}
+
+fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending["run"]
+        .as_str()
+        .ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    away_off()?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status != RunStatus::Open
+        || !allowed_session(repo, pending, answerer)
+        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
+        || state::step_id(&dir, st.open).as_deref() != Some("plan-approval")
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The run changed after the confirmation was shown.",
+            "Request a new confirmation.",
+        ));
+    }
+    let covered = crate::planning::covered_plan(&repo.top, run)?;
+    let digest = covered.hash();
+    let approval = format!("approval-{}", &digest[7..19]);
+    if pending["planDigest"].as_str() != Some(digest.as_str())
+        || !st.questions.iter().any(|question| question.id == approval)
+        || !crate::team_review::stored(&dir).is_some_and(|review| {
+            let digest = adlc_evidence::sha256(
+                &serde_json::to_vec(&review.packet()).expect("review packet serializes"),
+            );
+            review.blocks_approval()
+                && review.matches_question(&approval)
+                && pending["reviewDigest"].as_str() == Some(digest.as_str())
+        })
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The plan or team review changed after confirmation was shown.",
+            "Request a new confirmation.",
+        ));
+    }
+    st.team_review_skip = Some(digest.clone());
+    let reply = json!({"ok":true,"run":run,"teamReviewSkip":digest});
+    crate::engine::persist(
+        &dir,
+        &st,
+        &json!({"op":"confirm","kind":"skip-team-review","session":answerer,"source":"chat"}),
+        &reply,
+        None,
+    )?;
+    Ok(reply)
+}
+
+fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending["run"]
+        .as_str()
+        .filter(|run| crate::ids::is_ticket_id(run))
+        .ok_or_else(|| io_error("invalid run"))?;
+    let source = state::run_dir(&repo.common_dir, run);
+    let meta = std::fs::symlink_metadata(&source).map_err(io_error)?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(io_error("the run folder is not a regular directory"));
+    }
+    let _lock = state::lock(&source)?;
+    away_off()?;
+    if !allowed_session(repo, pending, answerer) {
+        return Err(refused(
+            "confirmation-session",
+            "The session no longer may archive this run.",
+            "Request a new confirmation.",
+        ));
+    }
+    refuse_eval_marker(&source)?;
+    match state::load(&repo.common_dir, run) {
+        Ok(st) => {
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status == RunStatus::Open {
+                return Err(refused(
+                    "run-open",
+                    "A readable open run cannot be archived.",
+                    "Stop the run first.",
+                ));
+            }
+            if pending["snapshot"].as_str() != Some(state_digest(&st).as_str()) {
+                return Err(refused(
+                    "confirmation-stale",
+                    "The run changed after the confirmation was shown.",
+                    "Request a new confirmation.",
+                ));
+            }
+        }
+        Err(_) if !pending["snapshot"].is_null() => {
+            return Err(refused(
+                "confirmation-stale",
+                "The run changed after the confirmation was shown.",
+                "Request a new confirmation.",
+            ));
+        }
+        Err(_) => {}
+    }
+    let root = repo.common_dir.join("adlc-next/archive");
+    std::fs::create_dir_all(&root).map_err(io_error)?;
+    let meta = std::fs::symlink_metadata(&root).map_err(io_error)?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return Err(io_error("the archive folder is not a regular directory"));
+    }
+    let target = root.join(run);
+    std::fs::create_dir(&target).map_err(io_error)?;
+    let destination = target.join("state");
+    if let Err(error) = std::fs::rename(&source, &destination) {
+        let _ = std::fs::remove_dir(&target);
+        return Err(io_error(error));
+    }
+    Ok(json!({"ok":true,"run":run,"archive":destination}))
+}

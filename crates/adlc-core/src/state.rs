@@ -191,6 +191,9 @@ pub struct RunState {
     /// Open questions only; an answered question moves to `answers`.
     pub questions: Vec<Question>,
     pub answers: Vec<Answer>,
+    /// A person-approved team-review skip, bound to the covered plan digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_review_skip: Option<String>,
     /// First presentation time, in Unix milliseconds, by planning question id.
     #[serde(default)]
     pub asked: BTreeMap<String, u64>,
@@ -396,7 +399,7 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
         Refusal::new(
             "state-unreadable",
             format!("The state of run {run} is not valid ({}): {e}.", path.display()),
-            "Do not edit the file by hand. Ask the owner to move it away, then call start <request> again.",
+            "Do not edit the file by hand. Ask the owner with the `confirm` action `archive`, then call start <request> again.",
         )
     })
 }
@@ -489,6 +492,24 @@ pub fn record_parent(common_dir: &Path, session: &str, parent: &str) -> io::Resu
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, parent)?;
     std::fs::rename(&tmp, &path)
+}
+
+/// Read a recorded parent without treating an unreadable record as a root session.
+pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Option<String>> {
+    let path = session_file(common_dir, session);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(io::Error::other("parent record is not a regular file"));
+        }
+        Ok(_) => {}
+    }
+    let parent = std::fs::read_to_string(path)?;
+    if parent.trim().is_empty() {
+        return Err(io::Error::other("empty parent session"));
+    }
+    Ok(Some(parent))
 }
 
 /// The session that started `session`, as last recorded.
@@ -606,6 +627,7 @@ mod tests {
                 by: AnswerBy::Owner,
                 at: 0,
             }],
+            team_review_skip: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),

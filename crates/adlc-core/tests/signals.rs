@@ -1019,11 +1019,12 @@ fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
     let done = r.call(&["done"]);
     assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
     let next = done["refusal"]["next"].as_str().unwrap();
-    assert!(next.starts_with("Ask the owner to move the run folder"));
-    assert!(next.contains(id));
-    assert!(next.ends_with(
-        "outside the runs folder to archive it, then call start <request> for a new run."
+    assert!(next.starts_with(
+        "Ask the owner to stop this readable open run with the `confirm` action `stop`"
     ));
+    assert!(next.contains(id));
+    assert!(next.contains("`confirm` with kind `archive`"));
+    assert!(next.ends_with(". Call start <request> for a new run."));
     assert!(r.chain(id).is_empty());
     let saved: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert!(saved.get("signal_base").is_none_or(Value::is_null));
@@ -1048,14 +1049,15 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     assert_eq!(refused["refusal"]["code"], "signals-state", "{refused}");
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(
-        next.starts_with("Ask the owner to move the run folder"),
+        next.starts_with(
+            "Ask the owner to stop this readable open run with the `confirm` action `stop`"
+        ),
         "{refused}"
     );
     assert!(next.contains(id), "{refused}");
+    assert!(next.contains("`confirm` with kind `archive`"), "{refused}");
     assert!(
-        next.ends_with(
-            "outside the runs folder to archive it, then call start <request> for a new run."
-        ),
+        next.ends_with(". Call start <request> for a new run."),
         "{refused}"
     );
     assert!(
