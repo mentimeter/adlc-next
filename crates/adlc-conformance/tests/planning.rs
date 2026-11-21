@@ -306,6 +306,76 @@ fn planning_dirty_turn_handover_contract() {
     assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
 }
 
+/// Contract 7.2 (#613): a background planner keeps the holder's turn ends and early `done` free.
+#[test]
+fn running_child_turn_end_contract() {
+    let Some(bin) = core::bin_or_skip("running_child_turn_end_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    assert_eq!(started["dispatch"]["role"], "planner", "{started}");
+    let flail = |serve: &mut Serve, id: &mut u32| {
+        ask(serve, id, "status", json!({}))["flail"]["count"].clone()
+    };
+    let allowed = ask(
+        &mut serve,
+        &mut id,
+        "tool-before",
+        json!({"tool":"subagent","args":{"description":"plan · planner"},"parentSession":null}),
+    );
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    id += 1;
+    let report = serve
+        .ask(
+            &json!({"id":id,"op":"usage","session":"planner-child","parentSession":"owner",
+                "source":"opencode","semantics":"opencode-v2","messages":[],
+                "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null}})
+            .to_string(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+    assert!(turn["nudge"].is_null(), "{turn}");
+    let early = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(early["refusal"]["code"], "not-ready", "{early}");
+    assert!(
+        early["refusal"]["next"].as_str().unwrap().starts_with(
+            "A planner is still running for plan. Wait for it to return, then call done."
+        ),
+        "{early}"
+    );
+    for _ in 0..3 {
+        let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+        assert!(turn["nudge"].is_null(), "{turn}");
+    }
+    assert_eq!(flail(&mut serve, &mut id), 0);
+    id += 1;
+    serve
+        .ask(
+            &json!({"id":id,"op":"turn-ended","session":"planner-child"}).to_string(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    let counted = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(counted["refusal"]["code"], "not-ready", "{counted}");
+    assert_eq!(flail(&mut serve, &mut id), 1);
+}
+
 /// Contract 7.2 (#501): a number picks a planner option, and an unclear reply asks again.
 #[test]
 fn numbered_and_unclear_answers_contract() {

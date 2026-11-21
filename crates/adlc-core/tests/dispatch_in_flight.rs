@@ -381,3 +381,135 @@ fn dispatching_holder_does_not_become_builder_on_return() {
         assert_eq!(st.builder, None, "{op}: {reply}");
     }
 }
+
+// #613: a background planner or builder must not make the holder spend tries.
+impl Fixture {
+    fn flail(&self) -> Value {
+        self.ask("holder", "status", json!({}))["flail"]["count"].clone()
+    }
+
+    fn running_next(&self, role: &str) -> String {
+        format!(
+            "A {role} is still running for {}. Wait for it to return, then call done.",
+            self.step
+        )
+    }
+}
+
+#[test]
+fn early_done_while_child_runs_adds_no_try() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        fs::write(f.path.join("refuse"), "no work").unwrap();
+        for _ in 0..3 {
+            let reply = f.ask("holder", "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+            assert_eq!(reply["refusal"]["message"], "No work yet.", "{reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(next.starts_with(&f.running_next(role)), "{reply}");
+            assert!(next.ends_with("Do the work."), "{reply}");
+        }
+        assert_eq!(f.flail(), 0, "{role}");
+        f.waiting(&f.ask("holder", "next", json!({})), role);
+    }
+}
+
+#[test]
+fn early_done_past_the_wait_limit_counts_tries() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    for _ in 0..10 {
+        f.ask("holder", "done", json!({}));
+    }
+    assert_eq!(f.flail(), 0);
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+    assert_eq!(f.flail(), 1);
+}
+
+#[test]
+fn child_done_while_in_flight_still_counts() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    let reply = f.ask("child", "done", json!({}));
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+    assert_eq!(f.flail(), 1);
+}
+
+#[test]
+fn refused_done_offers_the_dispatch_again() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    f.ask("child", "turn-ended", json!({}));
+    assert!(!f.dir.join("dispatch.json").exists());
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+    assert_eq!(f.flail(), 1);
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+    assert_eq!(record["role"], "planner", "{record}");
+    assert!(record["startedAt"].is_null(), "{record}");
+    // The holder resumes the same child in the background.
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let turn = f.ask("holder", "turn-ended", json!({}));
+    assert!(turn["nudge"].is_null(), "{turn}");
+    assert_eq!(f.flail(), 1);
+}
+
+#[test]
+fn usage_dispatch_report_binds_the_child_before_holder_turn_end() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    let report = f.ask(
+        "child",
+        "usage",
+        json!({"parentSession":"holder","source":"opencode","semantics":"opencode-v2",
+            "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null},
+            "messages":[]}),
+    );
+    assert_eq!(report["ok"], true, "{report}");
+    f.ask("holder", "turn-ended", json!({}));
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+}
+
+#[test]
+fn turn_end_while_child_runs_adds_no_try_and_no_nudge() {
+    let (f, _) = Fixture::new("planner");
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert_eq!(f.flail(), 1);
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    for _ in 0..4 {
+        let turn = f.ask("holder", "turn-ended", json!({}));
+        assert_eq!(turn["ok"], true, "{turn}");
+        assert!(turn["nudge"].is_null(), "{turn}");
+    }
+    assert_eq!(f.flail(), 1);
+    assert_eq!(f.ask("holder", "status", json!({}))["waitingFor"], "agent");
+}
+
+#[test]
+fn turn_end_after_child_returns_counts_again() {
+    let (f, _) = Fixture::new("planner");
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    f.ask("holder", "done", json!({}));
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    f.ask("holder", "turn-ended", json!({}));
+    assert_eq!(f.flail(), 1);
+    f.ask("child", "turn-ended", json!({}));
+    f.ask("holder", "turn-ended", json!({}));
+    assert_eq!(f.flail(), 2);
+}

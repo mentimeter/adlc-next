@@ -506,6 +506,17 @@ impl Engine {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
+        // #613: a refused `done` offers the step's dispatch again, so a child the
+        // holder resumes in the background is tracked as running.
+        if op == "done"
+            && reply["ok"] == false
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Agent
+            && reply["dispatch"].is_null()
+            && let Ok(packet) = self.packet(&st, &repo)
+        {
+            let _ = record_dispatch(&dir, &st, &packet);
+        }
         let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
     }
@@ -1438,14 +1449,19 @@ impl Engine {
             Outcome::Setup { message, next } => {
                 Err(Self::setup_refusal(st, open.id, message, next))
             }
-            Outcome::Refused(refusal) => Err(self.flail(
-                st,
-                repo,
-                open.id,
-                refusal.code,
-                refusal.message,
-                refusal.next,
-            )),
+            Outcome::Refused(refusal) => {
+                if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next) {
+                    return Err(Refusal::new(refusal.code, refusal.message, next));
+                }
+                Err(self.flail(
+                    st,
+                    repo,
+                    open.id,
+                    refusal.code,
+                    refusal.message,
+                    refusal.next,
+                ))
+            }
             Outcome::Continue => {
                 if crate::second_opinion_step::review_like(open.id) {
                     publish(st)?;
@@ -1522,6 +1538,9 @@ impl Engine {
                 }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
+                if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &next) {
+                    return Err(Refusal::new("not-ready", message, next));
+                }
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
             }
             pass @ (Outcome::Pass | Outcome::PullRequestHeld | Outcome::MutationPassed { .. }) => {
@@ -1851,6 +1870,28 @@ impl Engine {
             }
             Err(refusal) => Err(refusal),
         }
+    }
+
+    /// #613: a refused `done` from the holder whose planner or builder still
+    /// runs adds no try for the first `WAIT_LIMIT` refusals in a row, as a
+    /// running verifier does (#300). Returns the next action, or `None` to count.
+    fn child_wait(
+        st: &mut RunState,
+        dir: &Path,
+        step: &str,
+        waits: &BTreeMap<String, u32>,
+        next: &str,
+    ) -> Option<String> {
+        let flight = crate::dispatch_state::in_flight(dir, st.open, now_millis())
+            .filter(|flight| flight.held_by(&st.session) && flight.step == step)?;
+        let count = waits.get(step).copied().unwrap_or(0).saturating_add(1);
+        st.waits.insert(step.to_string(), count);
+        (count <= WAIT_LIMIT).then(|| {
+            format!(
+                "A {} is still running for {step}. Wait for it to return, then call done. {next}",
+                flight.role
+            )
+        })
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run

@@ -160,7 +160,16 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        crate::run_usage::record(&dir, &Value::Object(obj.clone()))
+        let reply = crate::run_usage::record(&dir, &Value::Object(obj.clone()))?;
+        // #613: a background dispatch reports its child at once. Bind it so the
+        // holder's turn end, which can come before the child's first tool call,
+        // does not drop the in-flight record.
+        if let Some(parent) = parent
+            && obj.get("dispatch").is_some_and(Value::is_object)
+        {
+            let _ = crate::dispatch_state::record_start(&dir, session, Some(parent), "");
+        }
+        Ok(reply)
     }
 
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
@@ -320,6 +329,12 @@ impl Engine {
         let Some(step) = self.open_step(&st, &repo) else {
             return Ok(titled_open(&st, silent));
         };
+        // #613: harnesses run subagents in the background, so the holder's turn
+        // ends while its planner or builder still works. That turn is no try and
+        // needs no nudge; the child's return wakes the holder.
+        if crate::dispatch_state::in_flight(&dir, st.open, now_millis()).is_some() {
+            return Ok(titled_open(&st, silent));
+        }
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
             && let Some(failure) = st
