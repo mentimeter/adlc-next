@@ -9,8 +9,13 @@ include!(concat!(env!("OUT_DIR"), "/reviewers.rs"));
 pub fn by_signal() -> Vec<String> {
     all()
         .iter()
-        // Existing work is a core-owned claim, never a missing-signal fallback.
-        .filter(|spec| spec.signals.iter().any(|signal| signal != "existing-work"))
+        // Existing work is a core-owned claim, never a missing-signal fallback. A wide change
+        // is a size, which the reviewer's own size rules already check.
+        .filter(|spec| {
+            spec.signals
+                .iter()
+                .any(|signal| signal != "existing-work" && signal != "wide-change")
+        })
         .map(|spec| spec.id.clone())
         .collect()
 }
