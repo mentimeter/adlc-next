@@ -1191,8 +1191,9 @@ No verb or serve op writes a `plan-approval` statement. `answer` with `approve` 
 chat prompt and `adlc-next approve`.
 
 **Proposed (#532).** `confirm` asks the owner to approve a stop, setting change, team-review skip or run archive; it
-never acts on request. A newer prompt replaces the session's pending prompt. Only the exact current page can confirm,
-once, and its result must name the render tool. A superseded confirmation is refused before it acts, but a small window
+never acts on request. A newer prompt replaces the session's pending prompt. After 24 hours, an expired pending page
+is removed and an answer to it refuses `confirmation-expired`. Only the exact current page can confirm, once, and its
+result must name the render tool. A superseded confirmation is refused before it acts, but a small window
 remains between the check and the write. Counter directory sync is best effort, so monotonicity across power loss is not
 guaranteed. An answered question form confirms nothing. Away answers must be off.
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
