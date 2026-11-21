@@ -10,10 +10,13 @@ and the release dry run built two macOS targets for any Rust change. This record
 - Pull requests, merge groups and `main` run [CI](../../.github/workflows/ci.yml): `rust (ubuntu-latest)`, `scripts`
   and `secret-scan`. Pull requests also run the [gate](../../.github/workflows/gate.yml). The Ubuntu job runs the whole
   suite that the macOS job ran before: format, both clippy runs, nextest, binary conformance and doc tests.
-- Linux runs nextest in four shards, while a separate job runs format, clippy, conformance and doc tests. The required
+- Linux runs nextest in six shards, while a separate job runs format, clippy, conformance and doc tests. The required
   `rust (ubuntu-latest)` result job needs both jobs to pass and checks each shard's JUnit report against every shard's
-  full nextest list. Missing, duplicate or extra tests and missing artifacts fail the result. Four is a provisional
-  count, not a measured speedup; the shard matrix sets the count.
+  full nextest list. Missing, duplicate or extra tests and missing artifacts fail the result. The shards keep their own
+  cache key, because the checks job builds no test binaries and finishes first. Six comes from an estimate made from
+  one existing run's per-test timings, about 7 to 7.5 minutes and about 53 billed minutes, against about 9 to 9.5
+  minutes and 46 billed minutes for four ([#415](https://github.com/mentimeter/adlc-next/issues/415)). It is not a
+  measured result; the shard matrix sets the count.
 - The required checks are `rust (ubuntu-latest)` and `secret-scan`.
 - No macOS or Windows job runs routinely, on pull requests or on `main`.
 - [CI platforms](../../.github/workflows/platforms.yml) runs them on request:
