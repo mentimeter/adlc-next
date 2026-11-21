@@ -223,20 +223,55 @@ impl Engine {
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
-        let before = st.clone();
+        let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(&st, &repo)? else {
-                return Ok((vec![], None));
+                return Ok(None);
             };
             self.table.check_binding(&dir)?;
             crate::signals::check_existing_work(&repo.top, &dir, &st)?;
-            let taken = self.take_away_answers(&mut st, &repo, None)?;
-            Ok::<_, Refusal>((taken, self.away_wake(&st, &repo)?))
+            taken = match self.take_away_answers(&mut st, &repo, None) {
+                Ok(answers) => answers,
+                Err(error) => {
+                    taken = error.taken;
+                    return Err(error.refusal);
+                }
+            };
+            self.away_wake(&st, &repo)
         })();
-        let (taken, wake) = away.unwrap_or_else(|_| {
-            st = before;
-            (vec![], None)
-        });
+        let wake = match away {
+            Ok(wake) => wake,
+            Err(error) => {
+                let Some(step) = self.open_step(&st, &repo) else {
+                    return Ok(titled_open(&st, silent));
+                };
+                let count = st.nudges.entry(step.id.to_string()).or_default();
+                if *count >= NUDGE_LIMIT {
+                    return Ok(titled_open(&st, silent));
+                }
+                *count += 1;
+                let saved = if taken.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "Answered while you were away: {}. ",
+                        taken
+                            .iter()
+                            .map(|a| format!("{}: {}", a.question, a.text))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )
+                };
+                let reply = titled_open(
+                    &st,
+                    json!({"ok":true,"nudge":format!(
+                        "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
+                    )}),
+                );
+                persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                return Ok(reply);
+            }
+        };
         if !taken.is_empty() || wake.is_some() {
             let mut reply = json!({"ok":true,"nudge":if taken.is_empty() { Value::Null } else {
                 json!(format!("Answered while you were away: {}. Call adlc_next with action next.",

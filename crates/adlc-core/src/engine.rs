@@ -286,9 +286,9 @@ impl Engine {
                 .then(|| obj.get("question").and_then(Value::as_str))
                 .flatten();
             if let Err(error) = self.take_away_answers(&mut st, &repo, except)
-                && !(op == "answer" && error.code == "settings-invalid")
+                && !(op == "answer" && error.refusal.code == "settings-invalid")
             {
-                return Err(error);
+                return Err(error.refusal);
             }
         }
         let recovered = matches!(op, "next" | "done" | "answer")
@@ -417,6 +417,13 @@ impl Engine {
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
+        if let Err(refusal) = &result
+            && refusal.code == "away-question-missing"
+        {
+            let mut reply = refusal.to_json();
+            self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
+            return Ok(reply);
+        }
         let judge_timeout = result
             .as_ref()
             .is_err_and(|refusal| refusal.code == "judge-timeout");

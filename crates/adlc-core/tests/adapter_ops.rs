@@ -244,6 +244,145 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
 }
 
 #[test]
+fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("away-binding-error", "5m");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+    let refusal = model.one(Call::send("next"));
+    assert_eq!(refusal["ok"], false, "{refusal}");
+    let expected = format!(
+        "Away answers could not be taken: {} {} Call adlc_next with action next.",
+        refusal["refusal"]["message"].as_str().unwrap(),
+        refusal["refusal"]["next"].as_str().unwrap()
+    );
+    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
+        let reply = model.one(Call::send("turn-ended"));
+        assert_eq!(reply["nudge"], expected, "{reply}");
+        let state: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+        assert_eq!(state["nudges"]["questions"], count);
+    }
+    assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
+}
+
+#[test]
+fn away_turn_end_keeps_and_reports_a_partial_take() {
+    use support::model::{Call, Model};
+    let mut model = Model::builtin("away-partial-turn").with_personal_settings();
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"5m"}}"#,
+    )]);
+    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = start["run"].as_str().unwrap();
+    support::planning::write_plan(&model.repo, run);
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
+        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."},
+        {"id":"D2","text":"Which header?","options":["Yes","No"],"recommended":"Yes","reason":"Readable."}
+    ]).to_string()).unwrap();
+    assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["asked"]["D1"] = json!(1);
+    state["asked"]["D2"] = json!(1);
+    state["capabilities"]["modelPerDispatch"] = json!(true);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let settings = model.repo.join(".git/personal/settings.json");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "away_partial_injected_turn", "--nocapture"])
+        .env("AWAY_PARTIAL_REPO", &model.repo)
+        .env("ADLC_NEXT_SETTINGS", settings)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("partial-reply.json")).unwrap()).unwrap();
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["answers"][0]["question"], "D1", "{state}; {reply}");
+    assert_eq!(state["questions"][0]["id"], "D2");
+    let ticket: Value = serde_json::from_slice(
+        &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ticket["decisions"][0]["id"], "D1");
+    assert!(
+        model
+            .log(run)
+            .iter()
+            .any(|event| event["event"] == "away-answer" && event["question"] == "D1")
+    );
+    let nudge = reply["nudge"].as_str().unwrap();
+    assert!(
+        nudge.contains("Answered while you were away: D1: CSV"),
+        "{reply}"
+    );
+    assert!(
+        nudge.contains("Away answers could not be taken: Choose planner, builder"),
+        "{reply}"
+    );
+    assert!(
+        nudge.contains(
+            "Use a supported model role for the step dispatch. Call adlc_next with action next."
+        ),
+        "{reply}"
+    );
+}
+
+#[test]
+fn away_partial_injected_turn() {
+    let Some(repo) = std::env::var_os("AWAY_PARTIAL_REPO") else {
+        return;
+    };
+    fn dispatch(ctx: &steps::CheckCtx) -> Option<steps::Dispatch> {
+        (ctx.answers.len() >= 2).then(|| steps::Dispatch {
+            role: "unknown-role".into(),
+            model: None,
+            effort: None,
+            brief: "Test dispatch.",
+            input: None,
+        })
+    }
+    let base = steps::builtin();
+    let custom = steps::StepTable::new(
+        base.steps()
+            .iter()
+            .map(|step| steps::Step {
+                id: step.id,
+                instruction: step.instruction,
+                may_write: step.may_write,
+                why: step.why,
+                check: step.check,
+                dispatch: if step.id == "questions" {
+                    Some(dispatch)
+                } else {
+                    step.dispatch
+                },
+            })
+            .collect(),
+    )
+    .unwrap();
+    let repo = std::path::PathBuf::from(repo);
+    let runs = repo.join(".git/adlc-next/runs");
+    let dir = std::fs::read_dir(runs)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    custom.bind(&dir).unwrap();
+    let engine = Engine::new(repo, custom);
+    let reply = ask(&engine, "s-1", "turn-ended", json!({}));
+    std::fs::write(dir.join("partial-reply.json"), reply.to_string()).unwrap();
+}
+
+#[test]
 fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("stale-away-wake", "5m");
@@ -305,7 +444,17 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
             std::fs::write(dir.join("state.json"), st.to_string()).unwrap();
             let reply = model.one(Call::send("turn-ended"));
             assert_eq!(reply["ok"], true, "{reply}");
-            assert!(reply["nudge"].is_null(), "{reply}");
+            if setting == "broken" {
+                assert!(
+                    reply["nudge"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Away answers could not be taken:"),
+                    "{reply}"
+                );
+            } else {
+                assert!(reply["nudge"].is_null(), "{reply}");
+            }
         }
     }
     let (mut model, _, _) = support::planning::waiting_away("bad-settings-nudge", "off");

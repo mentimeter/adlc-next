@@ -1214,6 +1214,7 @@ it ends its turn. While away answers are on, the packet prefers chat or a page t
 arms the wake. **Proposed (#502).** The packet may offer the harness form described under `questionPrompt` below.
 Irrelevant questions do not load settings; a broken settings file never blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
+**Proposed (#375).** A failed take keeps saved answers and `turn-ended` reports them and the failure within the step's nudge budget; an older run missing the original question refuses replacement and asks for a new run.
 
 **Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring
 surrounding whitespace and case, and records the text as sent. For a planner question (`D<n>`), it also accepts an
