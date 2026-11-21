@@ -435,7 +435,7 @@ fn set_pending_time(repo: &Repo, time: u64) -> std::path::PathBuf {
 
 #[test]
 fn expiry_expired_page_refuses_and_does_not_stop() {
-    let (repo, run) = fixture();
+    let (repo, run, _settings) = fixture();
     let before = std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
     let prompt = ask(
         &repo,
@@ -458,7 +458,7 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
 
 #[test]
 fn expiry_many_expired_records_do_not_block_request() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     ask(&repo, setting(&repo));
     let mut pending: Value =
@@ -493,7 +493,7 @@ fn expiry_many_expired_records_do_not_block_request() {
 
 #[test]
 fn expiry_fresh_page_still_confirms() {
-    let (repo, run) = fixture();
+    let (repo, run, _settings) = fixture();
     let prompt = ask(
         &repo,
         json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
@@ -509,7 +509,7 @@ fn expiry_fresh_page_still_confirms() {
 
 #[test]
 fn expiry_request_recovers_generation_before_removal() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let path = set_pending_time(&repo, 0);
@@ -524,7 +524,7 @@ fn expiry_request_recovers_generation_before_removal() {
 
 #[test]
 fn expiry_chat_preserves_generation_when_counter_is_missing() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let path = set_pending_time(&repo, 0);
@@ -541,7 +541,7 @@ fn expiry_chat_preserves_generation_when_counter_is_missing() {
 
 #[test]
 fn expiry_malformed_records_refuse_and_are_preserved() {
-    let (repo, run) = fixture();
+    let (repo, run, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let path = dir.join("malformed.json");
     std::fs::write(&path, "not json").unwrap();
@@ -575,7 +575,7 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
 #[test]
 fn expiry_link_is_refused_and_preserved() {
     use std::os::unix::fs::symlink;
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("outside-pending");
     std::fs::write(&outside, json!({"session":"other","time":0}).to_string()).unwrap();
