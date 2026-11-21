@@ -1897,7 +1897,7 @@ impl Engine {
             .and_then(|text| text.strip_suffix('.'));
         let text = if let Some(paths) = paths {
             format!(
-                "The test command keeps creating files outside this step's commit scope: {paths}. Commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run. Retry will not help."
+                "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."
             )
         } else {
             format!(

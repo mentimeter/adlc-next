@@ -1638,8 +1638,8 @@ Rules for `done` (**decided**, spike 6):
   made and retry, and, if `done` creates them again, to tell the owner to stop the run, commit the files or add them
   to a committed `.gitignore` on the base branch, and start again. The first such refusal adds no try. An identical
   repeat adds a try and hands over at the normal limit, as for the planning steps above, even if the agent removed
-  the files in between. The handover asks the owner to fix the files on the base branch and reply `stop`, because
-  `retry` will not help. The saved message clears when the clean check after the step's check passes, the step
+  the files in between. The handover asks the owner to reply `retry` if the agent made the changes, and otherwise
+  to fix the files on the base branch and reply `stop`, because `retry` will not help. The saved message clears when the clean check after the step's check passes, the step
   changes, or the owner answers. Local excludes still do not hide untracked paths, and the freeze and commit scope
   are unchanged.
 
