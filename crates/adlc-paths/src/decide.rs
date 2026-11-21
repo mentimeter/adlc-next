@@ -1294,15 +1294,24 @@ fn check_write_target(
     None
 }
 
+fn writable_repair_path(paths: &crate::resolve::Paths, mode: TestConfigRepair) -> bool {
+    mode == TestConfigRepair::Writable
+        && paths.text.as_deref() == Some(TEST_CONFIG_PATH)
+        && paths.written.iter().all(|path| path == TEST_CONFIG_PATH)
+}
+
+/// Whether the commit guard's test-command repair exception covers this path.
+pub fn test_config_repair_path(root: &str, path: &str, mode: TestConfigRepair) -> bool {
+    mode == TestConfigRepair::Writable
+        && resolve(root, None, path).is_ok_and(|paths| writable_repair_path(&paths, mode))
+}
+
 fn repair_path(
     ctx: &StepContext,
     paths: &crate::resolve::Paths,
     mode: TestConfigRepair,
 ) -> Result<bool, Decision> {
-    if mode == TestConfigRepair::Writable
-        && paths.text.as_deref() == Some(TEST_CONFIG_PATH)
-        && paths.written.iter().all(|path| path == TEST_CONFIG_PATH)
-    {
+    if writable_repair_path(paths, mode) {
         return Ok(true);
     }
     // Resolution catches symbolic links, not hard links. A permitted test

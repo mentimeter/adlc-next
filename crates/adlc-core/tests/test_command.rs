@@ -423,6 +423,50 @@ fn legacy_build_raises_trust_root_and_reaches_static_checks() {
 }
 
 #[test]
+fn dirty_test_config_is_in_scope_during_legacy_repair() {
+    let run = Run::new(steps::builtin(), None);
+    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    fs::write(
+        run.top.join(&spec),
+        support::planning::SPEC.replace("cargo test", "git --version"),
+    )
+    .unwrap();
+    run.commit(&spec);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    // Resume the state an older binary would have left after completing plan.
+    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    state.questions.clear();
+    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    state.open += 1;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let approval = run.open_approval();
+    approve::chat(
+        &repo,
+        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+    );
+    assert_eq!(run.done()["step"], "test-first");
+    let path = run.top.join(CONFIG);
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["test"] = json!({"command":"node --test"});
+    fs::write(path, config.to_string()).unwrap();
+    let allowed = run.guard("bash", json!({"command":"git add -- .adlc/config.json"}));
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    let reply = run.done();
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "Cannot record test-first with uncommitted changes: .adlc/config.json.",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"], "Commit or remove these changes, then retry done.",
+        "{reply}"
+    );
+}
+
+#[test]
 fn filling_an_empty_test_section_preserves_crlf() {
     let run = Run::new(steps::planning(), None);
     fs::write(run.top.join(CONFIG), "{\r\n  \"test\": {}\r\n}\r\n").unwrap();

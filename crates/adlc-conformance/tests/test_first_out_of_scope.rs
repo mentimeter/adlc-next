@@ -83,7 +83,32 @@ fn test_first_out_of_scope_refusal_contract() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "This step cannot commit these paths, and done may create them again. Tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.",
+        "Remove any of these changes you made, then retry done. If done creates them again, tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.",
         "{reply}"
+    );
+    for count in 1..=3 {
+        let repeat = ask(&mut serve, "done", json!({}));
+        assert_eq!(repeat["refusal"]["code"], "uncommitted-changes", "{repeat}");
+        assert_eq!(
+            repeat["refusal"]["message"], reply["refusal"]["message"],
+            "{repeat}"
+        );
+        let status = ask(&mut serve, "status", json!({}));
+        assert_eq!(status["flail"]["count"], count, "{status}");
+    }
+    let packet = ask(&mut serve, "next", json!({}));
+    assert_eq!(
+        packet["questions"][0]["id"], "handover-test-first",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questions"][0]["options"],
+        json!(["retry", "stop"]),
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questions"][0]["text"],
+        "The test command keeps creating files outside this step's commit scope: Cargo.lock. Commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run. Retry will not help.",
+        "{packet}"
     );
 }

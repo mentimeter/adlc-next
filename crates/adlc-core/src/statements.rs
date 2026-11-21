@@ -224,8 +224,9 @@ pub(crate) fn clean_head_in_scope<'a>(
     repo: &'a Repo,
     step: &str,
     may_write: &[String],
+    repair: adlc_paths::decide::TestConfigRepair,
 ) -> Result<CleanHead<'a>, Refusal> {
-    require_clean_in_scope(repo, step, may_write)?;
+    require_clean_in_scope(repo, step, may_write, repair)?;
     Ok(CleanHead {
         repo,
         head: head(repo)?,
@@ -254,12 +255,13 @@ pub fn require_clean(repo: &Repo, step: &str, next: (&str, &str)) -> Result<(), 
     require_clean_with_baseline(repo, step, next).map(|_| ())
 }
 
-pub(crate) const OUT_OF_SCOPE_NEXT: &str = "This step cannot commit these paths, and done may create them again. Tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
+pub(crate) const OUT_OF_SCOPE_NEXT: &str = "Remove any of these changes you made, then retry done. If done creates them again, tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
 
 pub(crate) fn require_clean_in_scope(
     repo: &Repo,
     step: &str,
     may_write: &[String],
+    repair: adlc_paths::decide::TestConfigRepair,
 ) -> Result<(), Refusal> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
@@ -282,6 +284,11 @@ pub(crate) fn require_clean_in_scope(
             !may_write
                 .iter()
                 .any(|glob| adlc_paths::glob::matches(glob, path))
+                && !adlc_paths::decide::test_config_repair_path(
+                    &repo.top.to_string_lossy(),
+                    path,
+                    repair,
+                )
         })
         .map(String::as_str)
         .collect();

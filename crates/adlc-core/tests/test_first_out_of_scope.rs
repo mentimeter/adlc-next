@@ -13,9 +13,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(label: &str) -> Self {
-        Self::setup(label, false, false)
+        Self::setup(label, false, false, false)
     }
-    fn setup(label: &str, rust: bool, generated: bool) -> Self {
+    fn setup(label: &str, rust: bool, generated: bool, mutation_generated: bool) -> Self {
         let repo = support::scratch_repo(label);
         if rust {
             let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -37,10 +37,21 @@ impl Fixture {
                 0o755,
             );
         }
+        if mutation_generated {
+            support::write_executable(
+                &repo.join("test-wrapper"),
+                &format!(
+                    "#!/bin/sh\nif [ -f '{}' ]; then printf generated > '{}'; fi\nexec cargo test --offline --test new\n",
+                    repo.join(".git/generate-mutation").display(),
+                    repo.join("generated.txt").display()
+                ),
+                0o755,
+            );
+        }
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
-            if generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./make-dirt"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"# },
+            if generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./make-dirt"}}"# } else if mutation_generated { r#"{"signing":{"mode":"unsigned"},"test":{"command":"./test-wrapper"}}"# } else if rust { r#"{"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline --test new"}}"# } else { r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"# },
         )
         .unwrap();
         std::fs::write(repo.join("outside.txt"), "original\n").unwrap();
@@ -109,7 +120,7 @@ impl Fixture {
 #[cfg(unix)]
 #[test]
 fn test_command_generated_file_is_refused_after_check() {
-    let mut f = Fixture::setup("out-scope-generated", true, true);
+    let mut f = Fixture::setup("out-scope-generated", true, true, false);
     std::fs::create_dir_all(f.repo.join("tests")).unwrap();
     std::fs::write(f.repo.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
     support::planning::commit(&f.repo, "tests/new.rs");
@@ -133,8 +144,97 @@ fn test_command_generated_file_is_refused_after_check() {
     assert_eq!(f.count(), 1);
 }
 
-fn at_mutation() -> Fixture {
-    let mut f = Fixture::setup("out-scope-mutation", true, false);
+#[cfg(unix)]
+#[test]
+fn regenerated_file_counts_across_clean_before_checks() {
+    let mut f = Fixture::setup("out-scope-regenerated", true, true, false);
+    std::fs::create_dir_all(f.repo.join("tests")).unwrap();
+    std::fs::write(f.repo.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
+    support::planning::commit(&f.repo, "tests/new.rs");
+    let first = f.ask("done", json!({}));
+    assert_eq!(
+        first["refusal"]["message"],
+        "Cannot record `test-first`: changes outside this step's commit scope: generated.txt.",
+        "{first}"
+    );
+    assert_eq!(f.count(), 0);
+    for count in 1..=FLAIL_LIMIT {
+        std::fs::rename(
+            f.repo.join("generated.txt"),
+            f.repo.join(format!(".git/removed-{count}")),
+        )
+        .unwrap();
+        let reply = f.ask("done", json!({}));
+        assert_eq!(
+            reply["refusal"]["message"], first["refusal"]["message"],
+            "{reply}"
+        );
+        assert_eq!(f.count(), count, "{reply}");
+    }
+    let packet = f.ask("next", json!({}));
+    assert_eq!(
+        packet["questions"][0]["id"], "handover-test-first",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questions"][0]["text"],
+        handover("generated.txt"),
+        "{packet}"
+    );
+    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+}
+
+#[test]
+fn changed_out_of_scope_message_is_free() {
+    let mut f = Fixture::new("out-scope-changed");
+    std::fs::write(f.repo.join("first.txt"), "generated\n").unwrap();
+    let first = f.ask("done", json!({}));
+    assert_eq!(
+        first["refusal"]["message"],
+        "Cannot record `test-first`: changes outside this step's commit scope: first.txt.",
+        "{first}"
+    );
+    std::fs::write(f.repo.join("second.txt"), "generated\n").unwrap();
+    let second = f.ask("done", json!({}));
+    assert_eq!(
+        second["refusal"]["message"],
+        "Cannot record `test-first`: changes outside this step's commit scope: first.txt, second.txt.",
+        "{second}"
+    );
+    assert_eq!(f.count(), 0);
+    let repeat = f.ask("done", json!({}));
+    assert_eq!(repeat["refusal"]["message"], second["refusal"]["message"]);
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn owner_retry_clears_dirty_marker() {
+    let mut f = Fixture::new("out-scope-retry");
+    std::fs::write(f.repo.join("generated.txt"), "generated\n").unwrap();
+    let first = f.ask("done", json!({}));
+    for _ in 0..FLAIL_LIMIT {
+        f.ask("done", json!({}));
+    }
+    let reply = f.ask(
+        "answer",
+        json!({"question":"handover-test-first", "text":"retry"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = f
+        .repo
+        .join(format!(".git/adlc-next/runs/{}/state.json", f.run));
+    let saved: Value = serde_json::from_slice(&std::fs::read(state).unwrap()).unwrap();
+    assert!(saved["planning_dirty"].is_null(), "{saved}");
+    let again = f.ask("done", json!({}));
+    assert_eq!(
+        again["refusal"]["message"], first["refusal"]["message"],
+        "{again}"
+    );
+    assert_eq!(f.count(), 0);
+}
+
+fn at_mutation(mutation_generated: bool) -> Fixture {
+    let mut f = Fixture::setup("out-scope-mutation", true, false, mutation_generated);
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../conformance/packs/rust/test-repo/tests/strong.rs");
     let test = std::fs::read_to_string(source)
@@ -167,9 +267,50 @@ fn at_mutation() -> Fixture {
     f
 }
 
+#[cfg(unix)]
+#[test]
+fn mutation_command_regenerates_file_after_check() {
+    let mut f = at_mutation(true);
+    std::fs::write(f.repo.join(".git/generate-mutation"), "enabled\n").unwrap();
+    let first = f.ask("done", json!({}));
+    assert!(
+        f.repo.join("generated.txt").exists(),
+        "mutation command did not run: {first}"
+    );
+    assert_eq!(
+        first["refusal"]["message"],
+        "Cannot record `mutation`: changes outside this step's commit scope: generated.txt.",
+        "{first}"
+    );
+    assert_eq!(f.count(), 0);
+    for count in 1..=FLAIL_LIMIT {
+        std::fs::rename(
+            f.repo.join("generated.txt"),
+            f.repo.join(format!(".git/mutation-removed-{count}")),
+        )
+        .unwrap();
+        let reply = f.ask("done", json!({}));
+        assert_eq!(
+            reply["refusal"]["message"], first["refusal"]["message"],
+            "{reply}"
+        );
+        assert_eq!(f.count(), count, "{reply}");
+    }
+    let packet = f.ask("next", json!({}));
+    assert_eq!(
+        packet["questions"][0]["id"], "handover-mutation",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questions"][0]["text"],
+        handover("generated.txt"),
+        "{packet}"
+    );
+}
+
 #[test]
 fn mutation_out_of_scope_first_and_repeat_handover() {
-    let mut f = at_mutation();
+    let mut f = at_mutation(false);
     std::fs::write(f.repo.join("generated.txt"), "generated\n").unwrap();
     let first = f.ask("done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
@@ -193,16 +334,21 @@ fn mutation_out_of_scope_first_and_repeat_handover() {
         packet["questions"][0]["id"], "handover-mutation",
         "{packet}"
     );
-    let text = packet["questions"][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains(first["refusal"]["message"].as_str().unwrap()),
-        "{text}"
+    assert_eq!(
+        packet["questions"][0]["text"],
+        handover("generated.txt"),
+        "{packet}"
     );
-    assert!(text.contains(RETRY), "{text}");
+    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
-const NEXT: &str = "This step cannot commit these paths, and done may create them again. Tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
-const RETRY: &str = "Retry will not help until these paths are committed or ignored on the base branch; reply stop.";
+const NEXT: &str = "Remove any of these changes you made, then retry done. If done creates them again, tell the owner: stop the run, then on the base branch commit these files or add them to a committed .gitignore, and start again.";
+
+fn handover(paths: &str) -> String {
+    format!(
+        "The test command keeps creating files outside this step's commit scope: {paths}. Commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run. Retry will not help."
+    )
+}
 
 #[test]
 fn out_of_scope_first_refusal_is_free() {
@@ -239,12 +385,12 @@ fn repeat_hands_over_with_stop_guidance() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
-    let text = packet["questions"][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains(first["refusal"]["message"].as_str().unwrap()),
-        "{text}"
+    assert_eq!(
+        packet["questions"][0]["text"],
+        handover("Cargo.lock"),
+        "{packet}"
     );
-    assert!(text.contains(RETRY), "{text}");
+    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
 #[test]
@@ -255,6 +401,11 @@ fn in_scope_dirt_keeps_existing_refusal_and_never_counts() {
     for _ in 0..=FLAIL_LIMIT {
         let reply = f.ask("done", json!({}));
         assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+        assert_eq!(
+            reply["refusal"]["message"],
+            "Cannot record test-first with uncommitted changes: tests/new.rs.",
+            "{reply}"
+        );
         assert_eq!(
             reply["refusal"]["next"], "Commit or remove these changes, then retry done.",
             "{reply}"

@@ -1179,6 +1179,7 @@ impl Engine {
                         repo,
                         open.id,
                         &open.may_write_for(&st.run),
+                        crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )?;
                 } else {
                     crate::statements::require_clean(
@@ -1190,7 +1191,7 @@ impl Engine {
                 crate::statements::head(repo)
             });
             if matches!(open.id, "test-first" | "mutation") {
-                Some(self.scoped_clean_result(st, repo, open.id, result)?)
+                Some(self.scoped_clean_result(st, repo, open.id, result, false)?)
             } else {
                 Some(result?)
             }
@@ -1330,13 +1331,14 @@ impl Engine {
                         repo,
                         open.id,
                         &open.may_write_for(&st.run),
+                        crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )
                 } else {
                     crate::statements::clean_head(repo, open.id)
                 }
             });
             let clean = if matches!(open.id, "test-first" | "mutation") {
-                self.scoped_clean_result(st, repo, open.id, result)?
+                self.scoped_clean_result(st, repo, open.id, result, true)?
             } else {
                 result?
             };
@@ -1504,6 +1506,11 @@ impl Engine {
                     st.status = RunStatus::Finished;
                     st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
                     st.waiting_for = WaitingFor::Owner;
+                    if st.planning_dirty.as_ref().is_some_and(|dirty| {
+                        matches!(dirty.step.as_str(), "test-first" | "mutation")
+                    }) {
+                        st.planning_dirty = None;
+                    }
                     st.open += 1;
                     return self.packet(st, repo);
                 }
@@ -1716,6 +1723,13 @@ impl Engine {
                         crate::publication::remember(repo, st)?;
                     }
                 }
+                if st
+                    .planning_dirty
+                    .as_ref()
+                    .is_some_and(|dirty| matches!(dirty.step.as_str(), "test-first" | "mutation"))
+                {
+                    st.planning_dirty = None;
+                }
                 st.open += 1;
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
@@ -1775,13 +1789,15 @@ impl Engine {
         repo: &Repo,
         step: &str,
         result: Result<T, Refusal>,
+        clear_on_success: bool,
     ) -> Result<T, Refusal> {
         match result {
             Ok(value) => {
-                if st
-                    .planning_dirty
-                    .as_ref()
-                    .is_some_and(|dirty| dirty.step == step)
+                if clear_on_success
+                    && st
+                        .planning_dirty
+                        .as_ref()
+                        .is_some_and(|dirty| dirty.step == step)
                 {
                     st.planning_dirty = None;
                 }
@@ -1797,15 +1813,7 @@ impl Engine {
                 };
                 let repeated = st.planning_dirty.as_ref() == Some(&marker);
                 let refusal = if repeated {
-                    let next = if st.flail.get(step).copied().unwrap_or(0) + 1 >= FLAIL_LIMIT {
-                        format!(
-                            "{} Retry will not help until these paths are committed or ignored on the base branch; reply stop.",
-                            refusal.next
-                        )
-                    } else {
-                        refusal.next
-                    };
-                    self.flail(st, repo, step, refusal.code, refusal.message, next)
+                    self.flail(st, repo, step, refusal.code, refusal.message, refusal.next)
                 } else {
                     refusal
                 };
@@ -1879,9 +1887,23 @@ impl Engine {
             st.counted_refusal = Some(failure);
             return None;
         }
-        let text = format!(
-            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
-        );
+        let paths = (next == crate::statements::OUT_OF_SCOPE_NEXT)
+            .then(|| {
+                message.strip_prefix(&format!(
+                    "Cannot record `{step}`: changes outside this step's commit scope: "
+                ))
+            })
+            .flatten()
+            .and_then(|text| text.strip_suffix('.'));
+        let text = if let Some(paths) = paths {
+            format!(
+                "The test command keeps creating files outside this step's commit scope: {paths}. Commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run. Retry will not help."
+            )
+        } else {
+            format!(
+                "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
+            )
+        };
         if step == "test-first" && crate::test_command::missing(message) {
             st.test_command_recovery = true;
         }
@@ -2010,6 +2032,13 @@ impl Engine {
         st.questions.remove(index);
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.counted_refusal = None;
+        if st
+            .planning_dirty
+            .as_ref()
+            .is_some_and(|dirty| matches!(dirty.step.as_str(), "test-first" | "mutation"))
+        {
+            st.planning_dirty = None;
+        }
         st.answers.push(Answer {
             question: id.to_string(),
             text: if id == crate::test_command::QUESTION {
