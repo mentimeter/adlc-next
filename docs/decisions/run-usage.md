@@ -43,4 +43,4 @@ intervals are complete and all known dispatches reported usage. Otherwise leave 
 
 Show the run, step and role summary in `status`, not `why`. For old runs, a missing `usage.jsonl` means
 `not-recorded`; an unreadable file gives `usage: null`. A missing `spend.jsonl` still gives empty direct totals.
-The certificate does not reference the usage summary yet. [#534](https://github.com/mentimeter/adlc-next/issues/534) adds the reference.
+The closing statement references a scrubbed copy of the summary as its `usage` evidence entry. Nothing checks yet that the entry's digest resolves to a stored blob.

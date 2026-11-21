@@ -95,8 +95,31 @@ pub(crate) fn eval_record_evidence(
     )?])
 }
 
+fn scrub_usage(value: &mut Value, known: &[&str]) {
+    match value {
+        Value::String(text) => *text = adlc_evidence::scrub(text, known),
+        Value::Array(items) => {
+            for item in items {
+                scrub_usage(item, known);
+            }
+        }
+        Value::Object(fields) => {
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(key, mut value)| {
+                    scrub_usage(&mut value, known);
+                    (adlc_evidence::scrub(&key, known), value)
+                })
+                .collect();
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::EvidenceRef> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
     let result = std::fs::read_to_string(dir.join("log.jsonl"))
         .map_err(|_| "log-unavailable")
         .and_then(|log| {
@@ -104,11 +127,12 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
                 .lines()
                 .filter_map(|line| serde_json::from_str(line).ok())
                 .collect::<Vec<Value>>();
-            let summary =
+            let mut summary =
                 crate::run_usage::summary(&dir, &entries, st, crate::engine::now_millis());
             if summary.is_null() {
                 Err("summary-unavailable")
             } else {
+                scrub_usage(&mut summary, &known);
                 Ok(summary)
             }
         })
@@ -119,20 +143,14 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
     let text = result.unwrap_or_else(|reason| {
         serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":reason}).to_string()
     });
-    let mut known = adlc_evidence::known_from_env();
-    let escaped: Vec<_> = known
-        .iter()
-        .filter_map(|secret| serde_json::to_string(secret).ok())
-        .map(|quoted| quoted[1..quoted.len() - 1].to_owned())
-        .collect();
-    known.extend(escaped);
-    let known: Vec<_> = known.iter().map(String::as_str).collect();
-    let text = adlc_evidence::scrub(&text, &known);
-    let text = if serde_json::from_str::<Value>(&text).is_ok() {
-        text
+    // The evidence writer scrubs the serialized text again. Never let that alter JSON syntax.
+    let fallback = r#"{"schema":"adlc.usage/1","usage":"unknown","reason":"scrub-changed-json"}"#;
+    let text = if adlc_evidence::scrub(&text, &known) == text {
+        text.as_str()
+    } else if adlc_evidence::scrub(fallback, &known) == fallback {
+        fallback
     } else {
-        serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":"scrub-failed"})
-            .to_string()
+        return vec![];
     };
     structured_evidence(&repo.top, &st.run, "usage", text.as_bytes())
         .into_iter()
@@ -967,6 +985,106 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests {
+    fn usage_scrub_case(case: &str, secret: &str) {
+        use serde_json::{Value, json};
+        let test = format!("statements::tests::usage_scrub_{case}");
+        if std::env::var("ADLC_USAGE_SCRUB_CASE").as_deref() != Ok(case) {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env("ADLC_USAGE_SCRUB_CASE", case)
+                .env("GH_TOKEN", secret)
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("AI_GATEWAY_API_KEY")
+                .env_remove("ADLC_JUDGE_API_KEY")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let repo = flagged_repo("usage-scrub");
+        let st: crate::state::RunState = serde_json::from_value(json!({"run":"T-00000000000000000000000001","request":"sample","branch":null,"session":"holder","open":0,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap();
+        let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("log.jsonl"),
+            format!(
+                "{}\n",
+                json!({"ts":100,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("spend.jsonl"),
+            format!(
+                "{}\n",
+                json!({"step":secret,"tokens_in":123,"tokens_out":1,"cost_usd":0})
+            ),
+        )
+        .unwrap();
+        crate::run_usage::record(&dir, &json!({"op":"usage","session":"child","parentSession":"holder","source":"opencode","semantics":"opencode-v2","dispatch":{"call":"call","agent":secret,"model":"synthetic/model","briefSha256":null,"startedAt":150},"messages":[]})).unwrap();
+        let entries = super::usage_evidence(&repo, &st);
+        if case == "protected_key" {
+            assert!(entries.is_empty(), "unsafe constant must not be stored");
+            return;
+        }
+        let entry = entries.first().expect("usage evidence");
+        let digest = entry.digest.strip_prefix("sha256:").unwrap();
+        let reference = format!(
+            "refs/adlc/evidence/{}/{}:sha256/{digest}",
+            adlc_evidence::shard(&st.run),
+            st.run
+        );
+        let bytes = super::git(&repo.top, &["show", &reference]).unwrap();
+        let value: Value = serde_json::from_str(&bytes).expect("stored JSON");
+        assert_eq!(value["schema"], "adlc.usage/1");
+        if case == "numeric_fallback" {
+            assert_eq!(value["usage"], "unknown");
+            assert_eq!(value["reason"], "scrub-changed-json");
+        } else {
+            assert!(value["usage"].is_object(), "{value}");
+            assert!(
+                value["usage"]["core"]["byStep"].get("[redacted]").is_some() || case == "key",
+                "{value}"
+            );
+            fn has_redacted_value(value: &Value) -> bool {
+                match value {
+                    Value::String(text) => text.contains("[redacted]"),
+                    Value::Array(items) => items.iter().any(has_redacted_value),
+                    Value::Object(items) => items.values().any(has_redacted_value),
+                    _ => false,
+                }
+            }
+            assert!(has_redacted_value(&value["usage"]), "{value}");
+            let encoded = serde_json::to_string(secret).unwrap();
+            assert!(!bytes.contains(&encoded[1..encoded.len() - 1]));
+            if case == "key" {
+                assert!(value["usage"].get("[redacted]").is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn usage_scrub_key() {
+        usage_scrub_case("key", "core");
+    }
+    #[test]
+    fn usage_scrub_escaped() {
+        usage_scrub_case("escaped", &["quoted", "\\\"value"].join("-"));
+    }
+    #[test]
+    fn usage_scrub_protected_key() {
+        usage_scrub_case("protected_key", "usage");
+    }
+    #[test]
+    fn usage_scrub_numeric_fallback() {
+        usage_scrub_case("numeric_fallback", &123.to_string());
+    }
+
     #[test]
     fn clean_head_proof_is_bound_to_the_repository_and_commit() {
         let repo = flagged_repo("clean-proof");
