@@ -7,11 +7,17 @@ use crate::{
 use adlc_lint::{COMMON_RULES, Doc, ENGINE_IDS, Grammar, Input, Limits, Linter};
 pub use adlc_lint::{Report, Severity};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, path::Path, process::Stdio, time::Instant};
+use std::{collections::BTreeSet, io::Read, path::Path, process::Stdio, time::Instant};
 
 #[cfg(test)]
 thread_local! {
     static PREPARATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LINT_DEADLINE_AFTER_READ: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_lint_deadline_after_read(offset: Option<std::time::Duration>) {
+    LINT_DEADLINE_AFTER_READ.with(|clock| clock.set(offset));
 }
 
 #[cfg(test)]
@@ -142,6 +148,55 @@ pub(crate) fn prepare_new_tests(
         .map(|(linter, known)| PreparedNewTests { linter, known }))
 }
 
+// Mutation refuses oversized tests even when a particular text rule would not apply.
+// Limit the actual read too, in case the file grows after the metadata check.
+pub(crate) fn read_new_test(
+    top: &Path,
+    path: &str,
+    deadline: Instant,
+) -> Result<Option<Vec<u8>>, PackError> {
+    let incomplete = || {
+        PackError::new(
+            format!("lint-incomplete: new test `{path}` exceeds the file-size limit."),
+            "Please split or shrink the test file, then call done again.",
+        )
+        .with_cause("lint-failed")
+    };
+    let read_error = |e| {
+        PackError::new(
+            format!("Cannot read new test `{path}` for lint: {e}."),
+            "Make the new test readable, then call done again.",
+        )
+    };
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let full = top.join(path);
+    let cap = Limits::default().text_bytes as u64;
+    if std::fs::metadata(&full).map_err(read_error)?.len() > cap {
+        return Err(incomplete());
+    }
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(&full).map_err(read_error)?;
+    if file.metadata().map_err(read_error)?.len() > cap {
+        return Err(incomplete());
+    }
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(cap)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if file.metadata().map_err(read_error)?.len() > cap {
+        return Err(incomplete());
+    }
+    Ok(Some(bytes))
+}
+
 pub(crate) fn run_new_test(
     top: &Path,
     prepared: &mut PreparedNewTests,
@@ -215,12 +270,24 @@ fn run_files_inner(
                 ..Report::default()
             });
         }
-        let bytes = std::fs::read(top.join(path)).map_err(|e| {
-            PackError::new(
-                format!("Cannot read `{path}` for lint: {e}."),
-                "Make the changed file readable, then call done.",
-            )
-        })?;
+        let bytes = if expected.is_some() {
+            let Some(bytes) =
+                read_new_test(top, path, deadline.expect("new tests have a deadline"))?
+            else {
+                return Ok(Report {
+                    cut: Some(path.clone()),
+                    ..Report::default()
+                });
+            };
+            bytes
+        } else {
+            std::fs::read(top.join(path)).map_err(|e| {
+                PackError::new(
+                    format!("Cannot read `{path}` for lint: {e}."),
+                    "Make the changed file readable, then call done.",
+                )
+            })?
+        };
         if expected.is_some_and(|digest| format!("{:x}", Sha256::digest(&bytes)) != digest) {
             return Err(PackError::new(
                 format!("New test `{path}` changed before lint read it."),
@@ -259,6 +326,15 @@ fn run_files_inner(
         });
     }
     if let Some(prepared) = prepared {
+        #[cfg(test)]
+        let deadline = deadline.map(|deadline| {
+            LINT_DEADLINE_AFTER_READ.with(|clock| {
+                clock
+                    .get()
+                    .and_then(|offset| deadline.checked_sub(offset))
+                    .unwrap_or(deadline)
+            })
+        });
         return Ok(prepared.linter.lint(
             &inputs,
             &prepared.known,

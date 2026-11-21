@@ -433,6 +433,165 @@ fn mutation_reused_linter_checks_later_files_and_keeps_prior_clean_progress() {
 }
 
 #[test]
+fn mutation_oversized_new_test_is_refused_without_freezing() {
+    let scenario = Scenario::new(false);
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    new_test(&scenario, "oversized.rs", &"x".repeat(4 * 1024 * 1024 + 1));
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    let Verdict::NotReady { message, next, .. } = verdict else {
+        panic!("oversized test must be refused: {verdict:?}")
+    };
+    assert!(message.contains("lint-incomplete"), "{message}");
+    assert!(next.contains("split or shrink"), "{next}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert!(!scenario.state.join("mutation/lint-clean.json").exists());
+}
+
+#[test]
+fn mutation_lint_cut_without_progress_after_full_budget_is_counted() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "slow.rs", "// clean test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    crate::lint::set_lint_deadline_after_read(Some(crate::steps::STEP_BUDGET));
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    crate::lint::set_lint_deadline_after_read(None);
+    let Verdict::NotReady { message, next, .. } = verdict else {
+        panic!("a full-budget lint cut without progress must be counted: {verdict:?}")
+    };
+    assert!(message.contains("tests/slow.rs"), "{message}");
+    assert!(next.contains("split or simplify"), "{next}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert!(!scenario.state.join("mutation/lint-clean.json").exists());
+}
+
+#[test]
+fn mutation_lint_rejects_growth_before_post_lint_read() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "growing.rs", "// clean test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    crate::mutation::set_grow_test_after_lint(true);
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    crate::mutation::set_grow_test_after_lint(false);
+    let Verdict::NotReady { message, next, .. } = verdict else {
+        panic!("a test grown after lint must be refused: {verdict:?}")
+    };
+    assert!(message.contains("lint-incomplete"), "{message}");
+    assert!(message.contains("tests/growing.rs"), "{message}");
+    assert!(next.contains("split or shrink"), "{next}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert!(!scenario.state.join("mutation/lint-clean.json").exists());
+}
+
+#[test]
+fn mutation_lint_reserve_cuts_after_first_file_and_resumes() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean first test\n");
+    new_test(&scenario, "second.rs", "// clean second test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    crate::mutation::set_lint_clock_after_clean(None);
+    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert!(cache["files"]["tests/first.rs"].is_string());
+    assert!(cache["files"]["tests/second.rs"].is_null());
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert_eq!(
+        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+        Verdict::Pass
+    );
+    let frozen = freeze::frozen_paths(&scenario.state).unwrap();
+    assert!(frozen.contains(&"tests/first.rs".to_string()));
+    assert!(frozen.contains(&"tests/second.rs".to_string()));
+}
+
+#[test]
+fn mutation_lint_reserve_cuts_after_last_file_before_handoff() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    crate::mutation::set_lint_clock_after_clean(None);
+    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert!(cache["files"]["tests/first.rs"].is_string());
+    assert_eq!(
+        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+        Verdict::Pass
+    );
+}
+
+#[test]
+fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean test\n");
+    fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
+    assert!(matches!(
+        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+        Verdict::NotReady { .. }
+    ));
+    fs::write(scenario.scratch.path.join(".git/green"), "pass").unwrap();
+    crate::lint::reset_preparation_count();
+    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    crate::mutation::set_lint_clock_after_clean(None);
+    assert_eq!(verdict, Verdict::Pass);
+    assert_eq!(crate::lint::preparation_count(), 0);
+    assert!(
+        freeze::frozen_paths(&scenario.state)
+            .unwrap()
+            .contains(&"tests/first.rs".to_string())
+    );
+}
+
+#[test]
+fn mutation_lint_rejects_oversized_before_lint_read() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "oversized.rs", &"x".repeat(4 * 1024 * 1024 + 1));
+    let path = "tests/oversized.rs".to_string();
+    let deadline = Instant::now() + crate::steps::STEP_BUDGET;
+    let mut prepared =
+        crate::lint::prepare_new_tests(vec![], std::slice::from_ref(&path), deadline)
+            .unwrap()
+            .unwrap();
+    let error = crate::lint::run_new_test(
+        &scenario.scratch.path,
+        &mut prepared,
+        &path,
+        "wrong digest",
+        deadline,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("lint-incomplete"),
+        "{}",
+        error.message
+    );
+    assert!(error.next.contains("split or shrink"), "{}", error.next);
+}
+
+#[test]
 fn mutation_new_clean_test_passes_and_freezes() {
     let scenario = Scenario::new(false);
     new_test(&scenario, "added.rs", "// clean test\n");
