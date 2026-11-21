@@ -105,8 +105,7 @@ fn assert_page_guidance(reply: &Value) {
 fn in_process_confirmation_answer_refuses_eval_process() {
     if let Some(repo) = std::env::var_os("CONFIRM_TEST_REPO") {
         let repo = std::path::PathBuf::from(repo);
-        let request: Value =
-            serde_json::from_slice(&std::fs::read(repo.join("request.json")).unwrap()).unwrap();
+        let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
         let repo = adlc_core::git::discover(&repo).unwrap();
         let reply = adlc_core::approve::chat(&repo, &request);
         std::fs::write(repo.top.join("reply.json"), reply.to_string()).unwrap();
@@ -122,7 +121,6 @@ fn in_process_confirmation_answer_refuses_eval_process() {
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]});
-    std::fs::write(model.repo.join("request.json"), request.to_string()).unwrap();
     let pending = model.repo.join(".git/adlc-next/confirmations/732d31.json");
     let before = std::fs::read(&pending).unwrap();
     let state_before = std::fs::read(state_path(&model.repo, &run)).unwrap();
@@ -148,7 +146,18 @@ fn in_process_confirmation_answer_refuses_eval_process() {
         } else {
             child.env_remove("ADLC_NEXT_EVAL");
         }
-        let output = child.output().unwrap();
+        child
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",
