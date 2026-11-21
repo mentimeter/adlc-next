@@ -12,6 +12,17 @@ pub struct Scratch {
     base: PathBuf,
     canonical_base: PathBuf,
     name: std::ffi::OsString,
+    // Other platforms retain the path and symlink checks without file identity checks.
+    #[cfg(unix)]
+    base_identity: (u64, u64),
+    #[cfg(unix)]
+    scratch_identity: (u64, u64),
+}
+
+#[cfg(unix)]
+fn identity(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
 }
 
 impl Scratch {
@@ -36,10 +47,8 @@ impl Scratch {
         fs::create_dir_all(base)?;
         // Strip trailing `.` and separators before checking the base itself.
         let checked_base: PathBuf = base.components().collect();
-        if fs::symlink_metadata(&checked_base)?
-            .file_type()
-            .is_symlink()
-        {
+        let base_metadata = fs::symlink_metadata(&checked_base)?;
+        if base_metadata.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "scratch base must not be a symlink",
@@ -58,11 +67,17 @@ impl Scratch {
             let path = base.join(&name);
             match fs::create_dir(&path) {
                 Ok(()) => {
+                    #[cfg(unix)]
+                    let scratch_identity = identity(&fs::symlink_metadata(&path)?);
                     return Ok(Self {
                         path,
                         base: base.to_owned(),
                         canonical_base,
                         name,
+                        #[cfg(unix)]
+                        base_identity: identity(&base_metadata),
+                        #[cfg(unix)]
+                        scratch_identity,
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -79,13 +94,18 @@ impl Scratch {
             ));
         }
         let checked_base: PathBuf = self.base.components().collect();
-        if fs::symlink_metadata(&checked_base)?
-            .file_type()
-            .is_symlink()
-        {
+        let base_metadata = fs::symlink_metadata(&checked_base)?;
+        if base_metadata.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "scratch base is a symlink",
+            ));
+        }
+        #[cfg(unix)]
+        if identity(&base_metadata) != self.base_identity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch base identity changed",
             ));
         }
         if fs::canonicalize(&self.base)? != self.canonical_base {
@@ -94,10 +114,18 @@ impl Scratch {
                 "scratch base changed",
             ));
         }
-        if fs::symlink_metadata(&self.path)?.file_type().is_symlink() {
+        let scratch_metadata = fs::symlink_metadata(&self.path)?;
+        if scratch_metadata.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "scratch path is a symlink",
+            ));
+        }
+        #[cfg(unix)]
+        if identity(&scratch_metadata) != self.scratch_identity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch folder identity changed",
             ));
         }
         if fs::canonicalize(&self.path)? != self.canonical_base.join(&self.name) {

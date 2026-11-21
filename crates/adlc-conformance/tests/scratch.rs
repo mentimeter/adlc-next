@@ -259,6 +259,41 @@ fn refuses_symlink_base_with_trailing_dot() {
 
 #[test]
 #[cfg(unix)]
+fn refuses_replaced_scratch_directory() {
+    if run_without_keep("refuses_replaced_scratch_directory") {
+        return;
+    }
+    let root = TestRoot::new();
+    let scratch = Scratch::new(&root.0, "replacement").unwrap();
+    let path = scratch.path.clone();
+    fs::rename(&path, root.0.join("original")).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("marker"), "untouched").unwrap();
+    drop(scratch);
+    assert!(path.join("marker").is_file());
+}
+
+#[test]
+#[cfg(unix)]
+fn refuses_replaced_base_directory() {
+    if run_without_keep("refuses_replaced_base_directory") {
+        return;
+    }
+    let root = TestRoot::new();
+    let base = root.0.join("base");
+    fs::create_dir(&base).unwrap();
+    let scratch = Scratch::new(&base, "replacement").unwrap();
+    let path = scratch.path.clone();
+    fs::rename(&base, root.0.join("original-base")).unwrap();
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join("marker"), "untouched").unwrap();
+    drop(scratch);
+    assert!(path.join("marker").is_file());
+}
+
+#[test]
+#[cfg(unix)]
 fn refuses_base_replaced_by_symlink() {
     if run_without_keep("refuses_base_replaced_by_symlink") {
         return;
