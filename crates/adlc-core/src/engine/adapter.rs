@@ -346,6 +346,34 @@ impl Engine {
         }
         let count = st.nudges.entry(step.id.to_string()).or_default();
         if *count >= NUDGE_LIMIT {
+            if st.builder.as_deref() != Some(session)
+                && self.eval.is_none()
+                && !st.eval
+                && st.questions.is_empty()
+                && !crate::confirm::pending(&repo, session)
+                && crate::dispatch_state::in_flight(&dir, st.open, now_millis()).is_none()
+                && !crate::second_opinion_step::review_like(step.id)
+                && !fingerprint_changed
+            {
+                let text = format!(
+                    "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                    step.id
+                );
+                let (id, _) = Self::open_handover(&mut st, step.id, text);
+                let mut reply = titled_open(
+                    &st,
+                    json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
+                );
+                notifications.persist(
+                    &repo,
+                    &dir,
+                    &mut st,
+                    &Value::Object(obj.clone()),
+                    &mut reply,
+                    None,
+                )?;
+                return Ok(reply);
+            }
             let silent = titled_open(&st, silent);
             if fingerprint_changed {
                 persist(&dir, &st, &Value::Object(obj.clone()), &silent, None)?;

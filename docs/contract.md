@@ -1571,6 +1571,12 @@ Rules for `done` (**decided**, spike 6):
   the publication's code, message and next action. A pass clears its try count only after publication succeeds. A
   review step that moves on and then fails to publish adds no try: its new state is kept, and the next review result
   publishes again and counts as above, so a lasting push failure still reaches the owner.
+- **Proposed (#285).** When the session that holds the run ends a turn at a step whose three nudges are spent, the
+  core opens `handover-<step>` (`retry` or `stop`) and nudges the agent to call `next`. This happens only when the run
+  waits for the agent, has no open questions, no pending owner confirmation and no running planner or builder, and
+  the step is not review-like. A saved counted refusal that sees the checkout change keeps the turn silent, as in
+  #417. It adds no try. Scheduled wakes, builder turns, other sessions and eval runs never open it. `retry` starts a
+  new nudge count, as below.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
@@ -1584,7 +1590,7 @@ Rules for `done` (**decided**, spike 6):
   `waits_past_the_limit_count_as_tries` in [`review.rs`](../crates/adlc-core/tests/review.rs), and
   `second_opinion_waits_for_a_new_verdict_each_round` and `second_opinion_waits_without_redispatching_a_running_verifier`
   in [`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
-- Each step gets at most three end-of-turn nudges. A counted try, an owner's `retry`, or mutation progress starts a
+- Each step gets at most three end-of-turn nudges, then the handover above. A counted try, an owner's `retry`, or mutation progress starts a
   new nudge count for that step. The progress check is `turn_ended_nudges_again_after_progress` in
   [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs).
 - In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
@@ -2478,8 +2484,9 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   - Unix roots compare frozen paths in the case written; disk roots canonicalize existing paths.
 
   Isolation needs an OS sandbox, a later design point (**decided**).
-- A nudge goes only to the session that owns the run, at most three times per try at a step. A refused `done` that counts
-  as a flail (§7.2) starts a new count; a refusal that does not count, such as `uncommitted-changes`, keeps it. On resume
+- A nudge goes only to the session that owns the run, at most three times per try at a step, then the handover of
+  §7.2. A refused `done` that counts as a flail (§7.2) starts a new count; a refusal that does not count, such as
+  `uncommitted-changes`, keeps it. On resume
   the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded
   [until the run finishes or stops](#71-for-people).
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole
