@@ -495,8 +495,11 @@ fn opencode_shim_drives_a_run() {
     assert!(state["capabilities"].get("innerToolHooks").is_none());
 }
 #[test]
-fn opencode_confirms_a_stop_through_completed_surfaces() {
-    for kind in ["confirmed-stop", "confirmed-stop-page"] {
+fn opencode_requires_a_page_to_confirm_a_stop() {
+    for (kind, expected) in [
+        ("confirmed-stop", "open"),
+        ("confirmed-stop-page", "stopped"),
+    ] {
         let repo = scratch_repo("shim-confirm-stop");
         let Some(replies) = drive(
             "confirm-stop",
@@ -518,7 +521,15 @@ fn opencode_confirms_a_stop_through_completed_surfaces() {
             &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
         )
         .unwrap();
-        assert_eq!(state["status"], "stopped", "{kind}: {replies:?}");
+        assert_eq!(state["status"], expected, "{kind}: {replies:?}");
+        if kind == "confirmed-stop" {
+            assert!(
+                replies[1]["answered"]["result"]["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Nothing was confirmed")),
+                "{replies:?}"
+            );
+        }
     }
 }
 
