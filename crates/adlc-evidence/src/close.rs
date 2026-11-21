@@ -32,6 +32,11 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
         Ok(commit) => commit,
         Err(e) => return failed(e),
     };
+    let issued = |pushed, message: &str, next: &str| {
+        let mut report = report("certificate", Some(commit.clone()), pushed, message, next);
+        report.subject = Some(head.clone());
+        report
+    };
     let local_specs = evidence::refs(req.ticket)
         .map(|refs| {
             refs.iter()
@@ -43,9 +48,7 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
     let publisher = match crate::program::Publisher::new(req.repo) {
         Ok(publisher) => publisher,
         Err(e) => {
-            return report(
-                "certificate",
-                Some(commit),
+            return issued(
                 false,
                 &e.message,
                 &format!("{} Owner setup: {}", retry(&local_specs), e.next),
@@ -57,9 +60,7 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
         Err(e) => return failed(e),
     };
     if !remotes.lines().any(|s| s == "origin") {
-        return report(
-            "certificate",
-            Some(commit),
+        return issued(
             false,
             "Certificate refs are local; origin is not configured.",
             &format!("{} Configure origin first.", retry(&local_specs)),
@@ -71,9 +72,7 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
         req.branch.map(|b| (b, head.as_str())),
         &publisher,
     ) {
-        Ok(branch_published) => report(
-            "certificate",
-            Some(commit),
+        Ok(branch_published) => issued(
             true,
             &match req.branch {
                 Some(branch) if branch_published => {
@@ -99,7 +98,7 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
                     (e, next)
                 }
             };
-            report("certificate", Some(commit), false, &e.message, &next)
+            issued(false, &e.message, &next)
         }
     }
 }
@@ -189,6 +188,7 @@ fn report(
     CloseReport {
         event: event.into(),
         commit,
+        subject: None,
         pushed,
         message: message.into(),
         next: next.into(),

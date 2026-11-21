@@ -3215,10 +3215,9 @@ Otherwise it uses about six scrubbed words from the request. A running title can
 `#123 · build · Scoped review reruns`. While waiting for the owner, it starts with `⏳`, for example
 `⏳ #123 · plan approval · Scoped review reruns`. A completed pull request shows `#123 · PR #470 · certified`
 or `· not certified`. A recorded hold shows `#123 · certified` or `#123 · not certified` without a pull request;
-otherwise a run without a PR record shows `finished`. The title says `certified` only when the core checked the
-run's certificate chain locally (signatures present, not eval, subject at the branch tip); `verify` checks
-signatures with the host. A stopped run shows `#123 · stopped`. Titles fit 80 characters: shorten the label
-with `…`, never the state.
+otherwise a run without a PR record shows `finished`. The title reports the core's close result for the current
+commit. The gate's verdict on the pull request is the authority. A stopped run shows `#123 · stopped`.
+Titles fit 80 characters: shorten the label with `…`, never the state.
 
 **Notifications (#469, proposed).** With `notify.waiting` on, in a real run, the core sends one notification when the
 run starts waiting for its owner or an engineer (a planning or intent question, plan approval, team review, a

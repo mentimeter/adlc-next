@@ -1505,6 +1505,13 @@ impl Engine {
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     before_publish();
+                    // Invalidate an older result before attempting a new close.
+                    state::save_json_atomic(
+                        &dir,
+                        state::CLOSE_RESULT_FILE,
+                        &state::CloseResult::Failed,
+                    )
+                    .map_err(|e| state_io(&dir, &e))?;
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -1528,6 +1535,16 @@ impl Engine {
                                 .any(|remote| remote == "origin"))
                     {
                         return Err(Refusal::new("evidence", report.message, report.next));
+                    }
+                    if report.event == "certificate"
+                        && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
+                    {
+                        let close = state::CloseResult::Pass {
+                            branch: branch.clone(),
+                            subject,
+                        };
+                        state::save_json_atomic(&dir, state::CLOSE_RESULT_FILE, &close)
+                            .map_err(|e| state_io(&dir, &e))?;
                     }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;

@@ -167,49 +167,6 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
 }
 
 #[test]
-fn finished_eval_session_title_never_claims_certified() {
-    use support::model::{Call, Model};
-    let mut model = Model::new("eval-title-certification");
-    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
-    let key = path.with_file_name("signed-eval");
-    generate_key(&key);
-    std::fs::write(
-        &path,
-        json!({"schema":"adlc.eval/1","signing":{"key":key}}).to_string(),
-    )
-    .unwrap();
-    model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
-    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    let run = started["run"].as_str().unwrap();
-    let repo = git::discover(&model.repo).unwrap();
-    let dir = state::run_dir(&repo.common_dir, run);
-    let mut saved = state::load(&repo.common_dir, run).unwrap();
-    let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
-        repo: &model.repo,
-        ticket: run,
-        branch: saved.branch.as_deref(),
-        signals: &[],
-        signer: &adlc_evidence::Signer::Eval { key: Some(key) },
-    });
-    assert_eq!(report.event, "certificate", "{report:?}");
-    assert!(adlc_evidence::has_signature(&model.repo, &report.commit.unwrap()).unwrap());
-    saved.status = state::RunStatus::Finished;
-    state::save_atomic(&dir, &saved).unwrap();
-    let head = git_text(&model.repo, &["rev-parse", "HEAD"]);
-    std::fs::write(
-        dir.join("pull-request.json"),
-        json!({"number":470,"headSha":head.trim()}).to_string(),
-    )
-    .unwrap();
-    let reply = model.one(Call::send("status"));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(
-        reply["sessionTitle"], "Export rows · PR #470 · not certified",
-        "{reply}"
-    );
-}
-
-#[test]
 fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     let repo = support::scratch_repo("eval-auth");
     git_text(

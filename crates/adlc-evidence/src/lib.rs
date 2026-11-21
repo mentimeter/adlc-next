@@ -28,7 +28,7 @@ pub use close::{close_run, close_run_with_evidence};
 pub use evidence::{local_refs, publish, publish_plan_branch, push, put_evidence, set_reviewed};
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
-pub use git::{local_commit_refs, subject, untracked, with_git_read_deadline};
+pub use git::{local_commit_ref, subject, untracked};
 pub use github::{GitHub, Secret};
 pub use identity::*;
 #[cfg(feature = "test-trace")]

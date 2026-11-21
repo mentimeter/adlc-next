@@ -102,6 +102,16 @@ pub struct NamedIssue {
     pub read: bool,
 }
 
+pub(crate) const CLOSE_RESULT_FILE: &str = "close-result.json";
+
+/// Written by the engine in the protected Git run directory when it closes a run.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum CloseResult {
+    Pass { branch: String, subject: String },
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

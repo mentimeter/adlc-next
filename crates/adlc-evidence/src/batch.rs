@@ -266,7 +266,7 @@ fn canonical_tree(raw: &[u8], width: usize) -> Option<&str> {
 }
 
 pub(crate) fn statement(repo: &Path, commit: &str, raw: &[u8]) -> Option<Result<Vec<u8>, Error>> {
-    if !crate::memo::batch_active() {
+    if !crate::memo::active() {
         return None;
     }
     Some((|| {

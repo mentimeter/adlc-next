@@ -6,6 +6,7 @@ const SEP: &str = " · ";
 pub(crate) enum End {
     PullRequest { number: u64, certified: bool },
     Hold { certified: bool },
+    Uncertified,
     Stopped,
 }
 
@@ -92,7 +93,7 @@ pub(crate) fn root_title(label: &str, step: &str, waiting: bool, end: Option<End
                 format!("PR #{number}{SEP}{certification}")
             }
             End::Hold { certified: true } => "certified".to_owned(),
-            End::Hold { certified: false } => "not certified".to_owned(),
+            End::Hold { certified: false } | End::Uncertified => "not certified".to_owned(),
             End::Stopped => "stopped".to_owned(),
         };
         return with_state("", label, &state);

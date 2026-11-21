@@ -109,8 +109,6 @@ pub enum Verify<'a> {
 pub struct ChainReport {
     pub eval: bool,
     pub commits: Vec<String>,
-    /// The last statement from these checked commits, if the chain is nonempty.
-    pub tip: Option<Statement>,
     pub signed: bool,
     pub signatures: crate::SignatureReport,
 }
@@ -127,6 +125,9 @@ pub struct CloseRun<'a> {
 pub struct CloseReport {
     pub event: String,
     pub commit: Option<String>,
+    /// The exact change commit used when issuing this certificate.
+    #[serde(skip)]
+    pub subject: Option<String>,
     pub pushed: bool,
     pub message: String,
     pub next: String,

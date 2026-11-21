@@ -4,28 +4,6 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-thread_local! {
-    static READ_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-}
-
-pub(crate) fn read_deadline() -> Option<Instant> {
-    READ_DEADLINE.get()
-}
-
-/// Bound local ref and object reads without changing the normal verification path.
-pub fn with_git_read_deadline<T>(deadline: Instant, read: impl FnOnce() -> T) -> T {
-    struct Restore(Option<Instant>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            READ_DEADLINE.set(self.0);
-        }
-    }
-    let _restore = Restore(READ_DEADLINE.replace(Some(
-        read_deadline().map_or(deadline, |outer| outer.min(deadline)),
-    )));
-    read()
-}
-
 #[cfg(test)]
 thread_local! {
     static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -34,16 +12,7 @@ thread_local! {
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
     let object_read = matches!(
         args.first().copied(),
-        Some(
-            "cat-file"
-                | "ls-tree"
-                | "show"
-                | "rev-parse"
-                | "merge-base"
-                | "diff"
-                | "patch-id"
-                | "for-each-ref"
-        )
+        Some("cat-file" | "ls-tree" | "show" | "rev-parse" | "merge-base" | "diff" | "patch-id")
     ) || args.first() == Some(&"-c") && args.contains(&"diff");
     let mut command = if object_read {
         crate::git_read_command(repo)?
@@ -75,12 +44,6 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     }
     #[cfg(test)]
     SPAWNS.set(SPAWNS.get() + 1);
-    if object_read && let Some(deadline) = read_deadline() {
-        if !input.is_empty() {
-            return Err(io_error(std::io::ErrorKind::InvalidInput.into()));
-        }
-        return bounded_output(&mut command, deadline).map_err(io_error);
-    }
     let mut child = command.spawn().map_err(io_error)?;
     let written = child.stdin.take().expect("piped stdin").write_all(input);
     let out = child.wait_with_output().map_err(io_error)?;
@@ -94,7 +57,7 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
 fn bounded_output(command: &mut Command, deadline: Instant) -> std::io::Result<Output> {
     use std::io::{self, Read};
     use std::sync::mpsc;
-    const LIMIT: usize = 8 * 1024 * 1024;
+    const LIMIT: usize = 64 * 1024;
     let timed_out = || io::Error::from(io::ErrorKind::TimedOut);
     if Instant::now() >= deadline {
         return Err(timed_out());
@@ -150,7 +113,7 @@ pub(crate) fn commit(repo: &Path, oid: &str) -> Result<Vec<u8>, Error> {
     match crate::memo::maybe_object(repo, oid, "commit") {
         Some(Ok(Some(bytes))) => Ok(bytes),
         Some(Err(error)) => Err(error),
-        _ => run(repo, &["cat-file", "commit", oid], &[]),
+        _ => uncached(repo, &["cat-file", "commit", oid], &[]),
     }
 }
 
@@ -236,27 +199,33 @@ pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Er
     ))
 }
 
-/// Read current commit ref IDs in one local Git call; callers look up exact full ref names.
-pub fn local_commit_refs(
+/// Read an exact, current commit ref locally and within the caller's deadline.
+pub fn local_commit_ref(
     repo: &Path,
-    names: &[&str],
-) -> Result<std::collections::BTreeMap<String, String>, Error> {
-    let mut args = vec![
-        "for-each-ref",
-        "--format=%(refname) %(objecttype) %(objectname)",
-        "--",
-    ];
-    args.extend_from_slice(names);
-    let text = text(repo, &args, &[])?;
-    Ok(text
-        .lines()
-        .filter_map(|line| {
-            let (name, commit) = line.split_once(" commit ")?;
-            names
-                .contains(&name)
-                .then(|| (name.to_owned(), commit.to_owned()))
-        })
-        .collect())
+    name: &str,
+    deadline: Instant,
+) -> Result<Option<String>, Error> {
+    let mut command = crate::git_read_command(repo)?;
+    command
+        .args([
+            "for-each-ref",
+            "--format=%(refname) %(objecttype) %(objectname)",
+            "--",
+            name,
+        ])
+        .stdout(Stdio::piped());
+    let out = bounded_output(&mut command, deadline).map_err(io_error)?;
+    if !out.status.success() {
+        return Err(io_error(std::io::Error::other(
+            "Cannot resolve the local ref",
+        )));
+    }
+    let text = std::str::from_utf8(&out.stdout)
+        .map_err(|e| io_error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+    Ok(text.lines().find_map(|line| {
+        let (actual, oid) = line.split_once(" commit ")?;
+        (actual == name).then(|| oid.to_owned())
+    }))
 }
 
 pub(crate) fn update(

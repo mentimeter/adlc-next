@@ -37,6 +37,10 @@ serde_json = { version = "1", features = ["raw_value"] }
 # Authenticate exact signal-state bytes with the same SHA-256 used for evidence.
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+# Open core-owned title records without following links or blocking on a replaced FIFO.
+libc = "0.2"
+
 [dev-dependencies]
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 # Enable fixture step tables for tests, not normal builds.

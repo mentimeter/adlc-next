@@ -9,9 +9,6 @@ use support::model::{Call, Model, assert_packet, assert_refusal, note_path};
 #[path = "support/run_documents.rs"]
 mod run_documents_fixture;
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod signing_fixture;
-
 #[test]
 fn start_refuses_when_run_documents_are_ignored() {
     use run_documents_fixture::{Repo, ask};
@@ -818,41 +815,27 @@ fn finished_session_title_reports_pull_request_and_local_certification() {
     );
 }
 
-#[test]
-fn finished_session_title_checks_signed_chain_and_live_branch_tip() {
-    const CASE: &str = "finished_session_title_checks_signed_chain_and_live_branch_tip";
-    if signing_fixture::isolated(CASE) {
-        return;
+fn finish_for_session_title(model: &mut Model) -> String {
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap();
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        assert_eq!(finish(model, run, step)["ok"], true);
     }
-    use signing_fixture::git;
-    let mut model = Model::new("session-title-signed");
-    assert!(support::signing::ssh(&model.repo));
-    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    let run = start["run"].as_str().unwrap();
+    run.to_owned()
+}
+
+#[test]
+fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
+    let mut model = Model::new("session-title-recorded-close");
+    let run = finish_for_session_title(&mut model);
+    let repo = run_documents_fixture::Repo(model.repo.clone());
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let path = dir.join("state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["status"] = json!("finished");
-    std::fs::write(&path, state.to_string()).unwrap();
+    assert_eq!(state["status"], "finished");
     let branch = state["branch"].as_str().unwrap();
     let branch_ref = format!("refs/heads/{branch}");
-    let cert_ref = format!("refs/adlc/cert/{run}");
-    let head = git(&model.repo, &["rev-parse", &branch_ref]);
-    let close = |ticket| {
-        let report = adlc_evidence::close_run(&adlc_evidence::CloseRun {
-            repo: &model.repo,
-            ticket,
-            branch: Some(branch),
-            signals: &[],
-            signer: &adlc_evidence::Signer::Git,
-        });
-        assert_eq!(report.event, "certificate", "{report:?}");
-        let oid = report.commit.unwrap();
-        assert!(adlc_evidence::has_signature(&model.repo, &oid).unwrap());
-        oid
-    };
-    let certificate = close(run);
-    let other = close("T-0000000000000000000000000A");
+    let head = repo.git(&["rev-parse", &branch_ref]).trim().to_owned();
     let pr = dir.join("pull-request.json");
     let record =
         |sha: &str| std::fs::write(&pr, json!({"number":470,"headSha":sha}).to_string()).unwrap();
@@ -866,47 +849,41 @@ fn finished_session_title_checks_signed_chain_and_live_branch_tip() {
     record(&head);
     title(&mut model, certified);
     title(&mut model, certified);
-    git(&model.repo, &["update-ref", &cert_ref, &other]);
+    let close = dir.join("close-result.json");
+    let saved = std::fs::read(&close).unwrap();
+    std::fs::remove_file(&close).unwrap();
     title(&mut model, not_certified);
-    git(&model.repo, &["update-ref", &cert_ref, &certificate]);
-    title(&mut model, certified);
-    record(&other);
+    std::fs::write(&close, r#"{"result":"failed"}"#).unwrap();
     title(&mut model, not_certified);
-    record(&head);
+    std::fs::write(&close, saved).unwrap();
     title(&mut model, certified);
 
-    git(
-        &model.repo,
-        &[
-            "commit",
-            "--allow-empty",
-            "--no-gpg-sign",
-            "-m",
-            "New commit",
-        ],
-    );
+    repo.git(&[
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "New commit",
+    ]);
     title(&mut model, not_certified);
-    let new_head = git(&model.repo, &["rev-parse", &branch_ref]);
+    let new_head = repo.git(&["rev-parse", &branch_ref]).trim().to_owned();
     record(&new_head);
     title(&mut model, not_certified);
-    record(&head);
-    git(&model.repo, &["update-ref", &branch_ref, &head]);
+    // The cached PR head is not a certification input.
+    repo.git(&["update-ref", &branch_ref, &head]);
     title(&mut model, certified);
-    git(
-        &model.repo,
-        &[
-            "commit",
-            "--amend",
-            "--allow-empty",
-            "--no-gpg-sign",
-            "-m",
-            "Amended base",
-        ],
-    );
+    repo.git(&[
+        "commit",
+        "--amend",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "Amended base",
+    ]);
     title(&mut model, not_certified);
-    git(&model.repo, &["reset", "--soft", &new_head]);
+    repo.git(&["reset", "--soft", &new_head]);
     title(&mut model, not_certified);
-    git(&model.repo, &["update-ref", &branch_ref, &head]);
+    repo.git(&["update-ref", &branch_ref, &head]);
     title(&mut model, certified);
     let branch_file = model.repo.join(".git").join(&branch_ref);
     std::fs::write(
@@ -914,7 +891,12 @@ fn finished_session_title_checks_signed_chain_and_live_branch_tip() {
         format!("{:0>width$}\n", "1", width = head.len()),
     )
     .unwrap();
-    assert!(adlc_evidence::local_commit_refs(&model.repo, &[&branch_ref]).is_err());
+    let failed = repo
+        .command("git")
+        .args(["for-each-ref", "--format=%(objecttype)", &branch_ref])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success(), "{failed:?}");
     title(&mut model, not_certified);
     std::fs::write(branch_file, format!("{head}\n")).unwrap();
 
@@ -923,6 +905,45 @@ fn finished_session_title_checks_signed_chain_and_live_branch_tip() {
     state["pullRequestHeld"] = json!(true);
     std::fs::write(path, state.to_string()).unwrap();
     title(&mut model, "Export rows · certified");
+}
+
+#[cfg(unix)]
+#[test]
+fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
+    let mut model = Model::new("session-title-unsafe-records");
+    let run = finish_for_session_title(&mut model);
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let pr = dir.join("pull-request.json");
+    let close = dir.join("close-result.json");
+    let original_pr = dir.join("saved-pr.json");
+    let original_close = dir.join("saved-close.json");
+    std::fs::write(&original_pr, r#"{"number":470}"#).unwrap();
+    let assert_uncertified = |model: &mut Model, expected| {
+        let started = std::time::Instant::now();
+        let reply = model.one(Call::send("status"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{reply}"
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["sessionTitle"], expected, "{reply}");
+    };
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pr)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_uncertified(&mut model, "Export rows · not certified");
+    std::fs::remove_file(&pr).unwrap();
+    std::os::unix::fs::symlink(&original_pr, &pr).unwrap();
+    assert_uncertified(&mut model, "Export rows · not certified");
+    std::fs::remove_file(&pr).unwrap();
+    std::fs::copy(original_pr, pr).unwrap();
+    std::fs::rename(&close, &original_close).unwrap();
+    std::os::unix::fs::symlink(original_close, close).unwrap();
+    assert_uncertified(&mut model, "Export rows · PR #470 · not certified");
 }
 
 #[test]
