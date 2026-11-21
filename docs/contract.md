@@ -359,6 +359,13 @@ Rules (**decided**):
   special case: the test command still runs in `build`. Any other edit, a rename, a binary file, a mode or symlink
   change follows the normal rules. Code in the same diff still raises `behavior-change`. The request judgment asks
   whether the request changes behavior rather than only docs, formatting, copy or dependency versions.
+- **Proposed (#586).** The core reads `linguist-generated` from the `.gitattributes` files of the run's base, never
+  from the branch, so a mark the branch adds counts only after it merges. A `.gitattributes` file is never generated.
+  If the marks cannot be read, no path is generated. A marked path counts as generated only when the same diff also
+  changes a path that is neither marked nor exempt run data. Without such a change, a regeneration and a hand edit look
+  the same, so every file follows the normal rules. A generated path raises no `behavior-change` or
+  `outside-dependency` by itself; path rules such as trust roots still apply. It is not mutated (§6), and a review
+  packet shows a stub instead of a diff of at least 16 KiB.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.
@@ -813,6 +820,8 @@ last-modified time is the real current time, not the future time used to invalid
 - **Test files are not mutated.** A changed file that its own pack's `testFiles` match is not mutated. The TypeScript
   pack's `testFiles` also match `*.test.tsx`, `*.spec.tsx`, `*.test.jsx` and `*.spec.jsx`; the Rust pack's also
   match `**/tests.rs`. `result.json` lists each such file under `skipped` with reason `test file`.
+- **Generated files are not mutated (Proposed #586).** A changed file that counts as generated under §5 is not
+  mutated. `result.json` lists it under `skipped` with reason `generated`.
 
 The step-input key now covers every other file in the run folder too; only `mutation.json` is left out, as the
 carry-over check needs. The summary, `status` (`mutation`) and the passing statement's `mutation` evidence record report `selected` (the

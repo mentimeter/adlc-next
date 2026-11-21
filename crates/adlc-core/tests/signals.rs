@@ -2945,6 +2945,35 @@ fn version_only_dependency_bump_builds_without_a_failing_test() {
 }
 
 #[test]
+fn generated_files_need_a_companion_change_to_stay_minimal() {
+    if signing_fixture::isolated("generated_files_need_a_companion_change_to_stay_minimal") {
+        return;
+    }
+    for (with_docs, expected) in [(true, "static-checks"), (false, "plan")] {
+        let mut r = Run::new("signals-generated");
+        r.table = "builtin";
+        std::fs::write(
+            r.repo.join(".gitattributes"),
+            "dist/** linguist-generated\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(r.repo.join("dist")).unwrap();
+        std::fs::write(r.repo.join("dist/bundle.js"), "export const a = 1;\n").unwrap();
+        r.commit_all();
+        let started = r.call(&["start", "Edit README.md"]);
+        assert_eq!(started["step"], "minimal", "{started}");
+        std::fs::write(r.repo.join("dist/bundle.js"), "export const a = 2;\n").unwrap();
+        if with_docs {
+            std::fs::write(r.repo.join("README.md"), "Regenerated the bundle\n").unwrap();
+        }
+        r.commit_all();
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], true, "{done}");
+        assert_eq!(done["step"], expected, "with docs: {with_docs}: {done}");
+    }
+}
+
+#[test]
 fn minimal_static_checks_still_require_a_non_ignored_change() {
     if signing_fixture::isolated("minimal_static_checks_still_require_a_non_ignored_change") {
         return;

@@ -536,9 +536,18 @@ fn behavior(file: &FileChange) -> Behavior {
         Behavior::Add
     }
 }
+/// A generated path counts as generated only when the diff also changes a path that is neither
+/// generated nor run data. Without such a change, a regeneration and a hand edit look the same.
+pub(crate) fn generated_exempt(diff: &Diff) -> bool {
+    diff.files.iter().any(|f| {
+        let run_data = ignored(&f.path) && f.status.renamed_from().is_none_or(ignored);
+        !f.generated && !run_data
+    })
+}
 pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
     let mut set = SignalSet::default();
     let mut pending = vec![];
+    let generated_exempt = generated_exempt(diff);
     for f in &diff.files {
         let old_path = f.status.renamed_from();
         if ignored(&f.path) && old_path.is_none_or(ignored) {
@@ -549,6 +558,9 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if let Some(path) = old_path {
             set.merge(path_rules(path, repo, false, f.mode_changed));
+        }
+        if generated_exempt && f.generated && !ignored(&f.path) {
+            continue;
         }
         if !ignored(&f.path) && dependency::version_only(f) {
             set.merge([signal(

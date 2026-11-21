@@ -44,6 +44,7 @@ pub fn rules_reply(v: &Value) -> Value {
                 binary: f["binary"] == true,
                 mode_changed: f["mode"] == true,
                 symlink_changed: false,
+                generated: f["generated"] == true,
             })
             .collect(),
     };

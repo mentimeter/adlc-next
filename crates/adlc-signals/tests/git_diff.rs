@@ -1656,3 +1656,75 @@ fn dirty_submodule_stays_visible_after_a_committed_bump_is_reverted() {
     let diff = read_diff(&top, Some(&base)).unwrap();
     assert!(diff.files.iter().any(|f| f.path == "module" && f.binary));
 }
+
+#[test]
+fn generated_marks_come_from_the_base_only() {
+    let top = repo("signals-generated-marks");
+    std::fs::write(
+        top.join(".gitattributes"),
+        "dist/** linguist-generated\nsrc/keep.ts linguist-generated=false\n",
+    )
+    .unwrap();
+    for (path, text) in [
+        ("dist/bundle.js", "a\n"),
+        ("src/app.ts", "a\n"),
+        ("src/keep.ts", "a\n"),
+        ("gen/types.ts", "a\n"),
+    ] {
+        std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+        std::fs::write(top.join(path), text).unwrap();
+    }
+    commit(&top);
+    let base = oid(&top);
+    for path in [
+        "dist/bundle.js",
+        "src/app.ts",
+        "src/keep.ts",
+        "gen/types.ts",
+    ] {
+        std::fs::write(top.join(path), "b\n").unwrap();
+    }
+    // A mark added on the branch does not count; the attribute file itself never does.
+    std::fs::write(
+        top.join(".gitattributes"),
+        "dist/** linguist-generated\nsrc/keep.ts linguist-generated=false\ngen/** linguist-generated\n.gitattributes linguist-generated\n",
+    )
+    .unwrap();
+    let generated = |mut diff: Diff| -> Vec<String> {
+        mark_generated(&top, &base, &mut diff);
+        let mut paths: Vec<_> = diff
+            .files
+            .into_iter()
+            .filter(|f| f.generated)
+            .map(|f| f.path)
+            .collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!(
+        generated(read_diff(&top, Some(&base)).unwrap()),
+        ["dist/bundle.js"]
+    );
+    assert_eq!(
+        generated(read_diff_snapshot(&top, &base).unwrap().diff),
+        ["dist/bundle.js"]
+    );
+    commit(&top);
+    assert_eq!(
+        generated(diff_between(&top, &base, "HEAD").unwrap()),
+        ["dist/bundle.js"]
+    );
+    let changed: Vec<String> = ["dist/bundle.js", "src/app.ts"].map(String::from).into();
+    assert_eq!(
+        generated_paths(&top, &base, &changed)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["dist/bundle.js"]
+    );
+    let only: Vec<String> = vec![
+        "dist/bundle.js".into(),
+        ".adlc/changes/run-1/spec.md".into(),
+    ];
+    assert!(generated_paths(&top, &base, &only).is_empty());
+    assert!(generated_paths(&top, "not-a-commit", &changed).is_empty());
+}
