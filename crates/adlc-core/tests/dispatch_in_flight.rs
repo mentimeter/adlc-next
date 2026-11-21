@@ -513,3 +513,91 @@ fn turn_end_after_child_returns_counts_again() {
     f.ask("holder", "turn-ended", json!({}));
     assert_eq!(f.flail(), 2);
 }
+
+impl Fixture {
+    fn usage(&self, child: &str) -> Value {
+        self.ask(
+            child,
+            "usage",
+            json!({"parentSession":"holder","source":"opencode","semantics":"opencode-v2",
+                "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null},
+                "messages":[]}),
+        )
+    }
+
+    fn expire(&self) {
+        let path = self.dir.join("dispatch.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["lastSeen"] = json!(1);
+        fs::write(path, record.to_string()).unwrap();
+    }
+}
+
+#[test]
+fn late_usage_report_does_not_bind_a_child_that_returned() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.ask("child", "turn-ended", json!({}));
+    assert_eq!(f.usage("child")["ok"], true);
+    f.ask("holder", "turn-ended", json!({}));
+    let reply = f.ask("holder", "next", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+}
+
+#[test]
+fn refused_done_keeps_a_stale_record_explained() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    f.expire();
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+    fs::remove_file(f.path.join("refuse")).unwrap();
+    let reply = f.ask("holder", "next", json!({}));
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The earlier planner made no tool call for 10 minutes."),
+        "{reply}"
+    );
+}
+
+#[test]
+fn silent_turn_end_wakes_the_holder_when_the_child_expires() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let turn = f.ask("holder", "turn-ended", json!({}));
+    assert!(turn["nudge"].is_null(), "{turn}");
+    let wake = turn["wakeAfterMs"].as_u64().unwrap();
+    assert!(wake > 9 * 60_000 && wake <= 10 * 60_000 + 1_000, "{turn}");
+    let early = f.ask("holder", "turn-ended", json!({"wake":true}));
+    assert!(early["nudge"].is_null(), "{early}");
+    f.expire();
+    let woken = f.ask("holder", "turn-ended", json!({"wake":true}));
+    assert!(
+        woken["nudge"]
+            .as_str()
+            .is_some_and(|nudge| nudge.starts_with("The open step is `draft`.")),
+        "{woken}"
+    );
+}
+
+#[test]
+fn child_call_without_holder_dispatch_keeps_turn_end_nudges() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("child", Some("holder"), "read");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    let turn = f.ask("holder", "turn-ended", json!({}));
+    assert!(
+        turn["nudge"]
+            .as_str()
+            .is_some_and(|nudge| nudge.starts_with("The open step is `draft`.")),
+        "{turn}"
+    );
+    fs::write(f.path.join("refuse"), "no work").unwrap();
+    let reply = f.ask("holder", "done", json!({}));
+    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
+}

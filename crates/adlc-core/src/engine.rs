@@ -506,16 +506,8 @@ impl Engine {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
-        // #613: a refused `done` offers the step's dispatch again, so a child the
-        // holder resumes in the background is tracked as running.
-        if op == "done"
-            && reply["ok"] == false
-            && st.status == RunStatus::Open
-            && st.waiting_for == WaitingFor::Agent
-            && reply["dispatch"].is_null()
-            && let Ok(packet) = self.packet(&st, &repo)
-        {
-            let _ = record_dispatch(&dir, &st, &packet);
+        if op == "done" && reply["ok"] == false {
+            self.reoffer_after_refusal(&dir, &st, &repo);
         }
         let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
@@ -1872,6 +1864,44 @@ impl Engine {
         }
     }
 
+    /// #613: a refused `done` tracks the step's planner or builder dispatch
+    /// again, so a child the holder resumes in the background counts as running.
+    /// It only records an offer; it builds no packet and resolves no model.
+    fn reoffer_after_refusal(&self, dir: &Path, st: &RunState, repo: &Repo) {
+        let now = now_millis();
+        if st.status != RunStatus::Open
+            || st.waiting_for != WaitingFor::Agent
+            || !st.questions.is_empty()
+            || st.builder.as_deref() == Some(st.session.as_str())
+            || crate::dispatch_state::stale(dir, st.open, now).is_some()
+        {
+            return;
+        }
+        let Some(step) = self.open_step(st, repo) else {
+            return;
+        };
+        let Some(hook) = step.dispatch else {
+            return;
+        };
+        let ctx = CheckCtx {
+            eval: self.eval.as_ref(),
+            top: &repo.top,
+            run: &st.run,
+            state_dir: dir,
+            answers: &st.answers,
+            on_done: false,
+        };
+        if let Some(dispatch) = hook(&ctx) {
+            let _ = crate::dispatch_state::record_offer(
+                dir,
+                step.id,
+                st.open,
+                &dispatch.role,
+                &st.session,
+            );
+        }
+    }
+
     /// #613: a refused `done` from the holder whose planner or builder still
     /// runs adds no try for the first `WAIT_LIMIT` refusals in a row, as a
     /// running verifier does (#300). Returns the next action, or `None` to count.
@@ -1883,7 +1913,7 @@ impl Engine {
         next: &str,
     ) -> Option<String> {
         let flight = crate::dispatch_state::in_flight(dir, st.open, now_millis())
-            .filter(|flight| flight.held_by(&st.session) && flight.step == step)?;
+            .filter(|flight| flight.dispatched_by(&st.session) && flight.step == step)?;
         let count = waits.get(step).copied().unwrap_or(0).saturating_add(1);
         st.waits.insert(step.to_string(), count);
         (count <= WAIT_LIMIT).then(|| {

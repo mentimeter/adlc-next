@@ -1653,13 +1653,15 @@ Rules for `done` (**decided**, spike 6):
   answer or a new step clears it. Scheduled wakes, builder turns (even while the builder holds the run), and turns
   from sessions that do not hold it add no try. Refreshing plan approval with `next` or `done` does not clear a handover.
 - **Proposed (#613).** Harnesses may run subagents in the background, so the holder's turn ends while its planner or
-  builder still works. While a planner or builder dispatched for the open step is running, a turn end by the holder
-  adds no try, spends no nudge and keeps the saved refusal; the child's return wakes the holder. A `not-ready` or
-  refused `done` from the session that dispatched the running child adds no try for the first 10 in a row
+  builder still works. While a planner or builder that the holder dispatched for the open step with its own subagent call is running, the holder's
+  turn end adds no try, spends no nudge and keeps the saved refusal. Its reply carries `wakeAfterMs` until the dispatch
+  record expires (10 minutes without a child tool call); a scheduled wake after expiry nudges as an unscheduled turn
+  end would. A `not-ready` or refused step-check result for the holder's `done` adds no try for the first 10 in a row
   (`WAIT_LIMIT`, as in #300), and its next action starts with "A <role> is still running for <step>. Wait for it to
-  return, then call done." Further ones count. A `done` from any other session counts as before. A refused `done`
-  offers the step's dispatch again, so a child the holder resumes is tracked, and a `usage` report that carries a
-  `dispatch` binds its child at once, so a holder turn end before the child's first tool call keeps the record.
+  return, then call done." Further ones count. A `done` from any other session, and refusals counted before the step
+  check (plan-file hygiene, repeated out-of-scope changes), count as before. A refused `done` tracks the step's
+  dispatch again unless a running or expired record exists, so a child the holder resumes counts as running. A `usage` report
+  that carries a `dispatch` binds its child at once, unless that session's turn already ended while no child was bound.
   The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) and
   `running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
 - A mutation `not-ready` that resumes the same cache key and finishes more mutants (§6) adds no try and keeps any

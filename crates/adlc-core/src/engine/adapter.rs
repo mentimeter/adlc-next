@@ -323,7 +323,12 @@ impl Engine {
             )?;
             return Ok(reply);
         }
-        if scheduled || st.waiting_for != WaitingFor::Agent {
+        // #613: a scheduled wake after a running child's record expired takes
+        // the normal unscheduled path, so the holder hears about the step again.
+        let expired_child = scheduled
+            && crate::dispatch_state::stale(&dir, st.open, now_millis())
+                .is_some_and(|flight| flight.held_by(session));
+        if (scheduled && !expired_child) || st.waiting_for != WaitingFor::Agent {
             return Ok(titled_open(&st, silent));
         }
         let Some(step) = self.open_step(&st, &repo) else {
@@ -332,8 +337,17 @@ impl Engine {
         // #613: harnesses run subagents in the background, so the holder's turn
         // ends while its planner or builder still works. That turn is no try and
         // needs no nudge; the child's return wakes the holder.
-        if crate::dispatch_state::in_flight(&dir, st.open, now_millis()).is_some() {
-            return Ok(titled_open(&st, silent));
+        let now = now_millis();
+        if let Some(flight) = crate::dispatch_state::in_flight(&dir, st.open, now)
+            .filter(|flight| flight.dispatched_by(session) && flight.step == step.id)
+        {
+            // A child that fails or is aborted reports no turn end. Wake the
+            // holder when the record expires, so the run does not stall.
+            let mut reply = silent;
+            if let Some(expires) = flight.expires_at() {
+                reply["wakeAfterMs"] = json!(expires.saturating_sub(now).saturating_add(1_000));
+            }
+            return Ok(titled_open(&st, reply));
         }
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
