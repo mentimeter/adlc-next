@@ -73,7 +73,7 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
     if !out.status.success() || written.is_err() {
         let operation = args.first().copied().unwrap_or("git");
         let next = match operation {
-            "patch-id" if args.get(1) == Some(&"--verbatim") => {
+            "patch-id" if args.get(1) == Some(&"--verbatim") && out.status.code() == Some(129) => {
                 "Upgrade git to 2.39 or later, then retry verify."
             }
             "rev-parse" => {
