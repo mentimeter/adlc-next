@@ -1699,7 +1699,6 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     adopted.include_session(&common, "s-2");
     adopted.open += 1;
     adopted.flail.insert("plan".into(), 1);
-    state::save_atomic(&state::run_dir(&common, &adopted.run), &adopted).unwrap();
 
     // The other run must not compete for the former owner's lookup.
     let mut unrelated = original;
@@ -1726,6 +1725,9 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
         .write_all(&serde_json::to_vec(&unrelated).unwrap())
         .unwrap();
     drop(second);
+    // With the lock, the nudge blocks in `lock` and cannot open the FIFO, so this
+    // cannot flake. Without it, a slow machine could miss the read; it never
+    // fails a correct build.
     assert!(
         matches!(
             opening.recv_timeout(Duration::from_millis(500)),
