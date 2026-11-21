@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { join, relative, isAbsolute } from "node:path";
 
 type Shard = { list: string | undefined; junit: string | undefined } | undefined;
 type Counts = Map<string, number>;
@@ -151,16 +151,30 @@ export function checkCoverage(shards: Shard[], count: number): { expected: numbe
   return { expected: [...expected!.values()].reduce((a, b) => a + b, 0), actual: [...actual.values()].reduce((a, b) => a + b, 0), shards: count };
 }
 
-function readShards(dir: string, count: number): Shard[] {
+// Reads only files that resolve inside root, so neither the folder argument nor a
+// symlinked artifact can point the check at another file.
+function inside(root: string, path: string): string {
+  const real = realpathSync(path);
+  const rel = relative(realpathSync(root), real);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`Shard artifacts must be inside ${root}; ${path} is outside.`);
+  }
+  return real;
+}
+
+export function readShards(dir: string, count: number, root: string = process.cwd()): Shard[] {
+  dir = inside(root, dir);
   const names = readdirSync(dir).filter((name) => name.startsWith("nextest-shard-"));
   if (names.length !== count) throw new Error(`Shard count mismatch: expected ${count} artifacts, got ${names.length}.`);
   return Array.from({ length: count }, (_, index) => {
     const folder = join(dir, `nextest-shard-${index + 1}`);
+    let files: { list: string; junit: string };
     try {
-      return { list: readFileSync(join(folder, "list.json"), "utf8"), junit: readFileSync(join(folder, "junit.xml"), "utf8") };
+      files = { list: realpathSync(join(folder, "list.json")), junit: realpathSync(join(folder, "junit.xml")) };
     } catch {
       throw new Error(`Shard ${index + 1} is missing its artifact or list.json or junit.xml.`);
     }
+    return { list: readFileSync(inside(dir, files.list), "utf8"), junit: readFileSync(inside(dir, files.junit), "utf8") };
   });
 }
 

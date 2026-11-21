@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkCoverage } from "./shard-coverage.ts";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkCoverage, readShards } from "./shard-coverage.ts";
 
 const list = (names = ["first", "second", "third", "fourth"]) => JSON.stringify({
   "rust-suites": {
@@ -95,4 +98,24 @@ test("JUnit XML entities decode into the same test identities as JSON", () => {
     { list: list(names), junit: junit("a &lt; b") },
   ];
   assert.deepEqual(checkCoverage(input, 2), { expected: 2, actual: 2, shards: 2 });
+});
+
+test("shard artifacts are read only from inside the given root", () => {
+  const root = mkdtempSync(join(tmpdir(), "shard-root-"));
+  const outside = mkdtempSync(join(tmpdir(), "shard-outside-"));
+  try {
+    const folder = join(root, "artifacts", "nextest-shard-1");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "list.json"), "{}");
+    writeFileSync(join(folder, "junit.xml"), "<testsuites/>");
+    assert.deepEqual(readShards(join(root, "artifacts"), 1, root), [{ list: "{}", junit: "<testsuites/>" }]);
+    assert.throws(() => readShards(outside, 1, root), /outside/);
+    writeFileSync(join(outside, "secret.json"), "{}");
+    rmSync(join(folder, "list.json"));
+    symlinkSync(join(outside, "secret.json"), join(folder, "list.json"));
+    assert.throws(() => readShards(join(root, "artifacts"), 1, root), /outside/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
 });
