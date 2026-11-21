@@ -50,6 +50,7 @@ fn run_without_keep(name: &str) -> bool {
 }
 
 #[test]
+#[cfg(unix)]
 fn removes_on_drop() {
     if run_without_keep("removes_on_drop") {
         return;
@@ -109,6 +110,42 @@ fn missing_scratch_drops_silently() {
 }
 
 #[test]
+#[cfg(not(unix))]
+fn keeps_scratch_without_logging_on_non_unix() {
+    if std::env::var_os("ADLC_SCRATCH_NON_UNIX_CHILD").is_some() {
+        let root = TestRoot::new();
+        let scratch = Scratch::new(&root.0, "kept").unwrap();
+        let path = scratch.path.clone();
+        fs::write(path.join("marker"), "untouched").unwrap();
+        drop(scratch);
+        assert!(path.join("marker").is_file());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "keeps_scratch_without_logging_on_non_unix",
+            "--nocapture",
+        ])
+        .env("ADLC_SCRATCH_NON_UNIX_CHILD", "1")
+        .env_remove("ADLC_KEEP_SCRATCH")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn creates_distinct_direct_children() {
     let root = TestRoot::new();
     let first = Scratch::new(&root.0, "same").unwrap();
@@ -136,6 +173,7 @@ fn refuses_another_child_of_the_base() {
 }
 
 #[test]
+#[cfg(unix)]
 fn removes_on_panic() {
     if run_without_keep("removes_on_panic") {
         return;

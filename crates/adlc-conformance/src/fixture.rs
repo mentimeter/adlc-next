@@ -6,13 +6,17 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// A folder that is deleted when this value is dropped, unless kept for debugging.
+/// On Unix, deletes its folder on drop unless `ADLC_KEEP_SCRATCH=1`.
+/// On other platforms, keeps the folder to avoid deleting a replacement.
 pub struct Scratch {
     pub path: PathBuf,
+    // Non-Unix keeps folders: path checks alone cannot detect replacement.
+    #[cfg(unix)]
     base: PathBuf,
+    #[cfg(unix)]
     canonical_base: PathBuf,
+    #[cfg(unix)]
     name: std::ffi::OsString,
-    // Other platforms retain the path and symlink checks without file identity checks.
     #[cfg(unix)]
     base_identity: (u64, u64),
     #[cfg(unix)]
@@ -54,7 +58,10 @@ impl Scratch {
                 "scratch base must not be a symlink",
             ));
         }
+        #[cfg(unix)]
         let canonical_base = fs::canonicalize(base)?;
+        #[cfg(not(unix))]
+        fs::canonicalize(base)?;
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         loop {
             let nanos = SystemTime::now()
@@ -71,8 +78,11 @@ impl Scratch {
                     let scratch_identity = identity(&fs::symlink_metadata(&path)?);
                     return Ok(Self {
                         path,
+                        #[cfg(unix)]
                         base: base.to_owned(),
+                        #[cfg(unix)]
                         canonical_base,
+                        #[cfg(unix)]
                         name,
                         #[cfg(unix)]
                         base_identity: identity(&base_metadata),
@@ -86,6 +96,7 @@ impl Scratch {
         }
     }
 
+    #[cfg(unix)]
     fn remove(&self) -> io::Result<()> {
         if self.path != self.base.join(&self.name) {
             return Err(io::Error::new(
@@ -101,7 +112,6 @@ impl Scratch {
                 "scratch base is a symlink",
             ));
         }
-        #[cfg(unix)]
         if identity(&base_metadata) != self.base_identity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -121,7 +131,6 @@ impl Scratch {
                 "scratch path is a symlink",
             ));
         }
-        #[cfg(unix)]
         if identity(&scratch_metadata) != self.scratch_identity {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -141,9 +150,14 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if std::env::var_os("ADLC_KEEP_SCRATCH").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let keep =
+            std::env::var_os("ADLC_KEEP_SCRATCH").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if keep {
             eprintln!("kept scratch folder: {}", self.path.display());
-        } else if let Err(error) = self.remove()
+        }
+        #[cfg(unix)]
+        if !keep
+            && let Err(error) = self.remove()
             && error.kind() != io::ErrorKind::NotFound
         {
             eprintln!(
