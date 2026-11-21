@@ -1703,6 +1703,26 @@ pub(crate) fn after_with_eval(
         &derived.steps,
         rebuild,
     );
+    if step == "mutation" && rebuild {
+        let rounds = run
+            .derived
+            .steps
+            .windows(2)
+            .filter(|pair| pair[0] == "mutation" && pair[1] == "build")
+            .count();
+        let limit = usize::from(adlc_review::config::rounds(&repo.top).map_err(failure)?);
+        let grants = crate::second_opinion_step::granted_rounds(&ctx, "mutation-rounds");
+        if rounds >= limit.saturating_add(grants) {
+            st.questions.push(Question {
+                id: "handover-mutation-rounds".into(),
+                text: "Mutation keeps changing the tree and reached the rounds limit. Reply `another round` to run build, static checks and mutation again, or `stop` to stop the run.".into(),
+                options: vec!["another round".into(), "stop".into()],
+                recommended: None,
+                reason: None,
+            });
+            st.waiting_for = WaitingFor::Owner;
+        }
+    }
     if skip_current_reviews(repo, st, &dir, &mut run.derived.steps)? {
         run.derived.steps = adlc_signals::steps::reschedule_with_build(
             &run.derived.steps,

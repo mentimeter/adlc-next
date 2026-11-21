@@ -915,9 +915,14 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 **Proposed (#480).** A failing review test rerun counts as a not-ready try and keeps the fixer open. After a
 code-changing review fix passes review, build reopens with the full `test.command`, followed by the scheduled
 static checks and mutation before certification. Review reopens only for code that changes again, and checks only
-that new diff. A reopened round at the limit also needs an owner decision. If mutation changed the tree since the
-checked build, build reopens, followed by static checks and mutation, before review. The conformance check is
-`mutation_tree_change_reopens_build_contract` in [`core.rs`](../crates/adlc-conformance/tests/core.rs).
+that new diff. A reopened round at the limit also needs an owner decision.
+
+If mutation changed the tree since the checked build, build reopens, followed by static checks and mutation, before
+review (#309). Tests that a later mutation round adds get the static checks before review. Each round costs another
+build, static-checks and mutation run. After `review.rounds` changed mutation rounds, the owner chooses `another round`
+or `stop`; each grant allows one more rebuild. Checks never skip the changed tree. The conformance checks are
+`mutation_tree_change_reopens_build_contract` and `mutation_rebuild_round_limit_handover_contract` in
+[`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 ## 7. The core's interface
 

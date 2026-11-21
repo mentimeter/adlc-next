@@ -2711,6 +2711,65 @@ fn mutation_added_clean_test_reopens_build_and_verifies() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn mutation_rebuild_rounds_ask_owner_before_continuing() {
+    if fixture::isolated("mutation_rebuild_rounds_ask_owner_before_continuing") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let add_test = |round: usize| {
+        run.repo.commit(
+            &format!("tests/round_{round}.rs"),
+            &format!(
+                "#[test]\nfn round_{round}() {{ assert_eq!(synthetic_answer::answer(), 42); }}\n"
+            ),
+        );
+    };
+    add_test(1);
+    for step in ["build", "static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+        assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    }
+    add_test(2);
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["step"], "build", "{handover}");
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    let question = handover["questions"][0]["id"].as_str().unwrap();
+    assert!(question.starts_with("handover-"), "{handover}");
+    assert_eq!(
+        handover["questions"][0]["options"],
+        json!(["another round", "stop"])
+    );
+    assert_eq!(run.call(&["done"])["refusal"]["code"], "waiting-for-owner");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "certificate")
+    );
+    let resumed = run.call(&["answer", question, "another round"]);
+    assert_eq!(resumed["step"], "build", "{resumed}");
+    assert_eq!(resumed["waitingFor"], "agent", "{resumed}");
+    for step in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    add_test(3);
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["step"], "build", "{handover}");
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    assert_eq!(handover["questions"][0]["id"], question);
+    let stopped = run.call(&["answer", question, "stop"]);
+    assert_eq!(stopped["ok"], true, "{stopped}");
+    assert_eq!(run.call(&["status"])["status"], "stopped");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "certificate")
+    );
+}
+
 #[test]
 fn mutation_without_tree_change_does_not_reopen_build() {
     if fixture::isolated("mutation_without_tree_change_does_not_reopen_build") {

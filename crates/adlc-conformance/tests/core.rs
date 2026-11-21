@@ -17,8 +17,17 @@ mod scheduling_repo;
 /// Contract 6: a test added during mutation is checked again before review.
 #[test]
 fn mutation_tree_change_reopens_build_contract() {
+    mutation_rebuild_contract(false);
+}
+
+#[test]
+fn mutation_rebuild_round_limit_handover_contract() {
+    mutation_rebuild_contract(true);
+}
+
+fn mutation_rebuild_contract(test_limit: bool) {
     use adlc_models::stub::{Response, Stub};
-    let Some(bin) = core::bin_or_skip("mutation_tree_change_reopens_build_contract") else {
+    let Some(bin) = core::bin_or_skip("mutation_rebuild_contract") else {
         return;
     };
     let repo = scheduling_repo::Repo::new();
@@ -98,10 +107,36 @@ fn mutation_tree_change_reopens_build_contract() {
         "tests/extra.rs",
         "#[test]\nfn extra() { assert_eq!(synthetic::answer(), 42); }\n",
     );
-    for step in ["build", "static-checks", "mutation", "review"] {
+    for step in ["build", "static-checks", "mutation"] {
         let packet = ask("done", json!({}));
         assert_eq!(packet["step"], step, "{packet}");
     }
+    if test_limit {
+        repo.commit(
+            "tests/another.rs",
+            "#[test]\nfn another() { assert_eq!(synthetic::answer(), 42); }\n",
+        );
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "build", "{packet}");
+        assert_eq!(packet["waitingFor"], "owner", "{packet}");
+        let question = packet["questions"][0]["id"].as_str().unwrap();
+        assert_eq!(
+            packet["questions"][0]["options"],
+            json!(["another round", "stop"])
+        );
+        let resumed = ask(
+            "answer",
+            json!({"question":question,"text":"another round"}),
+        );
+        assert_eq!(resumed["step"], "build", "{resumed}");
+        assert_eq!(resumed["waitingFor"], "agent", "{resumed}");
+        for step in ["static-checks", "mutation"] {
+            let packet = ask("done", json!({}));
+            assert_eq!(packet["step"], step, "{packet}");
+        }
+    }
+    let packet = ask("done", json!({}));
+    assert_eq!(packet["step"], "review", "{packet}");
 }
 
 #[test]
