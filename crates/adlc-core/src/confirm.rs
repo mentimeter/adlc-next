@@ -218,9 +218,20 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
 }
 
 pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
-    folder(repo)
-        .and_then(|dir| regular_file(&dir.join(name(session))))
-        .map_or(true, |file| file.is_some())
+    let Ok(dir) = folder(repo) else {
+        return true;
+    };
+    match read_regular(&dir.join(name(session))) {
+        Ok(None) => false,
+        Ok(Some(bytes)) => {
+            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+                return true;
+            };
+            !pending_fields(&record)
+                .is_some_and(|(_, _, time)| expired(time, crate::engine::now_millis()))
+        }
+        Err(_) => true,
+    }
 }
 
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
