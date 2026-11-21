@@ -4,6 +4,74 @@ use serde_json::json;
 use support::model::{Call, Model};
 
 #[test]
+fn acting_cli_variables_are_denied_in_a_broad_step() {
+    use adlc_core::steps::{CheckCtx, Outcome, Step, StepTable};
+    let repo = support::scratch_repo("guard-acting-variables");
+    let commit = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"])
+        .output()
+        .unwrap();
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    // Keep the shared Git directory outside the worktree. Otherwise the core
+    // freezes it, and the separate scope rule denies every unknown shell target.
+    let linked = repo.join("linked");
+    let worktree = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args([
+            "worktree",
+            "add",
+            "-b",
+            "synthetic",
+            linked.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        worktree.status.success(),
+        "{}",
+        String::from_utf8_lossy(&worktree.stderr)
+    );
+    let table = StepTable::new(vec![Step {
+        id: "build",
+        instruction: "Work on the change.",
+        may_write: &["**"],
+        why: "Exercise the broad guard.",
+        check: |_: &CheckCtx| Outcome::Pass,
+        dispatch: None,
+    }])
+    .unwrap();
+    let engine = adlc_core::engine::Engine::new(linked, table);
+    let start = support::handle(
+        &engine,
+        &json!({"op":"start","session":"s-1","request":"Add a note"}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    for command in [
+        r#". ./v.sh; adlc-next settings set "$K" "$V""#,
+        r#"adlc-next settings set "$K" on"#,
+        r#"adlc-next settings set owner.away "$V""#,
+        r#"adlc-next stop "$R""#,
+        "adlc-next $X",
+    ] {
+        let reply = support::handle(
+            &engine,
+            &json!({"op":"tool-before","session":"s-1","tool":"bash","args":{"command":command}}),
+        );
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    }
+    let reply = support::handle(
+        &engine,
+        &json!({"op":"tool-before","session":"s-1","tool":"bash","args":{"command":r#"adlc-next status --run "$RUN""#}}),
+    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
+}
+
+#[test]
 fn guarded_setting_names_are_allowed_only_in_proven_reads() {
     let mut model = Model::new("owner-confirm-guard").with_personal_settings();
     assert_eq!(

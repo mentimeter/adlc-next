@@ -1520,10 +1520,29 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 }
                 // A dynamic global-option value can split into additional argv
                 // words before the apparent verb, so the verb is not established.
+                // Only these CLI verbs are known not to act on their arguments.
+                let read_only = verb.first().is_some_and(|word| {
+                    word.literal().is_ok()
+                        && matches!(
+                            word.text.as_str(),
+                            "status"
+                                | "why"
+                                | "dashboard"
+                                | "dash"
+                                | "report"
+                                | "version"
+                                | "--version"
+                                | "-V"
+                                | "help"
+                                | "--help"
+                                | "-h"
+                        )
+                });
                 if args[..args.len() - verb.len()]
                     .iter()
                     .any(|word| word.literal().is_err())
                     || verb.first().is_some_and(|word| word.literal().is_err())
+                    || (!read_only && args.iter().any(|word| word.literal().is_err()))
                     || args.iter().any(|word| {
                         word.text.contains(HIDDEN_WORD)
                             || (word.literal().is_err() && simple_variable(word).is_none())
@@ -1535,7 +1554,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         facts.values.iter().any(|(name, values)| {
                             let names = Names::Some([name.clone()].into_iter().collect());
                             names.used_by(word)
-                                && values.as_ref().is_none_or(|values| {
+                                && values.as_ref().is_some_and(|values| {
                                     values.iter().any(|value| {
                                         value
                                             .split_whitespace()

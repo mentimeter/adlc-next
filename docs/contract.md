@@ -2008,8 +2008,11 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
 wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action names the `confirm`
 action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. **Proposed (#532).** A dynamic
-verb, substitution or ambiguous global option value is denied; an ordinary variable in a later argument is allowed unless
-its known values contain a reserved action or signing text.
+verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
+argument is denied, including an inherited variable or one with a known value. The read-only list is `status`, `why`,
+`dashboard`, `dash`, `report`, `version`, `--version`, `-V`, `help`, `--help` and `-h`. A simple variable argument to
+one of those verbs may have no recorded value or an unknown value; known values naming a reserved action or signing
+text stay denied. Other shell and scope checks still apply.
 
 Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
 that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.
