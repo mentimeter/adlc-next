@@ -117,6 +117,15 @@ fn scrub_usage(value: &mut Value, known: &[&str]) -> Result<(), &'static str> {
 }
 
 pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::EvidenceRef> {
+    // Without a commit the close skips the certificate; store no evidence for it.
+    if git(
+        &repo.top,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .is_err()
+    {
+        return vec![];
+    }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
