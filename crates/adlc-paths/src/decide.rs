@@ -200,6 +200,46 @@ pub(crate) fn decide_guarded(
     {
         return signing_denial(denial);
     }
+    if crate::tools::is_render_tool(tool) {
+        fn scan(value: &Value, depth: usize, count: &mut usize) -> Result<bool, ()> {
+            *count += 1;
+            if depth > 8 || *count > 1024 {
+                return Err(());
+            }
+            match value {
+                Value::String(text) => {
+                    Ok(shell::signing_markers(text) || shell::reserved_signing(text))
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        if scan(value, depth + 1, count)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                Value::Object(values) => {
+                    for value in values.values() {
+                        if scan(value, depth + 1, count)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                }
+                _ => Ok(false),
+            }
+        }
+        match scan(args, 0, &mut 0) {
+            Ok(true) => return signing_denial(shell::SigningDenial::Command),
+            Err(()) => {
+                return deny(
+                    "Cannot read this page's arguments.".into(),
+                    "Send a smaller, shallower page.".into(),
+                );
+            }
+            Ok(false) => {}
+        }
+    }
     if ctx.harness != "opencode" {
         return deny(
             format!("The harness `{}` is not supported.", ctx.harness),
@@ -1594,15 +1634,32 @@ fn eval_denial(next: &str) -> Decision {
     )
 }
 
-/// Denies a direct harness prompt in a governed eval run. The core settles its
-/// own owner moments without calling the harness question tool.
-pub fn eval_question_denial(tool: &str) -> Option<Decision> {
-    is_question(tool).then(|| {
-        deny(
+/// Whether the renderer asks someone to answer.
+pub fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
+    crate::tools::is_render_tool(tool)
+        && [args, &args["parameters"]].into_iter().any(|flags| {
+            flags["awaitAnswer"].as_bool() == Some(true)
+                || flags["answerLater"].as_bool() == Some(true)
+                || (flags["share"].is_object()
+                    && flags["share"]["expectAnswer"].as_bool() != Some(false))
+        })
+}
+
+/// Denies answer-seeking harness prompts in a governed eval run.
+pub fn eval_question_denial(tool: &str, args: &Value) -> Option<Decision> {
+    if is_question(tool) {
+        Some(deny(
             "Eval runs cannot ask a person through the harness question tool.".into(),
             "Decide for yourself or call done to report what is blocked.".into(),
-        )
-    })
+        ))
+    } else if rendered_page_asks_for_answer(tool, args) {
+        Some(deny(
+            "Eval runs cannot ask a person through a rendered page.".into(),
+            "Decide for yourself or call done to report what is blocked.".into(),
+        ))
+    } else {
+        None
+    }
 }
 
 fn is_question(tool: &str) -> bool {

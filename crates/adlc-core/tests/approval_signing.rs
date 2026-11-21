@@ -1020,7 +1020,7 @@ fn approval_without_chat_capability_keeps_packet_guidance() {
 }
 
 #[test]
-fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages() {
+fn rendered_page_approval_allows_non_answering_pages() {
     let (engine, _, _, _) = setup_chat();
     for args in [
         json!({"action":"render.page","parameters":{"html":"<p>Plan</p>"}}),
@@ -1031,15 +1031,7 @@ fn rendered_page_approval_keeps_the_unknown_tool_denial_for_non_answering_pages(
             "tool-before",
             json!({"tool":"openchamber_render","args":args}),
         );
-        assert_eq!(
-            reply,
-            json!({
-                "ok":true,
-                "decision":"deny",
-                "reason":"Step `plan-approval` allows only the read, write, shell and adlc_next tools.",
-                "next":"Follow the current step packet. If you do not have it, ask the run's holder for it. When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({\"namespace\":\"openchamber\"})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({\"action\": \"session.list\", \"parameters\": {}})`."
-            })
-        );
+        assert_eq!(reply, json!({"ok":true,"decision":"allow"}));
     }
 }
 
@@ -1067,10 +1059,7 @@ fn rendered_page_approval_denial_ends_when_the_question_is_answered() {
         "{answer}"
     );
     let signed = ask(&engine, "tool-before", page.clone());
-    assert_eq!(
-        signed["reason"],
-        "Step `plan-approval` allows only the read, write, shell and adlc_next tools."
-    );
+    assert_eq!(signed["decision"], "allow", "{signed}");
     let next = ask(&engine, "done", json!({}));
     assert_eq!(next["ok"], true, "{next}");
     assert_ne!(next["step"], "plan-approval", "{next}");

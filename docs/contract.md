@@ -990,8 +990,9 @@ The chat prompt check requires this block inside the shown plan text.
   outside it, the agent says nothing was signed, then shows the same prompt again or offers `adlc-next approve`.
   `approve --chat` takes no `--run`; the session names the run. Bad JSON on stdin refuses `bad-json`.
 
-  **Proposed (#459).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
-  that ask for an answer and points the agent to the packet's `approvalPrompt` or to `adlc-next approve` in a terminal.
+  **Proposed (#459, #532).** While the approval question of the current covered plan is open, the tool guard refuses rendered pages
+  that ask for an answer when the harness has not reported `approvalPage`, and points the agent to the packet's `approvalPrompt`
+  or to `adlc-next approve` in a terminal. A page's arguments never constitute consent.
 
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
@@ -2045,6 +2046,8 @@ Test runners, package runners and scripts are denied, even when their files are 
 rules still apply to writes and redirects. `approve` works only while `plan-approval` is open.
 Only the known read, write and shell tools and `adlc_next` are allowed in these steps; other tools are denied.
 The read tools include `question`, which shows the chat approval prompt, and `task` (`subagent` in OpenCode 2).
+**Proposed (#532).** Tools whose names end in `openchamber_render` are read tools in every step. Their arguments
+still pass the signing scan; an answer-seeking page is denied in an eval run. Rendered arguments are not consent.
 
 **Proposed (#503).** One more call is allowed in these steps: read-only session discovery. The direct form is the
 tool `openchamber` (any letter case) with arguments that hold only `action` and, if present, a `parameters` object.

@@ -126,7 +126,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
                 eval_boundary_at(std::path::Path::new(&step.root), &tool, &args, &folders)
                     .or_else(|| {
                         if input["context"]["eval"].as_bool() == Some(true) {
-                            eval_question_denial(&tool)
+                            eval_question_denial(&tool, &args)
                         } else {
                             None
                         }

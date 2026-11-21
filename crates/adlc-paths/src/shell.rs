@@ -268,7 +268,7 @@ fn stop_markers(text: &str) -> bool {
     program && stop
 }
 
-fn signing_markers(text: &str) -> bool {
+pub(crate) fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
         (text.contains("adlc-next") && text.contains("approve"))
             || reply_markers(text)

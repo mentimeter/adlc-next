@@ -12,7 +12,9 @@ use crate::settings::Settings;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
-use adlc_paths::decide::{Decision, RunLookup, decide_for_session, eval_question_denial};
+use adlc_paths::decide::{
+    Decision, RunLookup, decide_for_session, eval_question_denial, rendered_page_asks_for_answer,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::io;
@@ -544,7 +546,7 @@ impl Engine {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
-        if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool) {
+        if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool, args) {
             let governing = runs.governing_runs();
             let mut eval_runs = governing.iter().filter(|run| run.eval).peekable();
             if let Some(run) = eval_runs.peek() {
@@ -571,6 +573,7 @@ impl Engine {
             let governing = runs.governing_runs();
             if let Some(run) = governing.iter().find(|run| {
                 self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
+                    && run.capabilities.get("approvalPage") != Some(&true)
                     && open_covered_plan(run, repo).is_some()
             }) {
                 let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
@@ -2584,16 +2587,6 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
-}
-
-fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
-    tool.to_ascii_lowercase().ends_with("openchamber_render")
-        && [args, &args["parameters"]].into_iter().any(|flags| {
-            flags["awaitAnswer"].as_bool() == Some(true)
-                || flags["answerLater"].as_bool() == Some(true)
-                || (flags["share"].is_object()
-                    && flags["share"]["expectAnswer"].as_bool() != Some(false))
-        })
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
