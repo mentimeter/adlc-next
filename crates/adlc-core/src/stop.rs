@@ -100,8 +100,8 @@ pub(crate) fn stop_confirmed(
     let mut st = state::load(&repo.common_dir, run)?;
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
-    let (source, session) = match source {
-        StopSource::Terminal => ("terminal", "cli"),
+    let (source, session, confirmation) = match source {
+        StopSource::Terminal => ("terminal", "cli", None),
         StopSource::Chat {
             session,
             snapshot,
@@ -117,7 +117,7 @@ pub(crate) fn stop_confirmed(
                     "Request a new confirmation.",
                 ));
             }
-            ("chat", session)
+            ("chat", session, Some(pending))
         }
     };
     let step = state::step_id(dir, st.open);
@@ -130,6 +130,9 @@ pub(crate) fn stop_confirmed(
     let notice = crate::restart::stop_notice(repo, run);
     let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
     let request = json!({"op":"stop","session":session,"run":st.run,"source":source});
+    if let Some(pending) = confirmation {
+        crate::confirm::check_generation(repo, pending)?;
+    }
     persist(dir, &st, &request, &reply, None)?;
     Ok(reply)
 }

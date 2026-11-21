@@ -1192,7 +1192,9 @@ chat prompt and `adlc-next approve`.
 
 **Proposed (#532).** `confirm` asks the owner to approve a stop, setting change, team-review skip or run archive; it
 never acts on request. A newer prompt replaces the session's pending prompt. Only the exact current page can confirm,
-once, and its result must name the render tool. An answered question form confirms nothing. Away answers must be off.
+once, and its result must name the render tool. A superseded confirmation is refused before it acts, but a small window
+remains between the check and the write. Counter directory sync is best effort, so monotonicity across power loss is not
+guaranteed. An answered question form confirms nothing. Away answers must be off.
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
 An unreadable run state has no verifiable holder, so archive refuses and tells the owner to move the run folder manually.
 Chat archive moves only a readable state folder into the common directory's archive and refuses open runs and existing

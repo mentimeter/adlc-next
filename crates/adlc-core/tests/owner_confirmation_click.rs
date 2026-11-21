@@ -59,6 +59,69 @@ fn assert_page_guidance(reply: &Value) {
 }
 
 #[test]
+fn newer_prompt_supersedes_consumed_stop_before_it_runs() {
+    use std::{
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let mut model = Model::new("confirmation-stop-serialization").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let pending_dir = model.repo.join(".git/adlc-next/confirmations");
+    let pending = pending_dir.join("732d31.json");
+    let run_lock = adlc_core::state::lock(&dir).unwrap();
+    let repo = model.repo.clone();
+    let replay_repo = repo.clone();
+    let old_prompt = prompt.clone();
+    let (tx, rx) = mpsc::channel();
+    let old = thread::spawn(move || {
+        tx.send(page(&repo, &old_prompt, "Yes, stop this run"))
+            .unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pending.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!pending.exists(), "the confirmation was not consumed");
+    let early = rx.recv_timeout(Duration::from_millis(500));
+    let new_prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
+    drop(run_lock);
+    let result = match &early {
+        Ok(result) => result.clone(),
+        Err(_) => rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+    };
+    old.join().unwrap();
+    assert!(
+        early.is_err(),
+        "the stop must wait for the run lock: {result}"
+    );
+    assert_eq!(
+        result["refusal"]["code"], "confirmation-superseded",
+        "{result}"
+    );
+    assert_eq!(
+        result["refusal"]["message"],
+        "A newer confirmation request replaced this one before it ran."
+    );
+    assert_eq!(
+        result["refusal"]["next"],
+        "Answer the newest confirmation page."
+    );
+    assert_eq!(new_prompt["ok"], true, "{new_prompt}");
+    assert_eq!(run_status(&replay_repo, &run), "open");
+    let replay = page(&replay_repo, &prompt, "Yes, stop this run");
+    assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
+}
+
+#[test]
 fn exact_question_label_does_not_stop_or_consume_the_pending_page() {
     let mut model = Model::new("confirmation-click-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
