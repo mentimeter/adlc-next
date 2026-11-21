@@ -24,8 +24,18 @@ resolved fallback; a pin bypasses the preferred attempt.
 A judge endpoint uses `ADLC_JUDGE_URL`, `ADLC_JUDGE_API_KEY` and optional `ADLC_JUDGE_MODEL`. It is not checked against
 a catalogue. The endpoint can be a router or the model's own API. Both keys are scrubbed from output and evidence.
 
+## Amendment: harness dispatch (#530)
+
+An unpinned harness dispatch with a mapped gateway model and gateway naming checks the gateway catalogue when a key is
+available. A missing or non-language model switches to the first listed language candidate of the same strength, with
+reviewer family ordering and effort preserved. Discovery has a two-second packet deadline and fails open. The dispatch
+note and a deduplicated, scrubbed log event record the switch. Verifier and fixer models can change at dispatch time.
+
+Provider-prefix dispatches do not check the catalogue: the core does not know whether that provider is the gateway.
+The OpenCode shim uses provider-prefix naming. A future adapter fact such as `modelSource: "gateway"` could close this gap.
+Doctor's harness-role lines stay unchanged.
+
 ## Deferred
 
-Harness-dispatch fallback, non-judge timeout fallback, more than one post-call fallback, cross-strength fallback,
-learning from harness refusals, per-role fallback settings, endpoint catalogue discovery and fallback in statement
-notes need separate decisions.
+Non-judge timeout fallback, more than one post-call fallback, cross-strength fallback, learning from harness refusals,
+per-role fallback settings, endpoint catalogue discovery and fallback in statement notes need separate decisions.

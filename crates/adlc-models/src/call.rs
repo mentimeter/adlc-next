@@ -413,7 +413,8 @@ fn usable_candidate(
     }
 }
 
-fn listed_candidate(
+/// Whether discovery explicitly lists this model as a language model.
+pub fn listed_candidate(
     provider: &dyn Provider,
     model: &crate::ModelId,
     deadline: Option<std::time::Instant>,
@@ -434,6 +435,28 @@ fn record_fallback(
     to: &Resolution,
     reason: &str,
 ) -> Result<(), ProviderError> {
+    append_fallback(provider, log, from, to, reason, None)
+}
+
+/// Record a dispatch switch once for the latest switch of this step and role.
+pub fn record_dispatch_fallback(
+    provider: &dyn Provider,
+    log: &Path,
+    step: &str,
+    from: &Resolution,
+    to: &Resolution,
+) -> Result<(), ProviderError> {
+    append_fallback(provider, Some(log), from, to, "not listed", Some(step))
+}
+
+fn append_fallback(
+    provider: &dyn Provider,
+    log: Option<&Path>,
+    from: &Resolution,
+    to: &Resolution,
+    reason: &str,
+    step: Option<&str>,
+) -> Result<(), ProviderError> {
     use std::io::Write;
     let Some(log) = log else {
         return Ok(());
@@ -441,7 +464,11 @@ fn record_fallback(
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_millis() as u64);
-    let mut event = provider.scrub_value(&serde_json::json!({"ts":ts,"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason}));
+    let mut event = serde_json::json!({"ts":ts,"event":"model-fallback","role":from.role.as_str(),"from":from.model.as_str(),"to":to.model.as_str(),"reason":reason});
+    if let Some(step) = step {
+        event["step"] = serde_json::json!(step);
+    }
+    let mut event = provider.scrub_value(&event);
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     if let Some(fields) = event.as_object_mut() {
@@ -462,6 +489,27 @@ fn record_fallback(
         reason.push_str("...");
     }
     let result = (|| -> std::io::Result<()> {
+        if step.is_some() {
+            let text = match std::fs::read_to_string(log) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error),
+            };
+            let last = text
+                .lines()
+                .rev()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .find(|entry| {
+                    entry["event"] == "model-fallback"
+                        && entry["step"] == event["step"]
+                        && entry["role"] == event["role"]
+                });
+            if last
+                .is_some_and(|entry| entry["from"] == event["from"] && entry["to"] == event["to"])
+            {
+                return Ok(());
+            }
+        }
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

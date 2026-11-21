@@ -865,8 +865,8 @@ sources, including `.git/info/exclude` and `core.excludesFile`.
 A `git-signing: note:` line follows the prerequisite checks when `commit.gpgsign` is set.
 Doctor also lists each supported role and configured reviewer: its model, strength or pin, effort, and any family
 advice. **Proposed (#363).** For packet-only roles, when discovery says the first strength model is not listed and
-another candidate is available, the role line names that fallback. Harness roles do not advertise it. The judge line
-names its selection and reason.
+another candidate is available, the role line names that fallback. Harness roles do not advertise it; dispatch may still
+fall back (§7.4). The judge line names its selection and reason.
 **Proposed (#361).** An unpinned judge with `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` shows the endpoint host,
 selected model and gateway fallback. A URL without a key prints a missing line naming `ADLC_JUDGE_API_KEY`;
 a key without a URL names `ADLC_JUDGE_URL`. Doctor never prints either key. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
@@ -1719,12 +1719,22 @@ tools. The core calls it, not the main agent, at three points:
   the resolved model. Reviewers prefer a family other than the builder's; second-opinion keeps its existing family rule.
   After a call fails, make at most one fallback call. HTTP 400, 404, 408, 429 and 5xx, transport failures and bad replies
   can fall back. HTTP 401 or 403, no key, spend failures, harness roles and non-judge timeouts hand over without another
-  call. The judge keeps its preferred-attempt rule below. A pinned resolution never falls back. This does not change
-  harness dispatch. A reviewer or second-opinion call shares one strength wall limit with its fallback. Before logging
+  call. The judge keeps its preferred-attempt rule below. A pinned resolution never falls back. A reviewer or
+  second-opinion call shares one strength wall limit with its fallback. Before logging
   the fallback, skip it if less than its call limit remains; otherwise log it and call within the remaining deadline.
   The fallback-source judge follows the same check within its judge wall limit.
   Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
   capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
+- **Proposed (#530).** When `modelPerDispatch` is enabled, the unpinned dispatch has a mapped `model` and `gatewayModel`,
+  the harness uses gateway naming, and a gateway key is available, check the resolved model against the gateway catalogue.
+  If it is missing or non-language, use the first listed language candidate of the same strength, preserving the reviewer
+  family ordering and role effort. If none is listed or discovery is unavailable, keep the resolved model. Discovery has
+  a two-second deadline from packet build. A dispatch timeout is remembered for dispatches only; other discovery can retry.
+  Discovery failures within the caller's deadline are cached. Provider-prefix dispatches and pinned roles make no check.
+  Append a scrubbed `Fallback: <to> (<from> not listed by the gateway catalogue).` to any existing dispatch note. Record a
+  scrubbed `model-fallback` event with the step, role, from, to and reason `not listed`; skip it when the last such event
+  for the step and role has the same from and to. If the event cannot be saved, keep the original dispatch. Verifier and
+  fixer models can change at dispatch time, shown in the note and log.
 
 **Proposed (#361).** A pinned judge uses the gateway. Otherwise, for signals and chat approval, when both `ADLC_JUDGE_URL` and
 `ADLC_JUDGE_API_KEY` are set, the judge posts to the System One endpoint at `<base>/v1/systemone` without a catalogue check.
@@ -2518,7 +2528,8 @@ older adapters and run state, but dispatch reports explicit `unmapped` actions t
 
 The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
 puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for
-adapter configuration or a session model with a provider. The OpenCode shim forwards the session's
+adapter configuration or a session model with a provider. Gateway-naming dispatches can use the catalogue fallback in
+§7.4; provider-prefix dispatches cannot, because their provider is not known to be the gateway. The OpenCode shim forwards the session's
 `model.providerID`, falling back only when absent to the plugin option `modelProvider`. It reports `general` as its
 default agent. A new report on `next` replaces the stored report, so an updated adapter can repair an open run.
 An omitted report on `next` keeps the stored one. This mapping does not check the harness's available-model list.
