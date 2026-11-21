@@ -21,8 +21,8 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   || [head, `heads/${head}`].includes(s.branch)) return true; if (typeof s.session !== "string" || (s.sessions !== undefined && !Array.isArray(s.sessions)))
   return true; caller ??= await chain(session); for (const id of [s.session, ...(s.sessions ?? [])]) if (!id || [...await chain(id)].some(m => caller.has(m)))
   return true; } return false; } catch { return true; } }; const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices =
-  new Set(); const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]); const callID =
-  e => JSON.stringify([e.sessionID,e.messageID,e.id,e.tool]), tracked = e => !["adlc_next", "execute"].includes(e.tool); const prune = () => { for (const [id,
+  new Set(), nonces = []; const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]),
+  callID=e=>JSON.stringify([e.sessionID,e.messageID,e.id,e.tool]), tracked=e=>!["adlc_next", "execute"].includes(e.tool); const prune = () => { for (const [id,
   c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); }; const finish = e => { if (!tracked(e)) return; const id = callID(e), c =
   calls.get(id); if (c && --c.count === 0) calls.delete(id); }; const abort = new AbortController(); let serial = 0, core; const start = () => { const pending
   = new Map(), c = core = { pending }; let child, lines, timer, stall, late, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure)
@@ -62,18 +62,17 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
 const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
   p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
   p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); }); await ctx.tool.hook("execute.after", async e => {
-  const dispatch = calls.get(callID(e))?.dispatch; finish(e); const { result, sessionID } = e, child = e.tool === "subagent" && (result?.output?.sessionID ??
-  result?.metadata?.sessionID); if (dispatch && typeof child === "string" && child) void report(child, sessionID, dispatch, []).catch(() => {}); if
-  (e.status !== "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r = await chat({
-  ...result.output, session: sessionID, tool: e.tool, input: e.input }); if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []),
-  { type: "text", text: r.text }]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check
-  = false) => { if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
-  (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
-  (check ? !last?.grace : last?.title === title)) return; if (check) title = last.title; const { title: current } = await ctx.session.get({ sessionID }),
-  changed = last && current !== last.title; const locked = !check && changed && Date.now() >= last.grace; if (!locked && (!check || changed)) await
-  ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
-  30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
-  }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
+  const dispatch=calls.get(callID(e))?.dispatch; finish(e); const {result,sessionID}=e, child=e.tool === "subagent" && (result?.output?.sessionID ??
+  result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !==
+  "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
+  session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool === "question" ? [] : result.content ?? []),
+  {type:"text",text:r.text}]; }); const titles=new Map(), writes=new Map(), applyTitle=(id,title,check=false) => { if(abort.signal.aborted || (!check &&
+  typeof title !== "string")) return; const key=`session-title:${id}`; writes.set(id,(writes.get(id) ?? Promise.resolve()).then(async () => { const last=
+  titles.get(id) ?? await ctx.storage?.get(key); if(last?.locked || (check ? !last?.grace : last?.title === title)) return; if(check) title=last.title;
+  const {title:current}=await ctx.session.get({sessionID:id}), changed=last && current !== last.title, locked=!check && changed && Date.now() >= last.grace;
+  if(!locked && (!check || changed)) await ctx.session.update({sessionID:id,title}); const saved=locked ? {...last,locked} : {title,grace:check || changed ?
+  0:last?.grace ?? Date.now()+30000}; titles.set(id,saved); if(!last) setTimeout(()=>applyTitle(id,null,true),30000).unref(); await ctx.storage?.set(key,saved);
+  }).catch(()=>{})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
   transform(editor=>editor.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay questions and refusals "+
   "word for word.",input:{type:"object",properties:{action:{type:"string",enum:["start","next","done","answer","status","why","confirm"]},request:s(),run:s(),
@@ -86,9 +85,10 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]))?.settings?.baseURL;if(typeof base==="string"){
   const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} const r =
-  await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) }), result = { content: JSON.stringify(r) }; if (action === "start"
-  && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); if (action !== "why") applyTitle(sessionID, r.sessionTitle); return result;
-  } })); await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.", execute: async ({ sessionID, prompt,
+  await ask(sessionID,action,{...args,...(action === "start" ? {capabilities} : {})}); if(typeof r.forward === "string") { nonces.push(r.forward);
+  if(nonces.length > 16) nonces.shift(); } delete r.forward; if(action === "start" && (r.ok === true || r.refusal?.code === "run-open"))
+  requests.delete(sessionID); if(action !== "why") applyTitle(sessionID,r.sessionTitle); return {content:JSON.stringify(r)}; } }));
+  await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.", execute: async ({ sessionID, prompt,
   delivery }) => { const r = await ask(sessionID, "command", { arguments: prompt.text }); if (r.request != null) requests.set(sessionID, r.request); else
   requests.delete(sessionID); if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`); await ctx.session.prompt({ ...prompt, sessionID, text:
   r.text, delivery }); } })); const wake = async (sessionID, scheduled = false) => { try { clearTimeout(wakes.get(sessionID)); wakes.delete(sessionID); const
