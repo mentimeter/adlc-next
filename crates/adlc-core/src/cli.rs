@@ -618,10 +618,8 @@ fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps:
         None => steps::builtin(),
         Some(value) if value == "builtin" => steps::builtin(),
         Some(value)
-            if matches!(
-                value.to_str(),
-                Some("planning" | "stubs" | "signals-fixture" | "build-steps")
-            ) && (!fixtures || !cfg!(feature = "fixture-tables")) =>
+            if value.to_str().is_some_and(steps::is_fixture_table)
+                && (!fixtures || !cfg!(feature = "fixture-tables")) =>
         {
             return Err(Usage(format!(
                 "The `{}` step table is test-only. To continue, unset ADLC_NEXT_STEP_TABLE or use builtin.",

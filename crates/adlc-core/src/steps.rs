@@ -263,26 +263,27 @@ impl StepTable {
         if saved == self.binding() {
             return Ok(());
         }
-        let name = saved["name"].as_str().unwrap_or("unknown");
-        let next = if !cfg!(feature = "fixture-tables")
-            && matches!(
-                name,
-                "planning" | "stubs" | "signals-fixture" | "build-steps"
-            ) {
-            fixture_table_next(name, run_dir)
-        } else {
-            format!(
+        let name = saved["name"].as_str();
+        let next = match name {
+            Some(name) if !cfg!(feature = "fixture-tables") && is_fixture_table(name) => {
+                fixture_table_next(name, run_dir)
+            }
+            Some(name) if name == "builtin" || is_fixture_table(name) => format!(
                 "Set ADLC_NEXT_STEP_TABLE to `{name}` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
-            )
+            ),
+            _ => format!(
+                "{} Do not guess its step table.",
+                crate::signals::restart_next(run_dir)
+            ),
         };
-        Err(Refusal::new(
-            "table-mismatch",
-            format!(
+        let message = match name {
+            Some(name) => format!(
                 "This run uses the `{name}` step table, not `{}`.",
                 self.name
             ),
-            next,
-        ))
+            None => "This run's step-table.json names no known step table.".into(),
+        };
+        Err(Refusal::new("table-mismatch", message, next))
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -301,6 +302,13 @@ impl StepTable {
     pub fn ids(&self) -> Vec<&'static str> {
         self.steps.iter().map(|s| s.id).collect()
     }
+}
+
+pub(crate) fn is_fixture_table(name: &str) -> bool {
+    matches!(
+        name,
+        "planning" | "stubs" | "signals-fixture" | "build-steps"
+    )
 }
 
 fn fixture_table_next(name: &str, run_dir: &Path) -> String {
@@ -488,6 +496,64 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn unknown_saved_table_names_the_restart_step() {
+        let dir = temp_dir("unknown-saved-table");
+        std::fs::write(
+            dir.join("step-table.json"),
+            r#"{"name":"retired-table","steps":["build"]}"#,
+        )
+        .unwrap();
+        let refusal = builtin().check_binding(&dir).unwrap_err();
+        assert_eq!(refusal.code, "table-mismatch");
+        assert_eq!(
+            refusal.next,
+            format!(
+                "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+                dir.display()
+            )
+        );
+        assert_eq!(
+            refusal.message,
+            "This run uses the `retired-table` step table, not `builtin`."
+        );
+    }
+
+    #[test]
+    fn missing_saved_table_name_names_the_restart_step() {
+        let dir = temp_dir("missing-saved-table-name");
+        std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+        let refusal = builtin().check_binding(&dir).unwrap_err();
+        assert_eq!(refusal.code, "table-mismatch");
+        assert_eq!(
+            refusal.next,
+            format!(
+                "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+                dir.display()
+            )
+        );
+        assert_eq!(
+            refusal.message,
+            "This run's step-table.json names no known step table."
+        );
+    }
+
+    #[test]
+    fn selectable_saved_table_keeps_the_selection_step() {
+        let dir = temp_dir("selectable-saved-table");
+        builtin().bind(&dir).unwrap();
+        let refusal = stubs().check_binding(&dir).unwrap_err();
+        assert_eq!(refusal.code, "table-mismatch");
+        assert_eq!(
+            refusal.message,
+            "This run uses the `builtin` step table, not `stubs`."
+        );
+        assert_eq!(
+            refusal.next,
+            "Set ADLC_NEXT_STEP_TABLE to `builtin` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
+        );
     }
 
     #[test]
