@@ -199,8 +199,14 @@ impl Engine {
             return Ok(silent);
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let _lock = state::lock(&dir)?;
-        let mut st = state::load(&repo.common_dir, &st.run)?;
+        let _lock = match state::lock(&dir) {
+            Ok(lock) => lock,
+            Err(_) if !dir.exists() => return Ok(silent),
+            Err(error) => return Err(error),
+        };
+        let Ok(mut st) = state::load(&repo.common_dir, &st.run) else {
+            return Ok(silent);
+        };
         if st.session != session {
             return Ok(
                 if st.root_session.as_deref() == Some(session)

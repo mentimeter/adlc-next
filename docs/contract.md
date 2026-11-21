@@ -2494,6 +2494,7 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   runs, a denial names the run that denied it. A loop or more than 32 parent links denies the call.
 - "A turn ended" is a capability, not an event name. The adapter maps it per harness version (**decided**, spike 4:
   OpenCode lists an idle event and never emits it).
+  **Proposed (#312).** If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
   A `turn-ended` reply may include `wakeAfterMs`, the remaining wait for the earliest eligible planning question.
   The adapter calls `turn-ended` with `wake: true` after that interval, with no policy of its own.
   A scheduled wake never falls through to ordinary step nudges or uses their budget, including after an owner answer.
