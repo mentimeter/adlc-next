@@ -26,8 +26,6 @@ request to recheck it.
 
 ## Rules for every pull request
 
-These rules come from [`AGENTS.md`](AGENTS.md), which holds the full set for people and agents.
-
 - **One change per pull request.** Start from an issue with a short plan and its done-when checks.
 - **The owner merges.** Do not merge a pull request yourself.
 - **Protected areas need the owner's approval.** They are tests and rule vectors, CI workflows, certificate and gate
