@@ -1586,6 +1586,9 @@ Rules for `done` (**decided**, spike 6):
   the step is not review-like. A saved counted refusal that sees the checkout change keeps the turn silent, as in
   #417. It adds no try. Scheduled wakes, builder turns, other sessions and eval runs never open it. `retry` starts a
   new nudge count, as below.
+  **Proposed (#569).** A failed away take (§7.2 away answers) also stays silent once the step's nudges are spent and
+  opens no handover. It cannot loop: away answers apply only while planning questions are open and the run waits for
+  the owner, and the owner's own answer still works when away answers cannot be taken.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
