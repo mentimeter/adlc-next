@@ -961,7 +961,7 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
     ]});
     let models = Stub::start(vec![Response::json(
         200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdicts.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdicts.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":0.01}}),
     )]);
     let output = support::command()
         .current_dir(&repo)
@@ -975,15 +975,36 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(models.requests().len(), 1);
     assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "eval-minimal", "{reply}");
     assert_eq!(
         reply["refusal"]["message"],
         "An eval run cannot take the minimal path: `verify --allow-eval` needs a plan approval, and this path has no plan."
     );
+    let common_dir = git::discover(&repo).unwrap().common_dir;
+    let archives: Vec<_> = std::fs::read_dir(common_dir.join("adlc-next/refused-starts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(archives.len(), 1);
+    let archive = &archives[0];
+    assert!(archive.is_file());
+    assert_eq!(archive.extension().unwrap(), "jsonl");
+    assert!(adlc_core::ids::is_ticket_id(
+        archive.file_stem().unwrap().to_str().unwrap()
+    ));
     assert_eq!(
         reply["refusal"]["next"],
-        "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run."
+        format!(
+            "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run. Paid usage is in {}.",
+            archive.display()
+        )
     );
-    let common_dir = git::discover(&repo).unwrap().common_dir;
+    let spend = adlc_models::summary(archive).unwrap();
+    assert_eq!(spend.run.calls, 1);
+    assert_eq!(spend.run.tokens_in, 1);
+    assert_eq!(spend.run.tokens_out, 1);
+    assert!(spend.run.cost_complete);
+    assert_eq!(spend.run.cost_usd, 0.01);
     let runs = state::runs_dir(&common_dir);
     assert!(!runs.exists() || runs.read_dir().unwrap().next().is_none());
     assert!(!repo.join(".adlc/changes").exists());
