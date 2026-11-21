@@ -172,10 +172,14 @@ fn gateway_digest() -> String {
     adlc_evidence::sha256(&serde_json::to_vec(&inputs).expect("gateway inputs"))
 }
 
+pub(crate) fn process_env() -> Option<std::ffi::OsString> {
+    std::env::var_os("ADLC_NEXT_EVAL").filter(|value| !value.is_empty())
+}
+
 impl EvalMode {
     /// Called once by the CLI, before choosing any verb (including serve).
     pub fn from_env(top: &Path) -> Result<Option<Self>, Refusal> {
-        Self::from_value(top, std::env::var_os("ADLC_NEXT_EVAL").as_deref())
+        Self::from_value(top, process_env().as_deref())
     }
     pub fn from_value(
         top: &Path,
