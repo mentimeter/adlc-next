@@ -47,8 +47,19 @@ fn repository_config_is_accepted_by_every_reader() {
             "{command} has a character the command runner refuses"
         );
     }
-    // Every other scope belongs to exactly one crate.
-    assert_eq!(scopes.len(), crates.len() + 1);
+    // Core and conformance share one scope; every other scope belongs to exactly one crate.
+    assert_eq!(scopes.len(), crates.len());
+    let core_and_conformance = serde_json::json!(CORE_AND_CONFORMANCE_PATHS);
+    let shared: Vec<_> = scopes
+        .iter()
+        .filter(|scope| scope["paths"] == core_and_conformance)
+        .collect();
+    assert_eq!(
+        shared.len(),
+        1,
+        "expected exactly one scope for adlc-core and adlc-conformance"
+    );
+    assert_eq!(shared[0]["command"], CORE_AND_CONFORMANCE_COMMAND);
     for entry in crates {
         let manifest = std::fs::read_to_string(entry.path().join("Cargo.toml")).unwrap();
         let mut in_package = false;
@@ -68,13 +79,12 @@ fn repository_config_is_accepted_by_every_reader() {
                 None
             })
             .expect("set name in the crate's [package] table");
+        if matches!(package, "adlc-core" | "adlc-conformance") {
+            continue;
+        }
         let paths = serde_json::json!([
             format!("crates/{}/**", entry.file_name().to_str().unwrap()),
-            if matches!(package, "adlc-core" | "adlc-conformance") {
-                "docs/**"
-            } else {
-                "docs/decisions/**"
-            }
+            "docs/decisions/**"
         ]);
         let matching: Vec<_> = scopes
             .iter()
@@ -126,7 +136,6 @@ fn repository_config_is_accepted_by_every_reader() {
         ],
         vec!["Cargo.toml".into()],
         vec![".adlc/config.json".into()],
-        vec!["docs/contract.md".into()],
         vec![
             "crates/adlc-gate/src/git.rs".into(),
             "crates/adlc-core/src/main.rs".into(),
@@ -198,12 +207,21 @@ fn repository_config_is_accepted_by_every_reader() {
     );
 }
 
+const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
+    "crates/adlc-conformance/**",
+    "crates/adlc-core/**",
+    "conformance/vectors/adapter/**",
+    "conformance/vectors/planning/**",
+    "docs/**",
+];
+const CORE_AND_CONFORMANCE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-core";
+
 #[test]
 fn repository_core_and_contract_changes_use_core_tests() {
     assert_selected_test_command(
         &["crates/adlc-core/src/main.rs", "docs/contract.md"],
-        "cargo test --offline -p adlc-core",
-        Some(&["crates/adlc-core/**", "docs/**"]),
+        CORE_AND_CONFORMANCE_COMMAND,
+        Some(CORE_AND_CONFORMANCE_PATHS),
     );
 }
 
@@ -214,9 +232,63 @@ fn repository_conformance_and_contract_changes_use_conformance_tests() {
             "crates/adlc-conformance/tests/vectors.rs",
             "docs/contract.md",
         ],
-        "cargo test --offline -p adlc-conformance",
-        Some(&["crates/adlc-conformance/**", "docs/**"]),
+        CORE_AND_CONFORMANCE_COMMAND,
+        Some(CORE_AND_CONFORMANCE_PATHS),
     );
+}
+
+#[test]
+fn repository_core_or_conformance_alone_runs_both_crates_tests() {
+    for files in [
+        &["crates/adlc-core/src/main.rs"][..],
+        &["crates/adlc-conformance/src/vectors.rs"],
+        &["docs/contract.md"],
+    ] {
+        assert_selected_test_command(
+            files,
+            CORE_AND_CONFORMANCE_COMMAND,
+            Some(CORE_AND_CONFORMANCE_PATHS),
+        );
+    }
+}
+
+#[test]
+fn repository_contract_conformance_data_and_core_use_core_and_conformance_tests() {
+    // Only adlc-core and adlc-conformance read the adapter and planning vectors (#350).
+    assert_selected_test_command(
+        &[
+            "crates/adlc-core/src/main.rs",
+            "crates/adlc-conformance/src/schema.rs",
+            "docs/contract.md",
+            "conformance/vectors/planning/run-folder.jsonl",
+            "conformance/vectors/adapter/dispatch.jsonl",
+        ],
+        CORE_AND_CONFORMANCE_COMMAND,
+        Some(CORE_AND_CONFORMANCE_PATHS),
+    );
+}
+
+#[test]
+fn repository_conformance_data_read_by_other_crates_uses_full_tests() {
+    // Other crates read these vectors and fixtures, so a scoped run would skip their tests.
+    for data in [
+        "conformance/vectors/lint/rust.jsonl",
+        "conformance/vectors/signals/rules.jsonl",
+        "conformance/vectors/evidence/scrub.jsonl",
+        "conformance/vectors/signing/identity.jsonl",
+        "conformance/vectors/review/reviewers.jsonl",
+        "conformance/vectors/existing-work/base-proof.jsonl",
+        "conformance/vectors/mutator/substitute.jsonl",
+        "conformance/vectors/path-rules/glob.jsonl",
+        "conformance/packs/rust/test-repo/src/lib.rs",
+        "conformance/README.md",
+    ] {
+        assert_selected_test_command(
+            &["crates/adlc-core/src/main.rs", "docs/contract.md", data],
+            "cargo test --workspace --offline",
+            None,
+        );
+    }
 }
 
 #[test]
