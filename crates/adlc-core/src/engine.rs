@@ -941,6 +941,7 @@ impl Engine {
                 setup_refusals: BTreeMap::new(),
                 waits: BTreeMap::new(),
                 counted_refusal: None,
+                planning_dirty: None,
                 test_command_commit: None,
                 test_command_recovery: false,
                 waiting_for: WaitingFor::Agent,
@@ -1537,12 +1538,35 @@ impl Engine {
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
-                    crate::statements::require_clean_under(repo, open.id, &prefix, &commit_next)
-                        .inspect_err(|refusal| {
-                            if plan_clean_before && refusal.code == "uncommitted-changes" {
+                    if let Err(refusal) =
+                        crate::statements::require_clean_under(repo, open.id, &prefix, &commit_next)
+                    {
+                        if refusal.code == "uncommitted-changes" {
+                            if plan_clean_before {
                                 adlc_packs::trace::cause("run-fields-updated");
                             }
-                        })?;
+                            let marker = state::PlanningDirty {
+                                step: open.id.into(),
+                                message: refusal.message.clone(),
+                            };
+                            let repeated = st.planning_dirty.as_ref() == Some(&marker);
+                            let refusal = if repeated {
+                                self.flail(
+                                    st,
+                                    repo,
+                                    open.id,
+                                    refusal.code,
+                                    refusal.message,
+                                    refusal.next,
+                                )
+                            } else {
+                                refusal
+                            };
+                            st.planning_dirty = Some(marker);
+                            return Err(refusal);
+                        }
+                        return Err(refusal);
+                    }
                 }
                 if open.id == "plan"
                     && let Some(question) = crate::test_command::question(
@@ -1584,6 +1608,13 @@ impl Engine {
                     ));
                 }
                 st.flail.remove(open.id);
+                if st
+                    .planning_dirty
+                    .as_ref()
+                    .is_some_and(|dirty| dirty.step == open.id)
+                {
+                    st.planning_dirty = None;
+                }
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }
@@ -1748,6 +1779,13 @@ impl Engine {
             ..
         } = &failure;
         // A counted try gives the agent a fresh set of nudges at this step.
+        if st
+            .planning_dirty
+            .as_ref()
+            .is_some_and(|dirty| &dirty.step == step)
+        {
+            st.planning_dirty = None;
+        }
         st.nudges.remove(step);
         let count = st.flail.entry(step.clone()).or_insert(0);
         *count += 1;
@@ -1906,6 +1944,13 @@ impl Engine {
                 "retry" => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
+                    if st
+                        .planning_dirty
+                        .as_ref()
+                        .is_some_and(|dirty| dirty.step == step)
+                    {
+                        st.planning_dirty = None;
+                    }
                     st.setup_refusals.remove(step);
                     st.waits.remove(step);
                 }

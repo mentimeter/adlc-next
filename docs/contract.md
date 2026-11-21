@@ -1595,9 +1595,12 @@ Rules for `done` (**decided**, spike 6):
   [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs).
 - In `plan`, `questions` and `plan-approval`, `done` runs the step check, updates and seals the ticket's run fields,
   and saves signals before requiring `.adlc/changes/<run>/` to be clean. A dirty folder refuses with
-  `uncommitted-changes`, leaves the step open and does not count as a flail. The next action names
-  `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run separately from the
-  repository root, then `done` again. When the ticket is frozen at approval, it instead asks the owner to commit only
+  `uncommitted-changes` and leaves the step open. The first such refusal at a step adds no try. A repeat with the same
+  message adds a try and hands over at the normal limit. A different dirty message starts a new free refusal; a pass,
+  an owner's `retry`, or another counted try at that step clears the saved message. A counted dirty repeat keeps it.
+  Refusals returned before run state is saved do not clear it. The handover keeps the dirty message and its next action.
+  The next action names `git add -- .adlc/changes/<run>` and `git commit -m "Plan files" -- .adlc/changes/<run>`, run
+  separately from the repository root, then `done` again. When the ticket is frozen at approval, it instead asks the owner to commit only
   `spec.md` and restore any other changed files. Repeating `done` produces the same ticket and signals bytes. The core rewrites
   `ticket.json` only when a run field differs in value from its own; equal values keep the planner's bytes, and the
   core seals those bytes. The brief's ticket shape holds the core's current run fields. For a new plan, the planner
@@ -2485,8 +2488,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 
   Isolation needs an OS sandbox, a later design point (**decided**).
 - A nudge goes only to the session that owns the run, at most three times per try at a step, then the handover of
-  §7.2. A refused `done` that counts as a flail (§7.2) starts a new count; a refusal that does not count, such as
-  `uncommitted-changes`, keeps it. On resume
+  §7.2. A refused `done` that counts as a flail (§7.2) starts a new count; a refusal that does not count, such as a
+  first planning `uncommitted-changes` refusal, keeps it. On resume
   the core adopts the new session. Every holder, its recorded ancestors, and their subagents stay guarded
   [until the run finishes or stops](#71-for-people).
   Ancestors learned later count too. The guard checks every distinct open run that any session in the caller's whole

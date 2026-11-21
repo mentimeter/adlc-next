@@ -47,6 +47,212 @@ fn start_shape_plan(name: &str, behavior: bool) -> (std::path::PathBuf, Serve, V
     (repo, serve, started)
 }
 
+#[test]
+fn planning_dirty_repeats_handover_and_retry() {
+    let (_repo, mut serve, _started) = start_shape_plan("planning-dirty-repeat", true);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    let message = first["refusal"]["message"].as_str().unwrap();
+    let next = first["refusal"]["next"].as_str().unwrap();
+    for count in 1..=3 {
+        let reply = ask(&mut serve, "done", json!({}));
+        assert_eq!(reply["refusal"]["message"], message, "{reply}");
+        let status = ask(&mut serve, "status", json!({}));
+        assert_eq!(status["flail"]["count"], count, "{status}");
+        if count == 3 {
+            assert_eq!(status["waitingFor"], "owner", "{status}");
+            let packet = ask(&mut serve, "next", json!({}));
+            let question = &packet["questions"][0];
+            assert_eq!(question["id"], "handover-plan", "{packet}");
+            assert_eq!(question["options"], json!(["retry", "stop"]));
+            assert!(
+                question["text"].as_str().unwrap().contains(message),
+                "{question}"
+            );
+            assert!(
+                question["text"].as_str().unwrap().contains(next),
+                "{question}"
+            );
+        }
+    }
+    let answer = ask(
+        &mut serve,
+        "answer",
+        json!({"question":"handover-plan","text":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    let again = ask(&mut serve, "done", json!({}));
+    assert_eq!(again["refusal"]["message"], message, "{again}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+}
+
+#[test]
+fn planning_dirty_different_message_is_free() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-different", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    support::planning::commit(&repo, &folder);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let repeated = ask(&mut serve, "done", json!({}));
+    assert_eq!(repeated["refusal"]["message"], first["refusal"]["message"]);
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    let spec = repo.join(&folder).join("spec.md");
+    std::fs::write(
+        &spec,
+        format!("{}\nExtra appendix text.\n", support::planning::SPEC),
+    )
+    .unwrap();
+    let changed = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        changed["refusal"]["code"], "uncommitted-changes",
+        "{changed}"
+    );
+    assert_ne!(changed["refusal"]["message"], first["refusal"]["message"]);
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    let repeated = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeated["refusal"]["message"],
+        changed["refusal"]["message"]
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
+}
+
+#[test]
+fn planning_dirty_counted_try_resets_marker() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-other", true);
+    let run = started["run"].as_str().unwrap();
+    let spec = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    std::fs::write(&spec, "# Incomplete\n").unwrap();
+    let invalid = ask(&mut serve, "done", json!({}));
+    assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    std::fs::write(&spec, support::planning::SPEC).unwrap();
+    let again = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        again["refusal"]["message"], first["refusal"]["message"],
+        "{again}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    let repeated = ask(&mut serve, "done", json!({}));
+    assert_eq!(repeated["refusal"]["message"], first["refusal"]["message"]);
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
+}
+
+#[test]
+fn planning_dirty_normal_commit_then_pass_is_free() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-normal", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    support::planning::commit(&repo, &folder);
+    let passed = ask(&mut serve, "done", json!({}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+}
+
+#[test]
+fn planning_dirty_early_refusal_keeps_marker() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-early", true);
+    let run = started["run"].as_str().unwrap();
+    let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let original = std::fs::read(&signals).unwrap();
+    std::fs::write(&signals, "invalid json").unwrap();
+    let invalid = ask(&mut serve, "done", json!({}));
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_ne!(
+        invalid["refusal"]["code"], "uncommitted-changes",
+        "{invalid}"
+    );
+    std::fs::write(&signals, original).unwrap();
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+}
+
+#[test]
+fn planning_dirty_pass_clears_marker() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-pass", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let state_path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert_eq!(state["planning_dirty"]["step"], "plan", "{state}");
+    support::planning::commit(&repo, &folder);
+    let passed = ask(&mut serve, "done", json!({}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(state["planning_dirty"].is_null(), "{state}");
+}
+
+#[test]
+fn planning_dirty_questions_and_approval_count_repeats() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-stages", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let spec = repo.join(&folder).join("spec.md");
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    support::planning::commit(&repo, &folder);
+    let packet = ask(&mut serve, "done", json!({}));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    let revised =
+        support::planning::SPEC.replace("Rows export as plain text.", "Rows export as CSV.");
+    std::fs::write(&spec, &revised).unwrap();
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    support::planning::commit(&repo, &folder);
+    let packet = ask(&mut serve, "done", json!({}));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
+    ask(&mut serve, "next", json!({}));
+    std::fs::write(
+        &spec,
+        revised.replace("Reuse the existing line writer.", "Write a TSV writer."),
+    )
+    .unwrap();
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    support::planning::commit(&repo, &folder);
+    let packet = ask(&mut serve, "done", json!({}));
+    assert_eq!(packet["step"], "test-first", "{packet}");
+}
+
 fn brief_shape(packet: &Value) -> Value {
     let brief = packet["dispatch"]["brief"].as_str().unwrap();
     let start = brief.find("{\"schema\"").expect("inline ticket shape");
