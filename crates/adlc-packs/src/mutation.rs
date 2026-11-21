@@ -743,9 +743,30 @@ fn report(result: &Value, run: usize) -> Value {
         "ms":result["ms"].as_u64().unwrap_or(0)})
 }
 
+const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+thread_local! {
+    static LINT_CLOCK_AFTER_CLEAN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_lint_clock_after_clean(offset: Option<Duration>) {
+    LINT_CLOCK_AFTER_CLEAN.with(|clock| clock.set(offset));
+}
+
+fn lint_handoff_now() -> Instant {
+    let now = Instant::now();
+    #[cfg(test)]
+    if let Some(offset) = LINT_CLOCK_AFTER_CLEAN.with(std::cell::Cell::get) {
+        return now + offset;
+    }
+    now
+}
+
 fn lint_cut() -> PackError {
     let mut error = PackError::new(
-        "Lint of new test files was cut at the step deadline; call done to continue.",
+        "Lint of new test files was cut to preserve the step budget; call done to continue.",
         "Call done to continue linting the new test files.",
     );
     error.kind = crate::ErrorKind::Progressed;
@@ -851,8 +872,19 @@ fn lint_new_tests(
             .push(path.clone());
     }
     let mut prepared = BTreeMap::<Vec<usize>, crate::lint::PreparedNewTests>::new();
+    let mut linted_this_call = false;
+    let check_handoff = |linted| {
+        if linted
+            && ctx.deadline.saturating_duration_since(lint_handoff_now()) < LINT_HANDOFF_RESERVE
+        {
+            Err(lint_cut())
+        } else {
+            Ok(())
+        }
+    };
     for path in paths {
         check_deadline()?;
+        check_handoff(linted_this_call)?;
         let digest = before["files"]
             .as_array()
             .into_iter()
@@ -872,11 +904,21 @@ fn lint_new_tests(
         let group = group_for(path);
         if !prepared.contains_key(&group) {
             check_deadline()?;
+            check_handoff(linted_this_call)?;
             let docs = group
                 .iter()
                 .flat_map(|&index| selected[index].1.iter().cloned())
                 .collect();
-            let Some(linter) = crate::lint::prepare_new_tests(docs, &groups[&group], deadline)?
+            let preparation_deadline = if linted_this_call {
+                ctx.deadline
+                    .checked_sub(LINT_HANDOFF_RESERVE)
+                    .unwrap_or(deadline)
+                    .min(deadline)
+            } else {
+                deadline
+            };
+            let Some(linter) =
+                crate::lint::prepare_new_tests(docs, &groups[&group], preparation_deadline)?
             else {
                 return Err(lint_cut());
             };
@@ -898,12 +940,14 @@ fn lint_new_tests(
                     .with_cause("lint-failed"),
             );
         }
-        let bytes = fs::read(ctx.top.join(path))
-            .map_err(|e| error(format!("Cannot read new test `{path}`: {e}.")))?;
+        let Some(bytes) = crate::lint::read_new_test(ctx.top, path, deadline)? else {
+            return Err(lint_cut());
+        };
         if format!("{:x}", Sha256::digest(bytes)) != digest {
             return Err(error(format!("New test `{path}` changed while lint ran."))
                 .with_cause("code-changed"));
         }
+        check_deadline()?;
         clean.insert(path.clone(), digest.to_owned());
         fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
         fs::write(
@@ -912,8 +956,10 @@ fn lint_new_tests(
         )
         .and_then(|()| fs::rename(state.join("lint-clean.json.tmp"), &cache_path))
         .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
+        linted_this_call = true;
     }
     check_deadline()?;
+    check_handoff(linted_this_call)?;
     Ok(())
 }
 
