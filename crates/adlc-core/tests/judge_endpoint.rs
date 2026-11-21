@@ -699,6 +699,75 @@ fn system_one_spend_uses_response_model_or_namespaced_configured_model() {
 }
 
 #[test]
+fn system_one_stall_falls_back_once_within_judge_wall_limit() {
+    use std::time::{Duration, Instant};
+
+    if signing_fixture::isolated("system_one_stall_falls_back_once_within_judge_wall_limit") {
+        return;
+    }
+    let root = repo("system-one-stall");
+    let endpoint_key = secret("endpoint");
+    let gateway_key = secret("gateway");
+    // The cheap call limit is 60 s; hold the connection past it.
+    let endpoint = Stub::start(vec![Response::stall(Duration::from_secs(70))]);
+    let gateway = Stub::start(vec![completion(
+        "acme/small",
+        &format!("fallback {endpoint_key} {gateway_key}"),
+    )]);
+    let before = Instant::now();
+    let started = start(&root, &gateway, &endpoint, &gateway_key, &endpoint_key);
+    let elapsed = before.elapsed();
+    eprintln!("stalled judge start elapsed: {elapsed:?}");
+    // The documented default judge wall limit is 145 s, including both calls.
+    assert!(elapsed < Duration::from_secs(145), "{elapsed:?}");
+    assert_eq!(started["ok"], true, "{started}");
+    let endpoint_requests = endpoint.requests();
+    assert_eq!(endpoint_requests.len(), 1);
+    assert_eq!(endpoint_requests[0].path, "/v1/systemone");
+    let gateway_requests = gateway.requests();
+    assert_eq!(gateway_requests.len(), 1);
+    let body: Value = serde_json::from_str(&gateway_requests[0].body).unwrap();
+    assert_eq!(body["model"], "acme/small");
+
+    let dir = root.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let events: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let switch = events
+        .iter()
+        .find(|event| event["event"] == "model-fallback")
+        .unwrap();
+    assert_eq!(switch["to"], "acme/small");
+    let reason = switch["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("timed out") && reason.contains("ADLC_JUDGE_URL"),
+        "{reason}"
+    );
+    let judge = events
+        .iter()
+        .find(|event| event["event"] == "judge")
+        .unwrap();
+    assert_eq!(judge["model"], "acme/small");
+    assert_eq!(judge["source"], "fallback");
+    let note = judge["note"].as_str().unwrap();
+    assert!(
+        note.contains("timed out") && note.contains("fallback acme/small answers"),
+        "{note}"
+    );
+    let saved = evidence(&root, &started);
+    assert!(saved.contains("judge: fallback"), "{saved}");
+    assert!(
+        !saved.contains(&endpoint_key) && !saved.contains(&gateway_key),
+        "{saved}"
+    );
+}
+
+#[test]
 fn system_one_http_errors_fall_back_once() {
     if signing_fixture::isolated("system_one_http_errors_fall_back_once") {
         return;
