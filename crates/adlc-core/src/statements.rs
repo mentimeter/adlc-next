@@ -759,7 +759,7 @@ pub(crate) fn record(
             ));
         }
         if reviewed_pass && result != StepResult::Pass {
-            notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run with the `confirm` action, then start a new one.".into());
+            notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action).".into());
         } else if review.result != StepResult::Pass && review.reviewed_tree != digest.git_tree {
             notices.push(format!(
                 "Call next to see the run's current {step} questions and status."

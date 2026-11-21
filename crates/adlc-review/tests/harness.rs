@@ -1201,7 +1201,7 @@ fn failed_provider_round_keeps_its_route_when_the_key_disappears() {
         "{error}"
     );
     assert!(
-        error.contains("otherwise ask the owner to stop this run with the `confirm` action, then start a new one"),
+        error.contains("otherwise ask the owner to stop this run and start a new one"),
         "{error}"
     );
     assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);

@@ -53,7 +53,7 @@ fn prepare_request(
         return Err(adlc_models::ProviderError::BadReply {
             message: "Review packet exceeds 512 KiB.".into(),
             usage: None,
-            next: "Split the change into smaller runs; ask the owner to stop this run with the `confirm` action, then start a new one.",
+            next: "Split the change into smaller runs; ask the owner to stop this run and start a new one (stop it with the `confirm` action).",
         });
     }
     Ok(request)
