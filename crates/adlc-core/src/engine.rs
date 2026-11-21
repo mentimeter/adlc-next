@@ -1018,31 +1018,29 @@ impl Engine {
             Ok(reply)
         })();
         if let Err(refusal) = &mut result {
-            if refusal.code == "judge-timeout" {
-                let spend = dir.join("spend.jsonl");
-                if spend.try_exists().unwrap_or(true) {
-                    let id = dir.file_name().unwrap().to_string_lossy();
-                    let archive = repo.common_dir.join("adlc-next/refused-starts");
-                    let saved = archive.join(format!("{id}.jsonl"));
-                    let saved = if std::fs::create_dir_all(&archive)
-                        .and_then(|()| std::fs::rename(&spend, &saved))
-                        .is_ok()
-                    {
-                        saved
-                    } else {
-                        // This path is not a ticket, and only spend needs to survive cleanup.
-                        let fallback = dir.with_file_name(format!(".refused-start-{id}.jsonl"));
-                        if std::fs::rename(&spend, &fallback).is_err() {
-                            // If the filesystem refuses both moves, don't delete paid evidence.
-                            refusal.next.push_str(&format!(" Restore write access and move {} out of runs before retrying start; keep its spend.jsonl.", dir.display()));
-                            return result.map_err(&report_repair);
-                        }
-                        fallback
-                    };
-                    refusal
-                        .next
-                        .push_str(&format!(" Paid usage is in {}.", saved.display()));
-                }
+            let spend = dir.join("spend.jsonl");
+            if spend.try_exists().unwrap_or(true) {
+                let id = dir.file_name().unwrap().to_string_lossy();
+                let archive = repo.common_dir.join("adlc-next/refused-starts");
+                let saved = archive.join(format!("{id}.jsonl"));
+                let saved = if std::fs::create_dir_all(&archive)
+                    .and_then(|()| std::fs::rename(&spend, &saved))
+                    .is_ok()
+                {
+                    saved
+                } else {
+                    // This path is not a ticket, and only spend needs to survive cleanup.
+                    let fallback = dir.with_file_name(format!(".refused-start-{id}.jsonl"));
+                    if std::fs::rename(&spend, &fallback).is_err() {
+                        // If the filesystem refuses both moves, don't delete paid evidence.
+                        refusal.next.push_str(&format!(" Restore write access and move {} out of runs before retrying start; keep its spend.jsonl.", dir.display()));
+                        return result.map_err(&report_repair);
+                    }
+                    fallback
+                };
+                refusal
+                    .next
+                    .push_str(&format!(" Paid usage is in {}.", saved.display()));
             }
             // Preserve the startup refusal even if cleanup also fails.
             if std::fs::remove_dir_all(&dir).is_err() {

@@ -1180,7 +1180,9 @@ If the final judge attempt times out, the core refuses with `judge-timeout`, nam
 `models.roles.judge`. A timeout on the preferred attempt can still fall back if there is time left. A `start`
 refused for timeout keeps paid usage on disk for manual accounting in `adlc-next/refused-starts/<run>.jsonl` under
 the Git common directory. The core does not read these files yet. If that archive is blocked, it keeps only the
-spend file outside the ticket namespace and names it in the refusal. `done` judges the checked diff before recording
+spend file outside the ticket namespace and names it in the refusal. **Proposed (#575).** Any other failed `start`
+that already wrote a spend entry keeps it the same way, so a billed reply keeps its spend entry whatever refused the
+start. `done` judges the checked diff before recording
 a passing statement, so a judge timeout does not advance or certify the step.
 
 **Proposed (#403).** If the catalogue lists the preferred judge as a decision model or another non-language
