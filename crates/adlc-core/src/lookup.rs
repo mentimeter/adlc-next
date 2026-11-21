@@ -203,6 +203,20 @@ fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
     )
 }
 
+pub(crate) fn test_config_repair_mode(
+    repo: &crate::git::Repo,
+    run: &state::RunState,
+    step: &str,
+) -> TestConfigRepair {
+    if step != "test-first" || !crate::test_command::repairing(repo, run) {
+        TestConfigRepair::Inactive
+    } else if crate::test_command::repair_config_writable(&repo.top) {
+        TestConfigRepair::Writable
+    } else {
+        TestConfigRepair::Blocked
+    }
+}
+
 impl StoreLookup<'_> {
     fn context(&self, run: &state::RunState) -> Option<GuardedStep> {
         let step = crate::signals::step_at(
@@ -211,7 +225,8 @@ impl StoreLookup<'_> {
             run.open,
         )?;
         // An unreadable config holds no patterns, so fewer paths are allowed.
-        let test_repair = step.id == "test-first" && crate::test_command::repairing(self.repo, run);
+        let test_config_repair = test_config_repair_mode(self.repo, run, step.id);
+        let test_repair = test_config_repair != TestConfigRepair::Inactive;
         let harness_owned = if test_repair {
             Vec::new()
         } else {
@@ -295,13 +310,6 @@ impl StoreLookup<'_> {
             },
             frozen: frozen.into_iter().collect(),
             harness_owned,
-        };
-        let test_config_repair = if !test_repair {
-            TestConfigRepair::Inactive
-        } else if crate::test_command::repair_config_writable(&self.repo.top) {
-            TestConfigRepair::Writable
-        } else {
-            TestConfigRepair::Blocked
         };
         Some(GuardedStep {
             context,

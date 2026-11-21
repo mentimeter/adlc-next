@@ -1173,14 +1173,28 @@ impl Engine {
             && (crate::statements::checked(open.id) || open.id == "minimal"))
             || crate::second_opinion_step::review_like(open.id)
         {
-            Some(timing::phase("clean-before", || {
-                crate::statements::require_clean(
-                    repo,
-                    open.id,
-                    crate::statements::DONE_CLEAN_NEXT,
-                )?;
+            let result = timing::phase("clean-before", || {
+                if matches!(open.id, "test-first" | "mutation") {
+                    crate::statements::require_clean_in_scope(
+                        repo,
+                        open.id,
+                        &open.may_write_for(&st.run),
+                        crate::lookup::test_config_repair_mode(repo, st, open.id),
+                    )?;
+                } else {
+                    crate::statements::require_clean(
+                        repo,
+                        open.id,
+                        crate::statements::DONE_CLEAN_NEXT,
+                    )?;
+                }
                 crate::statements::head(repo)
-            })?)
+            });
+            if matches!(open.id, "test-first" | "mutation") {
+                Some(self.scoped_clean_result(st, repo, open.id, result, false)?)
+            } else {
+                Some(result?)
+            }
         } else {
             None
         };
@@ -1225,12 +1239,14 @@ impl Engine {
                 refusal.next,
             ));
         }
+        let run = st.run.clone();
+        let answers = st.answers.clone();
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
-            run: &st.run,
-            state_dir: &state::run_dir(&repo.common_dir, &st.run),
-            answers: &st.answers,
+            run: &run,
+            state_dir: &state::run_dir(&repo.common_dir, &run),
+            answers: &answers,
             on_done: true,
         };
         if matches!(open.id, "plan" | "questions" | "plan-approval")
@@ -1309,9 +1325,23 @@ impl Engine {
             }
         };
         let clean = if let Some(head) = checked_head {
-            let clean = timing::phase("clean-after", || {
-                crate::statements::clean_head(repo, open.id)
-            })?;
+            let result = timing::phase("clean-after", || {
+                if matches!(open.id, "test-first" | "mutation") {
+                    crate::statements::clean_head_in_scope(
+                        repo,
+                        open.id,
+                        &open.may_write_for(&st.run),
+                        crate::lookup::test_config_repair_mode(repo, st, open.id),
+                    )
+                } else {
+                    crate::statements::clean_head(repo, open.id)
+                }
+            });
+            let clean = if matches!(open.id, "test-first" | "mutation") {
+                self.scoped_clean_result(st, repo, open.id, result, true)?
+            } else {
+                result?
+            };
             if clean.head() != head {
                 return Err(Refusal::new(
                     "uncommitted-changes",
@@ -1476,6 +1506,11 @@ impl Engine {
                     st.status = RunStatus::Finished;
                     st.pull_request_held = matches!(pass, Outcome::PullRequestHeld);
                     st.waiting_for = WaitingFor::Owner;
+                    if st.planning_dirty.as_ref().is_some_and(|dirty| {
+                        matches!(dirty.step.as_str(), "test-first" | "mutation")
+                    }) {
+                        st.planning_dirty = None;
+                    }
                     st.open += 1;
                     return self.packet(st, repo);
                 }
@@ -1688,6 +1723,13 @@ impl Engine {
                         crate::publication::remember(repo, st)?;
                     }
                 }
+                if st
+                    .planning_dirty
+                    .as_ref()
+                    .is_some_and(|dirty| matches!(dirty.step.as_str(), "test-first" | "mutation"))
+                {
+                    st.planning_dirty = None;
+                }
                 st.open += 1;
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
@@ -1739,6 +1781,47 @@ impl Engine {
             announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
         })?;
         Ok(())
+    }
+
+    fn scoped_clean_result<T>(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        result: Result<T, Refusal>,
+        clear_on_success: bool,
+    ) -> Result<T, Refusal> {
+        match result {
+            Ok(value) => {
+                if clear_on_success
+                    && st
+                        .planning_dirty
+                        .as_ref()
+                        .is_some_and(|dirty| dirty.step == step)
+                {
+                    st.planning_dirty = None;
+                }
+                Ok(value)
+            }
+            Err(refusal)
+                if refusal.code == "uncommitted-changes"
+                    && refusal.next == crate::statements::OUT_OF_SCOPE_NEXT =>
+            {
+                let marker = state::PlanningDirty {
+                    step: step.into(),
+                    message: refusal.message.clone(),
+                };
+                let repeated = st.planning_dirty.as_ref() == Some(&marker);
+                let refusal = if repeated {
+                    self.flail(st, repo, step, refusal.code, refusal.message, refusal.next)
+                } else {
+                    refusal
+                };
+                st.planning_dirty = Some(marker);
+                Err(refusal)
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
     /// Counts a refused `done` against the open step. At the limit, the run
@@ -1804,9 +1887,23 @@ impl Engine {
             st.counted_refusal = Some(failure);
             return None;
         }
-        let text = format!(
-            "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
-        );
+        let paths = (next == crate::statements::OUT_OF_SCOPE_NEXT)
+            .then(|| {
+                message.strip_prefix(&format!(
+                    "Cannot record `{step}`: changes outside this step's commit scope: "
+                ))
+            })
+            .flatten()
+            .and_then(|text| text.strip_suffix('.'));
+        let text = if let Some(paths) = paths {
+            format!(
+                "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."
+            )
+        } else {
+            format!(
+                "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
+            )
+        };
         if step == "test-first" && crate::test_command::missing(message) {
             st.test_command_recovery = true;
         }
@@ -1935,6 +2032,13 @@ impl Engine {
         st.questions.remove(index);
         crate::existing_work::planning_read::answer(repo, st, id, text)?;
         st.counted_refusal = None;
+        if st
+            .planning_dirty
+            .as_ref()
+            .is_some_and(|dirty| matches!(dirty.step.as_str(), "test-first" | "mutation"))
+        {
+            st.planning_dirty = None;
+        }
         st.answers.push(Answer {
             question: id.to_string(),
             text: if id == crate::test_command::QUESTION {
