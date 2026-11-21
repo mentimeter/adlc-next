@@ -152,7 +152,7 @@ impl GatewayProvider {
             return Err(timeout());
         }
         let result = self.fetch_catalogue(deadline);
-        if deadline.is_none_or(|deadline| Instant::now() < deadline) {
+        if result.is_err() || deadline.is_none_or(|deadline| Instant::now() < deadline) {
             cache.insert(self.base.clone(), result.clone());
         }
         result

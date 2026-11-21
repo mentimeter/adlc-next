@@ -2064,6 +2064,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
+        let catalogue_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -2363,17 +2364,73 @@ impl Engine {
                             "Use a supported model role for the step dispatch.",
                         )
                     })?;
+                    let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
                     let resolution = if matches!(role, adlc_models::Role::Reviewer(_)) {
-                        adlc_models::resolve_reviewer(
-                            &config,
-                            &role,
-                            &adlc_models::resolve(&config, &adlc_models::Role::Builder),
-                        )
+                        adlc_models::resolve_reviewer(&config, &role, &builder)
                     } else {
                         adlc_models::resolve(&config, &role)
                     };
                     let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
-                    if let Some(note) = resolution.note {
+                    let mut note = resolution.note.clone();
+                    if resolution.strength.is_some()
+                        && dispatch["model"].is_string()
+                        && dispatch["gatewayModel"].is_string()
+                        && harness.as_ref().is_some_and(|h| {
+                            h.model_naming == adlc_models::harness::ModelNaming::Gateway
+                        })
+                        && let Ok(provider) = adlc_models::GatewayProvider::from_env()
+                    {
+                        use adlc_models::Provider;
+                        let listed =
+                            provider.lists_with_deadline(&resolution.model, catalogue_deadline);
+                        let non_language = listed == Some(true)
+                            && provider.lists_as_non_language_with_deadline(
+                                &resolution.model,
+                                catalogue_deadline,
+                            );
+                        if (listed == Some(false) || non_language)
+                            && let Some(candidate) = adlc_models::call::fallback_candidates(
+                                &config,
+                                &resolution,
+                                Some(&builder.family),
+                                &[],
+                            )
+                            .into_iter()
+                            .find(|candidate| {
+                                adlc_models::call::listed_candidate(
+                                    &provider,
+                                    &candidate.model,
+                                    Some(catalogue_deadline),
+                                )
+                            })
+                        {
+                            adlc_models::call::record_dispatch_fallback(
+                                &provider,
+                                &state_dir.join("log.jsonl"),
+                                step.as_str().expect("dispatch step"),
+                                &resolution,
+                                &candidate,
+                            )
+                            .map_err(|error| {
+                                Refusal::new(
+                                    "provider-log",
+                                    error.to_string(),
+                                    "Make the run folder writable, then call next.",
+                                )
+                            })?;
+                            dispatch = candidate.dispatch(&brief, harness.as_ref());
+                            let fallback = format!(
+                                "Fallback: {} ({} not listed by the gateway catalogue).",
+                                candidate.model.as_str(),
+                                resolution.model.as_str()
+                            );
+                            note = Some(match note {
+                                Some(note) => format!("{note} {fallback}"),
+                                None => fallback,
+                            });
+                        }
+                    }
+                    if let Some(note) = note {
                         dispatch["note"] = json!(note);
                     }
                     Ok(dispatch)
