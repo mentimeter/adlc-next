@@ -204,6 +204,9 @@ pub struct RunState {
     pub capabilities: BTreeMap<String, bool>,
     #[serde(default)]
     pub harness: Option<Value>,
+    /// Whether the reported provider-prefix base matched the gateway at report time.
+    #[serde(default)]
+    pub harness_base_gateway: bool,
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
@@ -510,7 +513,13 @@ fn unknown_run(run: &str) -> Refusal {
 }
 
 fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> {
-    serde_json::from_str(text).map_err(|e| {
+    serde_json::from_str(text).map(|mut state: RunState| {
+        // Old reports may contain the base. Do not write it back on the next save.
+        if let Some(harness) = state.harness.as_mut().and_then(Value::as_object_mut) {
+            harness.remove("modelBaseURL");
+        }
+        state
+    }).map_err(|e| {
         Refusal::new(
             "state-unreadable",
             format!("The state of run {run} is not valid ({}): {e}.", path.display()),
@@ -522,7 +531,20 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
-    save_json_atomic(dir, STATE_FILE, state)
+    if state
+        .harness
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|harness| harness.contains_key("modelBaseURL"))
+    {
+        let mut sanitized = state.clone();
+        if let Some(harness) = sanitized.harness.as_mut().and_then(Value::as_object_mut) {
+            harness.remove("modelBaseURL");
+        }
+        save_json_atomic(dir, STATE_FILE, &sanitized)
+    } else {
+        save_json_atomic(dir, STATE_FILE, state)
+    }
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
@@ -778,6 +800,7 @@ mod tests {
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             harness: None,
+            harness_base_gateway: false,
             nudges: BTreeMap::new(),
             signal_base: None,
             minimal_head: None,

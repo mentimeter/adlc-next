@@ -207,7 +207,7 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         let harness = if op == "next" {
-            adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value())
+            adapter::parse_harness(obj.get("harness"))?
         } else {
             None
         };
@@ -295,7 +295,8 @@ impl Engine {
             && crate::test_command::recover(&repo, &mut st)?;
         let original = st.clone();
         if let Some(harness) = harness {
-            st.harness = Some(harness);
+            st.harness_base_gateway = adapter::harness_base_gateway(&harness);
+            st.harness = Some(harness.to_value());
         }
         // Check before including the new holder and its ancestors in the run.
         if op == "next"
@@ -807,7 +808,9 @@ impl Engine {
             mode.check(repo)?;
         }
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
-        let harness = adapter::parse_harness(obj.get("harness"))?.map(|harness| harness.to_value());
+        let harness = adapter::parse_harness(obj.get("harness"))?;
+        let harness_base_gateway = harness.as_ref().is_some_and(adapter::harness_base_gateway);
+        let harness = harness.map(|report| report.to_value());
         let request = match obj.get("request") {
             None | Some(Value::Null) => None,
             Some(Value::String(r)) => (!r.trim().is_empty()).then(|| r.to_string()),
@@ -948,6 +951,7 @@ impl Engine {
                 planning_questions: BTreeMap::new(),
                 capabilities,
                 harness,
+                harness_base_gateway,
                 nudges: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,
@@ -2461,9 +2465,7 @@ impl Engine {
                             h.model_naming == adlc_models::harness::ModelNaming::Gateway
                                 || (h.model_naming
                                     == adlc_models::harness::ModelNaming::ProviderPrefix
-                                    && h.model_base_url
-                                        .as_deref()
-                                        .is_some_and(|url| provider.serves(url)))
+                                    && st.harness_base_gateway)
                         })
                     {
                         use adlc_models::Provider;
@@ -2848,7 +2850,14 @@ pub(crate) fn persist(
                 &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to, "role": role, "step": step }),
             )?;
         }
-        let mut line = json!({ "ts": now_millis(), "request": request, "reply": reply });
+        let mut logged_request = request.clone();
+        if let Some(harness) = logged_request
+            .get_mut("harness")
+            .and_then(Value::as_object_mut)
+        {
+            harness.remove("modelBaseURL");
+        }
+        let mut line = json!({ "ts": now_millis(), "request": logged_request, "reply": reply });
         line.as_object_mut()
             .expect("log object")
             .extend(timing::log_fields(request, reply));

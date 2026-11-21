@@ -38,6 +38,12 @@ gateway base. The adapter forwards the selected provider's base stripped to orig
 bases without holding a provider name. An absent, malformed or mismatched base makes no catalogue request. The selected
 fallback keeps the provider prefix and effort. Doctor's harness-role lines stay unchanged.
 
+## Amendment: base privacy (#559)
+
+The core records only whether the reported provider-prefix base matched the gateway with a key available under the
+settings when the report arrived. It does not store the base in run state or new logged requests. Log lines written
+before this change are not rewritten. Old reports without this decision do not enable fallback until re-reported.
+
 ## Deferred
 
 Non-judge timeout fallback, more than one post-call fallback, cross-strength fallback, learning from harness refusals,

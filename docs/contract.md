@@ -1755,8 +1755,8 @@ tools. The core calls it, not the main agent, at three points:
   Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
   capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 - **Proposed (#530).** When `modelPerDispatch` is enabled, the unpinned dispatch has a mapped `model` and `gatewayModel`,
-  the harness uses gateway naming or reports provider-prefix naming with a `modelBaseURL` matching the core's gateway base,
-  and a gateway key is available, check the resolved model against the gateway catalogue.
+  the harness uses gateway naming or reported provider-prefix naming with a `modelBaseURL` matching the core's gateway base
+  when the report arrived, and a gateway key is available, check the resolved model against the gateway catalogue.
   If it is missing or non-language, use the first listed language candidate of the same strength, preserving the reviewer
   family ordering and role effort. If none is listed or discovery is unavailable, keep the resolved model. Discovery has
   a two-second deadline from packet build. A dispatch timeout is remembered for dispatches only; other discovery can retry.
@@ -2570,9 +2570,12 @@ Effort values must be a single word without whitespace, `#` or `/`.
 a reported default must appear in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash.
 The adapter strips credentials, query and fragment from `modelBaseURL` before reporting it. The core drops a base that
 carries credentials, a query or fragment, exceeds 2048 bytes, or is malformed or unsafe; it treats the base as unknown,
-not a refusal. It keeps the path as reported. Unknown fields, bad types and invalid names refuse `bad-request` with an
-action to fix the report. An absent report remains compatible with older adapters and run state, but dispatch reports
-explicit `unmapped` actions to update the adapter.
+not a refusal. The core does not store the base: it records only whether a provider-prefix base matches the gateway with
+a key available under the gateway settings when the report arrives. It omits `modelBaseURL` from new logged requests;
+log lines written before this change are not rewritten. Unknown fields, bad types and invalid names refuse `bad-request`
+with an action to fix the report. An absent report remains compatible with older adapters and run state, but dispatch
+reports explicit `unmapped` actions to update the adapter. An older stored report with a base is treated as unmatched
+until a new report arrives; the base is removed when the state is next saved.
 
 The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
 puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for
@@ -2582,8 +2585,8 @@ The base must use HTTPS, or loopback HTTP, without credentials, query or fragmen
 case, default ports are dropped, trailing slashes are trimmed, and paths must match exactly. The OpenCode shim forwards
 the session's `model.providerID`, falling back only when absent to the plugin option `modelProvider`, and the selected
 provider's base URL stripped to origin and path. It reports `general` as its default agent. A new report on `next`
-replaces the stored report, so an updated adapter can repair an open run.
-An omitted report on `next` keeps the stored one. This mapping does not check the harness's available-model list.
+replaces the stored report and gateway decision, so an updated adapter can repair an open run.
+An omitted report on `next` keeps both. This mapping does not check the harness's available-model list.
 
 ## 9. Statements and the certificate
 
