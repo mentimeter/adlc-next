@@ -1567,6 +1567,13 @@ impl Engine {
                         }
                         return Err(refusal);
                     }
+                    if st
+                        .planning_dirty
+                        .as_ref()
+                        .is_some_and(|dirty| dirty.step == open.id)
+                    {
+                        st.planning_dirty = None;
+                    }
                 }
                 if open.id == "plan"
                     && let Some(question) = crate::test_command::question(
@@ -1608,13 +1615,6 @@ impl Engine {
                     ));
                 }
                 st.flail.remove(open.id);
-                if st
-                    .planning_dirty
-                    .as_ref()
-                    .is_some_and(|dirty| dirty.step == open.id)
-                {
-                    st.planning_dirty = None;
-                }
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }
@@ -1782,7 +1782,7 @@ impl Engine {
         if st
             .planning_dirty
             .as_ref()
-            .is_some_and(|dirty| &dirty.step == step)
+            .is_some_and(|dirty| &dirty.step == step && &dirty.message != message)
         {
             st.planning_dirty = None;
         }

@@ -48,6 +48,152 @@ fn start_shape_plan(name: &str, behavior: bool) -> (std::path::PathBuf, Serve, V
 }
 
 #[test]
+fn planning_dirty_review_turn_ended_keeps_repeat() {
+    let (_repo, mut serve, _started) = start_shape_plan("planning-dirty-turn", true);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    let turn = ask(&mut serve, "turn-ended", json!({}));
+    assert_eq!(turn["ok"], true, "{turn}");
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    let status = ask(&mut serve, "status", json!({}));
+    assert_eq!(status["flail"]["count"], 3, "{status}");
+    assert_eq!(status["waitingFor"], "owner", "{status}");
+    let packet = ask(&mut serve, "next", json!({}));
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+}
+
+#[test]
+fn planning_dirty_review_clean_before_test_command_question() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let ticket = repo.join(&folder).join("ticket.json");
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"}}"#,
+    )
+    .unwrap();
+    git(&repo, &["add", "--", ".adlc/config.json"]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-m",
+            "Remove test command",
+            "--",
+            ".adlc/config.json",
+        ],
+    );
+    support::planning::commit(&repo, &folder);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    support::planning::commit(&repo, &folder);
+    let question = ask(&mut serve, "done", json!({}));
+    assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
+    let answer = ask(
+        &mut serve,
+        "answer",
+        json!({"question":"test-command","text":"git status --short"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let bytes = std::fs::read_to_string(&ticket).unwrap();
+    std::fs::write(&ticket, format!("{bytes}\n")).unwrap();
+    let again = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        again["refusal"]["message"], first["refusal"]["message"],
+        "{again}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+}
+
+#[test]
+fn planning_dirty_review_skip_worktree_repeat_counts() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-skip", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    support::planning::commit(&repo, &folder);
+    let path = format!("{folder}/spec.md");
+    git(&repo, &["update-index", "--skip-worktree", "--", &path]);
+    std::fs::write(
+        repo.join(&path),
+        format!("{}\nExtra appendix text.\n", support::planning::SPEC),
+    )
+    .unwrap();
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert!(
+        first["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("index flags"),
+        "{first}"
+    );
+    assert!(
+        first["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("--no-skip-worktree"),
+        "{first}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
+    for count in 1..=3 {
+        let repeat = ask(&mut serve, "done", json!({}));
+        assert_eq!(
+            repeat["refusal"]["message"], first["refusal"]["message"],
+            "{repeat}"
+        );
+        assert_eq!(
+            ask(&mut serve, "status", json!({}))["flail"]["count"],
+            count
+        );
+    }
+    let packet = ask(&mut serve, "next", json!({}));
+    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+}
+
+#[test]
+fn planning_dirty_review_same_paths_after_commit_counts() {
+    let (repo, mut serve, started) = start_shape_plan("planning-dirty-head", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    support::planning::commit(&repo, &folder);
+    let first = ask(&mut serve, "done", json!({}));
+    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("synthetic.txt"), "other change\n").unwrap();
+    git(&repo, &["add", "--", "synthetic.txt"]);
+    git(
+        &repo,
+        &["commit", "-m", "Other change", "--", "synthetic.txt"],
+    );
+    assert_ne!(git(&repo, &["rev-parse", "HEAD"]), head);
+    let repeat = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        repeat["refusal"]["message"], first["refusal"]["message"],
+        "{repeat}"
+    );
+    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+}
+
+#[test]
 fn planning_dirty_repeats_handover_and_retry() {
     let (_repo, mut serve, _started) = start_shape_plan("planning-dirty-repeat", true);
     let first = ask(&mut serve, "done", json!({}));
