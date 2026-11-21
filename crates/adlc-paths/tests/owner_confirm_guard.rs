@@ -39,8 +39,8 @@ fn stop_with_a_variable_remains_denied() {
 }
 
 #[test]
-fn unassigned_status_argument_is_allowed() {
-    assert!(!reserved_signing(r#"adlc-next status --run "$RUN""#));
+fn unassigned_status_argument_is_denied() {
+    assert!(reserved_signing(r#"adlc-next status --run "$RUN""#));
 }
 
 #[test]
@@ -62,29 +62,44 @@ fn known_and_unknown_values_are_denied_for_acting_verbs() {
 }
 
 #[test]
-fn read_only_verbs_allow_unknown_values_but_keep_reserved_value_checks() {
-    for command in [
+fn stateful_or_externally_dependent_verbs_deny_variables() {
+    let commands = [
         r#"read V; adlc-next status --run "$V""#,
         r#". ./v.sh; adlc-next status --run "$RUN""#,
         r#"adlc-next why "$V""#,
         r#"adlc-next dashboard "$V""#,
         r#"adlc-next dash "$V""#,
         r#"adlc-next report "$V""#,
+        r#"adlc-next report --run "$RUN""#,
+        r#"adlc-next --run "$RUN" report"#,
         r#"adlc-next version "$V""#,
+    ];
+    let allowed: Vec<_> = commands
+        .into_iter()
+        .filter(|command| !reserved_signing(command))
+        .collect();
+    assert!(allowed.is_empty(), "unexpectedly allowed: {allowed:?}");
+    assert!(reserved_signing(r#"V=approve; adlc-next status "$V""#));
+}
+
+#[test]
+fn early_help_and_version_options_allow_unknown_variables() {
+    for command in [
         r#"adlc-next --version "$V""#,
         r#"adlc-next -V "$V""#,
         r#"adlc-next help "$V""#,
+        r#"read V; adlc-next help "$V""#,
         r#"adlc-next --help "$V""#,
         r#"adlc-next -h "$V""#,
     ] {
         assert!(!reserved_signing(command), "{command}");
     }
-    assert!(reserved_signing(r#"V=approve; adlc-next status "$V""#));
 }
 
 #[test]
 fn variable_arguments_do_not_hide_the_adlc_verb() {
-    assert!(!reserved_signing("adlc-next status --run \"$RUN\""));
+    assert!(reserved_signing("adlc-next status --run \"$RUN\""));
+    assert!(!reserved_signing("adlc-next help \"$X\""));
     for command in [
         "adlc-next $VERB",
         "A=approve; adlc-next $A",

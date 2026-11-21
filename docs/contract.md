@@ -2009,10 +2009,12 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action names the `confirm`
 action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. **Proposed (#532).** A dynamic
 verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
-argument is denied, including an inherited variable or one with a known value. The read-only list is `status`, `why`,
-`dashboard`, `dash`, `report`, `version`, `--version`, `-V`, `help`, `--help` and `-h`. A simple variable argument to
-one of those verbs may have no recorded value or an unknown value; known values naming a reserved action or signing
-text stay denied. Other shell and scope checks still apply.
+argument is denied, including an inherited variable or one with a known value. Only the early-exit `help`, `--help`, `-h`,
+`--version` and `-V` options allow simple variable arguments with no recorded value or an unknown value. Known values
+naming a reserved action or signing text stay denied. `status` and `why` can write run state; `dashboard`, `dash` and
+`version` pass through eval setup, which can create a temporary signing file. `report` bypasses eval setup but launches
+programs through PATH, so it is not proven read-only. Its `--run` option may appear before or after the verb; a variable
+in either position is denied. Other shell and scope checks still apply.
 
 Unreadable eval or inline-code arguments are denied when the same line names a reserved command or sets a variable
 that the code uses. Variable program words follow the separate literal-value and hidden-code rules above.

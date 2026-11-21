@@ -57,6 +57,12 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
         r#"adlc-next settings set owner.away "$V""#,
         r#"adlc-next stop "$R""#,
         "adlc-next $X",
+        r#"adlc-next why "$V""#,
+        r#"adlc-next dashboard "$V""#,
+        r#"adlc-next dash "$V""#,
+        r#"adlc-next report --run "$RUN""#,
+        r#"adlc-next --run "$RUN" report"#,
+        r#"adlc-next version "$V""#,
     ] {
         let reply = support::handle(
             &engine,
@@ -68,7 +74,12 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
         &engine,
         &json!({"op":"tool-before","session":"s-1","tool":"bash","args":{"command":r#"adlc-next status --run "$RUN""#}}),
     );
-    assert_eq!(reply["decision"], "allow", "{reply}");
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let help = support::handle(
+        &engine,
+        &json!({"op":"tool-before","session":"s-1","tool":"bash","args":{"command":r#"adlc-next help "$X""#}}),
+    );
+    assert_eq!(help["decision"], "allow", "{help}");
 }
 
 #[test]

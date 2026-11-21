@@ -1520,22 +1520,12 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 }
                 // A dynamic global-option value can split into additional argv
                 // words before the apparent verb, so the verb is not established.
-                // Only these CLI verbs are known not to act on their arguments.
+                // These CLI options exit before eval setup or any run operation.
                 let read_only = verb.first().is_some_and(|word| {
                     word.literal().is_ok()
                         && matches!(
                             word.text.as_str(),
-                            "status"
-                                | "why"
-                                | "dashboard"
-                                | "dash"
-                                | "report"
-                                | "version"
-                                | "--version"
-                                | "-V"
-                                | "help"
-                                | "--help"
-                                | "-h"
+                            "help" | "--help" | "-h" | "--version" | "-V"
                         )
                 });
                 if args[..args.len() - verb.len()]
