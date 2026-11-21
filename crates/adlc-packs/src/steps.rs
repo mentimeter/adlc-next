@@ -383,12 +383,8 @@ fn test_file_checks(
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
                             changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-                        let docs = if resolved.source == Source::Pack {
-                            vec![crate::lint::document(pack, file)?]
-                        } else {
-                            Vec::new()
-                        };
-                        crate::lint::run_files(ctx.top, &mut changed, docs, files)
+                        let docs = test_lint_docs(pack, file, resolved.source)?;
+                        crate::lint::run_files(ctx.top, &mut changed, docs, files, None)
                     })?;
                     test_file_check_budget(ctx.deadline, &key, None)?;
                     if let Some(message) = crate::lint::failure(&report) {
@@ -399,6 +395,18 @@ fn test_file_checks(
         }
     }
     Ok(())
+}
+
+pub(crate) fn test_lint_docs(
+    pack: &manifest::Pack,
+    file: &str,
+    source: Source<'_>,
+) -> Result<Vec<adlc_lint::Doc>, PackError> {
+    if source == Source::Pack {
+        Ok(vec![crate::lint::document(pack, file)?])
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 fn guard_test_file_check<T>(
