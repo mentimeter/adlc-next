@@ -490,6 +490,9 @@ fn opencode_shim_drives_a_run() {
     assert_eq!(state["capabilities"]["toolHook"], true);
     assert_eq!(state["capabilities"]["notifications"], false);
     assert_eq!(state["capabilities"]["approvalPrompt"], true);
+    assert_eq!(state["capabilities"]["approvalPage"], true);
+    assert_eq!(state["capabilities"]["confirmPrompt"], true);
+    assert!(state["capabilities"].get("innerToolHooks").is_none());
 }
 #[test]
 fn opencode_done_waits_for_the_turns_other_calls() {

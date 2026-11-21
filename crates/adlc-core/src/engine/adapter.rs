@@ -3,7 +3,7 @@ use super::*;
 
 pub const ADAPTER_OPS: [&str; 3] = ["command", "turn-ended", "usage"];
 pub const NUDGE_LIMIT: u32 = 3;
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 11] = [
     "toolHook",
     "subagents",
     "modelPerDispatch",
@@ -13,6 +13,7 @@ pub const CAPABILITIES: [&str; 10] = [
     "commandExpansion",
     "approvalPrompt",
     "approvalPage",
+    "confirmPrompt",
     "usage",
 ];
 
