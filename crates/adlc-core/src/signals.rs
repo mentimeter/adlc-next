@@ -911,15 +911,17 @@ impl Judge {
         step: &str,
         packet: &str,
         schema: Value,
+        ask: Option<&adlc_models::SystemOneAsk>,
     ) -> adlc_models::JudgeAnswer {
         let judge = self.with_budget(budget, false);
-        adlc_models::call::call_judge_once(
+        adlc_models::call::call_judge_once_with_ask(
             &judge.provider,
             &judge.config,
             step,
             packet,
             schema,
             Some(&dir.join("spend.jsonl")),
+            ask,
         )
     }
 
