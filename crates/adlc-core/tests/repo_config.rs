@@ -217,7 +217,7 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
 const CORE_AND_CONFORMANCE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-core";
 
 #[test]
-fn repository_core_and_contract_changes_use_core_tests() {
+fn repository_core_and_contract_changes_use_core_and_conformance_tests() {
     assert_selected_test_command(
         &["crates/adlc-core/src/main.rs", "docs/contract.md"],
         CORE_AND_CONFORMANCE_COMMAND,
@@ -226,7 +226,7 @@ fn repository_core_and_contract_changes_use_core_tests() {
 }
 
 #[test]
-fn repository_conformance_and_contract_changes_use_conformance_tests() {
+fn repository_conformance_and_contract_changes_use_core_and_conformance_tests() {
     assert_selected_test_command(
         &[
             "crates/adlc-conformance/tests/vectors.rs",
