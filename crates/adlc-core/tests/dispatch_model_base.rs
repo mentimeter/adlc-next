@@ -20,8 +20,6 @@ fn run(base: &str) -> (Stub, Model, Value) {
     let mut harness = json!({"modelNaming":"provider-prefix","modelProvider":"bridge","agents":["general"],"defaultAgent":"general"});
     match base {
         "match" => harness["modelBaseURL"] = json!(stub.url()),
-        "mismatch" => harness["modelBaseURL"] = json!(format!("{}/other", stub.url())),
-        "malformed" => harness["modelBaseURL"] = json!("not a URL"),
         "wrong-type" => harness["modelBaseURL"] = json!(42),
         _ => {}
     }

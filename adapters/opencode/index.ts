@@ -45,11 +45,10 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   source: "opencode", semantics: "opencode-v2", dispatch, messages }), fingerprints = new Map(), reports = new Map(); const reportTurn = sessionID => { const
   job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => { const parent = (await ctx.session.get({ sessionID })).parentID ?? null, messages =
   [], changed = new Map(); for (const { type, id, model, agent, time, finish, error, tokens, cost } of await ctx.session.context({ sessionID })) if (type ===
-  "assistant") { const raw = { id, model, agent, time, finish, error: !!error, tokens, cost }, key = JSON.stringify([sessionID, id]), value =
-  JSON.stringify(raw); if(fingerprints.get(key)!==value){messages.push(raw); changed.set(key, value); } } while(messages.length && !abort.signal.aborted) {
-  const batch = messages.splice(0, 200); await report(sessionID, parent, null, batch); for(const raw of batch){const key=JSON.stringify([sessionID, raw.id]);
-  fingerprints.set(key, changed.get(key)); } } }).catch(() => {}).finally(() => { if (reports.get(sessionID) === job) reports.delete(sessionID); });
-  reports.set(sessionID, job); }; await ctx.tool.hook("execute.before",
+  "assistant"){const raw={id,model,agent,time,finish,error:!!error,tokens,cost},key=JSON.stringify([sessionID,id]),value=JSON.stringify(raw);
+  if(fingerprints.get(key)!==value){messages.push(raw);changed.set(key,value);}}while(messages.length&&!abort.signal.aborted){const b=messages.splice(0,200);
+  await report(sessionID,parent,null,b);for(const raw of b){const key=JSON.stringify([sessionID,raw.id]);fingerprints.set(key,changed.get(key));}}
+  }).catch(()=>{}).finally(()=>{if(reports.get(sessionID)===job)reports.delete(sessionID);});reports.set(sessionID,job);}; await ctx.tool.hook("execute.before",
   async e => { prune(); const { sessionID, tool } = e, id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
   if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure; if (!parents.has(sessionID))
   parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID ?? null); const r = await ask(sessionID, "tool-before", { tool, args: e.input,
@@ -84,8 +83,9 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   .some(c=>c.key===key) || Date.now()>=until) break; if(context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
   await new Promise(resolve=>setTimeout(resolve,10)); } } finally { for(const [id,c] of calls) if(c.key===key) calls.delete(id); } }
   if(["start","next"].includes(action)){const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
-  args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"}; try {const base=(await ctx.provider?.get(
-  {providerID}))?.settings?.baseURL; if(typeof base==="string"){const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}} catch{} } const r =
+  args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
+  ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]))?.settings?.baseURL;if(typeof base==="string"){
+  const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} const r =
   await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) }), result = { content: JSON.stringify(r) }; if (action === "start"
   && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); if (action !== "why") applyTitle(sessionID, r.sessionTitle); return result;
   } })); await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.", execute: async ({ sessionID, prompt,

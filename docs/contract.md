@@ -2556,9 +2556,11 @@ or `gateway` (the gateway id unchanged).
 Effort values must be a single word without whitespace, `#` or `/`.
 `agents` lists harness agent names. `modelProvider`, `modelBaseURL` and `defaultAgent` are optional text or null;
 a reported default must appear in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash.
-The adapter strips credentials, query and fragment from `modelBaseURL` before reporting it. A malformed base is unknown,
-not a refusal. Unknown fields, bad types and invalid names refuse `bad-request` with an action to fix the report. An absent
-report remains compatible with older adapters and run state, but dispatch reports explicit `unmapped` actions to update the adapter.
+The adapter strips credentials, query and fragment from `modelBaseURL` before reporting it. The core drops a base that
+carries credentials, a query or fragment, exceeds 2048 bytes, or is malformed or unsafe; it treats the base as unknown,
+not a refusal. It keeps the path as reported. Unknown fields, bad types and invalid names refuse `bad-request` with an
+action to fix the report. An absent report remains compatible with older adapters and run state, but dispatch reports
+explicit `unmapped` actions to update the adapter.
 
 The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
 puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for

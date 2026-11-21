@@ -46,6 +46,16 @@ test("forwards provider base without credentials, query or fragment", async t =>
     fake.ctx.provider.get = async () => { throw new Error("unavailable"); };
     await fake.drive({ args: { action: "next" } });
     assert.deepEqual(requests.at(-1).harness, expected);
+    fake.ctx.provider.get = () => new Promise(() => {});
+    let timer;
+    const timedOut = Symbol("provider lookup blocked the call");
+    const reply = await Promise.race([
+      fake.drive({ args: { action: "next" } }),
+      new Promise(resolve => { timer = setTimeout(() => resolve(timedOut), 3500); }),
+    ]);
+    clearTimeout(timer);
+    assert.notEqual(reply, timedOut, "provider lookup blocked the call");
+    assert.deepEqual(requests.at(-1).harness, expected);
   } finally {
     fake.stop();
     await cleanup?.();
