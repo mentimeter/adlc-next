@@ -75,17 +75,17 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
   30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
   }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
-  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; await ctx.tool.transform(editor => editor.add({
-  name: "adlc_next", options: { codemode: false }, description: "Follow the core's step packet. Relay questions and refusals word for word.", input: { type:
-  "object", properties: { action: { type: "string", enum: ["start", "next", "done", "answer", "status", "why", "confirm"] }, request: { type: "string" },
-  run: { type: "string" }, step: { type: "string" }, question: { type: "string" }, text: { type: "string" }, kind: { type: "string" },
-  params: { type: "object" }, reason: { type: "string" }, }, required: ["action"], additionalProperties: false }, execute: async ({ action, ...args },
-  context) => { const { sessionID } = context; if (action === "start" && requests.has(sessionID)) args.request = requests.get(sessionID); if (action ===
-  "done") { const key = scope(context), until = Date.now() + 120000; try { await new Promise(resolve => setTimeout(resolve, 0)); for (;;) { prune(); if
-  (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break; if (context.signal.aborted) throw new
-  Error("The call was cancelled. Call next to resume."); await new Promise(resolve => setTimeout(resolve, 10)); } } finally { for (const [id, c] of calls) if
-  (c.key === key) calls.delete(id); } } if (["start", "next"].includes(action)) { const { model } = await ctx.session.get({ sessionID }); args.harness = {
-  modelProvider: model?.providerID ?? ctx.options?.modelProvider, modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" }; } const r =
+  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
+  transform(editor=>editor.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay questions and refusals "+
+  "word for word.",input:{type:"object",properties:{action:{type:"string",enum:["start","next","done","answer","status","why","confirm"]},request:s(),run:s(),
+  step:s(),question:s(),text:s(),kind:s(),params:{type:"object"},reason:s()},required:["action"],additionalProperties:false},execute:async ({action,...args},
+  context) => { const {sessionID}=context; if(action==="start" && requests.has(sessionID)) args.request=requests.get(sessionID); if(action==="done") {
+  const key=scope(context), until=Date.now()+120000; try { await new Promise(resolve=>setTimeout(resolve,0)); for (;;) { prune(); if(![...calls.values()]
+  .some(c=>c.key===key) || Date.now()>=until) break; if(context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
+  await new Promise(resolve=>setTimeout(resolve,10)); } } finally { for(const [id,c] of calls) if(c.key===key) calls.delete(id); } }
+  if(["start","next"].includes(action)){const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
+  args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"}; try {const base=(await ctx.provider?.get(
+  {providerID}))?.settings?.baseURL; if(typeof base==="string"){const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}} catch{} } const r =
   await ask(sessionID, action, { ...args, ...(action === "start" ? { capabilities } : {}) }), result = { content: JSON.stringify(r) }; if (action === "start"
   && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); if (action !== "why") applyTitle(sessionID, r.sessionTitle); return result;
   } })); await ctx.command.transform(editor => editor.add({ name: "adlc-next", description: "Start or resume a change.", execute: async ({ sessionID, prompt,

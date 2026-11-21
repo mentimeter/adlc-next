@@ -1744,11 +1744,13 @@ tools. The core calls it, not the main agent, at three points:
   Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
   capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 - **Proposed (#530).** When `modelPerDispatch` is enabled, the unpinned dispatch has a mapped `model` and `gatewayModel`,
-  the harness uses gateway naming, and a gateway key is available, check the resolved model against the gateway catalogue.
+  the harness uses gateway naming or reports provider-prefix naming with a `modelBaseURL` matching the core's gateway base,
+  and a gateway key is available, check the resolved model against the gateway catalogue.
   If it is missing or non-language, use the first listed language candidate of the same strength, preserving the reviewer
   family ordering and role effort. If none is listed or discovery is unavailable, keep the resolved model. Discovery has
   a two-second deadline from packet build. A dispatch timeout is remembered for dispatches only; other discovery can retry.
-  Discovery failures within the caller's deadline are cached. Provider-prefix dispatches and pinned roles make no check.
+  Discovery failures within the caller's deadline are cached. Provider-prefix dispatches without a matching base and pinned
+  roles make no check.
   Append a scrubbed `Fallback: <to> (<from> not listed by the gateway catalogue).` to any existing dispatch note. Record a
   scrubbed `model-fallback` event with the step, role, from, to and reason `not listed`; skip it when the last such event
   for the step and role has the same from and to. If the event cannot be saved, keep the original dispatch. Verifier and
@@ -2546,23 +2548,27 @@ notifications; the OpenCode plugin API has none, so the OpenCode adapter reports
 At `start` and `next`, the adapter may also report a top-level `harness` object, separate from boolean capabilities:
 
 ```json
-{"harness":{"modelProvider":"bridge","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}}
+{"harness":{"modelProvider":"bridge","modelBaseURL":"https://example.test/v1","modelNaming":"provider-prefix","agents":["general"],"defaultAgent":"general"}}
 ```
 
 `modelNaming` is `provider-prefix` (`<modelProvider>/<gatewayModel>`, plus `#<effort>` when the dispatch has an effort)
 or `gateway` (the gateway id unchanged).
 Effort values must be a single word without whitespace, `#` or `/`.
-`agents` lists harness agent names. `modelProvider` and `defaultAgent` are optional; a reported default must appear
-in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash. Unknown fields, bad types
-and invalid names refuse `bad-request` with an action to fix the report. An absent report remains compatible with
-older adapters and run state, but dispatch reports explicit `unmapped` actions to update the adapter.
+`agents` lists harness agent names. `modelProvider`, `modelBaseURL` and `defaultAgent` are optional text or null;
+a reported default must appear in `agents`. Names must be non-empty and contain no whitespace; a provider has no slash.
+The adapter strips credentials, query and fragment from `modelBaseURL` before reporting it. A malformed base is unknown,
+not a refusal. Unknown fields, bad types and invalid names refuse `bad-request` with an action to fix the report. An absent
+report remains compatible with older adapters and run state, but dispatch reports explicit `unmapped` actions to update the adapter.
 
 The adapter owns these naming facts. The core applies the mapping in one place. It holds no provider name and never
 puts a gateway id in `model` as a fallback. A missing provider for `provider-prefix` leaves `model` null and asks for
 adapter configuration or a session model with a provider. Gateway-naming dispatches can use the catalogue fallback in
-§7.4; provider-prefix dispatches cannot, because their provider is not known to be the gateway. The OpenCode shim forwards the session's
-`model.providerID`, falling back only when absent to the plugin option `modelProvider`. It reports `general` as its
-default agent. A new report on `next` replaces the stored report, so an updated adapter can repair an open run.
+§7.4; provider-prefix dispatches may fall back only when the reported `modelBaseURL` matches the core's gateway base.
+The base must use HTTPS, or loopback HTTP, without credentials, query or fragment. Scheme and host are compared without
+case, default ports are dropped, trailing slashes are trimmed, and paths must match exactly. The OpenCode shim forwards
+the session's `model.providerID`, falling back only when absent to the plugin option `modelProvider`, and the selected
+provider's base URL stripped to origin and path. It reports `general` as its default agent. A new report on `next`
+replaces the stored report, so an updated adapter can repair an open run.
 An omitted report on `next` keeps the stored one. This mapping does not check the harness's available-model list.
 
 ## 9. Statements and the certificate

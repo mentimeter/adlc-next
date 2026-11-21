@@ -71,6 +71,36 @@ impl GatewayProvider {
         })
     }
 
+    /// Whether a reported base identifies this gateway, without making a request.
+    pub fn serves(&self, url: &str) -> bool {
+        fn normalized(base: &str) -> Option<(String, String, Option<u16>, &str)> {
+            let (scheme, rest) = base.split_once("://")?;
+            let scheme = scheme.to_ascii_lowercase();
+            crate::curl::validate_base(&format!("{scheme}://{rest}")).ok()?;
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let (host, port) = if authority.starts_with('[') {
+                let end = authority.find(']')? + 1;
+                (&authority[..end], authority[end..].strip_prefix(':'))
+            } else {
+                authority
+                    .split_once(':')
+                    .map_or((authority, None), |(host, port)| (host, Some(port)))
+            };
+            let port = port.and_then(|p| p.parse::<u16>().ok());
+            let port = match (scheme.as_str(), port) {
+                ("https", Some(443)) | ("http", Some(80)) => None,
+                (_, port) => port,
+            };
+            Some((
+                scheme,
+                host.to_ascii_lowercase(),
+                port,
+                path.trim_end_matches('/'),
+            ))
+        }
+        matches!((normalized(&self.base), normalized(url)), (Some(a), Some(b)) if a == b)
+    }
+
     /// Select a curl executable without changing the process environment.
     pub fn with_curl(mut self, program: impl AsRef<std::ffi::OsStr>) -> Self {
         self.curl = program.as_ref().to_owned();

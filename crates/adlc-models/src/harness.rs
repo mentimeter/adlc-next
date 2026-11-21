@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Harness {
     pub model_provider: Option<String>,
+    pub model_base_url: Option<String>,
     pub model_naming: ModelNaming,
     pub agents: Vec<String>,
     pub default_agent: Option<String>,
@@ -22,10 +23,17 @@ impl Harness {
             .as_object()
             .ok_or_else(|| invalid("expected an object".into()))?;
         for field in object.keys() {
-            if !["modelProvider", "modelNaming", "agents", "defaultAgent"].contains(&field.as_str())
+            if ![
+                "modelProvider",
+                "modelBaseURL",
+                "modelNaming",
+                "agents",
+                "defaultAgent",
+            ]
+            .contains(&field.as_str())
             {
                 return Err(invalid(format!(
-                    "unknown field `{field}`, expected one of `modelProvider`, `modelNaming`, `agents`, `defaultAgent`"
+                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`"
                 )));
             }
         }
@@ -62,6 +70,7 @@ impl Harness {
             .collect::<Result<Vec<_>, _>>()?;
         let report = Self {
             model_provider: optional_text("modelProvider")?,
+            model_base_url: optional_text("modelBaseURL")?,
             model_naming,
             agents,
             default_agent: optional_text("defaultAgent")?,
@@ -91,6 +100,9 @@ impl Harness {
         let mut value = json!({"modelNaming":naming,"agents":self.agents});
         if let Some(provider) = &self.model_provider {
             value["modelProvider"] = json!(provider);
+        }
+        if let Some(base) = &self.model_base_url {
+            value["modelBaseURL"] = json!(base);
         }
         if let Some(agent) = &self.default_agent {
             value["defaultAgent"] = json!(agent);

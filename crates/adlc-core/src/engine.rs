@@ -2425,10 +2425,15 @@ impl Engine {
                     if resolution.strength.is_some()
                         && dispatch["model"].is_string()
                         && dispatch["gatewayModel"].is_string()
+                        && let Ok(provider) = adlc_models::GatewayProvider::from_env()
                         && harness.as_ref().is_some_and(|h| {
                             h.model_naming == adlc_models::harness::ModelNaming::Gateway
+                                || (h.model_naming
+                                    == adlc_models::harness::ModelNaming::ProviderPrefix
+                                    && h.model_base_url
+                                        .as_deref()
+                                        .is_some_and(|url| provider.serves(url)))
                         })
-                        && let Ok(provider) = adlc_models::GatewayProvider::from_env()
                     {
                         use adlc_models::Provider;
                         let listed =
