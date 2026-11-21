@@ -611,7 +611,16 @@ impl Engine {
             self.open_step(run, repo)
                 .is_some_and(|step| matches!(step.id, "questions" | "plan-approval"))
         });
+        let setting_is_data = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            && setting.is_none()
+            && adlc_paths::tools::command_texts(args).is_ok_and(|commands| {
+                !commands.is_empty()
+                    && commands
+                        .iter()
+                        .all(|command| adlc_paths::shell::names_setting_only_as_data(command))
+            });
         let guarded_setting = if !planning_session_read
+            && !setting_is_data
             && (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 || !adlc_paths::tools::known_tool(tool))
         {

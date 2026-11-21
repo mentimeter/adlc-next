@@ -3240,6 +3240,11 @@ steps load only the personal file, validate `worktree.mode`, and read `pullReque
 Only a person in a terminal enables it. The wait counts from the first asked time, even when enabled later.
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
 
+**Proposed (#532).** The settings guard may treat a guarded key as data in a narrowly parsed shell command.
+This skips only the extra key-mention match; the normal tool guard still checks the command, its workdir,
+runners, links and write scope. It does not prove that the command has no side effects. Unknown commands,
+GitHub CLI calls, redirects, assignments and shell expansions do not qualify.
+
 **Proposed (#464, #465).** The settings JSON also lists `planReview.team` and `approval.express`, after the three
 keys above. `.adlc/config.json` may hold `{"planReview":{"team":true,"reviewers":["<login>",…]}}`: `team` is a
 boolean, `reviewers` a list of at most 15 distinct GitHub logins; other keys refuse `config` with the key and its fix.

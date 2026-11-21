@@ -200,6 +200,7 @@ pub(crate) enum SigningDenial {
     Eval,
     Command,
     Stop,
+    VariableVerb,
     ParseError,
     GitEnvironment,
     HiddenCode,
@@ -1247,6 +1248,7 @@ fn signing_prefix_len(words: &[Word]) -> usize {
 #[derive(Default)]
 struct SigningRead {
     stop: bool,
+    variable_verb: bool,
     parse_error: bool,
     hidden_code: bool,
     too_deep: bool,
@@ -1516,18 +1518,42 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 {
                     verb = &verb[2..];
                 }
-                if verb.first().is_some_and(|word| {
-                    word.text == "stop"
-                        || simple_variable(word)
-                            .and_then(|name| facts.values.get(name))
-                            .and_then(Option::as_ref)
-                            .is_some_and(|values| values.iter().any(|value| value == "stop"))
-                }) {
+                // A dynamic global-option value can split into additional argv
+                // words before the apparent verb, so the verb is not established.
+                if args[..args.len() - verb.len()]
+                    .iter()
+                    .any(|word| word.literal().is_err())
+                    || verb.first().is_some_and(|word| word.literal().is_err())
+                    || args.iter().any(|word| {
+                        word.text.contains(HIDDEN_WORD)
+                            || (word.literal().is_err() && simple_variable(word).is_none())
+                    })
+                    || args.iter().any(|word| {
+                        if !word.dollar {
+                            return false;
+                        }
+                        facts.values.iter().any(|(name, values)| {
+                            let names = Names::Some([name.clone()].into_iter().collect());
+                            names.used_by(word)
+                                && values.as_ref().is_none_or(|values| {
+                                    values.iter().any(|value| {
+                                        value
+                                            .split_whitespace()
+                                            .any(|part| matches!(part, "approve" | "stop"))
+                                            || signing_markers(value)
+                                    })
+                                })
+                        })
+                    })
+                {
+                    state.variable_verb = true;
+                    return true;
+                }
+                if verb.first().is_some_and(|word| word.text == "stop") {
                     state.stop = true;
                     return true;
                 }
-                args.iter()
-                    .any(|w| w.text == "approve" || w.literal().is_err())
+                args.iter().any(|word| word.text == "approve")
             }
             // Network clients can reach the harness server, which answers
             // approval prompts. Deny a request that names a reply endpoint.
@@ -1636,6 +1662,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     reserved(command, 0, &mut state, None, false).then(|| {
         if state.too_deep {
             SigningDenial::TooDeep
+        } else if state.variable_verb {
+            SigningDenial::VariableVerb
         } else if state.stop {
             SigningDenial::Stop
         } else if state.parse_error {
@@ -2041,6 +2069,55 @@ fn wrapper_options(name: &str, args: &[Word], script_t_value: bool) -> WrapperOp
         }
     }
     result
+}
+
+/// Whether a setting name appears only as data in a small set of shell commands.
+/// This lifts only the extra setting-name match; the normal tool guard must still
+/// decide the call, including its runner, workdir, repair and link checks. This
+/// is not a proof that the commands cannot have side effects.
+pub fn names_setting_only_as_data(command: &str) -> bool {
+    if command.contains(['$', '`', '<', '>', '\0', '\r']) {
+        return false;
+    }
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    !commands.is_empty()
+        && commands.iter().all(|cmd| {
+            if !cmd.redirects.is_empty()
+                || cmd
+                    .words
+                    .iter()
+                    .any(|word| word.assignment || word.literal().is_err())
+            {
+                return false;
+            }
+            let Some(first) = cmd.words.first() else {
+                return false;
+            };
+            let Ok(name) = program_name(first) else {
+                return false;
+            };
+            if READ_ONLY.contains(&name) {
+                return true;
+            }
+            if name != "git"
+                || cmd
+                    .words
+                    .get(1)
+                    .is_none_or(|word| !GIT_READ_ONLY.contains(&word.text.as_str()))
+            {
+                return false;
+            }
+            cmd.words[2..].iter().all(|word| {
+                let option = word.text.as_str();
+                !option.starts_with("-c")
+                    && !option.starts_with("--output")
+                    && !option.starts_with("--ext-diff")
+                    && !(option.starts_with("--")
+                        && ("--output".starts_with(option) || "--ext-diff".starts_with(option)))
+            })
+        })
 }
 
 /// Planning may inspect files, but may not execute code from the plan folder
