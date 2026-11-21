@@ -979,11 +979,27 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
         reply["refusal"]["message"],
         "An eval run cannot take the minimal path: `verify --allow-eval` needs a plan approval, and this path has no plan."
     );
+    let common_dir = git::discover(&repo).unwrap().common_dir;
+    // The judge reply was billed, so the refused start keeps its spend (#575).
+    let archived: Vec<_> = std::fs::read_dir(common_dir.join("adlc-next/refused-starts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(archived.len(), 1, "{archived:?}");
+    assert_eq!(
+        std::fs::read_to_string(&archived[0])
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
     assert_eq!(
         reply["refusal"]["next"],
-        "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run."
+        format!(
+            "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run. Paid usage is in {}.",
+            archived[0].display()
+        )
     );
-    let common_dir = git::discover(&repo).unwrap().common_dir;
     let runs = state::runs_dir(&common_dir);
     assert!(!runs.exists() || runs.read_dir().unwrap().next().is_none());
     assert!(!repo.join(".adlc/changes").exists());
