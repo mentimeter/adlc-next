@@ -1130,6 +1130,105 @@ fn nudge_handover_confirmation_io_error_is_silent() {
     assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
 }
 
+fn nudge_expiry_fixture() -> (std::path::PathBuf, Engine, Value, std::path::PathBuf) {
+    let (repo, e) = engine();
+    let run = started(&e);
+    spend_nudges(&e);
+    let prompt = ask(
+        &e,
+        "s-1",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run["run"]},"reason":"Restart the work"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let path = repo.join(".git/adlc-next/confirmations/732d31.json");
+    (repo, e, run, path)
+}
+
+#[test]
+fn nudge_expiry_old_confirmation_allows_handover_without_removal() {
+    let (repo, e, run, path) = nudge_expiry_fixture();
+    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pending["time"] = json!(0);
+    let record = pending.to_string();
+    std::fs::write(&path, &record).unwrap();
+    let reply = turn(&e, "s-1");
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-plan`.",
+        "{reply}"
+    );
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
+    assert_eq!(state.questions[0].id, "handover-plan");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), record);
+}
+
+#[test]
+fn nudge_expiry_fresh_confirmation_keeps_handover_silent() {
+    let (repo, e, run, path) = nudge_expiry_fixture();
+    let record = std::fs::read(&path).unwrap();
+    let reply = turn(&e, "s-1");
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert!(state.questions.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), record);
+}
+
+#[test]
+fn nudge_expiry_malformed_confirmation_keeps_handover_silent() {
+    for damage in ["missing-yes", "invalid-time", "invalid-json"] {
+        let (repo, e, run, path) = nudge_expiry_fixture();
+        let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        pending["time"] = json!(0);
+        let record = match damage {
+            "missing-yes" => {
+                pending.as_object_mut().unwrap().remove("yes");
+                pending.to_string()
+            }
+            "invalid-time" => {
+                pending["time"] = json!("old");
+                pending.to_string()
+            }
+            _ => "not json".to_string(),
+        };
+        std::fs::write(&path, &record).unwrap();
+        let reply = turn(&e, "s-1");
+        assert!(reply["nudge"].is_null(), "{damage}: {reply}");
+        let (_, state) = nudge_state(&repo, &run);
+        assert_eq!(
+            state.waiting_for,
+            adlc_core::state::WaitingFor::Agent,
+            "{damage}"
+        );
+        assert!(state.questions.is_empty(), "{damage}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), record);
+    }
+}
+
+#[test]
+fn nudge_expiry_far_future_confirmation_allows_handover() {
+    let (repo, e, run, path) = nudge_expiry_fixture();
+    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    pending["time"] = json!(now + 360_000);
+    let record = pending.to_string();
+    std::fs::write(&path, &record).unwrap();
+    let reply = turn(&e, "s-1");
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-plan`.",
+        "{reply}"
+    );
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), record);
+}
+
 #[test]
 fn nudge_handover_waits_for_running_planner() {
     let (repo, e) = engine();

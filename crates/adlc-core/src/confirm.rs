@@ -119,6 +119,8 @@ fn archive_paths(repo: &Repo, run: &str) -> Result<ArchivePaths, Refusal> {
     })
 }
 
+const CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+const CONFIRMATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const HEADER: &str = "Owner confirmation";
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
@@ -154,6 +156,44 @@ fn folder(repo: &Repo) -> Result<PathBuf, Refusal> {
     Ok(base.join("confirmations"))
 }
 
+#[derive(PartialEq, Eq)]
+struct ConfirmationPaths {
+    base: DirectoryIdentity,
+    folder: DirectoryIdentity,
+}
+
+fn confirmation_paths(dir: &Path) -> Result<ConfirmationPaths, Refusal> {
+    let base = dir
+        .parent()
+        .ok_or_else(|| io_error("missing confirmation parent"))?;
+    Ok(ConfirmationPaths {
+        base: archive_directory(base)?,
+        folder: archive_directory(dir)?,
+    })
+}
+
+fn recheck_confirmation_paths(dir: &Path, before: &ConfirmationPaths) -> Result<(), Refusal> {
+    if confirmation_paths(dir)? != *before {
+        return Err(io_error("confirmation folders changed during the scan"));
+    }
+    Ok(())
+}
+
+fn remove_confirmation(
+    dir: &Path,
+    path: &Path,
+    identity: DirectoryIdentity,
+    paths: &ConfirmationPaths,
+) -> Result<(), Refusal> {
+    recheck_confirmation_paths(dir, paths)?;
+    let current = regular_file(path)?.ok_or_else(|| io_error("confirmation file disappeared"))?;
+    if directory_identity(&current) != identity {
+        return Err(io_error("confirmation file changed before removal"));
+    }
+    // A process ignoring the lock can still race this check; it needs write access inside .git.
+    std::fs::remove_file(path).map_err(io_error)
+}
+
 fn name(session: &str) -> String {
     format!(
         "{}.json",
@@ -178,9 +218,22 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
 }
 
 pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
-    folder(repo)
-        .and_then(|dir| regular_file(&dir.join(name(session))))
-        .map_or(true, |file| file.is_some())
+    // As in #570, this reads without the confirmations lock. A newer request can
+    // race the handover check; expiry does not change that window.
+    let Ok(dir) = folder(repo) else {
+        return true;
+    };
+    match read_regular(&dir.join(name(session))) {
+        Ok(None) => false,
+        Ok(Some(bytes)) => {
+            let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+                return true;
+            };
+            !pending_fields(&record)
+                .is_some_and(|(_, _, time)| expired(time, crate::engine::now_millis()))
+        }
+        Err(_) => true,
+    }
 }
 
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
@@ -213,6 +266,17 @@ fn save_confirmation(
     filename: &str,
     value: &impl serde::Serialize,
 ) -> Result<(), Refusal> {
+    let paths = confirmation_paths(dir)?;
+    save_confirmation_with_paths(dir, filename, value, &paths)
+}
+
+fn save_confirmation_with_paths(
+    dir: &Path,
+    filename: &str,
+    value: &impl serde::Serialize,
+    paths: &ConfirmationPaths,
+) -> Result<(), Refusal> {
+    recheck_confirmation_paths(dir, paths)?;
     let target = dir.join(filename);
     regular_file(&target)?;
     let temporary = dir.join(format!("{filename}.tmp"));
@@ -243,7 +307,7 @@ fn save_confirmation(
         && identity.is_some_and(|identity| directory_identity(&meta) == identity)
     {
         // Never remove a pre-existing temp; on Unix also refuse a replacement file.
-        let _ = std::fs::remove_file(&temporary);
+        let _ = remove_confirmation(dir, &temporary, directory_identity(&meta), paths);
     }
     result?;
     // Directory sync is best effort: monotonicity across power loss is not guaranteed.
@@ -264,21 +328,118 @@ fn read_generation(dir: &Path, session: &str) -> Result<Option<u64>, Refusal> {
     Ok(Some(generation))
 }
 
+fn read_pending(path: &Path) -> Result<(Value, DirectoryIdentity), Refusal> {
+    let before = regular_file(path)?.ok_or_else(|| io_error("pending confirmation disappeared"))?;
+    let bytes = read_regular(path)?.ok_or_else(|| io_error("pending confirmation disappeared"))?;
+    let after = regular_file(path)?.ok_or_else(|| io_error("pending confirmation disappeared"))?;
+    if directory_identity(&before) != directory_identity(&after) {
+        return Err(io_error("confirmation file changed while reading"));
+    }
+    Ok((
+        serde_json::from_slice(&bytes).map_err(io_error)?,
+        directory_identity(&after),
+    ))
+}
+
+fn expired(time: u64, now: u64) -> bool {
+    now.saturating_sub(time) > CONFIRMATION_TTL_MS
+        || time.saturating_sub(now) > CONFIRMATION_CLOCK_SKEW_MS
+}
+
+fn expired_refusal() -> Refusal {
+    refused(
+        "confirmation-expired",
+        "This confirmation expired before it was answered.",
+        "Request a new confirmation.",
+    )
+}
+
+fn damaged_refusal() -> Refusal {
+    refused(
+        "confirmation-invalid",
+        "This confirmation record is damaged.",
+        "Request a new confirmation.",
+    )
+}
+
+fn pending_fields(pending: &Value) -> Option<(&str, u64, u64)> {
+    let session = pending.get("session")?.as_str()?;
+    let generation = pending
+        .get("generation")?
+        .as_u64()
+        .filter(|value| *value > 0)?;
+    pending.get("kind")?.as_str()?;
+    let params = pending.get("params")?;
+    if !params.is_object() && !params.is_null() {
+        return None;
+    }
+    for field in ["run", "snapshot", "planDigest", "reviewDigest"] {
+        let value = pending.get(field)?;
+        if !value.is_string() && !value.is_null() {
+            return None;
+        }
+    }
+    let question = pending.get("question")?.get("questions")?.as_array()?;
+    let [question] = question.as_slice() else {
+        return None;
+    };
+    question.get("header")?.as_str()?;
+    question.get("question")?.as_str()?;
+    question.get("multiple")?.as_bool()?;
+    let options = question.get("options")?.as_array()?;
+    let [yes, no] = options.as_slice() else {
+        return None;
+    };
+    for option in [yes, no] {
+        option.get("label")?.as_str()?;
+        option.get("description")?.as_str()?;
+    }
+    let page = pending.get("page")?;
+    page.get("action")?.as_str()?;
+    let parameters = page.get("parameters")?;
+    parameters.get("html")?.as_str()?;
+    parameters.get("title")?.as_str()?;
+    parameters.get("awaitAnswer")?.as_bool()?;
+    pending.get("yes")?.as_str()?;
+    pending.get("no")?.as_str()?;
+    Some((session, generation, pending.get("time")?.as_u64()?))
+}
+
+fn expire_pending(
+    dir: &Path,
+    path: &Path,
+    pending: &Value,
+    identity: DirectoryIdentity,
+    paths: &ConfirmationPaths,
+    now: u64,
+) -> Result<bool, Refusal> {
+    let Some((session, generation, time)) = pending_fields(pending) else {
+        return Ok(false);
+    };
+    if !expired(time, now) {
+        return Ok(false);
+    }
+    recheck_confirmation_paths(dir, paths)?;
+    // Save the generation before removal, even when another session triggers cleanup.
+    // Otherwise a missing or older counter could let a later request reuse it.
+    if generation > read_generation(dir, session)?.unwrap_or(0) {
+        save_confirmation_with_paths(dir, &generation_name(session), &generation, paths)?;
+    }
+    remove_confirmation(dir, path, identity, paths)?;
+    Ok(true)
+}
+
 fn highest_pending_generation(dir: &Path, session: &str) -> Result<u64, Refusal> {
     let mut highest = 0;
     let mut count = 0;
+    let now = crate::engine::now_millis();
+    let paths = confirmation_paths(dir)?;
     for entry in std::fs::read_dir(dir).map_err(io_error)? {
         let path = entry.map_err(io_error)?.path();
         if path.extension().and_then(|part| part.to_str()) != Some("json") {
             continue;
         }
-        count += 1;
-        if count > 1024 {
-            return Err(io_error("too many pending confirmations"));
-        }
-        let bytes =
-            read_regular(&path)?.ok_or_else(|| io_error("pending confirmation disappeared"))?;
-        let pending: Value = serde_json::from_slice(&bytes).map_err(io_error)?;
+        let (pending, identity) = read_pending(&path)?;
         if pending["session"].as_str() == Some(session)
             && let Some(value) = pending.get("generation")
         {
@@ -287,6 +448,13 @@ fn highest_pending_generation(dir: &Path, session: &str) -> Result<u64, Refusal>
                 .filter(|value| *value > 0)
                 .ok_or_else(|| io_error("invalid confirmation generation"))?;
             highest = highest.max(generation);
+        }
+        if expire_pending(dir, &path, &pending, identity, &paths, now)? {
+            continue;
+        }
+        count += 1;
+        if count > 1024 {
+            return Err(io_error("too many pending confirmations"));
         }
     }
     Ok(highest)
@@ -318,6 +486,10 @@ pub(crate) fn check_generation(repo: &Repo, pending: &Value) -> Result<(), Refus
     }
     if current != expected {
         return Err(io_error("confirmation counter moved backwards"));
+    }
+    let time = pending["time"].as_u64().ok_or_else(damaged_refusal)?;
+    if expired(time, crate::engine::now_millis()) {
+        return Err(expired_refusal());
     }
     // A request can still save after this check and before the action's write.
     Ok(())
@@ -856,35 +1028,54 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     let dir = folder(repo)?;
     let lock = state::lock(&dir)?;
     let mut found = None;
+    let mut expired_match = false;
     let mut count = 0;
+    let now = crate::engine::now_millis();
+    let paths = confirmation_paths(&dir)?;
     for entry in std::fs::read_dir(&dir).map_err(io_error)? {
-        let entry = entry.map_err(io_error)?;
-        if entry.path().extension().and_then(|s| s.to_str()) != Some("json") {
+        let path = entry.map_err(io_error)?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let (pending, identity) = read_pending(&path)?;
+        let same = pending["page"] == *input;
+        if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
+            expired_match |= same;
             continue;
         }
         count += 1;
         if count > 1024 {
             return Err(io_error("too many pending confirmations"));
         }
-        let bytes = read_regular(&entry.path())?
-            .ok_or_else(|| io_error("pending confirmation disappeared"))?;
-        let pending: Value = serde_json::from_slice(&bytes).map_err(io_error)?;
-        let same = pending["page"] == *input;
         if same {
             if found.is_some() {
                 return Err(io_error("ambiguous pending confirmations"));
             }
-            found = Some((entry.path(), pending));
+            found = Some((path, pending, identity));
         }
     }
-    let Some((path, pending)) = found else {
+    if expired_match {
+        return Err(expired_refusal());
+    }
+    let Some((path, pending, identity)) = found else {
         return Err(refused(
             "confirmation-stale",
             "This confirmation is no longer current.",
             "Request a new confirmation.",
         ));
     };
+    let time = pending["time"].as_u64().ok_or_else(damaged_refusal)?;
+    pending["generation"]
+        .as_u64()
+        .filter(|generation| *generation > 0)
+        .ok_or_else(|| io_error("invalid confirmation generation"))?;
+    if expired(time, now) {
+        return Err(expired_refusal());
+    }
     let pending_run_id = pending_run(&pending)?;
+    if pending_fields(&pending).is_none() {
+        return Err(damaged_refusal());
+    }
     let mut archive_eval = false;
     let allowed = if pending["kind"] == "archive" {
         let run = pending_run_id.ok_or_else(|| io_error("invalid run"))?;
@@ -934,7 +1125,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Choose an exact option on the current prompt.",
         ));
     }
-    std::fs::remove_file(&path).map_err(io_error)?;
+    remove_confirmation(&dir, &path, identity, &paths)?;
     drop(lock);
     #[cfg(test)]
     run_after_consume_hook();
@@ -1309,6 +1500,10 @@ mod serialization_tests {
 #[cfg(test)]
 #[path = "confirm_security_tests.rs"]
 mod security_tests;
+
+#[cfg(test)]
+#[path = "confirm_expiry_followup_tests.rs"]
+mod expiry_followup_tests;
 
 #[cfg(test)]
 mod archive_recovery_tests {
