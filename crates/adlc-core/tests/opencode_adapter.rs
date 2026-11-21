@@ -1292,12 +1292,18 @@ fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
 
 #[test]
 fn opencode_retries_a_missing_binary_on_a_later_call() {
-    let repo = scratch_repo("shim-restore-binary");
+    let scratch = adlc_conformance::fixture::Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "shim-restore-binary",
+    )
+    .unwrap();
+    let repo = &scratch.path;
+    support::init_repo(repo);
     let bin = repo.join(format!("restored-core{}", std::env::consts::EXE_SUFFIX));
     let Some(r) = drive(
         "restore-binary",
         &bin,
-        &repo,
+        repo,
         &[
             json!({"harness":{"clockScale":0.05,"realTimeouts":[10000],"manualClock":true},"args":{"action":"status"}}),
             // Copying the debug core can take longer than the default action deadline on a loaded runner.

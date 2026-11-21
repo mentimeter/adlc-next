@@ -59,10 +59,25 @@ struct Scenario {
     top: PathBuf,
     state: PathBuf,
     required: bool,
+    _scratch: Option<adlc_conformance::fixture::Scratch>,
 }
 impl Scenario {
     fn new(label: &str, required: bool, command: &str) -> Self {
-        let top = support::scratch(label);
+        let scratch = (label == "lint").then(|| {
+            let scratch = adlc_conformance::fixture::Scratch::new(
+                std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
+                "pack-lint",
+            )
+            .unwrap();
+            support::git(
+                &scratch.path,
+                &["init", "--quiet", "--initial-branch=master"],
+            );
+            scratch
+        });
+        let top = scratch
+            .as_ref()
+            .map_or_else(|| support::scratch(label), |scratch| scratch.path.clone());
         support::fixture(&top);
         let state = top.join(".git/adlc-next/runs").join(RUN);
         std::fs::create_dir_all(&state).unwrap();
@@ -86,6 +101,7 @@ impl Scenario {
             top,
             state,
             required,
+            _scratch: scratch,
         };
         scenario.spec(
             &support::file_check("Cargo.toml"),

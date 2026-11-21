@@ -160,9 +160,12 @@ fn scenario_with_usage(
     let secret = ["synthetic", "quoted\"value", "secret"].join("-");
     // Keep artifacts private to this fixture copy, including when nextest runs
     // the Rust scenarios in separate parallel processes with the same package name.
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("fixture-lifecycle")
-        .join(repo.0.file_name().unwrap());
+    let target_scratch = adlc_conformance::fixture::Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "fixture-lifecycle",
+    )
+    .unwrap();
+    let target = &target_scratch.path;
     let eval_folder = repo.0.with_extension("eval");
     let eval_config = if eval {
         std::fs::create_dir_all(&eval_folder).unwrap();
