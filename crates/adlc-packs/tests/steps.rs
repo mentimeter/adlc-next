@@ -1138,7 +1138,13 @@ fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
     {
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can read files with mode 000");
+        return;
+    }
     let s = Scenario::new("unreadable", false, "cargo test --offline");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     let file = s.top.join("unreadable");

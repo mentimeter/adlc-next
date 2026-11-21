@@ -1044,7 +1044,15 @@ impl Engine {
                 }
             }
             // Preserve the startup refusal even if cleanup also fails.
-            let _ = std::fs::remove_dir_all(&dir);
+            if std::fs::remove_dir_all(&dir).is_err() {
+                // Lookups skip folders without state.json; otherwise the next start refuses run-open.
+                let state = dir.join("state.json");
+                if std::fs::remove_file(&state)
+                    .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+                {
+                    refusal.next.push_str(&format!(" Remove {} by hand before retrying start; otherwise start refuses run-open.", state.display()));
+                }
+            }
         } else if let Some(path) = &self.repo_list {
             // A personal-state failure must not refuse a persisted start.
             let _ = crate::dashboard::repos::add_at(path, &repo.common_dir);
