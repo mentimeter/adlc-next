@@ -29,7 +29,8 @@ even if the agent paraphrases or omits it. A command without a request (resume, 
 `/adlc-next <request>` also starts existing work on a qualifying branch with unchecked commits. The request is
 the intent, with no intent question, and may ask for extra work beyond those commits.
 The tool accepts a no-request start; its first plan packet asks for `done` before the core dispatches the planner.
-See [the existing-work rules](../../docs/contract.md#72-for-the-agent). `bug-report` is not built yet.
+See [the existing-work rules](../../docs/contract.md#72-for-the-agent).
+Use `/adlc-next bug-report` to load and follow the `adlc-next-report-issue` skill without starting a run.
 Use the `adlc-next-user-config` skill to view or change personal settings.
 The `adlc_next` tool forwards `start`, `next`, `done`, `answer`, `status` and `why` to the core.
 The core supplies command text, write decisions and session-scoped nudges.
