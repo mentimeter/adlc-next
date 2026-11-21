@@ -73,6 +73,15 @@ fn persistence_failure_leaves_no_run_directory(dispatch: fn(&CheckCtx) -> Option
                 .starts_with("Could not write the run state at "),
             "start must reach persistence before failing: {reply}"
         );
+        // Nothing was billed, so nothing is archived or announced.
+        assert!(
+            !reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Paid usage"),
+            "{reply}"
+        );
+        assert!(!repo.0.join(".git/adlc-next/refused-starts").exists());
         assert_eq!(entries(&runs), before, "failed start left a partial run");
         assert_eq!(
             std::fs::read_to_string(existing.join("keep")).unwrap(),
