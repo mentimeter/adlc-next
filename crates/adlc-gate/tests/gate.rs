@@ -2031,13 +2031,13 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
             "{}",
             r.text
         );
-        assert!(
-            r.text
-                .contains("Upgrade git to 2.39 or later, then retry verify."),
-            "{}",
-            r.text
-        );
-        assert!(!r.text.to_ascii_lowercase().contains("fetch"), "{}", r.text);
+        let next = r
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("- Cannot read git objects (patch-id). "))
+            .expect(&r.text);
+        assert_eq!(next, "Upgrade git to 2.39 or later, then retry verify.");
+        assert!(!next.to_ascii_lowercase().contains("fetch"), "{}", r.text);
         return;
     }
     // Keep the shim outside the checkout and isolate PATH from parallel tests.
@@ -2061,6 +2061,62 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
         .args([
             "--exact",
             "failed_verbatim_patch_id_names_git_upgrade",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("PATH", path);
+    let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
+}
+
+#[cfg(unix)]
+#[test]
+fn other_verbatim_patch_id_failure_names_generic_next_action() {
+    const CHILD: &str = "ADLC_GATE_FAILING_GIT_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut f = Fixture::standard();
+        f.chain(None, None, true);
+        f.rebase();
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.exit_code(), 1, "{}", r.text);
+        let next = r
+            .text
+            .lines()
+            .find_map(|line| line.strip_prefix("- Cannot read git objects (patch-id). "))
+            .expect(&r.text);
+        assert_eq!(
+            next,
+            "Check the clone and fetch the required objects, then retry verify."
+        );
+        return;
+    }
+    // Keep the shim outside the checkout and isolate PATH from parallel tests.
+    let tools = Repo::empty();
+    let actual = adlc_evidence::git_read_command(&tools.0)
+        .unwrap()
+        .get_program()
+        .to_owned();
+    let script = format!(
+        "#!/bin/sh\nprevious=\nfor arg do\n  if [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    exit 1\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        std::path::Path::new(&actual).display()
+    );
+    repo::write_executable(&tools.0.join("git"), &script, 0o755);
+    let path = std::env::join_paths(
+        std::iter::once(tools.0.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args([
+            "--exact",
+            "other_verbatim_patch_id_failure_names_generic_next_action",
             "--nocapture",
         ])
         .env(CHILD, "1")
