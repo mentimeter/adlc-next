@@ -9,6 +9,8 @@ struct BuilderRun {
     run: String,
     serve: Serve,
     _stub: Stub,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl BuilderRun {
@@ -84,7 +86,13 @@ impl BuilderRun {
         test_first: bool,
         base_tests: &[(&str, &str)],
     ) -> (Self, Value) {
-        let top = support::scratch_repo("one-builder");
+        let scratch = adlc_conformance::fixture::Scratch::new(
+            Path::new(env!("CARGO_TARGET_TMPDIR")),
+            "one-builder",
+        )
+        .unwrap();
+        let top = scratch.path.clone();
+        support::init_repo(&top);
         std::fs::create_dir_all(top.join("src")).unwrap();
         std::fs::create_dir_all(top.join("tests")).unwrap();
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
@@ -155,6 +163,7 @@ impl BuilderRun {
             run: String::new(),
             serve,
             _stub: stub,
+            _scratch: scratch,
         };
         let mut started = fixture.ask("s", "start", json!({
             "request":if second_signal {"Make ready return true; cover tests/ready.rs"} else {"Make ready return true"}

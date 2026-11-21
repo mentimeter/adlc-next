@@ -98,9 +98,14 @@ pub fn scratch_repo(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("{label}-{}-{n}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("cannot make a scratch folder");
+    init_repo(&dir);
+    dir
+}
+
+pub fn init_repo(dir: &std::path::Path) {
     let status = Command::new("git")
         .args(["init", "--quiet", "--initial-branch=master"])
-        .current_dir(&dir)
+        .current_dir(dir)
         .status()
         .expect("git is needed for these tests");
     assert!(status.success(), "git init failed in {}", dir.display());
@@ -112,12 +117,11 @@ pub fn scratch_repo(label: &str) -> PathBuf {
     ] {
         let status = Command::new("git")
             .args(["config", "--local", key, value])
-            .current_dir(&dir)
+            .current_dir(dir)
             .status()
             .unwrap();
         assert!(status.success(), "cannot set {key} in {}", dir.display());
     }
-    dir
 }
 
 /// The same file-existence check without requiring POSIX tools on Windows.

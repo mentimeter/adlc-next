@@ -6,29 +6,165 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// A folder that is deleted when this value is dropped.
+/// On Unix, deletes its folder on drop unless `ADLC_KEEP_SCRATCH=1`.
+/// On other platforms, keeps the folder to avoid deleting a replacement.
 pub struct Scratch {
     pub path: PathBuf,
+    // Non-Unix keeps folders: path checks alone cannot detect replacement.
+    #[cfg(unix)]
+    base: PathBuf,
+    #[cfg(unix)]
+    canonical_base: PathBuf,
+    #[cfg(unix)]
+    name: std::ffi::OsString,
+    #[cfg(unix)]
+    base_identity: (u64, u64),
+    #[cfg(unix)]
+    scratch_identity: (u64, u64),
+}
+
+#[cfg(unix)]
+fn identity(metadata: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (metadata.dev(), metadata.ino())
 }
 
 impl Scratch {
     /// Makes a new empty folder under `base`, named after `label`.
     pub fn new(base: &Path, label: &str) -> io::Result<Self> {
+        if label.is_empty()
+            || matches!(label, "." | "..")
+            || label.contains(['/', '\\'])
+            || !matches!(
+                (
+                    Path::new(label).components().next(),
+                    Path::new(label).components().nth(1)
+                ),
+                (Some(Component::Normal(_)), None)
+            )
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch label must be a single folder name",
+            ));
+        }
+        fs::create_dir_all(base)?;
+        // Strip trailing `.` and separators before checking the base itself.
+        let checked_base: PathBuf = base.components().collect();
+        let base_metadata = fs::symlink_metadata(&checked_base)?;
+        if base_metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch base must not be a symlink",
+            ));
+        }
+        #[cfg(unix)]
+        let canonical_base = fs::canonicalize(base)?;
+        #[cfg(not(unix))]
+        fs::canonicalize(base)?;
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = base.join(format!("{label}-{}-{nanos}-{n}", std::process::id()));
-        fs::create_dir_all(&path)?;
-        Ok(Self { path })
+        loop {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let name =
+                std::ffi::OsString::from(format!("{label}-{}-{nanos}-{n}", std::process::id()));
+            let path = base.join(&name);
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    let scratch_identity = identity(&fs::symlink_metadata(&path)?);
+                    return Ok(Self {
+                        path,
+                        #[cfg(unix)]
+                        base: base.to_owned(),
+                        #[cfg(unix)]
+                        canonical_base,
+                        #[cfg(unix)]
+                        name,
+                        #[cfg(unix)]
+                        base_identity: identity(&base_metadata),
+                        #[cfg(unix)]
+                        scratch_identity,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn remove(&self) -> io::Result<()> {
+        if self.path != self.base.join(&self.name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch path changed",
+            ));
+        }
+        let checked_base: PathBuf = self.base.components().collect();
+        let base_metadata = fs::symlink_metadata(&checked_base)?;
+        if base_metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch base is a symlink",
+            ));
+        }
+        if identity(&base_metadata) != self.base_identity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch base identity changed",
+            ));
+        }
+        if fs::canonicalize(&self.base)? != self.canonical_base {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch base changed",
+            ));
+        }
+        let scratch_metadata = fs::symlink_metadata(&self.path)?;
+        if scratch_metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch path is a symlink",
+            ));
+        }
+        if identity(&scratch_metadata) != self.scratch_identity {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch folder identity changed",
+            ));
+        }
+        if fs::canonicalize(&self.path)? != self.canonical_base.join(&self.name) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scratch path is not the original direct child",
+            ));
+        }
+        // std::fs::remove_dir_all does not follow symlinks in the directory.
+        fs::remove_dir_all(&self.path)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        let keep =
+            std::env::var_os("ADLC_KEEP_SCRATCH").as_deref() == Some(std::ffi::OsStr::new("1"));
+        if keep {
+            eprintln!("kept scratch folder: {}", self.path.display());
+        }
+        #[cfg(unix)]
+        if !keep
+            && let Err(error) = self.remove()
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "could not remove scratch folder {}: {error}",
+                self.path.display()
+            );
+        }
     }
 }
 

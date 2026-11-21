@@ -94,7 +94,16 @@ pub fn isolate_cargo(name: &str) -> bool {
     if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(name) {
         return true;
     }
-    let target = scratch("isolated-cargo").join("isolated-cargo-target");
+    let scratch = adlc_conformance::fixture::Scratch::new(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "pack-isolated-cargo",
+    )
+    .unwrap();
+    git(
+        &scratch.path,
+        &["init", "--quiet", "--initial-branch=master"],
+    );
+    let target = scratch.path.join("isolated-cargo-target");
     let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", name, "--nocapture"])
         .env("ADLC_PACK_SCENARIO", name)
