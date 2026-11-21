@@ -7,8 +7,10 @@ const FILE: &str = "approval-forward.json";
 pub(crate) const REFUSAL: &str =
     "Nothing was signed or confirmed. Call adlc_next with action next for the current request.";
 
-// On Unix the OS supplies 32 random bytes. Elsewhere, mix outputs of the
-// standard library's randomly keyed hashers with a counter and the clock.
+// Unix reads 32 bytes from the OS. On other platforms, current std RandomState
+// uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied
+// per state). Hashing several outputs mixes values unpredictable without those
+// keys. The standard library does not promise this algorithm or a CSPRNG API.
 fn random() -> io::Result<[u8; 32]> {
     let mut bytes = [0; 32];
     #[cfg(unix)]
@@ -18,24 +20,22 @@ fn random() -> io::Result<[u8; 32]> {
     }
     #[cfg(not(unix))]
     {
-        use std::hash::{BuildHasher, Hasher};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        for (index, chunk) in bytes.chunks_exact_mut(8).enumerate() {
-            let mut hash = std::collections::hash_map::RandomState::new().build_hasher();
-            hash.write_u128(now);
-            hash.write_u64(count);
-            hash.write_usize(index);
-            hash.write_u32(std::process::id());
-            chunk.copy_from_slice(&hash.finish().to_le_bytes());
-        }
+        bytes = random_fallback();
     }
     Ok(bytes)
+}
+
+#[cfg(any(not(unix), test))]
+fn random_fallback() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    use std::hash::{BuildHasher, Hasher};
+    let mut mixed = Sha256::new();
+    for index in 0..4 {
+        let mut hash = std::collections::hash_map::RandomState::new().build_hasher();
+        hash.write_usize(index);
+        mixed.update(hash.finish().to_le_bytes());
+    }
+    mixed.finalize().into()
 }
 
 pub(crate) fn create() -> io::Result<(String, String)> {
@@ -147,6 +147,29 @@ pub(crate) fn consume_approval(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_mixes_os_keyed_hashes_into_distinct_32_byte_values() {
+        let values: std::collections::HashSet<_> = (0..256).map(|_| random_fallback()).collect();
+        assert_eq!(values.len(), 256);
+    }
+
+    #[test]
+    fn generated_nonces_are_distinct_and_encoded_as_32_bytes() {
+        let nonces: std::collections::HashSet<_> = (0..256)
+            .map(|_| {
+                let (nonce, _) = create().unwrap();
+                assert_eq!(nonce.len(), 64);
+                assert!(
+                    nonce
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+                nonce
+            })
+            .collect();
+        assert_eq!(nonces.len(), 256);
+    }
 
     #[test]
     fn nonce_hash_matches_only_a_forwarded_32_byte_value() {
