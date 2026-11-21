@@ -1025,7 +1025,7 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert_eq!(state.questions[0].id, "handover-plan");
     assert_eq!(
         state.questions[0].text,
-        "The agent ended its turn at step `plan` 3 times after reminders and has not called done. Reply retry to give the agent 3 more reminders, or stop to end the run."
+        "The agent ended its turn at step `plan` after 3 reminders without calling done. Reply retry to give the agent 3 more reminders, or stop to end the run."
     );
     assert_eq!(state.questions[0].options, ["retry", "stop"]);
     assert!(state.flail.is_empty());
@@ -1095,6 +1095,39 @@ fn nudge_handover_retry_clears_spent_nudges_independently() {
             .as_str()
             .is_some_and(|n| n.contains("`plan`"))
     );
+}
+
+#[test]
+fn nudge_handover_waits_for_pending_confirmation() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    spend_nudges(&e);
+    let prompt = ask(
+        &e,
+        "s-1",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run["run"]},"reason":"Restart the work"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = turn(&e, "s-1");
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert!(state.questions.is_empty());
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert_eq!(state.nudges.get("plan"), Some(&3));
+}
+
+#[test]
+fn nudge_handover_confirmation_io_error_is_silent() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    spend_nudges(&e);
+    std::fs::create_dir_all(repo.join(".git/adlc-next/confirmations/732d31.json")).unwrap();
+    let reply = turn(&e, "s-1");
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert!(state.questions.is_empty());
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
 }
 
 #[test]

@@ -350,12 +350,13 @@ impl Engine {
                 && self.eval.is_none()
                 && !st.eval
                 && st.questions.is_empty()
+                && !crate::confirm::pending(&repo, session)
                 && crate::dispatch_state::in_flight(&dir, st.open, now_millis()).is_none()
                 && !crate::second_opinion_step::review_like(step.id)
                 && !fingerprint_changed
             {
                 let text = format!(
-                    "The agent ended its turn at step `{}` {NUDGE_LIMIT} times after reminders and has not called done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                    "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
                     step.id
                 );
                 let (id, _) = Self::open_handover(&mut st, step.id, text);

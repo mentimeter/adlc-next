@@ -177,6 +177,12 @@ fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
     }
 }
 
+pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
+    folder(repo)
+        .and_then(|dir| regular_file(&dir.join(name(session))))
+        .map_or(true, |file| file.is_some())
+}
+
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
     let Some(before) = regular_file(path)? else {
         return Ok(None);
