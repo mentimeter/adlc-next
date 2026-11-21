@@ -4,6 +4,8 @@ use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution};
 use serde_json::Value;
 use std::path::Path;
 
+const SYSTEM_ONE_STATE_LIMIT: usize = 32 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeSource {
     Pinned,
@@ -19,6 +21,12 @@ impl JudgeSource {
             Self::Fallback => "fallback",
         }
     }
+}
+
+pub struct SystemOneAsk {
+    pub state: String,
+    pub questions: serde_json::Map<String, Value>,
+    pub map: fn(&Value) -> Option<Value>,
 }
 
 pub struct JudgeAnswer {
@@ -92,6 +100,20 @@ pub fn call_judge(
     spend: Option<&Path>,
     usable: &dyn Fn(&Value) -> bool,
 ) -> JudgeAnswer {
+    call_judge_with(provider, cfg, step, packet, schema, spend, usable, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn call_judge_with(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    usable: &dyn Fn(&Value) -> bool,
+    ask: Option<&SystemOneAsk>,
+) -> JudgeAnswer {
     let deadline = std::time::Instant::now() + judge_wall_limit(cfg);
     let deadline = provider
         .deadline()
@@ -135,7 +157,31 @@ pub fn call_judge(
             note: public_note(provider, note),
         };
     }
-    let first = call_judge_once(provider, cfg, step, packet, schema.clone(), spend);
+    let first = if source == JudgeSource::Jev
+        && provider.preferred_judge().is_some()
+        && ask.is_some_and(|ask| ask.state.len() > SYSTEM_ONE_STATE_LIMIT)
+    {
+        JudgeAnswer {
+            reply: Err(ProviderError::Transport {
+                message: "state over 32 KiB".into(),
+                next: "Use the gateway fallback.",
+            }),
+            model: selected,
+            source,
+            note: public_note(provider, note),
+        }
+    } else {
+        call_judge_once_with(
+            provider,
+            cfg,
+            step,
+            packet,
+            schema.clone(),
+            spend,
+            ask,
+            Some(deadline),
+        )
+    };
     if first.source != JudgeSource::Jev
         || first.reply.as_ref().is_ok_and(|r| usable(&r.answer))
         || matches!(&first.reply, Err(ProviderError::Spend { .. }))
@@ -204,7 +250,34 @@ pub fn call_judge_once(
     schema: Value,
     spend: Option<&Path>,
 ) -> JudgeAnswer {
-    let (model, mut source, mut note) = judge_source(cfg, provider);
+    call_judge_once_with(provider, cfg, step, packet, schema, spend, None, None)
+}
+
+/// Select the judge as usual and make at most one model call, with a System One ask.
+pub fn call_judge_once_with_ask(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    ask: Option<&SystemOneAsk>,
+) -> JudgeAnswer {
+    call_judge_once_with(provider, cfg, step, packet, schema, spend, ask, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_judge_once_with(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    step: &str,
+    packet: &str,
+    schema: Value,
+    spend: Option<&Path>,
+    ask: Option<&SystemOneAsk>,
+    deadline: Option<std::time::Instant>,
+) -> JudgeAnswer {
+    let (model, mut source, mut note) = judge_source_until(cfg, provider, deadline);
     let mut resolution = crate::resolve(cfg, &crate::Role::Judge);
     let endpoint = source == JudgeSource::Jev && provider.preferred_judge().is_some();
     if source == JudgeSource::Jev {
@@ -219,24 +292,45 @@ pub fn call_judge_once(
             resolution.timeout = crate::Strength::Cheap.timeout();
         }
     }
-    let endpoint_provider = PreferredJudge(provider);
+    let endpoint_provider = PreferredJudge(provider, ask, deadline);
     let selected: &dyn Provider = if endpoint {
         &endpoint_provider
     } else {
         provider
     };
     JudgeAnswer {
-        reply: call_role(selected, &resolution, step, packet, schema, spend),
+        reply: call_role_with_deadline(
+            selected,
+            &resolution,
+            step,
+            packet,
+            schema,
+            spend,
+            deadline,
+        ),
         model: public_model(provider, &resolution.model),
         source,
         note: public_note(provider, note),
     }
 }
 
-struct PreferredJudge<'a>(&'a dyn Provider);
+struct PreferredJudge<'a>(
+    &'a dyn Provider,
+    Option<&'a SystemOneAsk>,
+    Option<std::time::Instant>,
+);
 impl Provider for PreferredJudge<'_> {
     fn send(&self, request: &crate::ModelRequest) -> Result<ModelReply, ProviderError> {
-        self.0.send_preferred_judge(request)
+        let ask = self.1.ok_or(ProviderError::NoKey)?;
+        self.0
+            .send_system_one(request, ask, self.2)
+            .map(|mut reply| {
+                reply.answer = (ask.map)(&reply.answer).unwrap_or(Value::Null);
+                reply
+            })
+    }
+    fn spend_uses_reply_model(&self) -> bool {
+        true
     }
     fn scrub_value(&self, value: &Value) -> Value {
         self.0.scrub_value(value)
@@ -622,9 +716,22 @@ fn call_role_with_deadline(
         Err(_) => None,
     };
     if let (Some(path), Some(usage)) = (spend, usage)
-        && let Err(cause) = crate::spend::record_with(path, step, resolution, usage, &|value| {
-            provider.scrub_value(value)
-        })
+        && let Err(cause) = crate::spend::record_with_model(
+            path,
+            step,
+            resolution,
+            usage,
+            &|value| provider.scrub_value(value),
+            if provider.spend_uses_reply_model() {
+                result
+                    .as_ref()
+                    .ok()
+                    .map(|r| r.model.as_str())
+                    .unwrap_or(resolution.model.as_str())
+            } else {
+                resolution.model.as_str()
+            },
+        )
     {
         return Err(ProviderError::Spend {
             result: Box::new(result),

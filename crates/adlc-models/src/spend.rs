@@ -67,13 +67,31 @@ pub(crate) fn record_with(
     usage: &Usage,
     scrub: &dyn Fn(&Value) -> Value,
 ) -> io::Result<()> {
+    record_with_model(
+        path,
+        step,
+        resolution,
+        usage,
+        scrub,
+        resolution.model.as_str(),
+    )
+}
+
+pub(crate) fn record_with_model(
+    path: &Path,
+    step: &str,
+    resolution: &Resolution,
+    usage: &Usage,
+    scrub: &dyn Fn(&Value) -> Value,
+    model: &str,
+) -> io::Result<()> {
     if usage
         .cost_usd
         .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
     {
         return Err(invalid());
     }
-    let entry = json!({"step":step,"role":resolution.role.as_str(),"model":resolution.model.as_str(),"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
+    let entry = json!({"step":step,"role":resolution.role.as_str(),"model":model,"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     let entry = scrub(&entry);
     let line = format!("{entry}\n");

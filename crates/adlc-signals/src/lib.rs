@@ -1,4 +1,5 @@
 //! Add-only signals from requests, plans and repository changes.
+pub mod approval;
 pub mod conformance;
 mod diff;
 pub mod judge;

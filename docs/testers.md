@@ -73,7 +73,7 @@ line. Use the `adlc-next-user-config` skill to view or change personal settings.
 | `static-check …` | The command each detected pack check selects, and where it comes from. | If it differs from what you expect, check the repository settings and the committed root script. |
 | `models:` | The models settings in `.adlc/config.json` cannot be read. | Follow the fix it prints. |
 | `model …` | The model each role uses, with any known fallback. | Check the named model if it differs from what you expect. |
-| `judge-endpoint:` | A configured judge endpoint is missing its key. | Set `ADLC_JUDGE_API_KEY` or unset `ADLC_JUDGE_URL`. |
+| `judge-endpoint:` | The judge endpoint URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or unset the other. |
 | `signing: note:` | Another process could approve with a silent key. | Optional: use a key that needs a touch. |
 
 **Signing.** Doctor checks only that a key is set. GitHub must also recognise it with your company email:
@@ -86,9 +86,10 @@ line. Use the `adlc-next-user-config` skill to view or change personal settings.
 **Gateway key.** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode, not just in the
 terminal where you run doctor. An app started from the Dock may not see your shell profile. Starting it from a
 terminal where the key is set works. Without the key, provider reviews and the gateway fallback are unavailable.
-You can set `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` for a separate compatible judge endpoint; the URL must end
-in `/v1`. Optionally set `ADLC_JUDGE_MODEL`. A pinned judge wins. If no judge can answer, the core adds uncertain signals
-conservatively. If `/adlc-next` cannot start the core, the app does not see your PATH: set `ADLC_NEXT_BIN` to the
+You can set `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` for the System One signals and chat-approval judge endpoint.
+Set `ADLC_JUDGE_URL` to the HTTPS base, not the full endpoint URL. Use `https://openrouter.ai/api` with an OpenRouter
+key, or `https://api.typesafe.ai` with a TypeSafe key. Optionally set `ADLC_JUDGE_MODEL`;
+it defaults to `jev-latest`. A pinned judge wins. If no judge can answer, the core adds uncertain signals conservatively. If `/adlc-next` cannot start the core, the app does not see your PATH: set `ADLC_NEXT_BIN` to the
 binary's absolute path in the app's environment.
 See [if something stops](getting-started.md#if-something-stops) for more.
 

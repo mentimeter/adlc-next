@@ -868,8 +868,8 @@ advice. **Proposed (#363).** For packet-only roles, when discovery says the firs
 another candidate is available, the role line names that fallback. Harness roles do not advertise it. The judge line
 names its selection and reason.
 **Proposed (#361).** An unpinned judge with `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` shows the endpoint host,
-selected model and gateway fallback. A URL without a key prints a missing line naming `ADLC_JUDGE_API_KEY`.
-Doctor never prints either key. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
+selected model and gateway fallback. A URL without a key prints a missing line naming `ADLC_JUDGE_API_KEY`;
+a key without a URL names `ADLC_JUDGE_URL`. Doctor never prints either key. Discovery failures never fail doctor. Outside a repository, doctor uses the built-in models.
 
 - **Proposed (#404).** In a repository, doctor uses the same root markers as `init` and prints `pack-tools <id>: ok`
   or `pack-tools <id>: missing: <what>. Fix: <fix>` before the signing-key limit note. It looks for `setup.tools`
@@ -973,7 +973,8 @@ The chat prompt check requires this block inside the shown plan text.
   It gets one call, no fallback call, and at most 60 seconds, including when it uses a configured judge endpoint.
   It returns `{"approve": bool, "note": string|null}`.
   Only clear approval with no plan change, condition, question, or hedge signs. If it signs and the judge gives a
-  note found in the cleaned answer, the agent quotes the note back. A missing judge, failed call, unreadable reply,
+  non-null note found in the cleaned answer, the agent quotes the note back; a System One answer has a null note.
+  A missing judge, failed call, unreadable reply,
   unsaved spend record, or non-approval signs nothing. The agent says why and asks the person to click `Approve` or
   type `approve` inside the prompt. The agent replies to what the person wrote, uses the `change` flow if they
   asked for changes, and shows the prompt again. Logged `words` and quotes to the agent are scrubbed, cleaned,
@@ -1686,7 +1687,7 @@ to a pass in a median of 8 turns for 9 cents; the strongest model also passed, i
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
-| `judge` | Direct call | Configured endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
+| `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -1723,12 +1724,18 @@ tools. The core calls it, not the main agent, at three points:
   Record each switch in `log.jsonl` as a scrubbed `model-fallback` event with `ts`, `role`, `from`, `to` and a reason
   capped at 500 bytes. Spend records name each called model. See [decision 0363](decisions/0363-model-fallback.md).
 
-**Proposed (#361).** A pinned judge uses the gateway. Otherwise, when both `ADLC_JUDGE_URL` and
-`ADLC_JUDGE_API_KEY` are set, the judge calls that compatible chat-completions endpoint directly, without a catalogue check.
-The URL is an HTTPS base ending in `/v1`; loopback HTTP is for test fixtures only. `ADLC_JUDGE_MODEL` selects its model;
-unset or empty uses Jev. Without both settings, use Jev when the gateway lists it, otherwise the resolved cheap model.
+**Proposed (#361).** A pinned judge uses the gateway. Otherwise, for signals and chat approval, when both `ADLC_JUDGE_URL` and
+`ADLC_JUDGE_API_KEY` are set, the judge posts to the System One endpoint at `<base>/v1/systemone` without a catalogue check.
+The HTTPS base may end in `/v1` or `/v1/systemone`, which is stripped once; loopback HTTP is for test fixtures only.
+`ADLC_JUDGE_MODEL` selects the endpoint model and defaults to `jev-latest` when unset or empty. Without both settings, use Jev when the
+gateway lists it, otherwise the resolved cheap model. The signal state contains the request, files and truncation flag;
+each undecided signal gets a `noul` question. A probability below 0.20 means none, at least 0.70 means add, and the rest
+means unsure. An invalid signal answer falls back; state over 32 KiB skips the endpoint and uses the cheap fallback.
+For chat approval, the state is the prompt-and-answer JSON and one `approve` noul asks whether the answer clearly
+approves the plan without a change, condition, question or hedge. A probability of at least 0.90 approves; the note is
+always null. Invalid answers are unusable. A failure or unusable answer signs nothing, with no fallback call.
 
-The judge tries its preferred model at most once, with no effort override and the cheap call limit. If that call fails
+For signals, the judge tries its preferred model at most once, with no effort override and the cheap call limit. If that call fails
 or returns an unusable typed answer, the resolved cheap judge answers once through the gateway instead. If discovery
 reports that model missing or non-language, use the next available model of that strength when one exists; otherwise
 call the resolved model. A configured judge strength changes that fallback. A pinned judge skips the preferred model and fallback. When no preferred call is made, the

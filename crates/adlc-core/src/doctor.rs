@@ -667,6 +667,16 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             "judge-endpoint: missing: ADLC_JUDGE_API_KEY is not set. Fix: set ADLC_JUDGE_API_KEY, or unset ADLC_JUDGE_URL."
         )?;
     }
+    if judge_key.is_some()
+        && std::env::var(adlc_models::judge_endpoint::URL_ENV)
+            .ok()
+            .is_none_or(|url| url.trim().is_empty())
+    {
+        writeln!(
+            out,
+            "judge-endpoint: missing: ADLC_JUDGE_URL is not set. Fix: set ADLC_JUDGE_URL, or unset ADLC_JUDGE_API_KEY."
+        )?;
+    }
     let mut roles = vec![
         ("planner".into(), Role::Planner),
         ("builder".into(), Role::Builder),

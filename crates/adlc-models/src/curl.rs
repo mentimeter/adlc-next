@@ -174,7 +174,7 @@ pub fn build_curl_get(
     build_request(key, base, path, None, timeout)
 }
 
-fn build_request(
+pub(crate) fn build_request(
     key: &ApiKey,
     base: &str,
     path: &str,
