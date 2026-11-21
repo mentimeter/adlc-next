@@ -27,4 +27,4 @@
 
 ## ❓ Unknowns
 
-<!-- Open gaps, follow-ups, or things the evals/docs still can't answer. -->
+<!-- Important and open gaps, follow-ups, or things the evals/docs still can't answer. Omit or say N/A if nothing applies. -->
