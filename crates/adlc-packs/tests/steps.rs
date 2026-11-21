@@ -59,6 +59,7 @@ struct Scenario {
     top: PathBuf,
     state: PathBuf,
     required: bool,
+    // Keep the guard last so its dependents drop first.
     _scratch: Option<adlc_conformance::fixture::Scratch>,
 }
 impl Scenario {

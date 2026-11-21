@@ -29,14 +29,83 @@ impl Drop for TestRoot {
     }
 }
 
+fn run_without_keep(name: &str) -> bool {
+    if std::env::var("ADLC_SCRATCH_UNKEPT_TEST").as_deref() == Ok(name) {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env("ADLC_SCRATCH_UNKEPT_TEST", name)
+        .env_remove("ADLC_KEEP_SCRATCH")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    true
+}
+
 #[test]
 fn removes_on_drop() {
+    if run_without_keep("removes_on_drop") {
+        return;
+    }
     let root = TestRoot::new();
     let scratch = Scratch::new(&root.0, "normal").unwrap();
     let path = scratch.path.clone();
     fs::write(path.join("file"), "fixture").unwrap();
     drop(scratch);
     assert!(!path.exists());
+}
+
+#[test]
+fn rejects_invalid_labels() {
+    let root = TestRoot::new();
+    fs::create_dir(root.0.join("foo")).unwrap();
+    for label in ["foo/", "foo\\", "a/b", "a\\b", ".", "..", ""] {
+        let error = Scratch::new(&root.0, label)
+            .err()
+            .unwrap_or_else(|| panic!("accepted invalid label {label:?}"));
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{label:?}");
+    }
+}
+
+#[test]
+fn missing_scratch_drops_silently() {
+    if let Some(which) = std::env::var_os("ADLC_SCRATCH_MISSING_CHILD") {
+        let root = TestRoot::new();
+        let base = root.0.join("base");
+        let scratch = Scratch::new(&base, "missing").unwrap();
+        fs::remove_dir(&scratch.path).unwrap();
+        if which == "base" {
+            fs::remove_dir(&base).unwrap();
+        }
+        drop(scratch);
+        return;
+    }
+    for which in ["scratch", "base"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "missing_scratch_drops_silently", "--nocapture"])
+            .env("ADLC_SCRATCH_MISSING_CHILD", which)
+            .env_remove("ADLC_KEEP_SCRATCH")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        assert!(
+            output.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]
@@ -51,6 +120,9 @@ fn creates_distinct_direct_children() {
 
 #[test]
 fn refuses_another_child_of_the_base() {
+    if run_without_keep("refuses_another_child_of_the_base") {
+        return;
+    }
     let root = TestRoot::new();
     let sibling = root.0.join("sibling");
     fs::create_dir(&sibling).unwrap();
@@ -65,6 +137,9 @@ fn refuses_another_child_of_the_base() {
 
 #[test]
 fn removes_on_panic() {
+    if run_without_keep("removes_on_panic") {
+        return;
+    }
     let root = TestRoot::new();
     let scratch = Scratch::new(&root.0, "panic").unwrap();
     let path = scratch.path.clone();
@@ -131,6 +206,9 @@ fn keeps_and_prints_on_drop_and_panic() {
 #[test]
 #[cfg(unix)]
 fn refuses_scratch_path_replaced_by_symlink() {
+    if run_without_keep("refuses_scratch_path_replaced_by_symlink") {
+        return;
+    }
     let root = TestRoot::new();
     let outside = root.0.join("outside");
     fs::create_dir(&outside).unwrap();
@@ -151,6 +229,9 @@ fn refuses_scratch_path_replaced_by_symlink() {
 
 #[test]
 fn refuses_path_outside_original_root() {
+    if run_without_keep("refuses_path_outside_original_root") {
+        return;
+    }
     let root = TestRoot::new();
     let base = root.0.join("base");
     let outside = root.0.join("outside");
@@ -179,6 +260,9 @@ fn refuses_symlink_base_with_trailing_dot() {
 #[test]
 #[cfg(unix)]
 fn refuses_base_replaced_by_symlink() {
+    if run_without_keep("refuses_base_replaced_by_symlink") {
+        return;
+    }
     let root = TestRoot::new();
     let base = root.0.join("base");
     let other = root.0.join("other");
@@ -198,6 +282,9 @@ fn refuses_base_replaced_by_symlink() {
 #[test]
 #[cfg(unix)]
 fn removes_folder_without_following_inner_symlink() {
+    if run_without_keep("removes_folder_without_following_inner_symlink") {
+        return;
+    }
     let root = TestRoot::new();
     let outside = root.0.join("outside");
     fs::create_dir(&outside).unwrap();

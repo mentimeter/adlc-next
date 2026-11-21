@@ -17,13 +17,17 @@ pub struct Scratch {
 impl Scratch {
     /// Makes a new empty folder under `base`, named after `label`.
     pub fn new(base: &Path, label: &str) -> io::Result<Self> {
-        if !matches!(
-            (
-                Path::new(label).components().next(),
-                Path::new(label).components().nth(1)
-            ),
-            (Some(Component::Normal(_)), None)
-        ) {
+        if label.is_empty()
+            || matches!(label, "." | "..")
+            || label.contains(['/', '\\'])
+            || !matches!(
+                (
+                    Path::new(label).components().next(),
+                    Path::new(label).components().nth(1)
+                ),
+                (Some(Component::Normal(_)), None)
+            )
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "scratch label must be a single folder name",
@@ -111,7 +115,9 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         if std::env::var_os("ADLC_KEEP_SCRATCH").as_deref() == Some(std::ffi::OsStr::new("1")) {
             eprintln!("kept scratch folder: {}", self.path.display());
-        } else if let Err(error) = self.remove() {
+        } else if let Err(error) = self.remove()
+            && error.kind() != io::ErrorKind::NotFound
+        {
             eprintln!(
                 "could not remove scratch folder {}: {error}",
                 self.path.display()

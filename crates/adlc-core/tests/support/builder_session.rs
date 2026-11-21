@@ -9,6 +9,7 @@ struct BuilderRun {
     run: String,
     serve: Serve,
     _stub: Stub,
+    // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
 }
 

@@ -8,6 +8,7 @@ pub struct Scenario {
     pub run: String,
     serve: Serve,
     sent: u32,
+    // Keep the guard last so its dependents drop first.
     _target_scratch: adlc_conformance::fixture::Scratch,
 }
 impl Scenario {
