@@ -12,12 +12,14 @@
         "command": "node .github/scripts/run-tests.ts"
       },
       {
-        "paths": ["crates/adlc-conformance/**", "docs/**"],
-        "command": "cargo test --offline -p adlc-conformance"
-      },
-      {
-        "paths": ["crates/adlc-core/**", "docs/**"],
-        "command": "cargo test --offline -p adlc-core"
+        "paths": [
+          "crates/adlc-conformance/**",
+          "crates/adlc-core/**",
+          "conformance/vectors/adapter/**",
+          "conformance/vectors/planning/**",
+          "docs/**"
+        ],
+        "command": "cargo test --offline -p adlc-conformance -p adlc-core"
       },
       {
         "paths": ["crates/adlc-evidence/**", "docs/decisions/**"],
