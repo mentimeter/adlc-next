@@ -124,9 +124,6 @@ pub trait Provider: Send + Sync {
     fn preferred_judge(&self) -> Option<(ModelId, String)> {
         None
     }
-    fn send_preferred_judge(&self, _request: &ModelRequest) -> Result<ModelReply, ProviderError> {
-        Err(ProviderError::NoKey)
-    }
     fn send_system_one(
         &self,
         _request: &ModelRequest,

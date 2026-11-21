@@ -86,8 +86,9 @@ line. Use the `adlc-next-user-config` skill to view or change personal settings.
 **Gateway key.** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode, not just in the
 terminal where you run doctor. An app started from the Dock may not see your shell profile. Starting it from a
 terminal where the key is set works. Without the key, provider reviews and the gateway fallback are unavailable.
-You can set `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` for a System One signal judge. Use `https://openrouter.ai/api`
-with an OpenRouter key, or `https://api.typesafe.ai` with a TypeSafe key. Optionally set `ADLC_JUDGE_MODEL`;
+You can set `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` for the System One signals and chat-approval judge endpoint.
+Set `ADLC_JUDGE_URL` to the HTTPS base, not the full endpoint URL. Use `https://openrouter.ai/api` with an OpenRouter
+key, or `https://api.typesafe.ai` with a TypeSafe key. Optionally set `ADLC_JUDGE_MODEL`;
 it defaults to `jev-latest`. A pinned judge wins. If no judge can answer, the core adds uncertain signals conservatively. If `/adlc-next` cannot start the core, the app does not see your PATH: set `ADLC_NEXT_BIN` to the
 binary's absolute path in the app's environment.
 See [if something stops](getting-started.md#if-something-stops) for more.

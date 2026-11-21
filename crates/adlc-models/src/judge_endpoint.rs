@@ -55,7 +55,10 @@ impl JudgeProvider {
             .filter(|value| !value.trim().is_empty());
         let endpoint_key = key.as_ref().and_then(|value| ApiKey::new(value.clone()));
         let endpoint = url.zip(key.and_then(ApiKey::new)).map(|(url, key)| {
-            let model = std::env::var(MODEL_ENV).unwrap_or_else(|_| "jev-latest".into());
+            let model = std::env::var(MODEL_ENV)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "jev-latest".into());
             let valid_model = !model.is_empty()
                 && model.len() <= 128
                 && !model.chars().any(|c| c.is_whitespace() || c.is_control());
@@ -73,7 +76,11 @@ impl JudgeProvider {
             let selected = ModelId::parse(&format!("judge-endpoint/{model}"))
                 .unwrap_or_else(|_| ModelId::parse("judge-endpoint/invalid").expect("valid id"));
             let base = url.trim_end_matches('/');
-            let base = base.strip_suffix("/v1").unwrap_or(base).to_owned();
+            let base = base
+                .strip_suffix("/v1/systemone")
+                .or_else(|| base.strip_suffix("/v1"))
+                .unwrap_or(base)
+                .to_owned();
             Endpoint {
                 base,
                 key,
@@ -300,10 +307,16 @@ impl Provider for JudgeProvider {
             let value: Value = serde_json::from_str(&text)
                 .map_err(|_| bad("The judge endpoint reply is not JSON.", None))?;
             let usage = value.get("usage").and_then(|u| {
+                let cost_usd = u["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+                let tokens_in = u["input_tokens"].as_u64();
+                let tokens_out = u["output_tokens"].as_u64();
+                if cost_usd.is_none() && (tokens_in.is_none() || tokens_out.is_none()) {
+                    return None;
+                }
                 Some(crate::Usage {
-                    tokens_in: u["input_tokens"].as_u64()?,
-                    tokens_out: u["output_tokens"].as_u64()?,
-                    cost_usd: u["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0),
+                    tokens_in: tokens_in.unwrap_or(0),
+                    tokens_out: tokens_out.unwrap_or(0),
+                    cost_usd,
                 })
             });
             let parsed = usage
@@ -314,6 +327,14 @@ impl Provider for JudgeProvider {
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("judge-endpoint/{}", endpoint.model));
+            let mut model = self.scrub(&model);
+            if model.len() > 128 {
+                let mut end = 128;
+                while !model.is_char_boundary(end) {
+                    end -= 1;
+                }
+                model.truncate(end);
+            }
             Ok(ModelReply {
                 answer: serde_json::json!({"answers": answers, "questions": ask.questions}),
                 usage: parsed,

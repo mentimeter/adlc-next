@@ -1726,8 +1726,8 @@ tools. The core calls it, not the main agent, at three points:
 
 **Proposed (#361).** A pinned judge uses the gateway. Otherwise, for signals and chat approval, when both `ADLC_JUDGE_URL` and
 `ADLC_JUDGE_API_KEY` are set, the judge posts to the System One endpoint at `<base>/v1/systemone` without a catalogue check.
-The HTTPS base may end in `/v1`, which is stripped once; loopback HTTP is for test fixtures only.
-`ADLC_JUDGE_MODEL` selects the endpoint model and defaults to `jev-latest`. Without both settings, use Jev when the
+The HTTPS base may end in `/v1` or `/v1/systemone`, which is stripped once; loopback HTTP is for test fixtures only.
+`ADLC_JUDGE_MODEL` selects the endpoint model and defaults to `jev-latest` when unset or empty. Without both settings, use Jev when the
 gateway lists it, otherwise the resolved cheap model. The signal state contains the request, files and truncation flag;
 each undecided signal gets a `noul` question. A probability below 0.20 means none, at least 0.70 means add, and the rest
 means unsure. An invalid signal answer falls back; state over 32 KiB skips the endpoint and uses the cheap fallback.

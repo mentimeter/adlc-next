@@ -4,6 +4,8 @@ use crate::{ModelReply, ModelRequest, Provider, ProviderError, Resolution};
 use serde_json::Value;
 use std::path::Path;
 
+const SYSTEM_ONE_STATE_LIMIT: usize = 32 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeSource {
     Pinned,
@@ -157,7 +159,7 @@ pub fn call_judge_with(
     }
     let first = if source == JudgeSource::Jev
         && provider.preferred_judge().is_some()
-        && ask.is_some_and(|ask| ask.state.len() > 32 * 1024)
+        && ask.is_some_and(|ask| ask.state.len() > SYSTEM_ONE_STATE_LIMIT)
     {
         JudgeAnswer {
             reply: Err(ProviderError::Transport {

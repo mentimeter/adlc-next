@@ -56,7 +56,7 @@ fn curl_shim(repo: &Path) -> PathBuf {
     program
 }
 
-fn check(bin: &Path, response: Response, signs: bool) {
+fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str) {
     let repo = fixture::Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
@@ -112,10 +112,12 @@ fn check(bin: &Path, response: Response, signs: bool) {
         .args(["approve", "--chat"])
         .env(
             "ADLC_JUDGE_URL",
-            endpoint.url().replacen("http://", "https://", 1),
+            format!("{}{suffix}", endpoint.url().trim_end_matches("/v1"))
+                .replacen("http://", "https://", 1),
         )
         .env("ADLC_CURL", curl)
         .env("ADLC_JUDGE_API_KEY", &key)
+        .env("ADLC_JUDGE_MODEL", model)
         .env("AI_GATEWAY_API_KEY", &key)
         .env("ADLC_AI_GATEWAY_URL", gateway.url())
         .stdin(Stdio::piped())
@@ -135,6 +137,14 @@ fn check(bin: &Path, response: Response, signs: bool) {
     assert_eq!(requests.len(), 1, "{reply}");
     assert_eq!(requests[0].path, "/v1/systemone");
     let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(
+        body["model"],
+        if model.trim().is_empty() {
+            "jev-latest"
+        } else {
+            model
+        }
+    );
     let state: Value = serde_json::from_str(body["state"].as_str().unwrap()).unwrap();
     assert_eq!(
         state,
@@ -177,7 +187,30 @@ fn system_one_chat_approval_signs_at_095() {
     let Some(bin) = core::bin_or_skip("system_one_chat_approval_signs_at_095") else {
         return;
     };
-    check(&bin, response(0.95), true);
+    check(&bin, response(0.95), true, "acme/endpoint", "/v1");
+}
+
+#[test]
+fn system_one_chat_approval_empty_model_uses_default() {
+    let Some(bin) = core::bin_or_skip("system_one_chat_approval_empty_model_uses_default") else {
+        return;
+    };
+    check(&bin, response(0.95), true, "", "/v1");
+}
+
+#[test]
+fn system_one_chat_approval_full_endpoint_url_is_normalized() {
+    let Some(bin) = core::bin_or_skip("system_one_chat_approval_full_endpoint_url_is_normalized")
+    else {
+        return;
+    };
+    check(
+        &bin,
+        response(0.95),
+        true,
+        "acme/endpoint",
+        "/v1/systemone/",
+    );
 }
 
 #[test]
@@ -185,7 +218,7 @@ fn system_one_chat_approval_refuses_at_05() {
     let Some(bin) = core::bin_or_skip("system_one_chat_approval_refuses_at_05") else {
         return;
     };
-    check(&bin, response(0.5), false);
+    check(&bin, response(0.5), false, "acme/endpoint", "/v1");
 }
 
 #[test]
@@ -194,5 +227,11 @@ fn system_one_chat_approval_refuses_http_500_without_fallback() {
     else {
         return;
     };
-    check(&bin, Response::text(500, "unavailable".into()), false);
+    check(
+        &bin,
+        Response::text(500, "unavailable".into()),
+        false,
+        "acme/endpoint",
+        "/v1",
+    );
 }
