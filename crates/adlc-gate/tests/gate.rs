@@ -706,7 +706,7 @@ fn several_tickets_finding_names_its_next_action() {
     assert_ticket_finding(
         &f,
         "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.",
-        "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.",
+        "Keep only one run's ticket.json changed on this branch, then retry verify.",
     );
 }
 

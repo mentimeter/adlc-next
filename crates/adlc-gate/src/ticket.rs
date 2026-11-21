@@ -17,7 +17,11 @@ pub(crate) fn find(top: &Path, head: &str, diff: &Diff) -> Result<(String, Value
     let [(id, path)] = paths.as_slice() else {
         return Err(Error {
             message: "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.".into(),
-            next: "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.".into(),
+            next: if paths.is_empty() {
+                "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode."
+            } else {
+                "Keep only one run's ticket.json changed on this branch, then retry verify."
+            }.into(),
         });
     };
     let bytes = git::file(top, head, path)?.ok_or_else(|| Error {
