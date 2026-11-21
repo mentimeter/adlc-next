@@ -1214,6 +1214,10 @@ it ends its turn. While away answers are on, the packet prefers chat or a page t
 arms the wake. **Proposed (#502).** The packet may offer the harness form described under `questionPrompt` below.
 Irrelevant questions do not load settings; a broken settings file never blocks the owner's own answer.
 `status` exposes current `awayAnswers`, including each answer's time.
+**Proposed (#375).** A failed take keeps the answers it already saved. An unscheduled `turn-ended` reports them and
+the failure as a nudge within the step's nudge budget; a scheduled wake stays silent and uses no budget. `next`,
+`done`, `answer` and `status` return the failure and keep the saved answers. An older run missing the original
+question refuses replacement and asks for a new run.
 
 **Proposed (#501). Reading an answer.** For a question with options, `answer` accepts an option's text, ignoring
 surrounding whitespace and case, and records the text as sent. For a planner question (`D<n>`), it also accepts an
@@ -2484,7 +2488,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   A `turn-ended` reply may include `wakeAfterMs`, the remaining wait for the earliest eligible planning question.
   The adapter calls `turn-ended` with `wake: true` after that interval, with no policy of its own.
   A scheduled wake never falls through to ordinary step nudges or uses their budget, including after an owner answer.
-  Away-off or irrelevant requests keep the normal silent or step-nudge behaviour, including with unreadable settings.
+  Away-off or irrelevant requests keep the normal silent or step-nudge behaviour, including with unreadable settings;
+  **Proposed (#375):** unreadable settings with a relevant planning question are reported as an away failure.
   When the core takes an away
   answer, `nudge` lists the answers and asks the agent to call `next`. This nudge does not use the three-nudge budget.
 - **When the core cannot start or fails, known reads pass.** As an exception to the rule that the adapter holds no

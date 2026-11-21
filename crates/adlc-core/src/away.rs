@@ -91,6 +91,11 @@ pub(crate) fn write_answer(
     Ok(())
 }
 
+pub(crate) struct AwayTakeError {
+    pub taken: Vec<Answer>,
+    pub refusal: Refusal,
+}
+
 impl Engine {
     fn eligible_away_questions(
         &self,
@@ -156,12 +161,17 @@ impl Engine {
         st: &mut RunState,
         repo: &Repo,
         except: Option<&str>,
-    ) -> Result<Vec<Answer>, Refusal> {
+    ) -> Result<Vec<Answer>, AwayTakeError> {
         let questions = self.eligible_away_questions(st, repo, except);
         if questions.is_empty() {
             return Ok(vec![]);
         }
-        let setting = Settings::load()?.owner_away;
+        let setting = Settings::load()
+            .map_err(|refusal| AwayTakeError {
+                taken: vec![],
+                refusal,
+            })?
+            .owner_away;
         let Some(delay) = delay(&setting) else {
             return Ok(vec![]);
         };
@@ -192,7 +202,10 @@ impl Engine {
             let before = st.clone();
             if let Err(error) = self.record_owner_answer(st, repo, index, text, AnswerBy::Away) {
                 *st = before;
-                return Err(error);
+                return Err(AwayTakeError {
+                    taken,
+                    refusal: error,
+                });
             }
             let answer = st
                 .answers
@@ -200,9 +213,23 @@ impl Engine {
                 .find(|a| a.question == question.id)
                 .unwrap()
                 .clone();
-            state::save_atomic(&dir, st).map_err(io)?;
-            state::append_log(&dir, &json!({"ts":answer.at,"event":"away-answer","question":answer.question,"answer":answer.text,"setting":setting})).map_err(io)?;
-            taken.push(answer);
+            if let Err(error) = state::save_atomic(&dir, st) {
+                *st = before;
+                return Err(AwayTakeError {
+                    taken,
+                    refusal: io(error),
+                });
+            }
+            taken.push(answer.clone());
+            if let Err(error) = state::append_log(
+                &dir,
+                &json!({"ts":answer.at,"event":"away-answer","question":answer.question,"answer":answer.text,"setting":setting}),
+            ) {
+                return Err(AwayTakeError {
+                    taken,
+                    refusal: io(error),
+                });
+            }
         }
         Ok(taken)
     }
@@ -280,7 +307,11 @@ impl Engine {
             ));
         }
         let question = st.planning_questions.get(id).cloned().ok_or_else(|| {
-            io("the original planning question is missing; restore the run state")
+            Refusal::new(
+                "away-question-missing",
+                "This run started before away answers kept their questions, so this away answer cannot be replaced.",
+                "Start a new run for the changed requirement.",
+            )
         })?;
         let chosen = Self::check_answer_options(&question, text)?;
         let text = chosen.text.as_str();

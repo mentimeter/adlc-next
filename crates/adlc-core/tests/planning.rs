@@ -1371,6 +1371,37 @@ fn planner_cannot_relabel_an_away_answer_as_the_owner() {
 }
 
 #[test]
+fn old_away_answer_without_original_question_refuses_without_changes() {
+    let (mut model, run) = away_model("away-old-question", "5m");
+    age_question(&model, &run);
+    model.one(Call::send("next"));
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let state_path = dir.join("state.json");
+    let mut state = run_state(&model, &run);
+    state.as_object_mut().unwrap().remove("planning_questions");
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let ticket_path = model.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let paths = [state_path, ticket_path, dir.join("log.jsonl")];
+    let before: Vec<_> = paths
+        .iter()
+        .map(|path| std::fs::read(path).unwrap())
+        .collect();
+    let reply = answer(&mut model, "D1", "TSV");
+    assert_refusal(&reply, "away-question-missing");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "This run started before away answers kept their questions, so this away answer cannot be replaced."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Start a new run for the changed requirement."
+    );
+    for (path, bytes) in paths.iter().zip(before) {
+        assert_eq!(std::fs::read(path).unwrap(), bytes, "{}", path.display());
+    }
+}
+
+#[test]
 fn late_owner_answer_replaces_an_away_answer() {
     let (mut model, run) = away_model("away-replace", "5m");
     age_question(&model, &run);
