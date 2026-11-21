@@ -1,15 +1,16 @@
 use super::*;
 use crate::{engine::Engine, steps, testutil};
 
-fn fixture() -> (Repo, String) {
+fn fixture() -> (Repo, String, crate::settings::TestSettingsGuard) {
     let top = testutil::temp_repo("confirmation-security");
+    let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
     let engine = Engine::new(top.clone(), steps::stubs());
     let started = engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
     let run = started["run"]
         .as_str()
         .unwrap_or_else(|| panic!("{started}"))
         .to_owned();
-    (crate::git::discover(&top).unwrap(), run)
+    (crate::git::discover(&top).unwrap(), run, settings)
 }
 
 fn setting(repo: &Repo) -> Value {
@@ -53,7 +54,7 @@ fn assert_superseded(reply: &Value) {
 
 #[test]
 fn security_setting_counter_reset_refuses_without_changing_the_setting() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let before = crate::settings::list(&repo.top).unwrap();
     let prompt = ask(&repo, setting(&repo));
     replace_after_consumption(&repo);
@@ -63,7 +64,7 @@ fn security_setting_counter_reset_refuses_without_changing_the_setting() {
 
 #[test]
 fn security_archive_counter_reset_refuses_without_creating_folders() {
-    let (repo, run) = fixture();
+    let (repo, run, _settings) = fixture();
     let dir = state::run_dir(&repo.common_dir, &run);
     let mut st = state::load(&repo.common_dir, &run).unwrap();
     st.status = RunStatus::Stopped;
@@ -118,7 +119,7 @@ fn prepare_review(repo: &Repo, run: &str) {
 
 #[test]
 fn security_team_review_counter_reset_refuses_without_writing_state() {
-    let (repo, run) = fixture();
+    let (repo, run, _settings) = fixture();
     prepare_review(&repo, &run);
     let dir = state::run_dir(&repo.common_dir, &run);
     let before = std::fs::read(dir.join("state.json")).unwrap();
@@ -133,7 +134,7 @@ fn security_team_review_counter_reset_refuses_without_writing_state() {
 
 #[test]
 fn security_deleted_counter_at_late_check_refuses() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     install_after_consume_hook(Box::new(move || {
@@ -144,7 +145,7 @@ fn security_deleted_counter_at_late_check_refuses() {
 
 #[test]
 fn security_missing_counter_recovers_existing_pending_generation() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let pending = dir.join(name("owner"));
@@ -162,7 +163,7 @@ fn security_missing_counter_recovers_existing_pending_generation() {
 #[test]
 fn security_counter_link_is_refused() {
     use std::os::unix::fs::symlink;
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("counter");
     std::fs::write(&outside, "1").unwrap();
@@ -174,7 +175,7 @@ fn security_counter_link_is_refused() {
 #[test]
 fn security_pending_link_is_refused() {
     use std::os::unix::fs::symlink;
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let pending = folder(&repo).unwrap().join(name("owner"));
     let outside = repo.top.join("pending");
@@ -195,7 +196,7 @@ fn security_pending_link_is_refused() {
 #[test]
 fn security_counter_tmp_link_is_refused_without_truncation() {
     use std::os::unix::fs::symlink;
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("sentinel");
     std::fs::write(&outside, "unchanged").unwrap();
@@ -211,7 +212,7 @@ fn security_counter_tmp_link_is_refused_without_truncation() {
 
 #[test]
 fn security_failed_temp_write_is_cleaned_and_request_can_retry() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     install_after_temp_create_hook(Box::new(|_| {
@@ -228,7 +229,7 @@ fn security_failed_temp_write_is_cleaned_and_request_can_retry() {
 
 #[test]
 fn security_preexisting_temp_file_is_refused_and_preserved() {
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     std::fs::write(&temporary, "unchanged").unwrap();
@@ -241,7 +242,7 @@ fn security_preexisting_temp_file_is_refused_and_preserved() {
 #[test]
 fn security_failed_temp_write_preserves_replaced_link() {
     use std::os::unix::fs::symlink;
-    let (repo, _) = fixture();
+    let (repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     let outside = repo.top.join("sentinel");
@@ -280,7 +281,7 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
             json!("not-ticket"),
             json!(42),
         ] {
-            let (repo, run) = fixture();
+            let (repo, run, _settings) = fixture();
             if kind == "skip-team-review" {
                 prepare_review(&repo, &run);
             }
@@ -359,7 +360,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
         json!("not-ticket"),
         json!(42),
     ] {
-        let (repo, run) = fixture();
+        let (repo, run, _settings) = fixture();
         let before =
             std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
         let pending = json!({"session":"owner", "run":invalid});
@@ -390,7 +391,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
 #[test]
 fn pending_run_security_valid_actions_and_runless_setting_still_work() {
     for kind in ["stop", "skip-team-review", "setting"] {
-        let (repo, run) = fixture();
+        let (repo, run, _settings) = fixture();
         if kind == "skip-team-review" {
             prepare_review(&repo, &run);
         }

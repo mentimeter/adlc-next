@@ -1258,6 +1258,8 @@ mod serialization_tests {
     #[test]
     fn newer_request_after_consumption_refuses_the_old_action() {
         let top = testutil::temp_repo("confirmation-serialization");
+        let settings_path = top.join("personal-settings.json");
+        let _settings = crate::settings::test_settings(&settings_path);
         let engine = Engine::new(top.clone(), steps::stubs());
         let started =
             engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
@@ -1273,6 +1275,7 @@ mod serialization_tests {
         let (resume_tx, resume_rx) = mpsc::channel();
         let old_repo = repo.clone();
         let old = thread::spawn(move || {
+            let _settings = crate::settings::test_settings(&settings_path);
             install_after_consume_hook(Box::new(move || {
                 ready_tx.send(()).unwrap();
                 resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();

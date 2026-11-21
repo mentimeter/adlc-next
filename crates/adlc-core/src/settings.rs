@@ -402,11 +402,104 @@ fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Opt
         None => home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json")),
     }
 }
+#[cfg(test)]
+thread_local! {
+    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static TEST_DEFAULT_PATH: PathBuf = crate::testutil::temp_dir("personal-settings").join("settings.json");
+}
+
+#[cfg(test)]
+pub(crate) struct TestSettingsGuard {
+    previous: Option<PathBuf>,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(test)]
+impl Drop for TestSettingsGuard {
+    fn drop(&mut self) {
+        TEST_PATH.with(|slot| *slot.borrow_mut() = self.previous.take());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_settings(path: &Path) -> TestSettingsGuard {
+    let previous = TEST_PATH.with(|slot| slot.replace(Some(path.to_owned())));
+    TestSettingsGuard {
+        previous,
+        _not_send: std::marker::PhantomData,
+    }
+}
+
 pub(crate) fn configured_path() -> Option<PathBuf> {
-    personal_path(
-        std::env::var_os("ADLC_NEXT_SETTINGS"),
-        std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
-    )
+    #[cfg(test)]
+    {
+        Some(TEST_PATH.with(|slot| {
+            slot.borrow()
+                .clone()
+                .unwrap_or_else(|| TEST_DEFAULT_PATH.with(Clone::clone))
+        }))
+    }
+    #[cfg(not(test))]
+    {
+        personal_path(
+            std::env::var_os("ADLC_NEXT_SETTINGS"),
+            std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
+        )
+    }
+}
+
+#[cfg(test)]
+mod test_path_tests {
+    use super::*;
+
+    #[test]
+    fn configured_path_never_defaults_to_personal_home_settings() {
+        let home = std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" });
+        let personal = home.map(|home| PathBuf::from(home).join(".config/adlc/settings.json"));
+        assert!(configured_path().is_some());
+        assert_ne!(configured_path(), personal);
+    }
+
+    #[test]
+    fn test_settings_paths_are_isolated_across_threads() {
+        let dir = crate::testutil::temp_dir("settings-thread-isolation");
+        let first = dir.join("first.json");
+        let second = dir.join("second.json");
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for path in [&first, &second] {
+                let barrier = &barrier;
+                let dir = &dir;
+                scope.spawn(move || {
+                    let _guard = test_settings(path);
+                    barrier.wait();
+                    assert_eq!(configured_path().as_deref(), Some(path.as_path()));
+                    set(dir, "approval.express", "true").unwrap();
+                });
+            }
+        });
+        assert!(Settings::read(&first).unwrap().approval_express);
+        assert!(Settings::read(&second).unwrap().approval_express);
+    }
+
+    #[test]
+    fn test_settings_restores_previous_path_even_on_panic() {
+        let default = configured_path();
+        let outer = Path::new("outer-settings.json");
+        let inner = Path::new("inner-settings.json");
+        {
+            let _guard = test_settings(outer);
+            assert_eq!(configured_path().as_deref(), Some(outer));
+            let result = std::panic::catch_unwind(|| {
+                let _guard = test_settings(inner);
+                assert_eq!(configured_path().as_deref(), Some(inner));
+                panic!("synthetic panic");
+            });
+            assert!(result.is_err());
+            assert_eq!(configured_path().as_deref(), Some(outer));
+        }
+        assert_eq!(configured_path(), default);
+    }
 }
 pub(crate) fn first_title_line(text: &str) -> &str {
     text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
