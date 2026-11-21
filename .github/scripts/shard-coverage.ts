@@ -52,8 +52,8 @@ function unescapeXml(value: string): string {
   });
 }
 
-// Nextest documents one testsuite per binary and its example uses the binary ID
-// as the suite name, and the test name as the testcase name. Verify against CI output.
+// Nextest writes one testsuite per binary, named by its binary ID, and names each
+// testcase by its test name, as checked against nextest 0.9.151 output.
 function junitTests(xml: string): Counts {
   const counts: Counts = new Map();
   const stack: { name: string; suite?: string }[] = [];
