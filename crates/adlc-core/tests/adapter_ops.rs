@@ -412,7 +412,7 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":model.nonces()}).to_string().as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
     let approved: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(approved["ok"], true, "{approved}");
