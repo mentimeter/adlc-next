@@ -91,7 +91,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use existing tests, scripts or tracked files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, write for a product manager: plain words. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Checks use tracked tests/scripts/files, not run-folder fixtures. Checks may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -107,7 +107,6 @@ spec.md:
 
 ## Appendix
 ### Changes
-<paths/code/commands>
 ### Implementation choices
 ### Test plan
 <CI-installed tools; filters reject `--`>
@@ -172,7 +171,7 @@ pub(crate) fn issue_brief(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Give one recommended option matching byte for byte and a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
+        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Recommend one option verbatim with a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
         1,
     );
     render(&template)
@@ -316,12 +315,14 @@ fn check_with_ticket_write(
         .collect();
     let current;
     let is_approval = matches!(stage, Stage::Approval);
-    if is_approval {
-        match covered_plan(ctx.top, ctx.run)
-            .and_then(|covered| Ok((covered, has_approval_for(ctx.top, ctx.run, ctx.eval)?)))
-        {
-            Ok((covered, valid)) => {
-                current = format!("approval-{}", &covered.hash()[7..19]);
+    let covered = covered_plan(ctx.top, ctx.run).and_then(|covered| {
+        let digest = covered.hash();
+        has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &digest).map(|valid| (digest, valid))
+    });
+    let approved_digest = match covered {
+        Ok((digest, valid)) => {
+            if is_approval {
+                current = format!("approval-{}", &digest[7..19]);
                 answers.retain(|(id, text)| {
                     *id != current || !text.trim().eq_ignore_ascii_case("approve")
                 });
@@ -329,21 +330,23 @@ fn check_with_ticket_write(
                     answers.push((&current, "approve"));
                 }
             }
-            Err(e) => {
-                return Outcome::NotReady {
-                    message: e.message,
-                    next: e.next,
-                };
-            }
+            valid.then_some(digest)
         }
-    }
-    let checked = plan::check_step(
+        Err(e) if is_approval => {
+            return Outcome::NotReady {
+                message: e.message,
+                next: e.next,
+            };
+        }
+        Err(_) => None,
+    };
+    let checked = plan::check_step_with_coverage(
         ctx.top,
         ctx.run,
         ctx.state_dir,
         &answers,
         &Lookup::from_env(ctx.top),
-        stage,
+        (stage, approved_digest.as_deref()),
         ticket_written,
     );
     // A refused write must not be followed by draft acceptance: that would seal
@@ -853,6 +856,45 @@ pub(crate) mod tests {
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
+    }
+
+    #[test]
+    fn issue_fallback_recommends_one_option_verbatim() {
+        let dispatch = Dispatch {
+            role: "planner".into(),
+            model: None,
+            effort: None,
+            brief: BRIEF,
+            input: None,
+        };
+        let brief = (1..150)
+            .find_map(|words| {
+                let result = issue_brief(
+                    &dispatch,
+                    RUN,
+                    &"word ".repeat(500),
+                    std::path::Path::new("state"),
+                    &"shape ".repeat(words),
+                    BRIEF,
+                    "",
+                );
+                (result.contains("Check requirements against code and tests/docs.")
+                    && word_count(&result) <= MAX_BRIEF_WORDS)
+                    .then_some(result)
+            })
+            .expect("bounded fallback");
+        assert!(
+            brief.contains("Recommend one option verbatim with a one-line reason"),
+            "{brief}"
+        );
+    }
+
+    #[test]
+    fn planner_brief_requests_scannable_outcomes() {
+        assert!(BRIEF.contains(
+            "Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line."
+        ));
+        assert!(BRIEF.contains("Each Done-when outcome's first line reads alone."));
     }
 
     #[test]

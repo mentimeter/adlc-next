@@ -192,6 +192,20 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/spec-readability.jsonl",
+        id_prefix: "spec-readability.",
+        fields: &[
+            req("intent", Ty::Str),
+            opt("target", Ty::OneOf(&["Out of scope"])),
+            req("existingWork", Ty::Bool),
+            req(
+                "expect",
+                Ty::OneOf(&["accept", "sentence", "paragraph", "item", "sub-list"]),
+            ),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "planning/validation-retry.jsonl",
         id_prefix: "validation-retry.",
         fields: &[

@@ -349,11 +349,61 @@ pub fn check_step(
     stage: Stage,
     ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Result<Progress, CheckError> {
+    check_step_with_coverage(
+        top,
+        run,
+        state_dir,
+        answers,
+        lookup,
+        (stage, None),
+        ticket_written,
+    )
+}
+
+/// The supplied digest must come from a core-verified approval.
+pub fn check_step_with_coverage(
+    top: &Path,
+    run: &str,
+    state_dir: &Path,
+    answers: &[(&str, &str)],
+    lookup: &program::Lookup,
+    (stage, approved_digest): (Stage, Option<&str>),
+    ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
+) -> Result<Progress, CheckError> {
     let mut plan = check_plan(top, run, lookup)?;
+    let approved = approved_digest
+        == Some(
+            approval::covered_ticket(&plan.spec, &plan.ticket)
+                .hash()
+                .as_str(),
+        );
+    if !approved {
+        let problems = plan
+            .spec
+            .check_readability(plan.ticket.get("existingWork").is_some());
+        if !problems.is_empty() {
+            return Err(problems.into());
+        }
+    }
     if matches!(stage, Stage::Questions) {
         let questions = questions(&plan)?;
         sync_answers(&plan, state_dir, &questions, answers, ticket_written)?;
         plan.ticket = ticket::load(&plan.change_dir.join("ticket.json"), run)?;
+        if approved
+            && approved_digest
+                != Some(
+                    approval::covered_ticket(&plan.spec, &plan.ticket)
+                        .hash()
+                        .as_str(),
+                )
+        {
+            let problems = plan
+                .spec
+                .check_readability(plan.ticket.get("existingWork").is_some());
+            if !problems.is_empty() {
+                return Err(problems.into());
+            }
+        }
         let pending: Vec<_> = questions
             .into_iter()
             .filter(|q| !answers.iter().any(|(id, _)| *id == q.id))
