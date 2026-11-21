@@ -522,7 +522,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `base-proof` (**Proposed #324**) | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
-| `mutation` | Strengthens tests that mutants survive | No surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -739,6 +739,16 @@ change.
 **Proposed (#324).** After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` freezes deleted
 tests as absent too. Even without required tests, its passing statement is required before build or static checks;
 skip preparation cannot replace it.
+
+Before the baseline, mutation lints new test files added since build and not already frozen. It uses the opted-in pack
+lint rules and always-on common rules, as at `test-first`; a replaced lint check uses only common rules in process.
+An error finding refuses the step without changing the freeze. A reasoned ignore is accepted and listed for review.
+A deadline cut returns progress and asks the builder to call done again, without freezing. The run remembers each clean
+file by its bytes' digest, the lint assets and the binary version; an edited file or changed key is checked again.
+The conformance checks are `mutation_new_test_lint_error_refuses_without_freezing`,
+`mutation_new_test_pack_lint_error_refuses_without_freezing`, `mutation_new_test_reasoned_lint_ignore_passes_and_freezes`,
+`mutation_lint_cut_records_clean_files_and_resumes` and `mutation_lint_rechecks_an_edited_recorded_file` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 The mutation step's budget is a hard deadline: the start of the check plus the 540 s step budget. The baseline and
 every `syntaxCheck`, including on resumed calls, share that deadline. Every mutant, the first included, receives

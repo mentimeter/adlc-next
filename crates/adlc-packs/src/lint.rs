@@ -6,7 +6,8 @@ use crate::{
 };
 use adlc_lint::{COMMON_RULES, Doc, ENGINE_IDS, Grammar, Input, Limits, Linter};
 pub use adlc_lint::{Report, Severity};
-use std::{collections::BTreeSet, path::Path, process::Stdio};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, path::Path, process::Stdio, time::Instant};
 
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
@@ -41,7 +42,11 @@ pub(crate) fn document(pack: &Pack, file: &str) -> Result<Doc, PackError> {
     })
 }
 
-fn load(mut docs: Vec<Doc>, inputs: &[Input]) -> Result<(Linter, BTreeSet<String>), PackError> {
+fn load(
+    mut docs: Vec<Doc>,
+    inputs: &[Input],
+    deadline: Option<Instant>,
+) -> Result<Option<(Linter, BTreeSet<String>)>, PackError> {
     docs.push(Doc {
         source: "common".into(),
         text: COMMON_RULES.into(),
@@ -64,9 +69,12 @@ fn load(mut docs: Vec<Doc>, inputs: &[Input]) -> Result<(Linter, BTreeSet<String
             }
         }
     }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Ok(None);
+    }
     let linter = Linter::load_for(docs, inputs).map_err(|e| PackError::new(e.message, e.next))?;
     known.extend(linter.ids());
-    Ok((linter, known))
+    Ok(Some((linter, known)))
 }
 
 fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: &[Pack]) -> Input {
@@ -85,7 +93,7 @@ pub(crate) fn run(
     snapshot: &mut ChangeSnapshot<'_>,
     docs: Vec<Doc>,
 ) -> Result<Report, PackError> {
-    run_files(top, snapshot, docs, &snapshot.paths.clone())
+    run_files(top, snapshot, docs, &snapshot.paths.clone(), None)
 }
 
 pub(crate) fn run_files(
@@ -93,10 +101,45 @@ pub(crate) fn run_files(
     snapshot: &mut ChangeSnapshot<'_>,
     docs: Vec<Doc>,
     paths: &[String],
+    deadline: Option<Instant>,
+) -> Result<Report, PackError> {
+    run_files_inner(top, Some(snapshot), docs, paths, deadline, None)
+}
+
+pub(crate) fn run_new_test(
+    top: &Path,
+    docs: Vec<Doc>,
+    path: &String,
+    digest: &str,
+    deadline: Instant,
+) -> Result<Report, PackError> {
+    run_files_inner(
+        top,
+        None,
+        docs,
+        std::slice::from_ref(path),
+        Some(deadline),
+        Some(digest),
+    )
+}
+
+fn run_files_inner(
+    top: &Path,
+    mut snapshot: Option<&mut ChangeSnapshot<'_>>,
+    docs: Vec<Doc>,
+    paths: &[String],
+    deadline: Option<Instant>,
+    expected: Option<&str>,
 ) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
     let mut inputs = Vec::new();
     'files: for path in paths {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(Report {
+                cut: Some(path.clone()),
+                ..Report::default()
+            });
+        }
         let mut full = top.to_path_buf();
         let mut components = Path::new(&path).components().peekable();
         while let Some(component) = components.next() {
@@ -118,14 +161,43 @@ pub(crate) fn run_files(
                 }
             }
         }
-        let changed = snapshot.changed_lines(path)?;
+        // Mutation's new tests have no base file, so every line is changed.
+        // Avoid starting a separate, unbounded Git diff inside its deadline.
+        let changed = if expected.is_some() {
+            None
+        } else {
+            snapshot
+                .as_deref_mut()
+                .expect("changed-file snapshot")
+                .changed_lines(path)?
+        };
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Ok(Report {
+                cut: Some(path.clone()),
+                ..Report::default()
+            });
+        }
         let bytes = std::fs::read(top.join(path)).map_err(|e| {
             PackError::new(
                 format!("Cannot read `{path}` for lint: {e}."),
                 "Make the changed file readable, then call done.",
             )
         })?;
-        let renamed_from = snapshot.renamed_from(path, &bytes)?;
+        if expected.is_some_and(|digest| format!("{:x}", Sha256::digest(&bytes)) != digest) {
+            return Err(PackError::new(
+                format!("New test `{path}` changed before lint read it."),
+                "Keep the new tests unchanged while checks run, then call done again.",
+            )
+            .with_cause("code-changed"));
+        }
+        let renamed_from = if expected.is_some() {
+            None
+        } else {
+            snapshot
+                .as_deref_mut()
+                .expect("changed-file snapshot")
+                .renamed_from(path, &bytes)?
+        };
         let mut input = input(path.clone(), bytes, changed, packs);
         input.renamed_from = renamed_from.map(|from| {
             let test = packs.iter().any(|pack| pack.is_test(&from));
@@ -133,8 +205,38 @@ pub(crate) fn run_files(
         });
         inputs.push(input);
     }
-    let (mut linter, known) = load(docs, &inputs)?;
-    Ok(linter.lint(&inputs, &known, &Limits::default()))
+    if expected.is_some() && inputs.is_empty() {
+        return Err(PackError::new(
+            "A new test disappeared or became a link before lint read it.",
+            "Restore the regular test file, then call done again.",
+        )
+        .with_cause("code-changed"));
+    }
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline)
+        && let Some(input) = inputs.first()
+    {
+        return Ok(Report {
+            cut: Some(input.path.clone()),
+            ..Report::default()
+        });
+    }
+    let Some((mut linter, known)) = load(docs, &inputs, deadline)? else {
+        return Ok(Report {
+            cut: inputs
+                .first()
+                .map(|input| input.path.clone())
+                .or_else(|| paths.first().cloned()),
+            ..Report::default()
+        });
+    };
+    Ok(linter.lint(
+        &inputs,
+        &known,
+        &Limits {
+            deadline,
+            ..Limits::default()
+        },
+    ))
 }
 
 /// Read the reviewed object tree, never a working file or a run-folder report.
@@ -189,11 +291,14 @@ pub fn for_review(
             }
         }
     }
-    let (mut linter, known) = load(docs, &inputs)?;
+    let (mut linter, known) = load(docs, &inputs, None)?.expect("no lint deadline");
     Ok(linter.lint(&inputs, &known, &Limits::default()))
 }
 
 pub(crate) fn failure(report: &Report) -> Option<String> {
+    if let Some(path) = &report.cut {
+        return Some(format!("adlc-lint did not finish checking `{path}`."));
+    }
     let findings: Vec<_> = report
         .findings
         .iter()

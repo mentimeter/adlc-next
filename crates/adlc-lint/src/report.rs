@@ -66,11 +66,13 @@ pub struct Report {
     pub ignores: Vec<Ignore>,
     pub listed: Vec<ListedFinding>,
     pub skipped: Vec<Skipped>,
+    /// First input that was not fully checked before the deadline.
+    pub cut: Option<String>,
 }
 
 impl Report {
     pub fn passes(&self) -> bool {
-        self.findings.iter().all(|f| f.severity != Severity::Error)
+        self.cut.is_none() && self.findings.iter().all(|f| f.severity != Severity::Error)
     }
 
     pub fn to_json(&self) -> serde_json::Value {

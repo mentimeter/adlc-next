@@ -8,7 +8,11 @@ mod rules;
 mod text;
 
 pub use report::{Finding, Ignore, Listed, ListedFinding, Report, Severity, Skipped};
-use std::{collections::BTreeSet, fmt, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fmt,
+    time::{Duration, Instant},
+};
 
 pub const COMMON_RULES: &str = include_str!("../rules/common.json");
 pub const ENGINE_IDS: &[&str] = &["ignore-needs-reason", "ignore-unused", "lint-incomplete"];
@@ -43,6 +47,7 @@ pub struct Limits {
     pub parse: Duration,
     pub query: Duration,
     pub text_bytes: usize,
+    pub deadline: Option<Instant>,
 }
 
 impl Default for Limits {
@@ -51,6 +56,7 @@ impl Default for Limits {
             parse: Duration::from_secs(5),
             query: Duration::from_secs(5),
             text_bytes: 4 * 1024 * 1024,
+            deadline: None,
         }
     }
 }
@@ -304,7 +310,11 @@ impl Linter {
             .chain(ENGINE_IDS.iter().map(|s| s.to_string()))
             .collect();
         let mut report = Report::default();
-        for input in inputs {
+        'inputs: for input in inputs {
+            if expired(limits.deadline) {
+                report.cut = Some(input.path.clone());
+                break;
+            }
             let renamed_from = input.renamed_from.as_ref().map(|(path, test)| Input {
                 path: path.clone(),
                 bytes: Vec::new(),
@@ -313,12 +323,17 @@ impl Linter {
                 renamed_from: None,
             });
             let mut hits = Vec::new();
+            let mut input_report = Report::default();
             let mut budget = limits.query;
             let mut incomplete = false;
             let mut oversized_error = false;
             let mut oversized_advice = false;
             let mut oversized_text = false;
             for doc in &mut self.docs {
+                if expired(limits.deadline) {
+                    report.cut = Some(input.path.clone());
+                    break 'inputs;
+                }
                 if !adlc_paths::glob::any_match(&doc.files, &input.path) {
                     continue;
                 }
@@ -339,11 +354,20 @@ impl Linter {
                         incomplete = true;
                         None
                     } else {
+                        let (parse_budget, capped) = deadline_budget(limits.parse, limits.deadline);
+                        if expired(limits.deadline) {
+                            report.cut = Some(input.path.clone());
+                            break 'inputs;
+                        }
                         let tree = doc.grammars[grammar_index.expect("selected grammar")]
                             .loaded.as_mut().expect(
                                 "Internal lint error: missing prepared grammar. Rebuild the linter with Linter::load_for and repeat linting."
                             )
-                            .parse(&input.bytes, limits.parse);
+                            .parse(&input.bytes, parse_budget);
+                        if tree.is_none() && capped {
+                            report.cut = Some(input.path.clone());
+                            break 'inputs;
+                        }
                         incomplete |= tree.is_none();
                         tree
                     }
@@ -351,6 +375,10 @@ impl Linter {
                     None
                 };
                 for rule in &doc.rules {
+                    if expired(limits.deadline) {
+                        report.cut = Some(input.path.clone());
+                        break 'inputs;
+                    }
                     if !rule.data.applies(input) {
                         continue;
                     }
@@ -361,14 +389,21 @@ impl Linter {
                         if !rule.data.needs_grammar(input, &doc.grammars[index].name) {
                             continue;
                         }
+                        let (mut rule_budget, capped) = deadline_budget(budget, limits.deadline);
+                        let initial = rule_budget;
                         let result = if rule.data.query.is_some() {
                             let query = rule.queries[index].as_ref().expect(
                                 "Internal lint error: missing prepared query. Rebuild the linter with Linter::load_for and repeat linting."
                             );
-                            query.run(&rule.data, tree, input, &mut budget)
+                            query.run(&rule.data, tree, input, &mut rule_budget)
                         } else {
-                            query::nesting(&rule.data, tree, input, &mut budget)
+                            query::nesting(&rule.data, tree, input, &mut rule_budget)
                         };
+                        budget = budget.saturating_sub(initial.saturating_sub(rule_budget));
+                        if result.is_err() && capped {
+                            report.cut = Some(input.path.clone());
+                            break 'inputs;
+                        }
                         match result {
                             Ok(found) => hits.extend(found),
                             Err(()) => incomplete = true,
@@ -385,6 +420,10 @@ impl Linter {
                         hits.extend(rule.text.run(&rule.data, input));
                     }
                 }
+            }
+            if expired(limits.deadline) {
+                report.cut = Some(input.path.clone());
+                break;
             }
             if ignores::file_changed(input) {
                 if incomplete {
@@ -406,7 +445,7 @@ impl Linter {
                     ));
                 }
                 if oversized_text {
-                    report.skipped.push(Skipped {
+                    input_report.skipped.push(Skipped {
                         path: input.path.clone(),
                         reason:
                             "Text checks exceeded the file-size limit; split the file and retry."
@@ -414,11 +453,31 @@ impl Linter {
                     });
                 }
             }
-            ignores::apply(input, hits, &known, &mut report);
+            ignores::apply(input, hits, &known, &mut input_report);
+            if expired(limits.deadline) {
+                report.cut = Some(input.path.clone());
+                break;
+            }
+            report.findings.append(&mut input_report.findings);
+            report.ignores.append(&mut input_report.ignores);
+            report.listed.append(&mut input_report.listed);
+            report.skipped.append(&mut input_report.skipped);
         }
         report.sort();
         report
     }
+}
+
+fn expired(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|deadline| Instant::now() >= deadline)
+}
+
+fn deadline_budget(budget: Duration, deadline: Option<Instant>) -> (Duration, bool) {
+    let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    (
+        left.map_or(budget, |left| budget.min(left)),
+        left.is_some_and(|left| left < budget),
+    )
 }
 
 fn incomplete_hit(input: &Input, severity: Severity, message: &str) -> report::Hit {

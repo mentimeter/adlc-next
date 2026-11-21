@@ -5,6 +5,7 @@ use crate::{
     config,
     freeze::{self, Record},
     manifest::{self, Pack},
+    static_commands::Resolver,
     steps::{Ctx, Verdict},
 };
 use adlc_mutator::{
@@ -742,6 +743,150 @@ fn report(result: &Value, run: usize) -> Value {
         "ms":result["ms"].as_u64().unwrap_or(0)})
 }
 
+fn lint_cut() -> PackError {
+    let mut error = PackError::new(
+        "Lint of new test files was cut at the step deadline; call done to continue.",
+        "Call done to continue linting the new test files.",
+    );
+    error.kind = crate::ErrorKind::Progressed;
+    error
+}
+
+fn lint_key_part(hash: &mut Sha256, bytes: &[u8]) {
+    hash.update((bytes.len() as u64).to_le_bytes());
+    hash.update(bytes);
+}
+
+fn lint_new_tests(
+    ctx: &Ctx,
+    packs: &[Pack],
+    paths: &[String],
+    before: &Value,
+    base: &str,
+) -> Result<(), PackError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let deadline = ctx
+        .deadline
+        .checked_sub(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now);
+    let check_deadline = || {
+        if Instant::now() >= deadline {
+            Err(lint_cut())
+        } else {
+            Ok(())
+        }
+    };
+    check_deadline()?;
+    let overrides = config::static_checks(ctx.top, packs)?;
+    let resolver = Resolver::new(ctx.top, base, &overrides);
+    let mut selected = Vec::new();
+    let mut hash = Sha256::new();
+    lint_key_part(&mut hash, crate::BINARY_VERSION.as_bytes());
+    lint_key_part(&mut hash, adlc_lint::COMMON_RULES.as_bytes());
+    for pack in packs {
+        check_deadline()?;
+        lint_key_part(&mut hash, pack.id.as_bytes());
+        lint_key_part(
+            &mut hash,
+            &serde_json::to_vec(&pack.test_files).expect("test globs serialize"),
+        );
+        let mut docs = Vec::new();
+        for check in pack
+            .static_checks
+            .iter()
+            .filter(|check| check.test_first.is_some())
+        {
+            if let Some(file) = &check.lint {
+                let key = format!("{}/{}", pack.id, check.id);
+                let source = resolver.resolve(&key, check).source;
+                docs.extend(crate::steps::test_lint_docs(pack, file, source)?);
+            }
+        }
+        for doc in &docs {
+            lint_key_part(&mut hash, doc.source.as_bytes());
+            lint_key_part(&mut hash, doc.text.as_bytes());
+            lint_key_part(
+                &mut hash,
+                &serde_json::to_vec(&doc.files).expect("document globs serialize"),
+            );
+            for grammar in &doc.grammars {
+                lint_key_part(&mut hash, grammar.name.as_bytes());
+                lint_key_part(
+                    &mut hash,
+                    &serde_json::to_vec(&grammar.files).expect("grammar globs serialize"),
+                );
+                lint_key_part(&mut hash, &grammar.bytes);
+            }
+        }
+        selected.push((pack, docs));
+    }
+    let key = format!("{:x}", hash.finalize());
+    let state = ctx.run_dir.join("mutation");
+    let cache_path = state.join("lint-clean.json");
+    let saved: Value = fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let mut clean: BTreeMap<String, String> = if saved["key"] == key {
+        serde_json::from_value(saved["files"].clone()).unwrap_or_default()
+    } else {
+        BTreeMap::new()
+    };
+    check_deadline()?;
+    for path in paths {
+        check_deadline()?;
+        let digest = before["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|file| file["path"] == *path)
+            .and_then(|file| file["sha256"].as_str())
+            .ok_or_else(|| error(format!("Cannot identify new test `{path}`.")))?;
+        if clean.get(path).is_some_and(|saved| saved == digest) {
+            continue;
+        }
+        freeze::no_symlink(ctx.top, path).map_err(|_| {
+            PackError::new(
+                format!("New test `{path}` has a symlink or cannot be inspected."),
+                "Replace the symlink or make the test path readable, then call done again.",
+            )
+        })?;
+        let docs = selected
+            .iter()
+            .filter(|(pack, _)| pack.is_test(path))
+            .flat_map(|(_, docs)| docs.iter().cloned())
+            .collect();
+        let report = crate::lint::run_new_test(ctx.top, docs, path, digest, deadline)?;
+        if report.cut.is_some() {
+            return Err(lint_cut());
+        }
+        if let Some(message) = crate::lint::failure(&report) {
+            return Err(
+                PackError::new(message, "Fix the new test files, then call done again.")
+                    .with_cause("lint-failed"),
+            );
+        }
+        let bytes = fs::read(ctx.top.join(path))
+            .map_err(|e| error(format!("Cannot read new test `{path}`: {e}.")))?;
+        if format!("{:x}", Sha256::digest(bytes)) != digest {
+            return Err(error(format!("New test `{path}` changed while lint ran."))
+                .with_cause("code-changed"));
+        }
+        clean.insert(path.clone(), digest.to_owned());
+        fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
+        fs::write(
+            state.join("lint-clean.json.tmp"),
+            json!({"key": key, "files": clean}).to_string(),
+        )
+        .and_then(|()| fs::rename(state.join("lint-clean.json.tmp"), &cache_path))
+        .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
+    }
+    check_deadline()?;
+    Ok(())
+}
+
 fn check_inner(
     ctx: &Ctx,
     packs: &[Pack],
@@ -786,20 +931,27 @@ fn check_inner(
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
     let base = changes::base(ctx.run_dir)?;
-    for file in changes::differ(&built, &before) {
+    let differences = changes::differ(&built, &before);
+    for file in &differences {
         let existed = built["files"]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|v| v["path"] == file && !v["sha256"].is_null())
-            || changes::existed_at_base(ctx.top, &base, &file)?;
-        if file != notes && (existed || !is_test(packs, &file) || !ctx.top.join(&file).is_file()) {
+            .any(|v| v["path"] == *file && !v["sha256"].is_null())
+            || changes::existed_at_base(ctx.top, &base, file)?;
+        if file != &notes && (existed || !is_test(packs, file) || !ctx.top.join(file).is_file()) {
             return Err(PackError::new(
                 "Restore the implementation; in this step only new test files and mutation.json may change.",
                 "Restore the changed implementation and frozen files, then add tests in new test files or explain each survivor in mutation.json.",
             ).with_cause("code-changed"));
         }
     }
+    let frozen_paths = freeze::frozen_paths(ctx.run_dir)?;
+    let new_tests = differences
+        .into_iter()
+        .filter(|file| file != &notes && is_test(packs, file) && !frozen_paths.contains(file))
+        .collect::<Vec<_>>();
+    lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
     let files = before["files"]
         .as_array()
         .expect("snapshot files")
