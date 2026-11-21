@@ -1,0 +1,194 @@
+//! One-use proof that a completed prompt came through the adapter.
+use crate::{git::Repo, refusal::Refusal, state};
+use serde_json::{Value, json};
+use std::io;
+
+const FILE: &str = "approval-forward.json";
+pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation.";
+
+// Unix reads 32 bytes from the OS. On other platforms, current std RandomState
+// uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied
+// per state). Hashing several outputs mixes values unpredictable without those
+// keys. The standard library does not promise this algorithm or a CSPRNG API.
+fn random() -> io::Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    }
+    #[cfg(not(unix))]
+    {
+        bytes = random_fallback();
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(not(unix), test))]
+fn random_fallback() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    use std::hash::{BuildHasher, Hasher};
+    let mut mixed = Sha256::new();
+    for index in 0..4 {
+        let mut hash = std::collections::hash_map::RandomState::new().build_hasher();
+        hash.write_usize(index);
+        mixed.update(hash.finish().to_le_bytes());
+    }
+    mixed.finalize().into()
+}
+
+pub(crate) fn create() -> io::Result<(String, String)> {
+    let bytes = random()?;
+    let nonce = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((nonce, adlc_evidence::sha256(&bytes)))
+}
+
+pub(crate) fn matches(hash: Option<&str>, request: &Value) -> bool {
+    let Some(hash) = hash else {
+        return false;
+    };
+    request["nonces"].as_array().is_some_and(|nonces| {
+        nonces.iter().any(|nonce| {
+            let Some(nonce) = nonce
+                .as_str()
+                .filter(|value| value.len() == 64 && value.is_ascii())
+            else {
+                return false;
+            };
+            let mut bytes = [0; 32];
+            for (index, byte) in bytes.iter_mut().enumerate() {
+                let Ok(value) = u8::from_str_radix(&nonce[index * 2..index * 2 + 2], 16) else {
+                    return false;
+                };
+                *byte = value;
+            }
+            adlc_evidence::sha256(&bytes) == hash
+        })
+    })
+}
+
+fn io_error(error: impl std::fmt::Display) -> Refusal {
+    Refusal::new(
+        "forward-io",
+        format!("Cannot protect the prompt: {error}."),
+        "Call adlc_next with action next to retry.",
+    )
+}
+
+pub(crate) fn issue_approval(repo: &Repo, reply: &Value, hash: &str) -> Result<(), Refusal> {
+    let run = reply["run"]
+        .as_str()
+        .filter(|run| crate::ids::is_ticket_id(run))
+        .ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let st = state::load(&repo.common_dir, run)?;
+    let id = st
+        .questions
+        .iter()
+        .find(|question| question.id.starts_with("approval-"))
+        .map(|question| question.id.as_str())
+        .ok_or_else(|| io_error("approval is no longer open"))?;
+    if st.status != state::RunStatus::Open
+        || !reply["questions"]
+            .as_array()
+            .is_some_and(|questions| questions.iter().any(|question| question["id"] == id))
+    {
+        return Err(io_error("approval changed"));
+    }
+    state::save_json_atomic(&dir, FILE, &json!({"question":id,"hash":hash})).map_err(io_error)
+}
+
+/// Drop proof when its question closes, so reopening the same id cannot revive it.
+/// The caller holds the run lock when saving a production run state.
+pub(crate) fn invalidate_closed(dir: &std::path::Path, st: &state::RunState) {
+    let path = dir.join(FILE);
+    let question = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|record| record["question"].as_str().map(str::to_owned));
+    if st.status != state::RunStatus::Open
+        || st.eval
+        || !question.is_some_and(|id| st.questions.iter().any(|q| q.id == id))
+    {
+        // A broken proof must not prevent unrelated state updates.
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn matches_approval(dir: &std::path::Path, question: &str, request: &Value) -> bool {
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| {
+            record["question"] == question && matches(record["hash"].as_str(), request)
+        })
+}
+
+pub(crate) fn check_approval(
+    repo: &Repo,
+    run: &str,
+    question: &str,
+    request: &Value,
+) -> Result<bool, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let st = state::load(&repo.common_dir, run)?;
+    Ok(st.status == state::RunStatus::Open
+        && st.questions.iter().any(|q| q.id == question)
+        && matches_approval(&dir, question, request))
+}
+
+/// The caller holds the run lock, through the subsequent signature.
+pub(crate) fn consume_approval_locked(
+    dir: &std::path::Path,
+    question: &str,
+    request: &Value,
+) -> Result<bool, Refusal> {
+    if !matches_approval(dir, question, request) {
+        return Ok(false);
+    }
+    std::fs::remove_file(dir.join(FILE)).map_err(io_error)?;
+    state::sync_dir(dir);
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_mixes_os_keyed_hashes_into_distinct_32_byte_values() {
+        let values: std::collections::HashSet<_> = (0..256).map(|_| random_fallback()).collect();
+        assert_eq!(values.len(), 256);
+    }
+
+    #[test]
+    fn generated_nonces_are_distinct_and_encoded_as_32_bytes() {
+        let nonces: std::collections::HashSet<_> = (0..256)
+            .map(|_| {
+                let (nonce, _) = create().unwrap();
+                assert_eq!(nonce.len(), 64);
+                assert!(
+                    nonce
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+                nonce
+            })
+            .collect();
+        assert_eq!(nonces.len(), 256);
+    }
+
+    #[test]
+    fn nonce_hash_matches_only_a_forwarded_32_byte_value() {
+        let (first, hash) = create().unwrap();
+        let (second, _) = create().unwrap();
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, second);
+        assert!(!matches(Some(&hash), &json!({})));
+        assert!(!matches(Some(&hash), &json!({"nonces":[second, "bad"]})));
+        assert!(!matches(None, &json!({"nonces":[first]})));
+        assert!(matches(Some(&hash), &json!({"nonces":["bad", first]})));
+    }
+}

@@ -6,6 +6,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+pub fn serve_once(
+    engine: &crate::engine::Engine,
+    request: &serde_json::Value,
+) -> serde_json::Value {
+    let mut output = Vec::new();
+    crate::serve::serve(
+        engine,
+        std::io::Cursor::new(format!("{request}\n")),
+        &mut output,
+    )
+    .unwrap();
+    serde_json::from_slice(&output).unwrap()
+}
+
 pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
     #[cfg(unix)]
     {

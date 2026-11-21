@@ -27,7 +27,8 @@ fn invoke_chat(repo: &std::path::Path, request: Value) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-fn chat_request(model: &Model, request: Value) -> Value {
+fn chat_request(model: &Model, mut request: Value) -> Value {
+    request["nonces"] = json!(model.nonces());
     invoke_chat(&model.repo, request)
 }
 
@@ -472,7 +473,7 @@ fn simultaneous_confirmations_act_at_most_once() {
         "confirm",
         json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
     ));
-    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}});
+    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":model.nonces()});
     let repo = &model.repo;
     let (first, second) = std::thread::scope(|scope| {
         let a = scope.spawn(|| invoke_chat(repo, request.clone()));

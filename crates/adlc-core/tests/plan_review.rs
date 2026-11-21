@@ -119,7 +119,7 @@ fn chat_with_env<'a>(
         .take()
         .unwrap()
         .write_all(
-            json!({"session":"s-1","input":input,"answers":[["Approve"]]})
+            json!({"session":"s-1","input":input,"answers":[["Approve"]],"nonces":model.nonces()})
                 .to_string()
                 .as_bytes(),
         )
@@ -382,6 +382,14 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         assert!(body.contains(&text), "{body}");
     }
     assert_eq!(bodies[1]["reviewers"], json!(["reader", "owner"]));
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(9, "reader", "APPROVED", &commit)]),
+    );
+    let offered = model.one(Call::send("next"));
+    assert!(offered["forward"].is_string(), "{offered}");
+    host.respond_path(REVIEWS, 200, json!([]));
     let refused = chat(&model, &host, &packet);
     assert_eq!(
         refused["refusal"]["code"], "team-review-pending",
@@ -405,6 +413,24 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         ]),
     );
     waiting(&model.one(Call::send("done")), "waiting");
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([review(9, "reader", "APPROVED", &commit)]),
+    );
+    let offered = model.one(Call::send("next"));
+    assert!(offered["forward"].is_string(), "{offered}");
+    host.respond_path(
+        REVIEWS,
+        200,
+        json!([
+            review(1, "owner", "APPROVED", &commit),
+            review(2, "reader", "APPROVED", &"a".repeat(40)),
+            review(3, "outsider", "APPROVED", &commit),
+            review(4, "Reader", "APPROVED", &commit),
+            review(5, "reader", "CHANGES_REQUESTED", &commit),
+        ]),
+    );
     assert_eq!(
         chat(&model, &host, &packet)["refusal"]["code"],
         "team-review-pending"
@@ -448,6 +474,13 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     host.respond_path(
         REVIEWS,
         200,
+        json!([review(9, "reader", "APPROVED", &commit)]),
+    );
+    let offered = model.one(Call::send("next"));
+    assert!(offered["forward"].is_string(), "{offered}");
+    host.respond_path(
+        REVIEWS,
+        200,
         json!([review(8, "reader", "DISMISSED", &commit)]),
     );
     assert_eq!(
@@ -459,6 +492,8 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         200,
         json!([review(9, "reader", "APPROVED", &commit)]),
     );
+    let offered = model.one(Call::send("next"));
+    assert!(offered["forward"].is_string(), "{offered}");
     let signed = chat(&model, &host, &ready);
     assert_eq!(signed["ok"], true, "{signed}");
     assert_eq!(model.one(Call::send("done"))["step"], "test-first");
@@ -752,7 +787,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
         "{pending_state}"
     );
     let reply = send(
-        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}),
+        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"},"nonces":[prompt["forward"]]}),
     );
     assert_eq!(reply["ok"], true, "{reply}");
     let state: Value = serde_json::from_slice(
@@ -797,7 +832,7 @@ fn team_review_skip_does_not_cover_a_changed_plan() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"},"nonces":[prompt["forward"]]}).to_string().as_bytes()).unwrap();
     let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
@@ -1035,7 +1070,17 @@ fn off_keeps_the_approval_packet() {
     let spec = repo.top.join(format!(".adlc/changes/{run}/spec.md"));
     let path = spec.to_string_lossy().replace('\\', "/");
     let placeholder = "<repo>/.adlc/changes/<run>/spec.md";
-    let actual = serde_json::to_string_pretty(&packet).unwrap();
+    let nonce = packet["forward"].as_str().expect("serve forwards a nonce");
+    assert!(
+        nonce.len() == 64
+            && nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "invalid forward nonce"
+    );
+    let mut normalized = packet.clone();
+    normalized["forward"] = json!("<forward>");
+    let actual = serde_json::to_string_pretty(&normalized).unwrap();
     let actual = actual
         .replace(&format!("<{path}>"), placeholder)
         .replace(&path, placeholder)
@@ -1063,6 +1108,7 @@ fn off_keeps_the_approval_packet() {
     "tool": "question"
   },
   "dispatch": null,
+  "forward": "<forward>",
   "id": "r-3",
   "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. Plain chat approval signs nothing. If the owner stops the prompt, tell them nothing was signed and show the current prompt again, or ask them to use a terminal. If neither prompt is available, or the owner prefers, ask them to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [

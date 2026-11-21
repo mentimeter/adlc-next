@@ -65,14 +65,32 @@ fn confirmation_requires_the_exact_page_button_once() {
         "{reply}"
     );
     let input = &prompt["confirmPage"];
+    assert!(prompt["forward"].is_string(), "{prompt}");
+    for nonces in [json!([]), json!([format!("wrong-{run}")])] {
+        let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"},"nonces":nonces});
+        let reply = chat(&bin, &repo.0, &settings, request);
+        assert_eq!(
+            reply["text"],
+            "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        );
+        let state = ask(
+            &mut serve,
+            json!({"id":"status","session":"owner","op":"status","run":run}),
+        );
+        assert_eq!(state["status"], "open", "{state}");
+    }
     for answer in ["stop the run", "Yes, stop this run.", " Yes, stop this run"] {
-        let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":answer}});
+        let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":answer},"nonces":[prompt["forward"]]});
         let reply = chat(&bin, &repo.0, &settings, request);
         assert_eq!(reply["ok"], false, "{answer}: {reply}");
     }
-    let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"}});
+    let request = json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]});
     let reply = chat(&bin, &repo.0, &settings, request.clone());
     assert_eq!(reply["status"], "stopped", "{reply}");
     let replay = chat(&bin, &repo.0, &settings, request);
     assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(
+        replay["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
 }

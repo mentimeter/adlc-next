@@ -28,15 +28,58 @@ fn chat(repo: &Path, request: Value) -> Value {
 fn question(repo: &Path, prompt: &Value, label: &str) -> Value {
     chat(
         repo,
-        json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[label]]}),
+        json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[label]],"nonces":[prompt["forward"]]}),
     )
 }
 
 fn page(repo: &Path, prompt: &Value, button: &str) -> Value {
     chat(
         repo,
-        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button}}),
+        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
     )
+}
+
+#[test]
+fn provenance_confirmation_page_needs_nonce() {
+    let mut model = Model::new("confirmation-provenance").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    let mut request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}});
+    let forged = chat(&model.repo, request.clone());
+    assert_eq!(
+        run_status(&model.repo, run),
+        "open",
+        "forged confirmation acted: {forged}"
+    );
+    assert_eq!(
+        forged["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+    request["nonces"] = json!([format!("wrong-{run}")]);
+    let wrong = chat(&model.repo, request.clone());
+    assert_eq!(
+        run_status(&model.repo, run),
+        "open",
+        "wrong nonce acted: {wrong}"
+    );
+    assert!(prompt["forward"].is_string(), "{prompt}");
+    let nonce = prompt["forward"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&nonce[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let record =
+        std::fs::read_to_string(model.repo.join(".git/adlc-next/confirmations/732d31.json"))
+            .unwrap();
+    assert!(!record.contains(nonce), "plain nonce was saved");
+    let record: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(record["forwardHash"], adlc_evidence::sha256(&bytes));
+    request["nonces"] = json!([prompt["forward"]]);
+    let accepted = chat(&model.repo, request);
+    assert_eq!(run_status(&model.repo, run), "stopped", "{accepted}");
 }
 
 fn state_path(repo: &Path, run: &str) -> std::path::PathBuf {
@@ -62,8 +105,7 @@ fn assert_page_guidance(reply: &Value) {
 fn in_process_confirmation_answer_refuses_eval_process() {
     if let Some(repo) = std::env::var_os("CONFIRM_TEST_REPO") {
         let repo = std::path::PathBuf::from(repo);
-        let request: Value =
-            serde_json::from_slice(&std::fs::read(repo.join("request.json")).unwrap()).unwrap();
+        let request: Value = serde_json::from_reader(std::io::stdin()).unwrap();
         let repo = adlc_core::git::discover(&repo).unwrap();
         let reply = adlc_core::approve::chat(&repo, &request);
         std::fs::write(repo.top.join("reply.json"), reply.to_string()).unwrap();
@@ -78,8 +120,7 @@ fn in_process_confirmation_answer_refuses_eval_process() {
         json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}});
-    std::fs::write(model.repo.join("request.json"), request.to_string()).unwrap();
+    let request = json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]});
     let pending = model.repo.join(".git/adlc-next/confirmations/732d31.json");
     let before = std::fs::read(&pending).unwrap();
     let state_before = std::fs::read(state_path(&model.repo, &run)).unwrap();
@@ -105,7 +146,18 @@ fn in_process_confirmation_answer_refuses_eval_process() {
         } else {
             child.env_remove("ADLC_NEXT_EVAL");
         }
-        let output = child.output().unwrap();
+        child
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -363,7 +415,7 @@ fn readable_stopped_archive_requires_page_and_current_ancestry() {
     assert!(path.exists());
     let outsider = chat(
         &model.repo,
-        json!({"session":"outsider","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"}}),
+        json!({"session":"outsider","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"},"nonces":[prompt["forward"]]}),
     );
     assert_eq!(outsider["ok"], false, "{outsider}");
     assert!(path.exists());
@@ -618,7 +670,7 @@ fn archive_refuses_directory_swapped_while_waiting_for_run_lock() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"}}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"},"nonces":[prompt["forward"]]}).to_string().as_bytes()).unwrap();
     let confirmation_lock = OpenOptions::new()
         .read(true)
         .write(true)

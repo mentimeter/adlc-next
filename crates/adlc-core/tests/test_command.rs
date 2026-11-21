@@ -68,6 +68,10 @@ impl Run {
         support::handle(&self.engine, &args)
     }
 
+    fn forwarded_next(&self) -> Value {
+        support::serve(&self.engine, &json!({"session":SESSION,"op":"next"}))
+    }
+
     fn git(&self, args: &[&str]) -> String {
         let out = Command::new("git")
             .args(args)
@@ -187,9 +191,10 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
             ["command"],
         "npm test"
     );
-    let first = run.open_approval();
+    run.open_approval();
+    let first = run.forwarded_next();
     run.set_command("node --test");
-    let second = run.ask("next", json!({}));
+    let second = run.forwarded_next();
     assert!(
         second["approvalPrompt"]["args"]["questions"][0]["question"]
             .as_str()
@@ -197,10 +202,16 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
             .contains("Test command: `node --test`")
     );
     let repo = git::discover(&run.top).unwrap();
+    let latest = second["forward"].clone();
     for (packet, expected) in [(first, false), (second, true)] {
+        let nonce = if expected {
+            run.forwarded_next()["forward"].clone()
+        } else {
+            latest.clone()
+        };
         approve::chat(
             &repo,
-            &json!({"session":SESSION,"input":packet["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+            &json!({"session":SESSION,"input":packet["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[nonce]}),
         );
         assert_eq!(planning::has_approval(&run.top, &run.id).unwrap(), expected);
     }
@@ -396,10 +407,11 @@ fn legacy_build_raises_trust_root_and_reaches_static_checks() {
     state.waiting_for = adlc_core::state::WaitingFor::Agent;
     state.open += 1;
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let approval = run.open_approval();
+    run.open_approval();
+    let approval = run.forwarded_next();
     approve::chat(
         &repo,
-        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[approval["forward"]]}),
     );
     assert_eq!(run.done()["step"], "test-first");
     fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
@@ -441,10 +453,11 @@ fn dirty_test_config_is_in_scope_during_legacy_repair() {
     state.waiting_for = adlc_core::state::WaitingFor::Agent;
     state.open += 1;
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let approval = run.open_approval();
+    run.open_approval();
+    let approval = run.forwarded_next();
     approve::chat(
         &repo,
-        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+        &json!({"session":SESSION,"input":approval["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[approval["forward"]]}),
     );
     assert_eq!(run.done()["step"], "test-first");
     let path = run.top.join(CONFIG);
@@ -534,6 +547,7 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     let signal = run.ask("why", json!({"step":"trust-root-change"}));
     assert_eq!(signal["present"], true, "{signal}");
 
+    let forwarded = run.forwarded_next();
     let input = &packet["approvalPrompt"]["args"];
     let prompt = input["questions"][0]["question"].as_str().unwrap();
     let line = "\n\nTest command: `npm test`";
@@ -542,12 +556,13 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     omitted["questions"][0]["question"] = json!(prompt.replace(line, ""));
     approve::chat(
         &repo,
-        &json!({"session":SESSION,"input":omitted,"answers":[["Approve"]]}),
+        &json!({"session":SESSION,"input":omitted,"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
     );
     assert!(!planning::has_approval(&run.top, &run.id).unwrap());
+    let forwarded = run.forwarded_next();
     let approved = approve::chat(
         &repo,
-        &json!({"session":SESSION,"input":input,"answers":[["Approve"]]}),
+        &json!({"session":SESSION,"input":input,"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
     );
     assert!(
         planning::has_approval(&run.top, &run.id).unwrap(),

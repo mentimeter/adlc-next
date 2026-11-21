@@ -10,20 +10,18 @@ fn fixture() -> (Repo, String) {
 }
 
 fn ask_stop(repo: &Repo, run: &str) -> Value {
-    request(
-        repo,
-        json!({"kind":"stop","params":{"run":run},"reason":"Stop"})
-            .as_object()
-            .unwrap(),
-        "owner",
-    )
-    .unwrap()
+    let reply = testutil::serve_once(
+        &Engine::new(repo.top.clone(), steps::stubs()),
+        &json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Stop"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply
 }
 
 fn click(repo: &Repo, prompt: &Value) -> Value {
     chat(
         repo,
-        &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":STOP}}),
+        &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":STOP},"nonces":[prompt["forward"]]}),
     )
 }
 

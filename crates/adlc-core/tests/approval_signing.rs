@@ -33,12 +33,52 @@ fn git_cmd(repo: &Path, args: &[&str]) -> String {
     );
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
+thread_local! {
+    static FORWARDS: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn remember_forward(reply: &Value) {
+    if reply["forward"].is_string() {
+        FORWARDS.with(|forwards| {
+            let mut forwards = forwards.borrow_mut();
+            forwards.push(reply["forward"].clone());
+            if forwards.len() > 64 {
+                forwards.remove(0);
+            }
+        });
+    }
+}
+
+fn with_forwards(request: &Value) -> Value {
+    let mut request = request.clone();
+    if request.get("nonces").is_none() {
+        FORWARDS.with(|forwards| request["nonces"] = json!(*forwards.borrow()));
+    }
+    request
+}
+
+fn forwarded_chat(repo: &git::Repo, request: &Value) -> Value {
+    approve::chat(repo, &with_forwards(request))
+}
+
 fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     let mut req = json!({"session":"synthetic", "op":op});
     for (key, value) in extra.as_object().unwrap() {
         req[key] = value.clone();
     }
-    support::handle(engine, &req)
+    let mut output = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(
+            engine,
+            std::io::Cursor::new(format!("{req}\n")),
+            &mut output,
+        )
+    })
+    .unwrap();
+    let mut reply: Value = serde_json::from_slice(&output).unwrap();
+    reply.as_object_mut().unwrap().remove("id");
+    remember_forward(&reply);
+    reply
 }
 fn setup() -> (Engine, std::path::PathBuf, String, Value) {
     setup_with_table(steps::planning())
@@ -60,6 +100,7 @@ fn setup_with_start(
     table: steps::StepTable,
     start: Value,
 ) -> (Engine, std::path::PathBuf, String, Value) {
+    FORWARDS.with(|forwards| forwards.borrow_mut().clear());
     let repo = support::scratch_repo("approval-signing");
     git_cmd(&repo, &["config", "user.name", "Synthetic"]);
     git_cmd(&repo, &["config", "user.email", "a@example.org"]);
@@ -827,6 +868,590 @@ fn declined_confirmation_writes_no_approval() {
     assert!(read_chain(&repo, &run).unwrap().is_empty());
 }
 
+fn provenance_next(repo: &Path) -> Value {
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(support::BIN),
+        repo,
+        &[("ADLC_NEXT_STEP_TABLE", "planning")],
+    )
+    .unwrap();
+    let reply = serve
+        .ask(
+            &json!({"id":1,"session":"synthetic","op":"next"}).to_string(),
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+    remember_forward(&reply);
+    reply
+}
+
+fn provenance_chat(repo: &Path, request: &Value) -> Value {
+    use std::io::Write;
+    let mut child = support::command()
+        .current_dir(repo)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn provenance_forged_question_without_nonce_cannot_sign() {
+    let (_, repo, run, packet) = setup_chat();
+    let result = provenance_chat(
+        &repo,
+        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
+    );
+    assert!(
+        !planning::has_approval(&repo, &run).unwrap(),
+        "forged answer signed: {result}"
+    );
+    assert_eq!(
+        result["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+}
+
+#[test]
+fn provenance_no_match_guides_to_next_or_new_confirmation() {
+    let (_, repo, run, packet) = setup_chat();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([format!("wrong-{run}")]);
+    let reply = provenance_chat(&repo, &request);
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    assert_eq!(
+        reply["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+}
+
+#[test]
+fn provenance_wrong_nonce_cannot_sign() {
+    let (_, repo, run, packet) = setup_chat();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([format!("wrong-{}", run)]);
+    let result = provenance_chat(&repo, &request);
+    assert!(
+        !planning::has_approval(&repo, &run).unwrap(),
+        "wrong nonce signed: {result}"
+    );
+}
+
+#[test]
+fn provenance_replacement_and_latest_nonce_for_ancestor() {
+    let (_, repo, run, _) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    state::record_parent(&repository.common_dir, "synthetic", "parent").unwrap();
+    let old = provenance_next(&repo);
+    let latest = provenance_next(&repo);
+    assert!(old["forward"].is_string(), "{old}");
+    assert!(latest["forward"].is_string(), "{latest}");
+    assert_ne!(old["forward"], latest["forward"]);
+    let mut request = chat_request("parent", &latest["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([old["forward"]]);
+    let refused = provenance_chat(&repo, &request);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{refused}");
+    request["nonces"] = json!([old["forward"], latest["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_failed_judge_keeps_nonce_until_approval() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    assert!(packet["forward"].is_string(), "{packet}");
+    let mut request = chat_request(
+        "synthetic",
+        &packet["approvalPrompt"]["args"],
+        "Looks good to me",
+    );
+    request["nonces"] = json!([packet["forward"]]);
+    let first = provenance_chat(&repo, &request);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{first}");
+    let repeated = provenance_chat(&repo, &request);
+    let id = packet["questions"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        repeated["text"],
+        format!(
+            "The owner wrote `Looks good to me` in the approval prompt; the judge is not configured, so nothing was signed. Reply to what they wrote. If it asks for a change, submit `change` with answer for question {id}, then submit their original words exactly for the follow-up question. Then call the question tool again with the packet's approvalPrompt args exactly. Tell the owner to click `Approve` or type `approve` inside the prompt when ready."
+        )
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{repeated}");
+    request["answers"] = json!([["Approve"]]);
+    let approved = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{approved}");
+    assert!(
+        approved["text"]
+            .as_str()
+            .unwrap()
+            .contains("wrote the signed plan-approval statement"),
+        "{approved}"
+    );
+    let before = chain_len(&repo, &run);
+    let replay = provenance_chat(&repo, &request);
+    assert!(
+        replay["text"]
+            .as_str()
+            .unwrap()
+            .contains("no open plan approval"),
+        "{replay}"
+    );
+    assert_eq!(chain_len(&repo, &run), before);
+}
+
+#[test]
+fn provenance_non_signing_answers_keep_the_nonce_for_clear_approval() {
+    for answer in ["Change", "no", "Please revise it"] {
+        let (_, repo, run, _) = setup_chat();
+        let judge = fake_approval_judge(&repo, json!({"approve":false,"note":null}));
+        let packet = provenance_next(&repo);
+        let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], answer);
+        request["nonces"] = json!([packet["forward"]]);
+        let declined = typed_chat(&repo, &request, Some(&judge));
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{declined}");
+        if answer == "Please revise it" {
+            assert_eq!(judge.requests().len(), 1);
+        }
+        request["answers"] = json!([["Approve"]]);
+        let accepted = provenance_chat(&repo, &request);
+        assert!(
+            planning::has_approval(&repo, &run).unwrap(),
+            "{answer}: {accepted}"
+        );
+    }
+}
+
+#[test]
+fn provenance_judge_decline_keeps_nonce_for_clear_approval() {
+    let (_, repo, run, _) = setup_chat();
+    let judge = fake_approval_judge(&repo, json!({"approve":false,"note":null}));
+    let packet = provenance_next(&repo);
+    let mut request = chat_request(
+        "synthetic",
+        &packet["approvalPrompt"]["args"],
+        "Please revise it",
+    );
+    request["nonces"] = json!([packet["forward"]]);
+    let declined = typed_chat(&repo, &request, Some(&judge));
+    assert_eq!(judge.requests().len(), 1);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{declined}");
+    request["answers"] = json!([["Approve"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_malformed_answer_keeps_nonce_for_clear_approval() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    request["answers"] = json!([["Approve", "Change"]]);
+    let malformed = provenance_chat(&repo, &request);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{malformed}");
+    request["answers"] = json!([["Approve"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_simultaneous_approvals_sign_at_most_once() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let (first, second) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| provenance_chat(&repo, &request));
+        let second = scope.spawn(|| provenance_chat(&repo, &request));
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let signed = [first, second]
+        .iter()
+        .filter(|reply| {
+            reply["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("wrote the signed plan-approval statement")
+        })
+        .count();
+    assert_eq!(signed, 1);
+    assert_eq!(chain_len(&repo, &run), 1);
+    let replay = provenance_chat(&repo, &request);
+    assert!(
+        !replay["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("wrote the signed plan-approval statement"),
+        "{replay}"
+    );
+    assert_eq!(chain_len(&repo, &run), 1);
+}
+
+#[test]
+fn provenance_newer_next_during_judge_invalidates_old_nonce_at_sign_time() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    let (_, repo, run, _) = setup_chat();
+    let path = repo.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["models"] = json!({"roles":{"judge":"synthetic/judge"}});
+    std::fs::write(path, config.to_string()).unwrap();
+    let packet = provenance_next(&repo);
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
+    request["nonces"] = json!([packet["forward"]]);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let mut stream = incoming.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let is_post = line.starts_with("POST ");
+            let mut length = 0;
+            loop {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let (status, body) = if is_post {
+                entered_tx.send(()).unwrap();
+                release_rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .unwrap();
+                (200, json!({"model":"synthetic/judge","choices":[{"message":{"content":json!({"approve":true,"note":null}).to_string()}}],"usage":{"prompt_tokens":11,"completion_tokens":3}}).to_string())
+            } else {
+                (404, "{}".to_string())
+            };
+            write!(stream, "HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            if is_post {
+                break;
+            }
+        }
+    });
+    let mut child = support::command()
+        .current_dir(&repo)
+        .args(["approve", "--chat"])
+        .env(ApiKey::ENV, ["synthetic", "key"].join("-"))
+        .env(GatewayProvider::BASE_ENV, format!("http://{address}/v1"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    let latest = provenance_next(&repo);
+    assert_ne!(packet["forward"], latest["forward"]);
+    release_tx.send(()).unwrap();
+    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    server.join().unwrap();
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{reply}"
+    );
+}
+
+#[test]
+fn provenance_old_shown_prompt_accepts_adapters_latest_nonce() {
+    let (_, repo, run, _) = setup_chat();
+    let old = provenance_next(&repo);
+    let latest = provenance_next(&repo);
+    let mut request = chat_request("synthetic", &old["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([old["forward"]]);
+    let refused = provenance_chat(&repo, &request);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{refused}");
+    request["nonces"] = json!([old["forward"], latest["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[cfg(unix)]
+#[test]
+fn provenance_unreadable_forward_does_not_block_state_and_next_recovers() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    let file = dir.join("approval-forward.json");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let unreadable = provenance_chat(&repo, &request);
+    assert_eq!(unreadable["ok"], true, "{unreadable}");
+    assert!(
+        unreadable["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{unreadable}"
+    );
+    let st = state::load(&repository.common_dir, &run).unwrap();
+    assert!(
+        state::save_atomic(&dir, &st).is_ok(),
+        "an unreadable forward file must not block state saves"
+    );
+    let refused = provenance_chat(&repo, &request);
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{refused}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let fresh = provenance_next(&repo);
+    assert!(fresh["forward"].is_string(), "{fresh}");
+    request["nonces"] = json!([fresh["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_damaged_forward_refuses_and_next_recovers() {
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    std::fs::write(dir.join("approval-forward.json"), "{broken").unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let refused = provenance_chat(&repo, &request);
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{refused}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let st = state::load(&repository.common_dir, &run).unwrap();
+    assert!(state::save_atomic(&dir, &st).is_ok());
+    let fresh = provenance_next(&repo);
+    request["nonces"] = json!([fresh["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_approval_persists_only_the_nonce_hash() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    let nonce = packet["forward"].as_str().unwrap();
+    let bytes: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&nonce[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let repository = git::discover(&repo).unwrap();
+    let record = std::fs::read_to_string(
+        state::run_dir(&repository.common_dir, &run).join("approval-forward.json"),
+    )
+    .unwrap();
+    assert!(!record.contains(nonce), "plain nonce was saved");
+    let record: Value = serde_json::from_str(&record).unwrap();
+    assert_eq!(record["hash"], adlc_evidence::sha256(&bytes));
+}
+
+#[test]
+fn provenance_closed_and_reopened_question_rejects_an_old_nonce() {
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    let open = state::load(&repository.common_dir, &run).unwrap();
+    let mut closed = open.clone();
+    closed.questions.clear();
+    state::save_atomic(&dir, &closed).unwrap();
+    state::save_atomic(&dir, &open).unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let replay = provenance_chat(&repo, &request);
+    assert!(
+        !planning::has_approval(&repo, &run).unwrap(),
+        "old nonce signed: {replay}"
+    );
+    assert_eq!(
+        replay["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+}
+
+#[test]
+fn provenance_terminal_approval_invalidates_an_unconsumed_nonce() {
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    let open = state::load(&repository.common_dir, &run).unwrap();
+    approve(&repository, &run, &mut Yes).unwrap();
+    let before = chain_len(&repo, &run);
+    let mut reopened = state::load(&repository.common_dir, &run).unwrap();
+    reopened.questions = open.questions;
+    reopened.waiting_for = open.waiting_for;
+    state::save_atomic(&dir, &reopened).unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let replay = provenance_chat(&repo, &request);
+    assert_eq!(
+        chain_len(&repo, &run),
+        before,
+        "old nonce signed again: {replay}"
+    );
+    assert_eq!(
+        replay["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+}
+
+#[test]
+fn provenance_page_checks_nonce_before_validating_answer() {
+    let (_, repo, run, _) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let packet = provenance_next(&repo);
+    let mut request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":42}});
+    let missing = provenance_chat(&repo, &request);
+    assert_eq!(
+        missing["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+    request["nonces"] = json!([packet["forward"]]);
+    let malformed = provenance_chat(&repo, &request);
+    assert!(
+        malformed["text"]
+            .as_str()
+            .unwrap()
+            .contains("unreadable note"),
+        "{malformed}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    request["data"] = json!({"button":"Approve"});
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_closed_approval_page_keeps_specific_refusal() {
+    let (_, repo, run, _) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let packet = provenance_next(&repo);
+    let request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"},"nonces":[packet["forward"]]});
+    let first = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{first}");
+    let replay = provenance_chat(&repo, &request);
+    assert!(
+        replay["text"]
+            .as_str()
+            .unwrap()
+            .contains("This page is not the current approval page."),
+        "{replay}"
+    );
+}
+
+#[test]
+fn provenance_page_needs_forward_and_accepts_latest() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let mut request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"}});
+    let forged = provenance_chat(&repo, &request);
+    assert!(
+        !planning::has_approval(&repo, &run).unwrap(),
+        "forged page signed: {forged}"
+    );
+    assert_eq!(
+        forged["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+    );
+    let latest = provenance_next(&repo);
+    request["input"] = latest["approvalPage"].clone();
+    request["nonces"] = json!([latest["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+    let replay = provenance_chat(&repo, &request);
+    assert_eq!(
+        replay["text"],
+        "This page is not the current approval page. Nothing was signed. Call next for the current approval request."
+    );
+}
+
+#[test]
+fn provenance_forwarded_typed_approve_and_judged_text_still_sign() {
+    for judged in [false, true] {
+        let (_, repo, run, _) = setup_chat();
+        let judge = judged.then(|| fake_approval_judge(&repo, json!({"approve":true,"note":null})));
+        let packet = provenance_next(&repo);
+        let mut request = chat_request(
+            "synthetic",
+            &packet["approvalPrompt"]["args"],
+            if judged { "Go ahead!" } else { "approve" },
+        );
+        request["nonces"] = json!([packet["forward"]]);
+        let accepted = typed_chat(&repo, &request, judge.as_ref());
+        assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+        if let Some(judge) = judge {
+            assert_eq!(judge.requests().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn provenance_cli_next_does_not_expose_forward() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    let output = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .args(["--session", "synthetic", "next"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(reply["approvalPrompt"].is_object(), "{reply}");
+    assert!(reply.get("forward").is_none(), "{reply}");
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let result = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{result}");
+}
+
 /// The answered `question` call that the adapter forwards to `approve --chat`.
 fn chat_request(session: &str, input: &Value, answer: &str) -> Value {
     json!({"session": session, "input": input, "answers": [[answer]]})
@@ -873,7 +1498,7 @@ fn unrelated_rendered_pages_keep_their_results_without_a_run() {
         json!({"action":"render.page","parameters":{"html":"<p>Notes</p>","awaitAnswer":true}}),
         json!({"action":"render.page","parameters":{"html":"<p>Diagram</p>"}}),
     ] {
-        let reply = approve::chat(
+        let reply = forwarded_chat(
             &repository,
             &json!({"session":"synthetic","tool":"openchamber_render","input":input,"data":{"button":"Send"}}),
         );
@@ -885,7 +1510,7 @@ fn unrelated_rendered_pages_keep_their_results_without_a_run() {
 fn read_only_rendered_page_keeps_its_result_during_approval() {
     let (_, repo, _, _) = setup_chat();
     let input = json!({"action":"render.page","parameters":{"html":"<p>Diagram</p>"}});
-    let reply = approve::chat(
+    let reply = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &json!({"session":"synthetic","tool":"openchamber_render","input":input}),
     );
@@ -903,19 +1528,19 @@ fn exact_current_approval_page_can_sign_once() {
     let repository = git::discover(&repo).unwrap();
     let mut altered = page.clone();
     altered["parameters"]["title"] = json!("Different");
-    let mismatch = approve::chat(
+    let mismatch = forwarded_chat(
         &repository,
         &json!({"session":"synthetic","tool":"openchamber_render","input":altered,"data":{"button":"Approve"}}),
     );
     assert!(!planning::has_approval(&repo, &run).unwrap(), "{mismatch}");
-    let result = approve::chat(
+    let result = forwarded_chat(
         &repository,
         &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
     assert_eq!(result["ok"], true, "{result}");
     assert!(planning::has_approval(&repo, &run).unwrap(), "{result}");
     let first = read_chain(&repo, &run).unwrap();
-    approve::chat(
+    forwarded_chat(
         &repository,
         &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
@@ -944,7 +1569,7 @@ fn approval_page_rejects_a_stale_plan_and_passes_signing_scan() {
         spec.replace("Empty input works.", "Empty input is rejected."),
     )
     .unwrap();
-    let reply = approve::chat(
+    let reply = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
@@ -964,7 +1589,8 @@ fn approval_page_note_cannot_bypass_the_judge() {
         json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
     );
     for note in ["Please change the plan", " ", "!!!"] {
-        let result = approve::chat(
+        provenance_next(&repo);
+        let result = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":note}}),
         );
@@ -986,7 +1612,7 @@ fn approval_page_refuses_an_eval_run() {
     let mut st = state::load(&repository.common_dir, &run).unwrap();
     st.eval = true;
     state::save_atomic(&dir, &st).unwrap();
-    let reply = approve::chat(
+    let reply = forwarded_chat(
         &repository,
         &json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"}}),
     );
@@ -1018,7 +1644,7 @@ fn approval_page_rejects_other_sessions_and_changes() {
     state::record_parent(&repository.common_dir, "sibling", "root").unwrap();
     state::record_parent(&repository.common_dir, "child", "synthetic").unwrap();
     let page = &packet["approvalPage"];
-    let change = approve::chat(
+    let change = forwarded_chat(
         &repository,
         &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Change"}}),
     );
@@ -1038,7 +1664,8 @@ fn approval_page_rejects_other_sessions_and_changes() {
         json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Change"}}),
         json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve","note":42}}),
     ] {
-        let reply = approve::chat(&repository, &request);
+        provenance_next(&repo);
+        let reply = forwarded_chat(&repository, &request);
         assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
     }
 }
@@ -1132,7 +1759,7 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     support::session_discovery::check_packet_next(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
     );
@@ -1225,7 +1852,7 @@ fn rendered_page_approval_denial_ends_when_the_question_is_answered() {
             .contains("`approvalPrompt`"),
         "{before}"
     );
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
     );
@@ -1250,7 +1877,7 @@ fn rendered_page_approval_denial_ends_when_the_question_is_answered() {
 fn chat_approval_writes_a_person_statement_with_chat_source() {
     let (engine, repo, run, reply) = setup_chat();
     let input = &reply["approvalPrompt"]["args"];
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", input, "Approve"),
     );
@@ -1317,8 +1944,9 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
             "",
         ),
     ] {
+        provenance_next(&repo);
         input["questions"][0]["question"] = json!(shown);
-        let answer = approve::chat(
+        let answer = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &chat_request("synthetic", &input, "Approve"),
         );
@@ -1328,6 +1956,7 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         assert_eq!(chain_len(&repo, &run), before, "no statement was written");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
+    provenance_next(&repo);
     let spec_path = repo.join(format!(".adlc/changes/{run}/spec.md"));
     let spec = std::fs::read_to_string(&spec_path).unwrap();
     std::fs::write(
@@ -1335,7 +1964,7 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         spec.replace("Empty input works.", "Empty input is rejected."),
     )
     .unwrap();
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve"),
     );
@@ -1363,7 +1992,8 @@ fn chat_answers_other_than_approve_sign_nothing() {
         "Use `CSV` instead",
         "",
     ] {
-        let reply = approve::chat(
+        provenance_next(&repo);
+        let reply = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &chat_request("synthetic", input, answer),
         );
@@ -1405,9 +2035,10 @@ fn chat_answers_other_than_approve_sign_nothing() {
         }
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
+    provenance_next(&repo);
     let mut multiple = input.clone();
     multiple["questions"][0]["multiple"] = json!(true);
-    let reply = approve::chat(
+    let reply = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("synthetic", &multiple, "Approve"),
     );
@@ -1454,7 +2085,7 @@ fn typed_chat_with_env<'a>(
         .stdin
         .take()
         .unwrap()
-        .write_all(request.to_string().as_bytes())
+        .write_all(with_forwards(request).to_string().as_bytes())
         .unwrap();
     serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
 }
@@ -1841,6 +2472,13 @@ fn typed_chat_refuses_old_covered_plan_text_before_calling_a_judge() {
     )
     .unwrap();
     for words in ["approve", "Go ahead!"] {
+        std::fs::write(&path, &spec).unwrap();
+        provenance_next(&repo);
+        std::fs::write(
+            &path,
+            spec.replace("Empty input works.", "Empty input is rejected."),
+        )
+        .unwrap();
         let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
         let reply = typed_chat(&repo, &request, Some(&judge));
         let text = reply["text"].as_str().unwrap();
@@ -1882,6 +2520,7 @@ fn typed_chat_refuses_distinct_covered_plans_with_the_same_rendering() {
     st.questions[0].id = id;
     state::save_atomic(&dir, &st).unwrap();
     for words in ["approve", "Go ahead!"] {
+        provenance_next(&repo);
         let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
         let reply = typed_chat(&repo, &request, Some(&judge));
         let text = reply["text"].as_str().unwrap();
@@ -1958,7 +2597,7 @@ fn typed_chat_still_refuses_an_eval_run() {
 #[test]
 fn chat_stopped_approval_prompt_reoffers_the_prompt() {
     let (_, repo, run, packet) = setup_chat();
-    let reply = approve::chat(
+    let reply = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &json!({"session":"synthetic", "input":packet["approvalPrompt"]["args"], "answers":[]}),
     );
@@ -1986,7 +2625,8 @@ fn chat_distinguishes_malformed_approval_answers_from_a_stopped_prompt() {
         (json!({"answer": "Approve"}), "an unreadable answer"),
         (Value::Null, "an unreadable answer"),
     ] {
-        let reply = approve::chat(
+        provenance_next(&repo);
+        let reply = forwarded_chat(
             &discovered,
             &json!({"session":"synthetic", "input":packet["approvalPrompt"]["args"], "answers":answers}),
         );
@@ -2026,7 +2666,8 @@ fn chat_bounds_and_flattens_quoted_typed_answers() {
         ("å".repeat(300), "å".repeat(300)),
         (long, format!("{}…", "å".repeat(299))),
     ] {
-        let reply = approve::chat(&discovered, &chat_request("synthetic", input, &answer));
+        provenance_next(&repo);
+        let reply = forwarded_chat(&discovered, &chat_request("synthetic", input, &answer));
         let text = reply["text"].as_str().unwrap();
         assert!(
             text.starts_with(&format!(
@@ -2050,7 +2691,7 @@ fn chat_approval_refuses_a_session_that_does_not_hold_the_run() {
         ("synthetic", "does not hold run"),
         ("", "without a session id"),
     ] {
-        let reply = approve::chat(
+        let reply = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &chat_request(session, input, "Approve"),
         );
@@ -2076,7 +2717,7 @@ fn chat_approval_signs_for_the_holder_and_each_ancestor_of_the_holder() {
     for session in ["resumed", "middle", "synthetic"] {
         let (repo, run, reply) = setup_child_holder();
         let input = &reply["approvalPrompt"]["args"];
-        let answer = approve::chat(
+        let answer = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &chat_request(session, input, "Approve"),
         );
@@ -2097,7 +2738,7 @@ fn chat_approval_refuses_a_sibling_or_descendant_of_the_holder() {
     state::record_parent(&common, "sibling", "middle").unwrap();
     state::record_parent(&common, "grandchild", "resumed").unwrap();
     for session in ["sibling", "grandchild", "unrelated"] {
-        let answer = approve::chat(
+        let answer = forwarded_chat(
             &git::discover(&repo).unwrap(),
             &chat_request(session, input, "Approve"),
         );
@@ -2110,7 +2751,7 @@ fn chat_approval_refuses_a_sibling_or_descendant_of_the_holder() {
 #[test]
 fn chat_refusals_ask_the_agent_to_relay_them_word_for_word() {
     let (_, repo, _, reply) = setup_chat();
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &git::discover(&repo).unwrap(),
         &chat_request("other", &reply["approvalPrompt"]["args"], "Approve"),
     );
@@ -2133,7 +2774,7 @@ fn chat_ignores_questions_that_are_not_the_approval_prompt() {
         json!({"session": "synthetic"}),
     ] {
         assert_eq!(
-            approve::chat(&discovered, &request),
+            forwarded_chat(&discovered, &request),
             json!({"ok": true, "text": null})
         );
     }
@@ -2145,7 +2786,7 @@ fn chat_approval_after_terminal_approval_finds_no_open_approval() {
     let (_, repo, run, reply) = setup_chat();
     let discovered = git::discover(&repo).unwrap();
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
-    let answer = approve::chat(
+    let answer = forwarded_chat(
         &discovered,
         &chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve"),
     );
@@ -2171,7 +2812,11 @@ fn approve_chat_reads_one_answer_on_stdin_without_a_terminal() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let request = chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve");
+    let request = with_forwards(&chat_request(
+        "synthetic",
+        &reply["approvalPrompt"]["args"],
+        "Approve",
+    ));
     child
         .stdin
         .take()
