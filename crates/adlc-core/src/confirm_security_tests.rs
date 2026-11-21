@@ -263,6 +263,167 @@ fn security_failed_temp_write_preserves_replaced_link() {
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "unchanged");
 }
 
+fn forge_run(repo: &Repo, run: Value) -> Value {
+    let path = folder(repo).unwrap().join(name("owner"));
+    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pending["run"] = run;
+    std::fs::write(path, pending.to_string()).unwrap();
+    pending
+}
+
+#[test]
+fn pending_run_security_forged_actions_refuse_without_side_effects() {
+    for kind in ["stop", "skip-team-review", "archive", "setting"] {
+        for invalid in [
+            json!("../outside"),
+            json!("a/b"),
+            json!("not-ticket"),
+            json!(42),
+        ] {
+            let (repo, run) = fixture();
+            if kind == "skip-team-review" {
+                prepare_review(&repo, &run);
+            }
+            let dir = state::run_dir(&repo.common_dir, &run);
+            if kind == "archive" {
+                let mut st = state::load(&repo.common_dir, &run).unwrap();
+                st.status = RunStatus::Stopped;
+                state::save_atomic(&dir, &st).unwrap();
+            }
+            let before = std::fs::read(dir.join("state.json")).unwrap();
+            let settings_before = crate::settings::list(&repo.top).unwrap();
+            let (request, button) = match kind {
+                "setting" => (setting(&repo), CHANGE),
+                "stop" => (
+                    json!({"kind":kind,"params":{"run":run},"reason":"Stop"}),
+                    STOP,
+                ),
+                "skip-team-review" => (
+                    json!({"kind":kind,"params":{"run":run},"reason":"Skip"}),
+                    SKIP_TEAM,
+                ),
+                _ => (
+                    json!({"kind":kind,"params":{"run":run},"reason":"Archive"}),
+                    ARCHIVE,
+                ),
+            };
+            let prompt = ask(&repo, request);
+            let fake_dir = invalid
+                .as_str()
+                .map(|id| state::run_dir(&repo.common_dir, id));
+            if let Some(fake_dir) = &fake_dir {
+                std::fs::create_dir_all(fake_dir).unwrap();
+                std::fs::write(fake_dir.join("state.json"), &before).unwrap();
+            }
+            let pending = forge_run(&repo, invalid.clone());
+            assert!(
+                !allowed_session(&repo, &pending, "owner"),
+                "{kind}: {invalid}"
+            );
+            let reply = click(&repo, &prompt, button);
+            assert_eq!(reply["ok"], false, "{kind}: {invalid}: {reply}");
+            assert_eq!(
+                reply["refusal"]["code"], "confirmation-io",
+                "{kind}: {invalid}: {reply}"
+            );
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("invalid run"),
+                "{kind}: {invalid}: {reply}"
+            );
+            assert!(
+                reply["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("request a new confirmation"),
+                "{reply}"
+            );
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
+            assert_eq!(crate::settings::list(&repo.top).unwrap(), settings_before);
+            if let Some(fake_dir) = fake_dir {
+                assert_eq!(std::fs::read(fake_dir.join("state.json")).unwrap(), before);
+                assert!(!fake_dir.join("state.lock").exists(), "{kind}: {invalid}");
+            }
+            assert!(!repo.common_dir.join("adlc-next/archive").exists());
+        }
+    }
+}
+
+#[test]
+fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
+    for invalid in [
+        json!("../outside"),
+        json!("a/b"),
+        json!("not-ticket"),
+        json!(42),
+    ] {
+        let (repo, run) = fixture();
+        let before =
+            std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
+        let pending = json!({"session":"owner", "run":invalid});
+        let refusal = skip_team_review(&repo, &pending, "owner")
+            .unwrap_err()
+            .to_json();
+        assert_eq!(
+            refusal["refusal"]["code"], "confirmation-io",
+            "{invalid}: {refusal}"
+        );
+        assert!(
+            refusal["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid run"),
+            "{invalid}: {refusal}"
+        );
+        if let Some(id) = invalid.as_str() {
+            assert!(!state::run_dir(&repo.common_dir, id).exists(), "{invalid}");
+        }
+        assert_eq!(
+            std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
+fn pending_run_security_valid_actions_and_runless_setting_still_work() {
+    for kind in ["stop", "skip-team-review", "setting"] {
+        let (repo, run) = fixture();
+        if kind == "skip-team-review" {
+            prepare_review(&repo, &run);
+        }
+        let (request, button) = match kind {
+            "setting" => (setting(&repo), CHANGE),
+            "stop" => (
+                json!({"kind":kind,"params":{"run":run},"reason":"Stop"}),
+                STOP,
+            ),
+            _ => (
+                json!({"kind":kind,"params":{"run":run},"reason":"Skip"}),
+                SKIP_TEAM,
+            ),
+        };
+        let prompt = ask(&repo, request);
+        let reply = click(&repo, &prompt, button);
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        if kind == "stop" {
+            assert_eq!(
+                state::load(&repo.common_dir, &run).unwrap().status,
+                RunStatus::Stopped
+            );
+        } else if kind == "skip-team-review" {
+            assert!(
+                state::load(&repo.common_dir, &run)
+                    .unwrap()
+                    .team_review_skip
+                    .is_some()
+            );
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn security_linked_adlc_parent_is_refused() {
