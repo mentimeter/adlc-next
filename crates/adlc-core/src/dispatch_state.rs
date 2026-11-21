@@ -8,8 +8,11 @@ use std::{
 };
 
 const FILE: &str = "dispatch.json";
+// Holds the `offeredAt` of the offer whose holder made the dispatch call (#613).
+const HOLDER_FILE: &str = "dispatch-holder";
 const REFRESH_MS: u64 = 30_000;
 const TIMEOUT_MS: u64 = 10 * 60_000;
+const ENDED_LIMIT: usize = 16;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +25,15 @@ pub(crate) struct InFlight {
     started_at: Option<u64>,
     pub(crate) child: Option<String>,
     last_seen: Option<u64>,
+    /// Sessions whose turn ended while no child was bound (#613). A late
+    /// dispatch report must not bind a child that already returned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ended: Vec<String>,
+    /// The holder made the dispatch call itself, not only a child's tool call
+    /// (#613). Only such a dispatch keeps the holder's tries.
+    /// Read from `HOLDER_FILE`, which keeps the record's own bytes unchanged.
+    #[serde(skip)]
+    dispatched: bool,
 }
 
 impl InFlight {
@@ -32,6 +44,16 @@ impl InFlight {
     fn expired(&self, now: u64) -> bool {
         self.last_seen
             .is_some_and(|seen| now.saturating_sub(seen) >= TIMEOUT_MS)
+    }
+
+    /// The holder dispatched this child with its own subagent call.
+    pub(crate) fn dispatched_by(&self, session: &str) -> bool {
+        self.dispatched && self.holder == session
+    }
+
+    /// When the record expires without another tool call.
+    pub(crate) fn expires_at(&self) -> Option<u64> {
+        self.last_seen.map(|seen| seen.saturating_add(TIMEOUT_MS))
     }
 
     pub(crate) fn waiting_packet(&self, packet: &mut Value) {
@@ -52,7 +74,16 @@ impl InFlight {
 }
 
 fn read(dir: &Path) -> Option<InFlight> {
-    serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()
+    let mut record: InFlight = serde_json::from_slice(&fs::read(dir.join(FILE)).ok()?).ok()?;
+    record.dispatched = fs::read_to_string(dir.join(HOLDER_FILE))
+        .ok()
+        .and_then(|text| text.trim().parse::<u64>().ok())
+        == Some(record.offered_at);
+    Some(record)
+}
+
+fn mark_dispatched(dir: &Path, record: &InFlight) -> io::Result<()> {
+    fs::write(dir.join(HOLDER_FILE), record.offered_at.to_string())
 }
 
 // Serialize only dispatch writers. A tool hook must not wait for an engine
@@ -73,6 +104,10 @@ fn write(dir: &Path, record: &InFlight) -> io::Result<()> {
 }
 
 fn clear(dir: &Path) -> io::Result<()> {
+    match fs::remove_file(dir.join(HOLDER_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     match fs::remove_file(dir.join(FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -121,6 +156,8 @@ fn record_offer_at(
             started_at: None,
             child: None,
             last_seen: None,
+            ended: Vec::new(),
+            dispatched: false,
         },
     )
 }
@@ -172,14 +209,28 @@ fn record_start_inner(
             if session != child || parent.is_some_and(|parent| parent != record.holder) {
                 return Ok(());
             }
-        } else if parent == Some(record.holder.as_str()) {
+        } else if parent == Some(record.holder.as_str())
+            && !record.ended.iter().any(|s| s == session)
+        {
             record.child = Some(session.into());
             changed = true;
         } else {
             return Ok(());
         }
-    } else if record.started_at.is_some() || !matches!(tool, "task" | "subagent") {
+    } else if !matches!(tool, "task" | "subagent") {
         return Ok(());
+    } else if record.started_at.is_some() {
+        // A new dispatch call may resume a child that returned before.
+        if record.child.is_none() && !record.ended.is_empty() {
+            record.ended.clear();
+            write(dir, &record)?;
+        }
+        if !record.dispatched {
+            mark_dispatched(dir, &record)?;
+        }
+        return Ok(());
+    } else {
+        mark_dispatched(dir, &record)?;
     }
     if record.started_at.is_none() {
         record.started_at = Some(now);
@@ -215,7 +266,22 @@ pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
     clear_if(dir, |r| {
         r.child.as_deref() == Some(session)
             || (r.child.is_none() && r.started_at.is_some() && r.holder == session)
-    })
+    })?;
+    // Any other session ending while no child is bound may be a child whose
+    // dispatch report has not arrived yet. Remember it, bounded (#613).
+    if read(dir).is_some_and(|r| r.child.is_none() && r.started_at.is_some() && r.holder != session)
+    {
+        let _lock = lock(dir)?;
+        if let Some(mut record) = read(dir).filter(|r| {
+            r.child.is_none() && r.started_at.is_some() && !r.ended.iter().any(|s| s == session)
+        }) {
+            record.ended.push(session.into());
+            let excess = record.ended.len().saturating_sub(ENDED_LIMIT);
+            record.ended.drain(..excess);
+            write(dir, &record)?;
+        }
+    }
+    Ok(())
 }
 
 fn clear_if(dir: &Path, matches: impl Fn(&InFlight) -> bool) -> io::Result<()> {
