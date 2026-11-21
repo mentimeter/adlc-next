@@ -26,9 +26,10 @@ pub enum SignalId {
     ExistingWork,
     ExistingTestChange,
     OutsideDependency,
+    DependencyChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -36,6 +37,7 @@ impl SignalId {
         Self::ExistingWork,
         Self::ExistingTestChange,
         Self::OutsideDependency,
+        Self::DependencyChange,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl SignalId {
             Self::ExistingWork => "existing-work",
             Self::ExistingTestChange => "existing-test-change",
             Self::OutsideDependency => "outside-dependency",
+            Self::DependencyChange => "dependency-change",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {

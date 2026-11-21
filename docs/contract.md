@@ -311,7 +311,7 @@ Identifiers of the starting list (**decided**):
 | `removal` | `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `advisory-check`; no `test-first` |
+| `dependency-change` (**Proposed #585**) | `plan` and `build`; no `test-first`. `advisory-check` joins once it is built (#183) |
 | `outside-write` | `consent`, where the consent guard is on |
 | `existing-work` (**Proposed #324**) | `plan-approval`, `base-proof`, `review` with `spec-diff`; drops `test-first` |
 | `existing-test-change` (**Proposed #420**) | `plan-approval`, `review` with reviewer `tests` |
@@ -345,6 +345,16 @@ Rules (**decided**):
   the same request judgment. If that judgment is unavailable, add the
   signal. Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and
   `redis` at identifier boundaries, not in paths or removed lines.
+- **Proposed (#585).** A file that changes only dependency versions raises `dependency-change` from the diff
+  instead of `behavior-change`. Such a file is a lockfile (`Cargo.lock`, `package-lock.json`, `npm-shrinkwrap.json`,
+  `pnpm-lock.yaml` or `yarn.lock`) that is added, modified or deleted. It is also a modified `package.json` whose
+  only change is to string values in `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`,
+  `resolutions`, `overrides` or `pnpm.overrides`, with the same keys. Or it is a modified `Cargo.toml` whose only
+  change is to `version` strings, or to `name = "<version>"` lines, in `dependencies`, `dev-dependencies` or
+  `build-dependencies` tables, including their `workspace.` and `target.` forms. A major version bump is not a
+  special case: the test command still runs in `build`. Any other edit, a rename, a binary file, a mode or symlink
+  change follows the normal rules. Code in the same diff still raises `behavior-change`. The request judgment asks
+  whether the request changes behavior rather than only docs, formatting, copy or dependency versions.
 - Planning-phase core ticket writes compare against the last **core-owned** run fields: the signals and derived steps in run state,
   and the last core-sealed `tests.required`. A planner draft is not that baseline. The core normalizes draft run fields,
   including unknown draft signal ids, extra draft steps and a draft `tests.required`, before approval can advance.

@@ -2206,7 +2206,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change.",
                             self.table.ids().join(", ")
                         ),
                     ));

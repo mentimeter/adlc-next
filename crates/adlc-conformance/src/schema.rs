@@ -857,6 +857,7 @@ const SIGNAL_IDS: &[&str] = &[
     "existing-work",
     "existing-test-change",
     "outside-dependency",
+    "dependency-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

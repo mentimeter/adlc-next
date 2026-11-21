@@ -1,6 +1,7 @@
 use crate::*;
 use adlc_paths::glob::matches;
 
+mod dependency;
 mod outside;
 
 const TRUST: &[&str] = &[
@@ -187,7 +188,7 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,
-                question: "Does the request change behavior rather than only docs, formatting or copy?",
+                question: "Does the request change behavior rather than only docs, formatting, copy or dependency versions?",
                 files: vec![],
             },
             Undecided {
@@ -548,6 +549,14 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if let Some(path) = old_path {
             set.merge(path_rules(path, repo, false, f.mode_changed));
+        }
+        if !ignored(&f.path) && dependency::version_only(f) {
+            set.merge([signal(
+                SignalId::DependencyChange,
+                Source::Diff,
+                format!("{} changes only dependency versions", f.path),
+            )]);
+            continue;
         }
         if !set.contains(SignalId::OutsideDependency)
             && !ignored(&f.path)
