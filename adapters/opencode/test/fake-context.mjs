@@ -72,6 +72,13 @@ export function fakeContext(directory, options = {}) {
   return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "tool-schema") return tools.get(action.name ?? "adlc_next").input;
+    if (["confirmed-stop", "confirmed-stop-page"].includes(action.kind)) {
+      const pending = await call({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
+      const page = action.kind === "confirmed-stop-page", input = page ? pending.result.confirmPage : pending.result.confirmPrompt.args;
+      const output = page ? { data: { button: "Yes, stop this run" } } : { answers: [["Yes, stop this run"]] };
+      const answered = await call({ tool: page ? "openchamber_render" : "question", args: input, result: { content: [], output } });
+      return { pending, answered };
+    }
     if (action.kind === "prompts") return prompts.splice(0);
     if (action.kind === "session-updates") return updates.splice(0);
     if (action.kind === "set-title") { titles.set(action.session ?? "s-1", action.title); return null; }

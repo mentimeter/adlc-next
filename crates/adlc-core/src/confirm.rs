@@ -313,9 +313,10 @@ pub(crate) fn request(
                     )
                 })?;
             let detail = format!(
-                "Run: {}\nCovered plan: {}\nTeam review: {}\nReason: {reason}\nThe normal plan approval still follows.",
+                "Run: {}\nCovered plan: {}\n\n{}\n\nTeam review: {}\nReason: {reason}\nThe normal plan approval still follows.",
                 st.run,
                 covered.hash(),
+                crate::approve::prompt_body(&covered),
                 review.packet()
             );
             plan_digest = Some(covered.hash());
@@ -395,6 +396,13 @@ pub(crate) fn request(
                 KEEP_ARCHIVE,
             )
         }
+        "commit-with-hooks" => {
+            return Err(refused(
+                "confirmation-kind",
+                "Commit confirmation with hooks is not available.",
+                "Ask the owner to commit in a terminal, or follow the hook-free commit guidance.",
+            ));
+        }
         _ => {
             return Err(refused(
                 "confirmation-kind",
@@ -423,7 +431,7 @@ pub(crate) fn request(
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Use a shorter reason without reserved command text.",
+            "Use a terminal, or request confirmation without reserved command text in the run details or reason.",
         ));
     }
     let dir = folder(repo)?;
@@ -491,6 +499,20 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Ok(None);
     }
     away_off()?;
+    let matches = request["tool"].as_str().is_some_and(|tool| {
+        if question {
+            tool.eq_ignore_ascii_case("question")
+        } else {
+            adlc_paths::tools::is_render_tool(tool)
+        }
+    });
+    if !matches {
+        return Err(refused(
+            "confirmation-invalid",
+            "The result did not name the confirmation tool.",
+            "Use the core's confirmation prompt.",
+        ));
+    }
     let answerer = request["session"]
         .as_str()
         .filter(|s| !s.is_empty())

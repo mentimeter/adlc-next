@@ -221,6 +221,27 @@ impl Engine {
             if self.eval.is_some() {
                 return Err(crate::approve::eval_refusal());
             }
+            match obj.get("parentSession") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(parent)) if !parent.trim().is_empty() && parent != &session => {
+                    let existing =
+                        state::parent_checked(&repo.common_dir, &session).map_err(|error| {
+                            state_io(&state::sessions_dir(&repo.common_dir), &error)
+                        })?;
+                    if existing.as_deref() != Some(parent.as_str()) {
+                        return Err(bad_request(
+                            "The parent is not recorded for this session.",
+                            "Use the harness's recorded session ancestry, then request confirmation again.",
+                        ));
+                    }
+                }
+                Some(_) => {
+                    return Err(bad_request(
+                        "`parentSession` must name a different session.",
+                        "Pass the session that started this one, or omit it.",
+                    ));
+                }
+            }
             return crate::confirm::request(&repo, obj, &session);
         }
         let st = self.locate(&repo, obj)?;

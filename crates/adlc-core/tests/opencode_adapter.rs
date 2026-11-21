@@ -495,6 +495,34 @@ fn opencode_shim_drives_a_run() {
     assert!(state["capabilities"].get("innerToolHooks").is_none());
 }
 #[test]
+fn opencode_confirms_a_stop_through_completed_surfaces() {
+    for kind in ["confirmed-stop", "confirmed-stop-page"] {
+        let repo = scratch_repo("shim-confirm-stop");
+        let Some(replies) = drive(
+            "confirm-stop",
+            Path::new(BIN),
+            &repo,
+            &[
+                json!({"args":{"action":"start","request":"Synthetic change"}}),
+                json!({"kind":kind}),
+            ],
+        ) else {
+            return;
+        };
+        let run = replies[0]["result"]["run"].as_str().unwrap();
+        assert_eq!(
+            replies[1]["pending"]["result"]["ok"], true,
+            "{kind}: {replies:?}"
+        );
+        let state: Value = serde_json::from_slice(
+            &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["status"], "stopped", "{kind}: {replies:?}");
+    }
+}
+
+#[test]
 fn opencode_done_waits_for_the_turns_other_calls() {
     let repo = scratch_repo("shim-done");
     std::fs::create_dir(repo.join(".adlc")).unwrap();

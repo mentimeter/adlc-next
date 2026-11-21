@@ -30,6 +30,8 @@ fn guarded_setting_names_are_allowed_only_in_proven_reads() {
             "deny",
         ),
         ("grep approval.express $F".to_string(), "deny"),
+        ("git grep -Oecho approval.express".to_string(), "deny"),
+        ("git diff --stat | grep planReview.team".to_string(), "deny"),
         (
             "git diff --ext-diff | grep planReview.team".to_string(),
             "deny",

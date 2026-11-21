@@ -2109,14 +2109,12 @@ pub fn names_setting_only_as_data(command: &str) -> bool {
             {
                 return false;
             }
-            cmd.words[2..].iter().all(|word| {
-                let option = word.text.as_str();
-                !option.starts_with("-c")
-                    && !option.starts_with("--output")
-                    && !option.starts_with("--ext-diff")
-                    && !(option.starts_with("--")
-                        && ("--output".starts_with(option) || "--ext-diff".starts_with(option)))
-            })
+            // Git has options that run programs as well as options that write.
+            // Do not lift the setting-name guard for any option we cannot prove
+            // is data. Bare subcommands and operands remain eligible.
+            cmd.words[2..]
+                .iter()
+                .all(|word| !word.text.starts_with('-'))
         })
 }
 

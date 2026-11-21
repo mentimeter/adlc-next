@@ -626,14 +626,37 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
 
 fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
     let refusal = |message: &str| json!({"ok":true,"text":format!("{message} Nothing was signed. Call next for the current approval request.")});
+    let unrelated = || json!({"ok":true,"text":null});
+    if !adlc_paths::decide::rendered_page_asks_for_answer("openchamber_render", &request["input"]) {
+        return unrelated();
+    }
+    let approval_title = request["input"]["parameters"]["title"] == "Plan approval";
+    if !request["tool"]
+        .as_str()
+        .is_some_and(adlc_paths::tools::is_render_tool)
+    {
+        return if approval_title {
+            refusal("The result came from a different tool.")
+        } else {
+            unrelated()
+        };
+    }
     let Some(session) = request["session"]
         .as_str()
         .filter(|session| !session.trim().is_empty())
     else {
-        return refusal("The page has no session.");
+        return if approval_title {
+            refusal("The page has no session.")
+        } else {
+            unrelated()
+        };
     };
     let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
-        return refusal("This chat has no open run.");
+        return if approval_title {
+            refusal("This chat has no open run.")
+        } else {
+            unrelated()
+        };
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
@@ -684,7 +707,8 @@ fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     };
     let synthetic = json!({"session":session,"input":input,"answers":[[answer]]});
     let mut reply = chat_question(repo, &synthetic, judge, Some((&request["input"], digest)));
-    if button == "Change" && !note.is_empty()
+    if button == "Change"
+        && !note.is_empty()
         && let Some(text) = reply["text"].as_str()
     {
         reply["text"] = json!(format!(

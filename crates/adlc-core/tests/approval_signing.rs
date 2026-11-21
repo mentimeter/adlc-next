@@ -866,6 +866,33 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
 }
 
 #[test]
+fn unrelated_rendered_pages_keep_their_results_without_a_run() {
+    let repo = support::scratch_repo("approval-page-unrelated");
+    let repository = git::discover(&repo).unwrap();
+    for input in [
+        json!({"action":"render.page","parameters":{"html":"<p>Notes</p>","awaitAnswer":true}}),
+        json!({"action":"render.page","parameters":{"html":"<p>Diagram</p>"}}),
+    ] {
+        let reply = approve::chat(
+            &repository,
+            &json!({"session":"synthetic","tool":"openchamber_render","input":input,"data":{"button":"Send"}}),
+        );
+        assert_eq!(reply, json!({"ok":true,"text":null}));
+    }
+}
+
+#[test]
+fn read_only_rendered_page_keeps_its_result_during_approval() {
+    let (_, repo, _, _) = setup_chat();
+    let input = json!({"action":"render.page","parameters":{"html":"<p>Diagram</p>"}});
+    let reply = approve::chat(
+        &git::discover(&repo).unwrap(),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":input}),
+    );
+    assert_eq!(reply, json!({"ok":true,"text":null}));
+}
+
+#[test]
 fn exact_current_approval_page_can_sign_once() {
     let (_, repo, run, packet) = setup_with_start(
         steps::planning(),
@@ -878,19 +905,19 @@ fn exact_current_approval_page_can_sign_once() {
     altered["parameters"]["title"] = json!("Different");
     let mismatch = approve::chat(
         &repository,
-        &json!({"session":"synthetic","input":altered,"data":{"button":"Approve"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":altered,"data":{"button":"Approve"}}),
     );
     assert!(!planning::has_approval(&repo, &run).unwrap(), "{mismatch}");
     let result = approve::chat(
         &repository,
-        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
     assert_eq!(result["ok"], true, "{result}");
     assert!(planning::has_approval(&repo, &run).unwrap(), "{result}");
     let first = read_chain(&repo, &run).unwrap();
     approve::chat(
         &repository,
-        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
     assert_eq!(read_chain(&repo, &run).unwrap().len(), first.len());
 }
@@ -919,7 +946,7 @@ fn approval_page_rejects_a_stale_plan_and_passes_signing_scan() {
     .unwrap();
     let reply = approve::chat(
         &git::discover(&repo).unwrap(),
-        &json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
     );
     assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
     assert!(
@@ -939,7 +966,7 @@ fn approval_page_note_cannot_bypass_the_judge() {
     for note in ["Please change the plan", " ", "!!!"] {
         let result = approve::chat(
             &git::discover(&repo).unwrap(),
-            &json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve","note":note}}),
+            &json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":note}}),
         );
         assert!(
             !planning::has_approval(&repo, &run).unwrap(),
@@ -961,7 +988,7 @@ fn approval_page_refuses_an_eval_run() {
     state::save_atomic(&dir, &st).unwrap();
     let reply = approve::chat(
         &repository,
-        &json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"}}),
     );
     assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
     assert!(!planning::has_approval(&repo, &run).unwrap());
@@ -974,7 +1001,7 @@ fn approval_page_sends_a_nonempty_note_to_the_judge() {
         json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
     );
     let judge = fake_approval_judge(&repo, json!({"approve":true,"note":"Looks good"}));
-    let request = json!({"session":"synthetic","input":packet["approvalPage"],"data":{"button":"Approve","note":"Looks good"}});
+    let request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":"Looks good"}});
     let reply = typed_chat(&repo, &request, Some(&judge));
     assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
     assert_eq!(judge.requests().len(), 1);
@@ -993,7 +1020,7 @@ fn approval_page_rejects_other_sessions_and_changes() {
     let page = &packet["approvalPage"];
     let change = approve::chat(
         &repository,
-        &json!({"session":"synthetic","input":page,"data":{"button":"Change"}}),
+        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Change"}}),
     );
     assert!(
         change["text"]
@@ -1002,12 +1029,14 @@ fn approval_page_rejects_other_sessions_and_changes() {
         "{change}"
     );
     for request in [
-        json!({"session":"unrelated","input":page,"data":{"button":"Approve"}}),
-        json!({"session":"sibling","input":page,"data":{"button":"Approve"}}),
-        json!({"session":"child","input":page,"data":{"button":"Approve"}}),
-        json!({"session":"synthetic","input":page,"data":{"button":"approve"}}),
-        json!({"session":"synthetic","input":page,"data":{"button":"Change"}}),
-        json!({"session":"synthetic","input":page,"data":{"button":"Approve","note":42}}),
+        json!({"session":"unrelated","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"sibling","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"child","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"synthetic","tool":"question","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"synthetic","input":page,"data":{"button":"Approve"}}),
+        json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"approve"}}),
+        json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Change"}}),
+        json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve","note":42}}),
     ] {
         let reply = approve::chat(&repository, &request);
         assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");

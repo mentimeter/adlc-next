@@ -63,11 +63,11 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
 const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
   p.stdout.on("data", d => { out += d; }); p.on("error", () => resolve(null)); p.stdin.on("error", () => {}); p.stdin.end(JSON.stringify(input));
   p.on("close", () => { clearTimeout(t); try { resolve(JSON.parse(out)); } catch { resolve(null); } }); }); await ctx.tool.hook("execute.after", async e => {
-  const dispatch = calls.get(callID(e))?.dispatch; finish(e); const { result } = e, child = e.tool === "subagent" && (result?.output?.sessionID ??
-  result?.metadata?.sessionID); if (dispatch && typeof child === "string" && child) void report(child, e.sessionID, dispatch, []).catch(() => {}); if
+  const dispatch = calls.get(callID(e))?.dispatch; finish(e); const { result, sessionID } = e, child = e.tool === "subagent" && (result?.output?.sessionID ??
+  result?.metadata?.sessionID); if (dispatch && typeof child === "string" && child) void report(child, sessionID, dispatch, []).catch(() => {}); if
   (e.status !== "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r = await chat({
-  ...result.output, session: e.sessionID, tool: e.tool, input: e.input }); if (r?.text) result.content = [{ type: "text", text: r.text }]; }); const titles =
-  new Map(), writes = new Map(), applyTitle = (sessionID, title, check
+  ...result.output, session: sessionID, tool: e.tool, input: e.input }); if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []),
+  { type: "text", text: r.text }]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check
   = false) => { if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
   (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
   (check ? !last?.grace : last?.title === title)) return; if (check) title = last.title; const { title: current } = await ctx.session.get({ sessionID }),

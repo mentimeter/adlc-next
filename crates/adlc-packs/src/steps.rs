@@ -284,7 +284,7 @@ fn test_first_check(
                 match test_first_at_head(ctx, &selected.command) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
-                        error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or stop this run.".into();
+                        error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action.".into();
                         Err(error)
                     }
                     Err(at_head) => Err(at_head),

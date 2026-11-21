@@ -708,13 +708,20 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
         json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed without waiting"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        shown.contains(&adlc_core::approve::prompt_body(&covered)),
+        "{shown}"
+    );
     let mut child = cli(&model, &host)
         .args(["approve", "--chat"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
     let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     let state: Value = serde_json::from_slice(
@@ -759,7 +766,7 @@ fn team_review_skip_does_not_cover_a_changed_plan() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
     let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));

@@ -19,7 +19,7 @@ fn chat(bin: &Path, repo: &Path, settings: &Path, input: &Value, answer: &str) -
         .take()
         .unwrap()
         .write_all(
-            json!({"session":"owner","input":input,"answers":[[answer]]})
+            json!({"session":"owner","tool":"question","input":input,"answers":[[answer]]})
                 .to_string()
                 .as_bytes(),
         )

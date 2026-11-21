@@ -43,10 +43,12 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.equal(question.result.content[0].text, 'confirmation s-1 [["Yes, stop this run"]]');
     const input = { action: "render.page", parameters: { awaitAnswer: true, html: "<p>Plan</p>" } };
     const data = { button: "Approve", note: "" };
-    const page = await fake.drive({ tool: "client_openchamber_render", args: input, result: { content: [], output: { data } } });
-    assert.equal(page.result.content[0].text, `page s-1 ${JSON.stringify(input)} ${JSON.stringify(data)}`);
+    const page = await fake.drive({ tool: "client_openchamber_render", args: input, result: { content: [{ type: "text", text: "Owner response" }], output: { data } } });
+    assert.equal(page.result.content[0].text, "Owner response");
+    assert.equal(page.result.content.at(-1).text, `page s-1 ${JSON.stringify(input)} ${JSON.stringify(data)}`);
     const before = calls.filter(args => args[0] === "approve").length;
     await fake.drive({ tool: "openchamber_render", status: "failed", args: input, result: { content: [], output: { data } } });
+    await fake.drive({ tool: "openchamber", args: { action: "session.send", parameters: { text: "Yes, stop this run" } }, result: { content: [], output: { answers: [["Yes, stop this run"]] } } });
     assert.equal(calls.filter(args => args[0] === "approve").length, before);
   } finally {
     fake.stop();
