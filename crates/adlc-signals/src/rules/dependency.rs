@@ -1,0 +1,289 @@
+//! Version-only dependency changes: lockfiles, and version strings in dependency manifests.
+use crate::{FileChange, Status};
+use serde_json::Value;
+
+const LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+];
+const PACKAGE_MAPS: &[&str] = &[
+    "dependencies",
+    "devDependencies",
+    "peerDependencies",
+    "optionalDependencies",
+    "resolutions",
+    "overrides",
+];
+const CARGO_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// True when the file only changes which versions of dependencies are used.
+pub(super) fn version_only(file: &FileChange) -> bool {
+    if file.binary || file.mode_changed || file.symlink_changed {
+        return false;
+    }
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    if LOCKFILES.contains(&name) {
+        return matches!(
+            file.status,
+            Status::Added | Status::Modified | Status::Deleted
+        );
+    }
+    let (Status::Modified, Some(old), Some(new)) = (&file.status, &file.old, &file.new) else {
+        return false;
+    };
+    match name {
+        "package.json" => package_json(old, new),
+        "Cargo.toml" => cargo_toml(old, new),
+        _ => false,
+    }
+}
+
+/// Only string values inside the dependency maps differ, and the keys stay the same.
+fn package_json(old: &str, new: &str) -> bool {
+    let (Ok(old), Ok(new)) = (
+        serde_json::from_str::<Value>(old),
+        serde_json::from_str::<Value>(new),
+    ) else {
+        return false;
+    };
+    old != new && blank_package(old) == blank_package(new)
+}
+fn blank_package(mut value: Value) -> Value {
+    if let Some(root) = value.as_object_mut() {
+        for key in PACKAGE_MAPS {
+            if let Some(map) = root.get_mut(*key) {
+                blank_strings(map);
+            }
+        }
+        if let Some(overrides) = root
+            .get_mut("pnpm")
+            .and_then(Value::as_object_mut)
+            .and_then(|pnpm| pnpm.get_mut("overrides"))
+        {
+            blank_strings(overrides);
+        }
+    }
+    value
+}
+fn blank_strings(value: &mut Value) {
+    match value {
+        Value::Object(map) => map.values_mut().for_each(blank_strings),
+        Value::String(text) => text.clear(),
+        _ => {}
+    }
+}
+
+/// Only `version` strings, or `name = "<version>"` lines, inside dependency tables differ.
+fn cargo_toml(old: &str, new: &str) -> bool {
+    let old: Vec<_> = old.lines().collect();
+    let new: Vec<_> = new.lines().collect();
+    if old.len() != new.len() {
+        return false;
+    }
+    let mut table = None;
+    let mut changed = false;
+    for (a, b) in old.iter().zip(&new) {
+        if let Some(header) = header(a) {
+            if a != b {
+                return false;
+            }
+            table = Some(header);
+            continue;
+        }
+        if a == b {
+            continue;
+        }
+        let Some(kind) = table.as_deref().and_then(dependency_table) else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (version_mask(a, kind), version_mask(b, kind)) else {
+            return false;
+        };
+        if a != b {
+            return false;
+        }
+        changed = true;
+    }
+    changed
+}
+fn header(line: &str) -> Option<String> {
+    let line = line.trim();
+    let inner = line.strip_prefix('[')?;
+    let inner = inner.strip_prefix('[').unwrap_or(inner);
+    let end = inner.find(']')?;
+    Some(
+        inner[..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect(),
+    )
+}
+#[derive(Clone, Copy)]
+enum Table {
+    /// `[dependencies]`: each key names a dependency.
+    List,
+    /// `[dependencies.serde]`: each key is a field of one dependency.
+    One,
+}
+fn dependency_table(name: &str) -> Option<Table> {
+    let name = name.strip_prefix("workspace.").unwrap_or(name);
+    let name = match name.strip_prefix("target.") {
+        // `target.'cfg(unix)'.dependencies` or `target.wasm32-unknown-unknown.dependencies`.
+        Some(rest) => match rest.rsplit_once(['\'', '"']) {
+            Some((_, rest)) => rest.strip_prefix('.')?,
+            None => rest.split_once('.')?.1,
+        },
+        None => name,
+    };
+    if CARGO_TABLES.contains(&name) {
+        return Some(Table::List);
+    }
+    let (table, crate_name) = name.split_once('.')?;
+    (CARGO_TABLES.contains(&table) && !crate_name.is_empty() && !crate_name.contains('.'))
+        .then_some(Table::One)
+}
+/// The line with each version string emptied. Other strings and comments stay as written, so
+/// a change to them still shows. `None` when a string does not end on the line.
+fn version_mask(line: &str, table: Table) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = line;
+    let mut first = true;
+    while let Some(start) = rest.find(['"', '\'', '#']) {
+        let quote = rest.as_bytes()[start] as char;
+        out.push_str(&rest[..start]);
+        if quote == '#' {
+            out.push_str(&rest[start..]);
+            return Some(out);
+        }
+        let body = &rest[start + 1..];
+        let end = string_end(body, quote)?;
+        let key = out
+            .trim_end()
+            .strip_suffix('=')
+            .map(|key| key.trim_end().rsplit(['{', ',', ' ']).next().unwrap_or(""));
+        let version = key == Some("version")
+            || (first && matches!(table, Table::List) && is_simple_entry(&out));
+        out.push(quote);
+        if !version {
+            out.push_str(&body[..end]);
+        }
+        out.push(quote);
+        rest = &body[end + 1..];
+        first = false;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+/// `name = ` at the start of the line, with nothing else before the string.
+fn is_simple_entry(prefix: &str) -> bool {
+    let Some(key) = prefix.trim().strip_suffix('=') else {
+        return false;
+    };
+    let key = key.trim();
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+fn string_end(body: &str, quote: char) -> Option<usize> {
+    let mut escape = false;
+    for (index, c) in body.char_indices() {
+        if quote == '"' && escape {
+            escape = false;
+        } else if quote == '"' && c == '\\' {
+            escape = true;
+        } else if c == quote {
+            return Some(index);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn modified(path: &str, old: &str, new: &str) -> FileChange {
+        FileChange {
+            path: path.into(),
+            status: Status::Modified,
+            old: Some(old.into()),
+            new: Some(new.into()),
+            binary: false,
+            mode_changed: false,
+            symlink_changed: false,
+        }
+    }
+
+    #[test]
+    fn cargo_versions_count_and_other_strings_do_not() {
+        let base = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde = \"1.0.1\"\nclap = { version = \"4.0\", features = [\"derive\"] }\n\n[dependencies.regex]\nversion = \"1.9\"\n\n[target.'cfg(unix)'.dev-dependencies]\nlibc = \"0.2.1\"\n";
+        for (from, to) in [
+            ("serde = \"1.0.1\"", "serde = \"1.0.2\""),
+            ("version = \"4.0\"", "version = \"4.5\""),
+            ("version = \"1.9\"", "version = \"1.10\""),
+            ("libc = \"0.2.1\"", "libc = \"0.2.9\""),
+        ] {
+            let new = base.replacen(from, to, 1);
+            assert!(version_only(&modified("Cargo.toml", base, &new)), "{to}");
+        }
+        for (from, to) in [
+            ("version = \"0.1.0\"", "version = \"0.2.0\""),
+            ("[\"derive\"]", "[\"std\"]"),
+            ("serde = \"1.0.1\"", "serde = \"1.0.1\" # pinned"),
+            ("serde = \"1.0.1\"", "serde = { path = \"../serde\" }"),
+            ("[dependencies.regex]", "[dependencies.fancy]"),
+        ] {
+            let new = base.replacen(from, to, 1);
+            assert!(!version_only(&modified("Cargo.toml", base, &new)), "{to}");
+        }
+        let added = base.replacen("serde = \"1.0.1\"", "serde = \"1.0.1\"\nlog = \"0.4\"", 1);
+        assert!(!version_only(&modified("Cargo.toml", base, &added)));
+        assert!(!version_only(&modified("Cargo.toml", base, base)));
+    }
+
+    #[test]
+    fn package_versions_count_and_other_fields_do_not() {
+        let base = r#"{"name":"app","version":"1.0.0","scripts":{"test":"vitest run"},"dependencies":{"vite":"7.3.6"},"pnpm":{"overrides":{"esbuild":"0.25.0"}}}"#;
+        for new in [
+            base.replace("7.3.6", "8.0.0"),
+            base.replace("0.25.0", "0.25.1"),
+        ] {
+            assert!(
+                version_only(&modified("web/package.json", base, &new)),
+                "{new}"
+            );
+        }
+        for new in [
+            base.replace("1.0.0", "1.0.1"),
+            base.replace("vitest run", "vitest"),
+            base.replace(r#""vite":"7.3.6""#, r#""vite":"7.3.6","left-pad":"1.3.0""#),
+            base.replace(r#""name":"app","#, r#""name":"app", "#),
+            "not json".into(),
+        ] {
+            assert!(
+                !version_only(&modified("package.json", base, &new)),
+                "{new}"
+            );
+        }
+    }
+
+    #[test]
+    fn lockfiles_count_unless_renamed_or_binary() {
+        let mut lock = modified("sub/pnpm-lock.yaml", "a: 1\n", "a: 2\n");
+        assert!(version_only(&lock));
+        lock.status = Status::Deleted;
+        assert!(version_only(&lock));
+        lock.status = Status::Renamed {
+            from: "pnpm-lock.yaml".into(),
+        };
+        assert!(!version_only(&lock));
+        let mut binary = modified("yarn.lock", "a", "b");
+        binary.binary = true;
+        assert!(!version_only(&binary));
+        assert!(!version_only(&modified("pnpm-lock.yml", "a", "b")));
+    }
+}

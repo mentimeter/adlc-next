@@ -2898,6 +2898,53 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
 }
 
 #[test]
+fn version_only_dependency_bump_builds_without_a_failing_test() {
+    if signing_fixture::isolated("version_only_dependency_bump_builds_without_a_failing_test") {
+        return;
+    }
+    let mut r = Run::new("signals-dependency-bump");
+    r.table = "builtin";
+    let manifest = |version: &str| {
+        format!("{{\n  \"name\": \"web\",\n  \"dependencies\": {{ \"vite\": \"{version}\" }}\n}}\n")
+    };
+    std::fs::write(r.repo.join("package.json"), manifest("7.3.6")).unwrap();
+    std::fs::write(
+        r.repo.join("pnpm-lock.yaml"),
+        "packages:\n  /vite@7.3.6: {}\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Bump vite to 7.3.8"]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("package.json"), manifest("7.3.8")).unwrap();
+    std::fs::write(
+        r.repo.join("pnpm-lock.yaml"),
+        "packages:\n  /vite@7.3.8: {}\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "plan", "{reply}");
+    let saved = r.saved(id);
+    let ids: Vec<_> = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["dependency-change"], "{saved}");
+    let steps = saved["steps"].as_array().unwrap();
+    for step in ["plan", "build"] {
+        assert!(steps.contains(&json!(step)), "{saved}");
+    }
+    for step in ["test-first", "mutation", "review"] {
+        assert!(!steps.contains(&json!(step)), "{saved}");
+    }
+}
+
+#[test]
 fn minimal_static_checks_still_require_a_non_ignored_change() {
     if signing_fixture::isolated("minimal_static_checks_still_require_a_non_ignored_change") {
         return;

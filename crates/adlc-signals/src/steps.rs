@@ -82,6 +82,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
         SignalId::ExistingTestChange => &["plan-approval", "review"],
         SignalId::OutsideDependency => &[],
+        // `advisory-check` joins once it is built (#183).
+        SignalId::DependencyChange => &["build"],
     }
 }
 #[derive(Serialize)]
