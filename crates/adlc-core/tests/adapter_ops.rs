@@ -1706,14 +1706,46 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     unrelated.run = other_run;
     unrelated.session = "unrelated".into();
     unrelated.sessions.clear();
+    // The second discovery read is blocked, so install the reload FIFO first.
+    let adopted_dir = state::run_dir(&common, &adopted.run);
+    let path = adopted_dir.join("state.json");
+    fs::remove_file(&path).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (opened, opening) = mpsc::channel();
+    let reload_writer = thread::spawn(move || {
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        opened.send(file).unwrap();
+    });
     second
         .write_all(&serde_json::to_vec(&unrelated).unwrap())
         .unwrap();
     drop(second);
+    assert!(
+        matches!(
+            opening.recv_timeout(Duration::from_millis(500)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "turn-ended read state while the writer held the lock"
+    );
     drop(locks);
+    let mut reload = opening
+        .recv_timeout(Duration::from_secs(10))
+        .expect("turn-ended must open the state after the writer releases the run lock");
+    reload
+        .write_all(&serde_json::to_vec(&adopted).unwrap())
+        .unwrap();
+    state::save_atomic(&adopted_dir, &adopted).unwrap();
+    drop(reload);
+    reload_writer.join().unwrap();
     let reply = completion
         .recv_timeout(Duration::from_secs(10))
-        .expect("turn-ended must finish after the writer releases the run lock");
+        .expect("turn-ended must finish after reading the adopted state");
     nudge.join().unwrap();
     for writer in writers {
         writer.join().unwrap();
@@ -1728,6 +1760,91 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
         reply,
         json!({"ok":true,"nudge":null,"sessionTitle":"Synthetic change · questions"})
     );
+}
+#[cfg(unix)]
+#[test]
+fn turn_ended_is_silent_when_discovered_state_disappears() {
+    assert_silent_when_discovered_run_disappears(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn turn_ended_is_silent_when_discovered_folder_disappears() {
+    assert_silent_when_discovered_run_disappears(true);
+}
+
+#[cfg(unix)]
+fn assert_silent_when_discovered_run_disappears(remove_folder: bool) {
+    use adlc_core::{git, state};
+    use std::{fs, io::Write, sync::mpsc, thread, time::Duration};
+
+    let (repo, e) = engine();
+    let run = started(&e)["run"].as_str().unwrap().to_string();
+    let common = git::discover(&repo).unwrap().common_dir;
+    let original = state::load(&common, &run).unwrap();
+    let (connected, connections) = mpsc::channel();
+    let mut writers = Vec::new();
+    for id in [run.as_str(), "T-0000000000000000000000000A"] {
+        let dir = state::run_dir(&common, id);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let connected = connected.clone();
+        let id = id.to_string();
+        writers.push(thread::spawn(move || {
+            let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+            connected.send((id, file)).unwrap();
+        }));
+    }
+    drop(connected);
+    let (completed, completion) = mpsc::channel();
+    let nudge = thread::spawn(move || completed.send(turn(&e, "s-1")).unwrap());
+    let (discovered_run, mut first) = connections.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut discovered = original.clone();
+    discovered.run = discovered_run.clone();
+    first
+        .write_all(&serde_json::to_vec(&discovered).unwrap())
+        .unwrap();
+    drop(first);
+    // The second FIFO opens only after discovery has read the first run.
+    let (other_run, mut second) = connections.recv_timeout(Duration::from_secs(10)).unwrap();
+    let dir = state::run_dir(&common, &discovered_run);
+    if remove_folder {
+        fs::remove_dir_all(&dir).unwrap();
+    } else {
+        fs::remove_file(dir.join("state.json")).unwrap();
+    }
+    let mut unrelated = original;
+    unrelated.run = other_run;
+    unrelated.session = "unrelated".into();
+    unrelated.sessions.clear();
+    second
+        .write_all(&serde_json::to_vec(&unrelated).unwrap())
+        .unwrap();
+    drop(second);
+    let reply = completion.recv_timeout(Duration::from_secs(10)).unwrap();
+    nudge.join().unwrap();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    assert_eq!(reply, json!({"ok":true,"nudge":null}));
+    if remove_folder {
+        assert!(
+            !dir.exists(),
+            "turn-ended recreated the vanished run folder"
+        );
+    } else {
+        assert!(!dir.join("state.json").exists());
+    }
 }
 #[test]
 fn turn_ended_while_waiting_for_owner_is_silent() {

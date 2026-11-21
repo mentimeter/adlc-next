@@ -2197,6 +2197,8 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
 | Supply the command text | `command` | The text of `/adlc-next` |
 | Forward completed questions and rendered pages (proposed, #276, #532) | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 
+**Proposed (#312).** If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
+
 - A `command` reply includes `request` only when its arguments start a run, not for empty or whitespace-only
   arguments, `bug-report`, or settings. It preserves the arguments word for word, without trimming. The adapter
   saves it per session and overrides the next `start` request with that text, even if the agent omits the field.
