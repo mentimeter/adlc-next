@@ -377,6 +377,18 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     ));
     assert_eq!(answer["ok"], false, "{answer}");
     assert_eq!(answer["refusal"]["code"], "table-mismatch", "{answer}");
+    assert_eq!(
+        answer["refusal"]["message"], "This run's step-table.json names no known step table.",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["refusal"]["next"],
+        format!(
+            "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+            dir.display()
+        ),
+        "{answer}"
+    );
 
     // An owner must turn away answers off before requesting confirmation.
     model.replay(vec![Call::write(
@@ -406,18 +418,6 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     assert_eq!(approved["ok"], true, "{approved}");
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["status"], "stopped", "{state}");
-    assert_eq!(
-        answer["refusal"]["message"], "This run's step-table.json names no known step table.",
-        "{answer}"
-    );
-    assert_eq!(
-        answer["refusal"]["next"],
-        format!(
-            "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
-            dir.display()
-        ),
-        "{answer}"
-    );
 }
 
 #[test]

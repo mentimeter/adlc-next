@@ -1610,7 +1610,9 @@ Rules for `done` (**decided**, spike 6):
   `stop`, archive its folder and start a new run. **Proposed (#569).** A `table-mismatch` whose saved table names no
   table this binary can select (`builtin`, `planning`, `signals-fixture`, `stubs` or `build-steps`) gives that same
   stop, archive and restart step instead of naming the unknown table, and never guesses the run's steps. The
-  owner's `stop` confirmation does not run the binding or existing-work checks.
+  owner's `stop` confirmation does not run the binding or existing-work checks; like every confirmation, it needs away
+  answers off, and its `confirmation-away` refusal says so. A saved table with a selectable name but different steps,
+  such as an older `builtin`, still names that table and the original binary, and stays open in #569.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
