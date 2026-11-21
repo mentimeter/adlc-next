@@ -195,7 +195,10 @@ fn endpoint_judge_is_called_without_a_gateway_key_and_scrubs_both_keys() {
     }
     let root = repo("judge-endpoint-success");
     let endpoint_key = secret("endpoint");
-    let endpoint = Stub::start(vec![completion("acme/endpoint", &endpoint_key)]);
+    let endpoint = Stub::start(vec![system_one_reply(
+        json!({"s0":{"type":"noul","noul":0.7},"s1":{"type":"noul","noul":0.19}}),
+        None,
+    )]);
     let gateway = Stub::start(vec![]);
     let started = start(&root, &gateway, &endpoint, "", &endpoint_key);
     assert_eq!(started["ok"], true, "{started}");
@@ -217,14 +220,17 @@ fn endpoint_defaults_to_the_preferred_model() {
         return;
     }
     let root = repo("judge-endpoint-default");
-    let endpoint = Stub::start(vec![completion(adlc_models::JEV, "ok")]);
+    let endpoint = Stub::start(vec![system_one_reply(
+        json!({"s0":{"type":"noul","noul":0.7},"s1":{"type":"noul","noul":0.19}}),
+        None,
+    )]);
     let gateway = Stub::start(vec![]);
     let started = start_with_model(&root, &gateway, &endpoint, "", &secret("endpoint"), None);
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(endpoint.requests().len(), 1);
     assert_eq!(
         serde_json::from_str::<Value>(&endpoint.requests()[0].body).unwrap()["model"],
-        adlc_models::JEV
+        "jev-latest"
     );
 }
 
@@ -236,7 +242,7 @@ fn unusable_endpoint_reply_falls_back_once() {
     let root = repo("judge-endpoint-unusable");
     let endpoint = Stub::start(vec![Response::json(
         200,
-        json!({"model":"acme/endpoint","choices":[{"message":{"content":"{}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        json!({"model":"acme/endpoint","answers":{},"usage":{"input_tokens":1,"output_tokens":1}}),
     )]);
     let gateway = Stub::start(vec![completion("acme/small", "fallback")]);
     let started = start(

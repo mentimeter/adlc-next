@@ -9,15 +9,18 @@ pub const KEY_ENV: &str = "ADLC_JUDGE_API_KEY";
 pub const MODEL_ENV: &str = "ADLC_JUDGE_MODEL";
 
 fn valid_endpoint_url(url: &str, allow_loopback: bool) -> bool {
-    url.trim_end_matches('/').ends_with("/v1")
-        && crate::curl::validate_base(url).is_ok()
+    crate::curl::validate_base(url).is_ok()
         && (url.starts_with("https://") || allow_loopback && url.starts_with("http://"))
 }
 
 struct Endpoint {
-    provider: Result<GatewayProvider, ProviderError>,
-    model: ModelId,
+    base: String,
+    key: ApiKey,
+    model: String,
+    selected: ModelId,
     host: String,
+    valid: bool,
+    deadline: Option<Instant>,
 }
 
 pub struct JudgeProvider {
@@ -51,24 +54,35 @@ impl JudgeProvider {
             .ok()
             .filter(|value| !value.trim().is_empty());
         let endpoint_key = key.as_ref().and_then(|value| ApiKey::new(value.clone()));
-        let endpoint = url.zip(key).map(|(url, key)| {
-            let model_text = std::env::var(MODEL_ENV).ok().filter(|value| !value.trim().is_empty()).unwrap_or_else(|| crate::JEV.into());
-            let model = ModelId::parse(&model_text);
-            let valid_url = valid_endpoint_url(&url, cfg!(feature = "stub"));
-            let invalid = || ProviderError::Transport {
-                message: "The judge endpoint settings are invalid.".into(),
-                next: "Set ADLC_JUDGE_URL to an HTTPS base ending in /v1 and ADLC_JUDGE_MODEL to a model id.",
-            };
+        let endpoint = url.zip(key.and_then(ApiKey::new)).map(|(url, key)| {
+            let model = std::env::var(MODEL_ENV).unwrap_or_else(|_| "jev-latest".into());
+            let valid_model = !model.is_empty()
+                && model.len() <= 128
+                && !model.chars().any(|c| c.is_whitespace() || c.is_control());
+            let valid = valid_model
+                && valid_endpoint_url(&url, cfg!(feature = "stub"))
+                && crate::curl::validate_key(&key).is_ok();
             let host = if crate::curl::validate_base(&url).is_ok() {
-                url.split_once("://").and_then(|(_, rest)| rest.split('/').next()).unwrap_or("invalid endpoint").to_owned()
-            } else { "invalid endpoint".into() };
-            let provider = if valid_url && model.is_ok() {
-                ApiKey::new(key).ok_or_else(invalid).and_then(|key| GatewayProvider::new(key, &url).map(|mut provider| {
-                    if let Some(key) = ApiKey::from_env() { provider = provider.with_scrub_key(key); }
-                    provider.with_curl(crate::curl::curl_program())
-                }))
-            } else { Err(invalid()) };
-            Endpoint { provider, model: model.unwrap_or_else(|_| ModelId::parse(crate::JEV).expect("built-in judge id")), host }
+                url.split_once("://")
+                    .and_then(|(_, rest)| rest.split('/').next())
+                    .unwrap_or("invalid endpoint")
+                    .to_owned()
+            } else {
+                "invalid endpoint".into()
+            };
+            let selected = ModelId::parse(&format!("judge-endpoint/{model}"))
+                .unwrap_or_else(|_| ModelId::parse("judge-endpoint/invalid").expect("valid id"));
+            let base = url.trim_end_matches('/');
+            let base = base.strip_suffix("/v1").unwrap_or(base).to_owned();
+            Endpoint {
+                base,
+                key,
+                model,
+                selected,
+                host,
+                valid,
+                deadline: None,
+            }
         });
         if gateway.is_none() && endpoint.is_none() {
             return Err(ProviderError::NoKey);
@@ -86,7 +100,7 @@ impl JudgeProvider {
             .gateway
             .map(|provider| provider.with_deadline(deadline));
         if let Some(endpoint) = &mut self.endpoint {
-            endpoint.provider = endpoint.provider.take_deadline(deadline);
+            endpoint.deadline = Some(endpoint.deadline.map_or(deadline, |old| old.min(deadline)));
         }
         self
     }
@@ -210,16 +224,6 @@ impl JudgeProvider {
     }
 }
 
-trait EndpointDeadline {
-    fn take_deadline(&mut self, deadline: Instant) -> Self;
-}
-impl EndpointDeadline for Result<GatewayProvider, ProviderError> {
-    fn take_deadline(&mut self, deadline: Instant) -> Self {
-        std::mem::replace(self, Err(ProviderError::NoKey))
-            .map(|provider| provider.with_deadline(deadline))
-    }
-}
-
 impl Provider for JudgeProvider {
     fn deadline(&self) -> Option<Instant> {
         self.gateway
@@ -228,8 +232,7 @@ impl Provider for JudgeProvider {
             .or_else(|| {
                 self.endpoint
                     .as_ref()
-                    .and_then(|endpoint| endpoint.provider.as_ref().ok())
-                    .and_then(Provider::deadline)
+                    .and_then(|endpoint| endpoint.deadline)
             })
     }
     fn send_with_deadline(
@@ -248,20 +251,76 @@ impl Provider for JudgeProvider {
     fn preferred_judge(&self) -> Option<(ModelId, String)> {
         self.endpoint
             .as_ref()
-            .map(|endpoint| (endpoint.model.clone(), self.scrub(&endpoint.host)))
+            .map(|endpoint| (endpoint.selected.clone(), self.scrub(&endpoint.host)))
     }
-    fn send_preferred_judge(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
-        let result = match &self.endpoint {
-            Some(Endpoint {
-                provider: Ok(provider),
-                ..
-            }) => provider.send(request),
-            Some(Endpoint {
-                provider: Err(error),
-                ..
-            }) => Err(error.clone()),
-            None => Err(ProviderError::NoKey),
-        };
+    fn send_system_one(
+        &self,
+        request: &ModelRequest,
+        ask: &crate::SystemOneAsk,
+        deadline: Option<Instant>,
+    ) -> Result<ModelReply, ProviderError> {
+        let result = (|| {
+            let endpoint = self.endpoint.as_ref().ok_or(ProviderError::NoKey)?;
+            if !endpoint.valid {
+                return Err(ProviderError::Transport {
+                    message: "The judge endpoint settings are invalid.".into(),
+                    next: "Set ADLC_JUDGE_URL to an HTTPS base and ADLC_JUDGE_MODEL to a valid model.",
+                });
+            }
+            let body = serde_json::json!({"model": endpoint.model, "state": ask.state, "questions": ask.questions});
+            let curl = crate::curl::build_request(
+                &endpoint.key,
+                &endpoint.base,
+                "v1/systemone",
+                Some(&body),
+                request.timeout,
+            )?;
+            let deadline = match (deadline, endpoint.deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let (status, text) = crate::curl::send_until(
+                &crate::curl::curl_program(),
+                &curl,
+                &endpoint.key,
+                deadline,
+                &|text| self.scrub(text),
+            )?;
+            if !(200..300).contains(&status) {
+                let body = serde_json::from_str::<Value>(&text)
+                    .map(|v| self.scrub_json(&v).to_string())
+                    .unwrap_or_else(|_| self.scrub(&text));
+                return Err(ProviderError::Http { status, body });
+            }
+            let bad = |message: &str, usage| ProviderError::BadReply {
+                message: message.into(),
+                usage,
+                next: "Check the judge endpoint reply and recover billing information before retrying.",
+            };
+            let value: Value = serde_json::from_str(&text)
+                .map_err(|_| bad("The judge endpoint reply is not JSON.", None))?;
+            let usage = value.get("usage").and_then(|u| {
+                Some(crate::Usage {
+                    tokens_in: u["input_tokens"].as_u64()?,
+                    tokens_out: u["output_tokens"].as_u64()?,
+                    cost_usd: u["cost"].as_f64().filter(|n| n.is_finite() && *n >= 0.0),
+                })
+            });
+            let parsed = usage
+                .clone()
+                .ok_or_else(|| bad("The judge endpoint reply has no readable usage.", None))?;
+            let answers = value.get("answers").cloned().unwrap_or(Value::Null);
+            let model = value["model"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("judge-endpoint/{}", endpoint.model));
+            Ok(ModelReply {
+                answer: serde_json::json!({"answers": answers, "questions": ask.questions}),
+                usage: parsed,
+                model,
+                id: value["id"].as_str().map(str::to_owned),
+            })
+        })();
         self.scrub_result(result.map_err(Self::endpoint_error))
     }
     fn scrub_value(&self, value: &Value) -> Value {
@@ -327,9 +386,13 @@ mod tests {
         ));
         assert!(super::valid_endpoint_url("http://127.0.0.1:12345/v1", true));
         assert!(super::valid_endpoint_url("https://example.test/v1", false));
-        assert!(!super::valid_endpoint_url(
+        assert!(super::valid_endpoint_url(
             "https://example.test/other",
             false
+        ));
+        assert!(!super::valid_endpoint_url(
+            "http://example.test/other",
+            true
         ));
     }
 }

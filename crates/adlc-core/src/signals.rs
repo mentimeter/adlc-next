@@ -989,7 +989,7 @@ fn judge(
                 return Err(route.timeout(call_limit));
             }
             if let (Some(model), Some(source)) = (&judged.model, judged.source) {
-                let event = provider.scrub_value(&json!({"event":"judge","model":model.as_str(),"source":source.as_str(),"note":judged.note}));
+                let event = provider.scrub_value(&json!({"event":"judge","model":judged.response_model.as_deref().unwrap_or(model.as_str()),"source":source.as_str(),"note":judged.note}));
                 if state::append_log(dir, &event).is_err() {
                     // Never repeat a paid call when its evidence cannot be saved.
                     return Ok(signals

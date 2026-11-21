@@ -127,6 +127,17 @@ pub trait Provider: Send + Sync {
     fn send_preferred_judge(&self, _request: &ModelRequest) -> Result<ModelReply, ProviderError> {
         Err(ProviderError::NoKey)
     }
+    fn send_system_one(
+        &self,
+        _request: &ModelRequest,
+        _ask: &crate::SystemOneAsk,
+        _deadline: Option<std::time::Instant>,
+    ) -> Result<ModelReply, ProviderError> {
+        Err(ProviderError::NoKey)
+    }
+    fn spend_uses_reply_model(&self) -> bool {
+        false
+    }
     fn scrub_value(&self, value: &Value) -> Value {
         value.clone()
     }
