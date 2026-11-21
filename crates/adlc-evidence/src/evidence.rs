@@ -204,13 +204,38 @@ pub fn remove_created_refs(
             "Read the ticket's local refs, then retry cleanup.",
         ));
     }
-    let mut failure = None;
+    let mut failure: Option<Error> = None;
     for (name, oid) in seen {
         if before.iter().any(|(old, _)| old == name) {
             continue;
         }
-        if let Err(error) = git::run(repo, &["update-ref", "-d", name, oid], &[]) {
-            failure.get_or_insert(error);
+        let plain = match git::output(repo, &["symbolic-ref", "--quiet", name], &[]) {
+            Ok(out) if out.status.success() => Err(Error::new(
+                format!("Cannot remove symbolic ref {name}."),
+                "Inspect the symbolic ref and its target before cleaning it up.",
+            )),
+            Ok(out) if out.status.code() == Some(1) => Ok(()),
+            Ok(out) => Err(Error::new(
+                format!(
+                    "Cannot check ref {name}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+                "Check the repository and ref, then retry cleanup.",
+            )),
+            Err(error) => Err(Error::new(
+                format!("Cannot check ref {name}: {}", error.message),
+                error.next,
+            )),
+        };
+        let result = plain.and_then(|()| {
+            git::run(repo, &["update-ref", "--no-deref", "-d", name, oid], &[]).map(|_| ())
+        });
+        if let Err(error) = result {
+            if let Some(previous) = &mut failure {
+                previous.message.push_str(&format!(" {}", error.message));
+            } else {
+                failure = Some(error);
+            }
         }
     }
     failure.map_or(Ok(()), Err)
@@ -555,6 +580,42 @@ fn push_destinations(
 mod remove_created_refs_tests {
     use super::*;
     use crate::git::fixtures::{Repo, git};
+
+    #[test]
+    fn remove_created_refs_rejects_symbolic_refs_without_touching_target() {
+        let repo = Repo::new();
+        let oid = git(&repo.0, &["rev-parse", "HEAD"]);
+        let name = "refs/adlc/cert/T-one";
+        let target = "refs/adlc/cert/T-other";
+        git(&repo.0, &["update-ref", target, &oid]);
+        git(&repo.0, &["symbolic-ref", name, target]);
+        let seen = local_refs(&repo.0, "T-one").unwrap();
+        let error = remove_created_refs(&repo.0, "T-one", &[], &seen).unwrap_err();
+        assert!(error.message.contains(name), "{}", error.message);
+        assert_eq!(git(&repo.0, &["symbolic-ref", name]), target);
+        assert_eq!(git::resolve(&repo.0, target).unwrap(), Some(oid));
+    }
+
+    #[test]
+    fn remove_created_refs_rejects_invalid_snapshots_without_deleting_anything() {
+        let repo = Repo::new();
+        let oid = git(&repo.0, &["rev-parse", "HEAD"]);
+        let name = "refs/adlc/cert/T-one";
+        let other = "refs/adlc/cert/T-other";
+        git(&repo.0, &["update-ref", name, &oid]);
+        git(&repo.0, &["update-ref", other, &oid]);
+        for invalid in [
+            (name.to_string(), String::new()),
+            (name.to_string(), "0".repeat(oid.len())),
+            (name.to_string(), oid[..8].to_string()),
+            (other.to_string(), oid.clone()),
+        ] {
+            let seen = vec![(name.to_string(), oid.clone()), invalid];
+            assert!(remove_created_refs(&repo.0, "T-one", &[], &seen).is_err());
+            assert_eq!(git::resolve(&repo.0, name).unwrap(), Some(oid.clone()));
+            assert_eq!(git::resolve(&repo.0, other).unwrap(), Some(oid.clone()));
+        }
+    }
 
     #[test]
     fn remove_created_refs_preserves_ownership_and_changed_oids() {

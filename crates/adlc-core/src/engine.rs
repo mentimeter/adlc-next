@@ -907,6 +907,8 @@ impl Engine {
             })
         };
         let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
+        // This fresh ticket's folder was created exclusively by this start, so its
+        // new refs belong to it. Refs already present in the snapshot are never touched.
         let before = adlc_evidence::local_refs(&repo.top, &run);
         let id = run.clone();
         let mut result: Result<_, Refusal> = (|| {
@@ -1023,30 +1025,20 @@ impl Engine {
             match adlc_evidence::local_refs(&repo.top, &id) {
                 Ok(seen) => {
                     if let Ok(before) = &before {
-                        if adlc_evidence::remove_created_refs(&repo.top, &id, before, &seen)
-                            .is_err()
-                        {
-                            let remaining = adlc_evidence::local_refs(&repo.top, &id)
-                                .unwrap_or_else(|_| seen.clone());
-                            let names: Vec<_> = remaining
-                                .iter()
-                                .filter(|(name, _)| !before.iter().any(|(old, _)| old == name))
-                                .map(|(name, _)| name.as_str())
-                                .collect();
-                            refusal.next.push_str(&format!(
-                                " Could not remove local evidence refs; check: {}.",
-                                names.join(", ")
-                            ));
-                        }
+                        let created = created_start_refs(before, &seen);
+                        let remaining =
+                            adlc_evidence::remove_created_refs(&repo.top, &id, before, &seen)
+                                .err()
+                                .map(|_| adlc_evidence::local_refs(&repo.top, &id).map_err(|_| ()));
+                        refusal.next.push_str(&failed_start_refs_note(
+                            &created,
+                            remaining
+                                .as_ref()
+                                .map(|result| result.as_deref().map_err(|_| ())),
+                            crate::publication::has_origin(repo).unwrap_or(false),
+                        ));
                     } else {
                         refusal.next.push_str(" Could not snapshot local evidence refs before start; check them by hand.");
-                    }
-                    if !seen.is_empty() && crate::publication::has_origin(repo).unwrap_or(false) {
-                        let names: Vec<_> = seen.iter().map(|(name, _)| name.as_str()).collect();
-                        refusal.next.push_str(&format!(
-                            " Origin may still hold this start's evidence refs: {}.",
-                            names.join(", ")
-                        ));
                     }
                 }
                 Err(_) => refusal.next.push_str(
@@ -2950,6 +2942,60 @@ fn record_eval_question_denial(repo: &Repo, run: &str) -> Result<(), Refusal> {
     state::save_atomic(&dir, &st).map_err(|e| state_io(&dir, &e))
 }
 
+fn created_start_refs<'a>(
+    before: &[(String, String)],
+    seen: &'a [(String, String)],
+) -> Vec<&'a str> {
+    seen.iter()
+        .filter(|(name, _)| !before.iter().any(|(old, _)| old == name))
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+fn failed_start_refs_note(
+    created: &[&str],
+    remaining: Option<Result<&[(String, String)], ()>>,
+    origin: bool,
+) -> String {
+    let local: Vec<_> = match remaining {
+        Some(Ok(refs)) => created
+            .iter()
+            .copied()
+            .filter(|name| refs.iter().any(|(refname, _)| refname == name))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if origin && !created.is_empty() {
+        let names = created
+            .iter()
+            .map(|name| {
+                if local.contains(name) {
+                    format!("{name} (still local)")
+                } else {
+                    name.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let prefix = match remaining {
+            Some(Ok(_)) => " Could not remove local evidence refs; origin",
+            Some(Err(())) => " Could not verify local evidence cleanup; origin",
+            None => " Origin",
+        };
+        format!("{prefix} may still hold this start's evidence refs: {names}.")
+    } else {
+        match remaining {
+            Some(Ok(_)) if !local.is_empty() => format!(
+                " Could not remove local evidence refs; check: {}.",
+                local.join(", ")
+            ),
+            Some(Ok(_)) => " Could not remove local evidence refs; verify cleanup.".into(),
+            Some(Err(())) => " Could not verify local evidence cleanup.".into(),
+            None => String::new(),
+        }
+    }
+}
+
 /// Makes the folder of a new run. A folder that exists means an id clash, so
 /// a new id is minted.
 fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
@@ -3066,6 +3112,49 @@ mod tests {
     use crate::testutil::temp_repo;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn failed_start_ref_notes_only_name_created_refs_once() {
+        let refs = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|name| (name.to_string(), "oid".into()))
+                .collect()
+        };
+        let before = refs(&["refs/adlc/cert/T-one"]);
+        let seen = refs(&[
+            "refs/adlc/cert/T-one",
+            "refs/adlc/reviewed/T-one",
+            "refs/adlc/evidence/shard/T-one",
+        ]);
+        let created = created_start_refs(&before, &seen);
+        let remaining = refs(&["refs/adlc/cert/T-one", "refs/adlc/reviewed/T-one"]);
+        let both = failed_start_refs_note(&created, Some(Ok(&remaining)), true);
+        assert!(!both.contains("refs/adlc/cert/T-one"), "{both}");
+        assert_eq!(
+            both.matches("refs/adlc/reviewed/T-one").count(),
+            1,
+            "{both}"
+        );
+        assert_eq!(
+            both.matches("refs/adlc/evidence/shard/T-one").count(),
+            1,
+            "{both}"
+        );
+        assert!(both.contains("may still hold"), "{both}");
+        assert!(
+            both.contains("refs/adlc/reviewed/T-one (still local)"),
+            "{both}"
+        );
+        let local = failed_start_refs_note(&created, Some(Ok(&remaining)), false);
+        assert!(local.contains("refs/adlc/reviewed/T-one"), "{local}");
+        assert!(!local.contains("refs/adlc/evidence/shard/T-one"), "{local}");
+        let empty = created_start_refs(&seen, &seen);
+        assert!(failed_start_refs_note(&empty, None, true).is_empty());
+        let unknown = failed_start_refs_note(&created, Some(Err(())), true);
+        assert!(unknown.contains("Could not verify"), "{unknown}");
+        assert!(!unknown.contains("still local"), "{unknown}");
+    }
 
     #[test]
     fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
