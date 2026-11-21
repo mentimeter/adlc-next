@@ -329,6 +329,98 @@ fn spent_away_failure_waits_for_the_owner_without_a_handover() {
 }
 
 #[test]
+fn spent_away_binding_error_names_the_owner_repair_step() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use support::model::Call;
+
+    let (mut model, run, _) = support::planning::waiting_away("spent-away-binding", "5m");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let path = dir.join("state.json");
+    std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
+    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
+        let reply = model.one(Call::send("turn-ended"));
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .unwrap()
+                .contains("Away answers could not be taken:"),
+            "{reply}"
+        );
+        let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(state["nudges"]["questions"], count);
+    }
+    let reply = model.one(Call::send("turn-ended"));
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["waiting_for"], "owner", "{state}");
+    assert!(state["answers"].as_array().unwrap().is_empty(), "{state}");
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"] == "D1"),
+        "{state}"
+    );
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|q| !q["id"].as_str().unwrap().starts_with("handover-")),
+        "{state}"
+    );
+    let answer = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV"}),
+    ));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["refusal"]["code"], "table-mismatch", "{answer}");
+
+    // An owner must turn away answers off before requesting confirmation.
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"off"}}"#,
+    )]);
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let mut child = support::command()
+        .current_dir(&model.repo)
+        .env(
+            "ADLC_NEXT_SETTINGS",
+            model.repo.join(".git/personal/settings.json"),
+        )
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}}).to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let approved: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(approved["ok"], true, "{approved}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["status"], "stopped", "{state}");
+    assert_eq!(
+        answer["refusal"]["message"], "This run's step-table.json names no known step table.",
+        "{answer}"
+    );
+    assert_eq!(
+        answer["refusal"]["next"],
+        format!(
+            "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+            dir.display()
+        ),
+        "{answer}"
+    );
+}
+
+#[test]
 fn away_error_on_scheduled_wake_is_silent_and_preserves_nudge_budget() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-scheduled-error", "5m");
