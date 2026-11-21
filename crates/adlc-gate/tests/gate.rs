@@ -672,6 +672,73 @@ impl Fixture {
         )
     }
 }
+fn assert_ticket_finding(f: &Fixture, message: &str, next: &str) {
+    for (mode, verdict) in [(Mode::Warn, Verdict::Warn), (Mode::Enforce, Verdict::Fail)] {
+        let report = f.report(mode);
+        assert_eq!(report.verdict, verdict, "{}", report.text);
+        assert!(report.text.contains(message), "{}", report.text);
+        assert!(report.text.contains(next), "{}", report.text);
+        assert!(
+            !report.text.contains("fix the trusted base settings"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn missing_ticket_finding_names_its_next_action() {
+    let mut f = Fixture::standard();
+    f.base = f.head.clone();
+    f.head = f.repo.commit("src.rs", "fn changed() {}\n");
+    assert_ticket_finding(
+        &f,
+        "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.",
+        "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.",
+    );
+}
+
+#[test]
+fn several_tickets_finding_names_its_next_action() {
+    let mut f = Fixture::standard();
+    std::fs::create_dir_all(f.repo.0.join(".adlc/changes/other")).unwrap();
+    f.head = f.repo.commit(".adlc/changes/other/ticket.json", "{}\n");
+    assert_ticket_finding(
+        &f,
+        "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.",
+        "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.",
+    );
+}
+
+#[test]
+fn deleted_ticket_finding_names_its_next_action() {
+    let mut f = Fixture::standard();
+    f.base = f.head.clone();
+    git(
+        &f.repo.0,
+        &["rm", "--", &format!(".adlc/changes/{ID}/ticket.json")],
+    );
+    f.commit_index();
+    assert_ticket_finding(
+        &f,
+        "The changed ticket was deleted; restore ticket.json.",
+        "Restore the run's ticket.json from its commit, then retry verify.",
+    );
+}
+
+#[test]
+fn invalid_ticket_finding_names_its_next_action() {
+    let mut f = Fixture::standard();
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/ticket.json"), "{}\n");
+    assert_ticket_finding(
+        &f,
+        "Invalid ticket.json; fix it against adlc.ticket/1.",
+        "Fix ticket.json against adlc.ticket/1, commit it, then retry verify.",
+    );
+}
+
 #[test]
 fn complete_chain_passes() {
     let f = Fixture::standard();
