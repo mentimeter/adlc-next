@@ -774,9 +774,6 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
 }
 
 fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
-    if crate::eval::process_env().is_some() {
-        return Err(crate::approve::eval_refusal());
-    }
     let input = &request["input"];
     let question = input["questions"]
         .as_array()
@@ -793,6 +790,9 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             .is_some_and(|html| html.contains("Confirmation C-"));
     if !is_page {
         return Ok(None);
+    }
+    if crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
     }
     away_off()?;
     let matches = request["tool"]
