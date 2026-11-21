@@ -608,7 +608,7 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
                 .any(|q| q["header"] == "Owner confirmation")
         })
     {
-        return crate::confirm::chat(repo, request);
+        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."});
     }
     if request["input"]["action"] == "render.page"
         || request["tool"]

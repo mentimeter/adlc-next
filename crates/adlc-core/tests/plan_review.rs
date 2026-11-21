@@ -715,14 +715,45 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
         shown.contains(&adlc_core::approve::prompt_body(&covered)),
         "{shown}"
     );
-    let mut child = cli(&model, &host)
-        .args(["approve", "--chat"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
-    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    let send = |request: Value| {
+        let mut child = cli(&model, &host)
+            .args(["approve", "--chat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
+    };
+    let typed = send(
+        json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}),
+    );
+    let text = typed["text"].as_str().unwrap_or_default().to_lowercase();
+    assert!(
+        text.contains("nothing") && text.contains("page") && text.contains("terminal"),
+        "{typed}"
+    );
+    let pending_state: Value = serde_json::from_slice(
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        pending_state.get("team_review_skip").is_none(),
+        "{pending_state}"
+    );
+    let reply = send(
+        json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}),
+    );
     assert_eq!(reply["ok"], true, "{reply}");
     let state: Value = serde_json::from_slice(
         &std::fs::read(
@@ -766,7 +797,7 @@ fn team_review_skip_does_not_cover_a_changed_plan() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}).to_string().as_bytes()).unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"}}).to_string().as_bytes()).unwrap();
     let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
