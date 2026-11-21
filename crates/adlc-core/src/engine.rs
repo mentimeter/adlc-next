@@ -1047,7 +1047,9 @@ impl Engine {
             if std::fs::remove_dir_all(&dir).is_err() {
                 // Lookups skip folders without state.json; otherwise the next start refuses run-open.
                 let state = dir.join("state.json");
-                if std::fs::remove_file(&state).is_err() {
+                if std::fs::remove_file(&state)
+                    .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound)
+                {
                     refusal.next.push_str(&format!(" Remove {} by hand before retrying start; otherwise start refuses run-open.", state.display()));
                 }
             }
