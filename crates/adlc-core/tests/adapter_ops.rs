@@ -285,7 +285,8 @@ fn spent_away_failure_waits_for_the_owner_without_a_handover() {
         assert!(
             reply["nudge"]
                 .as_str()
-                .is_some_and(|nudge| nudge.contains("Away answers could not be taken:")),
+                .is_some_and(|nudge| nudge
+                    .contains("Away answers could not be taken: Cannot read settings at ")),
             "{reply}"
         );
         let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
