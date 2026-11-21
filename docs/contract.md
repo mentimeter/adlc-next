@@ -1537,8 +1537,8 @@ Rules for `done` (**decided**, spike 6):
   earlier count. Other `not-ready` results count as before. The pinning tests are
   `progressing_not_ready_does_not_count_a_try` and `progress_keeps_an_earlier_count` in
   [`engine.rs`](../crates/adlc-core/src/engine.rs).
-- **Proposed (#244).** A review-like `not-ready` or `progressed` result counts a try even if its publication fails;
-  the refusal keeps the publication failure.
+- **Proposed (#244).** A review-like `not-ready` result whose publication fails counts the try as it would if
+  publication had succeeded; the refusal keeps the publication failure's code, message and next action.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
