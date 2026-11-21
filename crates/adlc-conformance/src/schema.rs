@@ -360,6 +360,8 @@ pub const SPECS: &[Spec] = &[
                     harness,
                     &[
                         opt("modelProvider", Ty::NonEmptyStr),
+                        // The adapter reports only the origin and path.
+                        opt("modelBaseURL", Ty::Str),
                         req("modelNaming", Ty::OneOf(&["provider-prefix", "gateway"])),
                         req("agents", Ty::StrList),
                         opt("defaultAgent", Ty::NonEmptyStr),
