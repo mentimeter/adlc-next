@@ -1258,7 +1258,8 @@ fn opencode_retries_a_missing_binary_on_a_later_call() {
         &repo,
         &[
             json!({"harness":{"clockScale":0.05,"realTimeouts":[10000],"manualClock":true},"args":{"action":"status"}}),
-            json!({"kind":"copy","from":BIN,"to":bin}),
+            // Copying the debug core can take longer than the default action deadline on a loaded runner.
+            json!({"kind":"copy","from":BIN,"to":bin,"deadline":30000}),
             json!({"kind":"advance-clock","ms":6000}),
             json!({"args":{"action":"status"}}),
         ],
