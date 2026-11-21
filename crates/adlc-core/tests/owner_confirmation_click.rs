@@ -301,7 +301,13 @@ fn archive_path_links_are_refused_before_request_and_click() {
             } else {
                 model.one(request())
             };
-            if reply["ok"] != false {
+            if reply["ok"] != false
+                || !reply["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("links are refused"))
+                || reply["refusal"]["next"]
+                    != "Replace the link with a real folder, then request a new confirmation."
+            {
                 failures.push(format!("{when} {part}: {reply}"));
             }
             // The moved fixture must still be at its original outside location.
@@ -314,4 +320,148 @@ fn archive_path_links_are_refused_before_request_and_click() {
         }
     }
     assert!(failures.is_empty(), "accepted links: {failures:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_target_link_is_refused_before_request_and_click() {
+    use std::os::unix::fs::symlink;
+
+    for when in ["request", "click"] {
+        let mut model = Model::new(&format!("archive-target-link-{when}")).with_personal_settings();
+        let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let state = state_path(&model.repo, &run);
+        let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        saved["status"] = json!("stopped");
+        std::fs::write(&state, saved.to_string()).unwrap();
+        let request = || {
+            Call::send_with(
+                "confirm",
+                json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+            )
+        };
+        let prompt = if when == "click" {
+            let prompt = model.one(request());
+            assert_eq!(prompt["ok"], true, "{prompt}");
+            Some(prompt)
+        } else {
+            None
+        };
+        let root = model.repo.join(".git/adlc-next/archive");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = model.repo.join("outside-target");
+        std::fs::create_dir(&outside).unwrap();
+        let target = root.join(&run);
+        symlink(&outside, &target).unwrap();
+        let reply = if let Some(prompt) = prompt {
+            page(&model.repo, &prompt, "Yes, archive this run")
+        } else {
+            model.one(request())
+        };
+        assert_eq!(reply["ok"], false, "{when}: {reply}");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("links are refused"),
+            "{when}: {reply}"
+        );
+        assert_eq!(
+            reply["refusal"]["next"],
+            "Replace the link with a real folder, then request a new confirmation.",
+            "{when}: {reply}"
+        );
+        assert!(state.exists(), "{when}: source moved");
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn archive_refuses_directory_swapped_while_waiting_for_run_lock() {
+    use std::{
+        fs::OpenOptions,
+        thread,
+        time::{Duration, Instant},
+    };
+    let mut model = Model::new("archive-identity-swap").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let state = state_path(&model.repo, &run);
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    saved["status"] = json!("stopped");
+    std::fs::write(&state, saved.to_string()).unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let run_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(state.parent().unwrap().join("state.lock"))
+        .unwrap();
+    run_lock.lock().unwrap();
+    let mut child = support::command()
+        .current_dir(&model.repo)
+        .env(
+            "ADLC_NEXT_SETTINGS",
+            model.repo.join(".git/personal/settings.json"),
+        )
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"}}).to_string().as_bytes()).unwrap();
+    let confirmation_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(model.repo.join(".git/adlc-next/confirmations/state.lock"))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match confirmation_lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => break,
+            Ok(()) => confirmation_lock.unlock().unwrap(),
+            Err(error) => panic!("confirmation lock: {error}"),
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("confirmation did not reach the run lock");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let runs = model.repo.join(".git/adlc-next/runs");
+    let original = model.repo.join("original-runs");
+    std::fs::rename(&runs, &original).unwrap();
+    let replacement = runs.join(&run);
+    std::fs::create_dir_all(&replacement).unwrap();
+    std::fs::copy(
+        original.join(&run).join("state.json"),
+        replacement.join("state.json"),
+    )
+    .unwrap();
+    std::fs::write(replacement.join("state.lock"), "").unwrap();
+    drop(run_lock);
+    let output = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(original.join(&run).join("state.json").exists());
+    assert!(replacement.join("state.json").exists());
+    assert!(
+        !model
+            .repo
+            .join(".git/adlc-next/archive")
+            .join(&run)
+            .exists()
+    );
 }

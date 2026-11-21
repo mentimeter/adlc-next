@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 // During an outage the OpenCode adapter treats every status but `finished` and `stopped` as open.
@@ -255,7 +255,7 @@ impl RunState {
         })
     }
 
-    fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
+    pub(crate) fn includes_session(&self, common_dir: &Path, session: &str) -> bool {
         self.session == session
             || self.sessions.contains(session)
             || self
@@ -349,27 +349,93 @@ pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
     Ok(RunLock { _file: file })
 }
 
+// Unix can reject a final-component link at open and bind the handle to the path.
+// Other platforms retain the metadata checks performed by the archive caller.
+fn archive_open_checked(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    archive_verify_open_file(&file, path)?;
+    Ok(file)
+}
+
+fn archive_verify_open_file(file: &File, path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata()?;
+        let current = std::fs::symlink_metadata(path)?;
+        if !opened.is_file()
+            || !current.file_type().is_file()
+            || (opened.dev(), opened.ino()) != (current.dev(), current.ino())
+        {
+            return Err(io::Error::other(
+                "archive file changed or is not a regular file",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, path);
+    Ok(())
+}
+
+fn archive_link_refusal(path: &Path) -> Refusal {
+    Refusal::new(
+        "confirmation-io",
+        format!(
+            "{} is not a regular file (links are refused).",
+            path.display()
+        ),
+        "Replace the link with a real folder, then request a new confirmation.",
+    )
+}
+
+fn archive_file_is_link(path: &Path, error: &io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    let _ = error;
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+impl RunLock {
+    pub(crate) fn verify_archive(&self, dir: &Path) -> Result<(), Refusal> {
+        let path = dir.join("state.lock");
+        archive_verify_open_file(&self._file, &path).map_err(|error| {
+            if archive_file_is_link(&path, &error) {
+                archive_link_refusal(&path)
+            } else {
+                lock_error(dir, error)
+            }
+        })
+    }
+}
+
 /// Lock an archive candidate without creating a lock file through a link.
 pub(crate) fn archive_lock(dir: &Path) -> Result<RunLock, Refusal> {
     let path = dir.join("state.lock");
     let create = match std::fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_file() => false,
-        Ok(_) => {
-            return Err(lock_error(
-                dir,
-                io::Error::other("state.lock is not a regular file"),
-            ));
-        }
+        Ok(_) => return Err(archive_link_refusal(&path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) => return Err(lock_error(dir, error)),
     };
-    let file = OpenOptions::new()
-        .create_new(create)
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| lock_error(dir, error))?;
+    let mut options = OpenOptions::new();
+    options.create_new(create).read(true).write(true);
+    let checked_error = |error| {
+        if archive_file_is_link(&path, &error) {
+            archive_link_refusal(&path)
+        } else {
+            lock_error(dir, error)
+        }
+    };
+    let file = archive_open_checked(&path, &mut options).map_err(checked_error)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
+    archive_verify_open_file(&file, &path).map_err(checked_error)?;
     Ok(RunLock { _file: file })
 }
 
@@ -412,14 +478,39 @@ pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
 
 pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> {
     let path = dir.join(STATE_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|_| {
-        Refusal::new(
-            "unknown-run",
-            format!("There is no run {run} in this repository."),
-            "Call next on the branch of the run, or call start <request> to begin a new run.",
-        )
-    })?;
-    serde_json::from_str(&text).map_err(|e| {
+    let text = std::fs::read_to_string(&path).map_err(|_| unknown_run(run))?;
+    parse_state(&path, run, &text)
+}
+
+pub(crate) fn load_archive(dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let path = dir.join(STATE_FILE);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    let checked_error = |error| {
+        if archive_file_is_link(&path, &error) {
+            archive_link_refusal(&path)
+        } else {
+            unknown_run(run)
+        }
+    };
+    let mut file = archive_open_checked(&path, &mut options).map_err(checked_error)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|_| unknown_run(run))?;
+    archive_verify_open_file(&file, &path).map_err(checked_error)?;
+    parse_state(&path, run, &text)
+}
+
+fn unknown_run(run: &str) -> Refusal {
+    Refusal::new(
+        "unknown-run",
+        format!("There is no run {run} in this repository."),
+        "Call next on the branch of the run, or call start <request> to begin a new run.",
+    )
+}
+
+fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> {
+    serde_json::from_str(text).map_err(|e| {
         Refusal::new(
             "state-unreadable",
             format!("The state of run {run} is not valid ({}): {e}.", path.display()),
@@ -593,7 +684,15 @@ pub fn find_open_run_of(common_dir: &Path, session: &str) -> Option<RunState> {
 /// All matching open runs, including ancestors learned since the last adoption.
 /// Current holders come first, then newer runs, so denials have a stable order.
 pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
-    let mut runs: Vec<_> = open_runs(common_dir)
+    find_open_runs_of_except(common_dir, session, None)
+}
+
+pub(crate) fn find_open_runs_of_except(
+    common_dir: &Path,
+    session: &str,
+    except: Option<&str>,
+) -> Vec<RunState> {
+    let mut runs: Vec<_> = open_runs_except(common_dir, except)
         .into_iter()
         .filter(|state| state.includes_session(common_dir, session))
         .collect();
@@ -603,13 +702,17 @@ pub fn find_open_runs_of(common_dir: &Path, session: &str) -> Vec<RunState> {
 
 /// Reads each run state once. Callers apply their own session selection.
 pub(crate) fn open_runs(common_dir: &Path) -> Vec<RunState> {
+    open_runs_except(common_dir, None)
+}
+
+fn open_runs_except(common_dir: &Path, except: Option<&str>) -> Vec<RunState> {
     let mut runs = Vec::new();
     let Ok(entries) = std::fs::read_dir(runs_dir(common_dir)) else {
         return runs;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !crate::ids::is_ticket_id(&name) {
+        if !crate::ids::is_ticket_id(&name) || except == Some(name.as_str()) {
             continue;
         }
         let Ok(state) = load(common_dir, &name) else {
@@ -683,6 +786,26 @@ mod tests {
             previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_open_refuses_links_and_changed_file_identity() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("archive-open-identity");
+        let path = dir.join("state.json");
+        let original = dir.join("original");
+        std::fs::write(&path, "state").unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let file = archive_open_checked(&path, &mut options).unwrap();
+        std::fs::rename(&path, &original).unwrap();
+        std::fs::write(&path, "state").unwrap();
+        assert!(archive_verify_open_file(&file, &path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        symlink(&original, &path).unwrap();
+        assert!(archive_verify_open_file(&file, &path).is_err());
+        assert!(archive_open_checked(&path, &mut options).is_err());
     }
 
     #[test]
