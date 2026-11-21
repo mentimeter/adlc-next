@@ -740,8 +740,9 @@ change.
 tests as absent too. Even without required tests, its passing statement is required before build or static checks;
 skip preparation cannot replace it.
 
-Before the baseline, mutation lints new test files added since build and not already frozen. It uses the opted-in pack
-lint rules and always-on common rules, as at `test-first`; a replaced lint check uses only common rules in process.
+Before the baseline, mutation lints new test files added since build and not already frozen. It uses the packs' opted-in
+lint documents plus the always-on common rules, matching `test-first` for the built-in packs; a replaced lint check uses
+only common rules in process.
 An error finding refuses the step without changing the freeze. A reasoned ignore is accepted and listed for review.
 A deadline cut returns progress and asks the builder to call done again, without freezing. The run remembers each clean
 file by its bytes' digest, the lint assets and the binary version; an edited file or changed key is checked again.

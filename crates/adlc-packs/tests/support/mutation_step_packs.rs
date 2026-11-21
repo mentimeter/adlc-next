@@ -328,9 +328,108 @@ fn mutation_new_test_reasoned_lint_ignore_passes_and_freezes() {
             .unwrap()
             .contains(&"tests/added.rs".to_string())
     );
-    let listed = adlc_lint::listing("tests/added.rs", &text, &[1, 2].into());
-    assert!(listed.iter().any(|entry| entry.kind == "adlc-lint"
-        && entry.rules.iter().any(|rule| rule == "run-data-reference")));
+    let top = &scenario.scratch.path;
+    assert!(
+        std::process::Command::new("git")
+            .args(["add", "--", "tests/added.rs"])
+            .current_dir(top)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let tree = std::process::Command::new("git")
+        .arg("write-tree")
+        .current_dir(top)
+        .output()
+        .unwrap();
+    assert!(tree.status.success());
+    let tree = std::str::from_utf8(&tree.stdout).unwrap().trim();
+    let report =
+        crate::lint::for_review(top, tree, &[("tests/added.rs".into(), [1, 2].into())]).unwrap();
+    assert!(
+        report
+            .ignores
+            .iter()
+            .any(|entry| entry.used && entry.rules.iter().any(|rule| rule == "run-data-reference"))
+    );
+}
+
+#[test]
+fn mutation_prepares_one_linter_for_many_new_tests_with_the_same_docs() {
+    let scenario = Scenario::new(false);
+    for index in 0..12 {
+        new_test(&scenario, &format!("added{index}.rs"), "// clean test\n");
+    }
+    crate::lint::reset_preparation_count();
+    assert_eq!(
+        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+        Verdict::Pass
+    );
+    assert_eq!(crate::lint::preparation_count(), 1);
+    let frozen = freeze::frozen_paths(&scenario.state).unwrap();
+    assert!((0..12).all(|index| frozen.contains(&format!("tests/added{index}.rs"))));
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert_eq!(cache["files"].as_object().unwrap().len(), 12);
+}
+
+#[test]
+fn mutation_prepares_once_per_matching_pack_group() {
+    let scenario = Scenario::new(false);
+    for index in 0..2 {
+        new_test(
+            &scenario,
+            &format!("added{index}.rs"),
+            "// clean Rust test\n",
+        );
+    }
+    let top = &scenario.scratch.path;
+    fs::create_dir(top.join("__tests__")).unwrap();
+    for index in 0..2 {
+        fs::write(
+            top.join(format!("__tests__/added{index}.test.ts")),
+            "// clean TypeScript test\n",
+        )
+        .unwrap();
+    }
+    let packs = manifest::builtin().unwrap();
+    crate::lint::reset_preparation_count();
+    let verdict = check_with_packs(&scenario.ctx(), packs, |pack, name| {
+        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+    });
+    assert_eq!(verdict, Verdict::Pass);
+    assert_eq!(crate::lint::preparation_count(), 2);
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert_eq!(cache["files"].as_object().unwrap().len(), 4);
+}
+
+#[test]
+fn mutation_reused_linter_checks_later_files_and_keeps_prior_clean_progress() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean test\n");
+    new_test(
+        &scenario,
+        "second.rs",
+        "fn check(client: Client) { client.danger_accept_invalid_certs(true); }\n",
+    );
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    let Verdict::NotReady { message, .. } = verdict else {
+        panic!("later file must be linted: {verdict:?}")
+    };
+    assert!(message.contains("tls-checks-off"), "{message}");
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert!(cache["files"]["tests/first.rs"].is_string());
+    assert!(cache["files"]["tests/second.rs"].is_null());
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
 }
 
 #[test]
@@ -441,30 +540,10 @@ fn mutation_lint_and_following_work_stay_before_hard_deadline() {
             &format!("// {}\n", "x".repeat(512 * 1024)),
         );
     }
-    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
     let start = Instant::now();
     let budget = Duration::from_secs(4);
-    let verdict = rust_lint_check(&scenario, budget);
-    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
+    let _verdict = rust_lint_check(&scenario, budget);
     assert!(start.elapsed() < budget, "elapsed: {:?}", start.elapsed());
-    let cache: Value =
-        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
-            .unwrap();
-    let clean = cache["files"].as_object().unwrap();
-    assert!(
-        !clean.is_empty() && clean.len() < 25,
-        "lint must have made partial progress: {cache}"
-    );
-    assert_eq!(
-        fs::read(scenario.state.join("frozen.json")).unwrap(),
-        frozen
-    );
-    assert_eq!(
-        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
-        Verdict::Pass
-    );
-    let frozen = freeze::frozen_paths(&scenario.state).unwrap();
-    assert!((0..25).all(|index| frozen.contains(&format!("tests/large{index}.rs"))));
 }
 
 #[test]

@@ -9,6 +9,21 @@ pub use adlc_lint::{Report, Severity};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, path::Path, process::Stdio, time::Instant};
 
+#[cfg(test)]
+thread_local! {
+    static PREPARATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_preparation_count() {
+    PREPARATION_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn preparation_count() -> usize {
+    PREPARATION_COUNT.with(std::cell::Cell::get)
+}
+
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
@@ -72,6 +87,8 @@ fn load(
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Ok(None);
     }
+    #[cfg(test)]
+    PREPARATION_COUNT.with(|count| count.set(count.get() + 1));
     let linter = Linter::load_for(docs, inputs).map_err(|e| PackError::new(e.message, e.next))?;
     known.extend(linter.ids());
     Ok(Some((linter, known)))
@@ -103,12 +120,31 @@ pub(crate) fn run_files(
     paths: &[String],
     deadline: Option<Instant>,
 ) -> Result<Report, PackError> {
-    run_files_inner(top, Some(snapshot), docs, paths, deadline, None)
+    run_files_inner(top, Some(snapshot), docs, paths, deadline, None, None)
+}
+
+pub(crate) struct PreparedNewTests {
+    linter: Linter,
+    known: BTreeSet<String>,
+}
+
+pub(crate) fn prepare_new_tests(
+    docs: Vec<Doc>,
+    paths: &[String],
+    deadline: Instant,
+) -> Result<Option<PreparedNewTests>, PackError> {
+    let packs = manifest::builtin()?;
+    let selectors = paths
+        .iter()
+        .map(|path| input(path.clone(), Vec::new(), None, packs))
+        .collect::<Vec<_>>();
+    Ok(load(docs, &selectors, Some(deadline))?
+        .map(|(linter, known)| PreparedNewTests { linter, known }))
 }
 
 pub(crate) fn run_new_test(
     top: &Path,
-    docs: Vec<Doc>,
+    prepared: &mut PreparedNewTests,
     path: &String,
     digest: &str,
     deadline: Instant,
@@ -116,10 +152,11 @@ pub(crate) fn run_new_test(
     run_files_inner(
         top,
         None,
-        docs,
+        Vec::new(),
         std::slice::from_ref(path),
         Some(deadline),
         Some(digest),
+        Some(prepared),
     )
 }
 
@@ -130,6 +167,7 @@ fn run_files_inner(
     paths: &[String],
     deadline: Option<Instant>,
     expected: Option<&str>,
+    prepared: Option<&mut PreparedNewTests>,
 ) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
     let mut inputs = Vec::new();
@@ -219,6 +257,16 @@ fn run_files_inner(
             cut: Some(input.path.clone()),
             ..Report::default()
         });
+    }
+    if let Some(prepared) = prepared {
+        return Ok(prepared.linter.lint(
+            &inputs,
+            &prepared.known,
+            &Limits {
+                deadline,
+                ..Limits::default()
+            },
+        ));
     }
     let Some((mut linter, known)) = load(docs, &inputs, deadline)? else {
         return Ok(Report {

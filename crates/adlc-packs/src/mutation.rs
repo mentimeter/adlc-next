@@ -835,6 +835,22 @@ fn lint_new_tests(
         BTreeMap::new()
     };
     check_deadline()?;
+    let group_for = |path: &str| {
+        selected
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (pack, _))| pack.is_test(path).then_some(index))
+            .collect::<Vec<_>>()
+    };
+    let mut groups: BTreeMap<Vec<usize>, Vec<String>> = BTreeMap::new();
+    for path in paths {
+        check_deadline()?;
+        groups
+            .entry(group_for(path))
+            .or_default()
+            .push(path.clone());
+    }
+    let mut prepared = BTreeMap::<Vec<usize>, crate::lint::PreparedNewTests>::new();
     for path in paths {
         check_deadline()?;
         let digest = before["files"]
@@ -853,12 +869,26 @@ fn lint_new_tests(
                 "Replace the symlink or make the test path readable, then call done again.",
             )
         })?;
-        let docs = selected
-            .iter()
-            .filter(|(pack, _)| pack.is_test(path))
-            .flat_map(|(_, docs)| docs.iter().cloned())
-            .collect();
-        let report = crate::lint::run_new_test(ctx.top, docs, path, digest, deadline)?;
+        let group = group_for(path);
+        if !prepared.contains_key(&group) {
+            check_deadline()?;
+            let docs = group
+                .iter()
+                .flat_map(|&index| selected[index].1.iter().cloned())
+                .collect();
+            let Some(linter) = crate::lint::prepare_new_tests(docs, &groups[&group], deadline)?
+            else {
+                return Err(lint_cut());
+            };
+            prepared.insert(group.clone(), linter);
+        }
+        let report = crate::lint::run_new_test(
+            ctx.top,
+            prepared.get_mut(&group).expect("prepared lint group"),
+            path,
+            digest,
+            deadline,
+        )?;
         if report.cut.is_some() {
             return Err(lint_cut());
         }
