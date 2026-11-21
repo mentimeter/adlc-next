@@ -811,6 +811,24 @@ impl Engine {
         session: &str,
         announce: &mut dyn FnMut(ReplyBudget),
     ) -> Result<Value, Refusal> {
+        // Announce before the Git preflight, which can outlast the adapter's first
+        // timer under load (#455). The adapter takes one work frame per request.
+        let named_issue = self.eval.is_none()
+            && obj
+                .get("request")
+                .and_then(Value::as_str)
+                .is_some_and(|r| crate::named_issue::first(r).is_some());
+        let judge_top = self.table.signal_driven().then_some(repo.top.as_path());
+        let deadline =
+            crate::signals::start_budget(judge_top, named_issue).map(|(budget, deadline)| {
+                announce(ReplyBudget::Work(budget));
+                deadline
+            });
+        let announce = &mut |budget: ReplyBudget| {
+            if deadline.is_none() || !matches!(budget, ReplyBudget::Work(_)) {
+                announce(budget);
+            }
+        };
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
         }
@@ -980,20 +998,10 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
-            let mut issue_budget = false;
             if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
             {
-                let (issue, markdown) = reference.capture(repo, || {
-                    issue_budget = true;
-                    // The adapter accepts one work frame per request. Include the
-                    // largest start judge window in case there is a judgment next.
-                    announce(ReplyBudget::Work(
-                        crate::named_issue::TIMEOUT
-                            + crate::signals::START_JUDGE_LIMIT
-                            + Duration::from_secs(10),
-                    ));
-                });
+                let (issue, markdown) = reference.capture(repo);
                 let path = dir.join("issue.md");
                 std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
                 st.named_issue = Some(issue);
@@ -1003,11 +1011,8 @@ impl Engine {
                 &mut st,
                 &self.table,
                 self.eval.as_ref(),
-                &mut |budget| {
-                    if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
-                        announce(budget);
-                    }
-                },
+                announce,
+                deadline,
                 |announce| {
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
                 },

@@ -1764,8 +1764,107 @@ fn opencode_start_waits_past_ten_seconds_for_a_slow_judge() {
     );
     assert_eq!(stub.requests().len(), 1);
     let timers = replies[3].as_array().unwrap();
-    assert!(timers.contains(&json!(155_000)), "{timers:?}");
+    // The start budget now includes the 15 s preflight allowance (#455).
+    assert!(timers.contains(&json!(170_000)), "{timers:?}");
     assert!(!timers.contains(&json!(1_890_000)), "{timers:?}");
+}
+
+/// A git on PATH that sleeps once, on the first call after repository discovery.
+/// It lives outside every checkout, so the core's trusted lookup keeps it.
+#[cfg(unix)]
+fn slow_preflight_git(label: &str, delay: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    let dir = std::env::temp_dir().join(format!(
+        "adlc-slow-git-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let marker = dir.join("delay-once");
+    std::fs::write(&marker, []).unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)\n  if rm \"{}\" 2>/dev/null; then sleep {delay}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+        marker.display()
+    );
+    let git = dir.join("git");
+    std::fs::write(&git, script).unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, marker)
+}
+
+#[cfg(unix)]
+fn slow_preflight_start(label: &str, repo: &Path, request: &str) -> Option<(Vec<Value>, bool)> {
+    use adlc_models::{
+        ApiKey, GatewayProvider,
+        stub::{Response, Stub},
+    };
+    let (dir, marker) = slow_preflight_git(label, "3");
+    let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
+    let stub = Stub::start(vec![Response::stall(std::time::Duration::from_secs(1))]);
+    // Start's first timer scales to one second; the preflight alone takes three.
+    let replies = drive(
+        label,
+        Path::new(BIN),
+        repo,
+        &[
+            json!({"args":{"action":"start","request":request},"harness":{
+                "clockScale":0.1,"realFirst":1,"coreEnv":{
+                    "PATH":path,
+                    "ADLC_NEXT_STEP_TABLE":"signals-fixture",
+                    (ApiKey::ENV):(["synthetic", "key"].join("-")),
+                    (GatewayProvider::BASE_ENV):stub.url(), (GatewayProvider::CURL_ENV):"curl"
+                }
+            }}),
+            json!({"kind":"timers"}),
+        ],
+    )?;
+    let delayed = !marker.exists();
+    std::fs::remove_dir_all(&dir).ok();
+    Some((replies, delayed))
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_with_a_slow_git_preflight_gets_its_budget_before_the_first_timer() {
+    let repo = scratch_repo("shim-slow-preflight");
+    let Some((replies, delayed)) = slow_preflight_start("slow-preflight", &repo, "Edit README.md")
+    else {
+        return;
+    };
+    assert!(delayed, "the git preflight was not delayed: {replies:?}");
+    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
+    let timers = replies[1].as_array().unwrap();
+    // 15 s preflight allowance, the default 145 s judge window and 10 s for the reply.
+    assert!(timers.contains(&json!(170_000)), "{timers:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_refused_after_a_slow_git_preflight_returns_its_refusal() {
+    let repo = scratch_repo("shim-slow-preflight-dirty");
+    std::fs::write(repo.join("untracked.txt"), "dirty\n").unwrap();
+    let Some((replies, delayed)) =
+        slow_preflight_start("slow-preflight-dirty", &repo, "Edit README.md")
+    else {
+        return;
+    };
+    assert!(delayed, "the git preflight was not delayed: {replies:?}");
+    assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
+    assert_eq!(
+        replies[0]["result"]["refusal"]["code"], "uncommitted-changes",
+        "{replies:?}"
+    );
+    let timers = replies[1].as_array().unwrap();
+    assert!(timers.contains(&json!(170_000)), "{timers:?}");
 }
 
 #[test]

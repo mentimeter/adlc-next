@@ -180,7 +180,7 @@ pub(crate) fn first(request: &str) -> Option<Reference<'_>> {
 }
 
 impl Reference<'_> {
-    pub(crate) fn capture(self, repo: &Repo, before_fetch: impl FnOnce()) -> (NamedIssue, String) {
+    pub(crate) fn capture(self, repo: &Repo) -> (NamedIssue, String) {
         let current = if self.repo.is_none() {
             origin(&repo.top).filter(|remote| slug(remote).is_some_and(|(_, tail)| tail.is_empty()))
         } else {
@@ -198,10 +198,7 @@ impl Reference<'_> {
             issue.reference,
         );
         let result = match slug {
-            Some(slug) => {
-                before_fetch();
-                fetch(repo, slug, self.number, TIMEOUT)
-            }
+            Some(slug) => fetch(repo, slug, self.number, TIMEOUT),
             None => Err("origin is not a github.com repository"),
         };
         match result {
