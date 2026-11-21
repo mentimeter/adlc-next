@@ -77,3 +77,33 @@ fn check_accepts_literal_quoted_characters() {
     .to_string();
     check_test_settings(&text).unwrap();
 }
+
+#[test]
+fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
+    let root = std::env::temp_dir().join(format!(
+        "adlc-config-commands-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
+    let config = root.join(".adlc/config.json");
+    std::fs::write(
+        &config,
+        json!({"test":{"command":"node test","scopes":[{"paths":["x/**"],"command":"node --test x/*.test.ts"}]}}).to_string(),
+    )
+    .unwrap();
+    let error = adlc_packs::config::check_repo_test_settings(&root)
+        .expect_err("an invalid scoped command in the file must be refused");
+    assert!(error.message.contains("test.scopes[0].command"), "{error}");
+    std::fs::write(
+        &config,
+        json!({"test":{"command":"node \"a*b\""}}).to_string(),
+    )
+    .unwrap();
+    assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -105,6 +105,18 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
     Ok(())
 }
 
+/// The strict check for the repository's `.adlc/config.json`; a missing file passes.
+pub fn check_repo_test_settings(top: &Path) -> Result<(), PackError> {
+    match std::fs::read_to_string(top.join(".adlc/config.json")) {
+        Ok(text) => check_test_settings(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(PackError::new(
+            format!(".adlc/config.json: Cannot read the file: {e}."),
+            "Make .adlc/config.json readable, then call done.",
+        )),
+    }
+}
+
 struct ScopedCommand {
     paths: Vec<String>,
     command: String,
