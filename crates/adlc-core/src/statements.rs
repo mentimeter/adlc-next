@@ -858,8 +858,10 @@ pub(crate) fn record(
                 _ => {
                     return Err(Refusal::new(
                         "evidence",
-                        "Git could not determine whether the repository is shallow.",
-                        "Fix the Git error above, then retry done.",
+                        format!(
+                            "git rev-parse --is-shallow-repository printed {shallow:?}, not true or false."
+                        ),
+                        "Check the repository with `git rev-parse --is-shallow-repository`, then retry done.",
                     ));
                 }
             };
@@ -868,10 +870,11 @@ pub(crate) fn record(
             return Err(Refusal::new(
                 "evidence",
                 format!(
-                    "git merge-base failed: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
+                    "Cannot find the run's merge base: git merge-base exited with {}. {}",
+                    output.status,
+                    crate::signals::git_stderr("merge-base", &output.stderr)
                 ),
-                "Fix the Git error above, then retry done.",
+                "Fix the git error above, then retry done.",
             ));
         }
     } else {

@@ -2533,18 +2533,25 @@ fn merge_base_git_error_refuses_done_with_stderr() {
     let output = fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[]);
     assert_ne!(output.status.code(), Some(1));
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    assert!(!stderr.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap()
+        .to_string();
     let before = run.chain();
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     assert_eq!(
         reply["refusal"]["message"],
-        format!("git merge-base failed: {stderr}"),
+        format!(
+            "Cannot find the run's merge base: git merge-base exited with {}. git merge-base said: {stderr}",
+            output.status
+        ),
         "{reply}"
     );
     assert_eq!(
-        reply["refusal"]["next"], "Fix the Git error above, then retry done.",
+        reply["refusal"]["next"], "Fix the git error above, then retry done.",
         "{reply}"
     );
     assert_eq!(run.chain(), before);

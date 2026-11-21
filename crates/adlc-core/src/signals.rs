@@ -694,7 +694,7 @@ fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
         "Check git, the repository path and the run base, then call start again.",
     )
 }
-fn git_stderr(command: &str, stderr: &[u8]) -> String {
+pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
     let line: String = String::from_utf8_lossy(stderr)
         .lines()
         .map(str::trim)
@@ -760,7 +760,7 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
                     }
                 }
             } else {
-                "Fix the Git error above, then call start again."
+                "Fix the git error above, then call start again."
             };
             return Err(Refusal::new(
                 "signals-diff",
@@ -2126,7 +2126,7 @@ mod planted_tests {
         let error = run_base(&repo.0, &head).unwrap_err();
         assert!(error.message.contains("git merge-base said:"), "{error:?}");
         assert!(error.message.contains(&middle), "{error:?}");
-        assert_base_history_refusal(error, "Fix the Git error above, then call start again.");
+        assert_base_history_refusal(error, "Fix the git error above, then call start again.");
     }
 
     #[test]
