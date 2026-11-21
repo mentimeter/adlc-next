@@ -230,6 +230,11 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
     };
     usage::combine_spend(
         &core,
-        usage::summarize(log.as_ref(), &windows, &attribution, now),
+        usage::summarize_with_parents(log.as_ref(), &windows, &attribution, now, |session| {
+            run_dir
+                .ancestors()
+                .nth(3)
+                .and_then(|common| crate::state::parent_of(common, session))
+        }),
     )
 }

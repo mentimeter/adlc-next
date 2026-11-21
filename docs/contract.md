@@ -1117,6 +1117,18 @@ commands by kind, derived from the log. `wallMs` runs from the first accepted pa
 accepted reply naming a later step (or finishing or stopping the run); an open step runs to now. This is the dashboard's
 `stepSince` anchor and includes agent and owner time. An unreadable log gives `timing: null`.
 
+**Proposed (#365).** `status` also gives `usage`: separate `core` and `harness` summaries, and `costUsd` with a
+known value and a `complete` flag. Core gives `run` and `byStep` with calls, input and output tokens and cost.
+Harness gives `run`, `byStep` and `byRole`, each with separate input, output, reasoning, cache-read and cache-write
+amounts, cost, message and failure counts and completeness. There is no combined token total; core and harness tokens
+are never added. Only their known costs are added, and that sum is complete only when both parts are complete.
+Missing values remain unknown, not zero. Partial totals have `complete: false`. Per-role context has a peak of a
+single complete message's input plus cache reads and writes, counts strictly above 100k and 200k, and a missing count.
+Per-step `modelMs` unions overlapping message intervals clipped to the step's wall window; `otherMs` is unknown
+with reason `model-time-partial` if any interval or dispatch usage is missing. A dispatch without usage has null usage
+and reason `no-usage-reported`. A missing usage file gives harness `status: not-recorded`; an unreadable usage file or
+log gives `usage: null`. A missing spend file keeps the empty core totals.
+
 **Proposed (#480).** `status` shows `reviewRerun` from the latest `review-test-scope` log event, with `step`,
 `round`, `commands` and `full`. If no review rerun has used a command, the field is absent.
 
@@ -2410,10 +2422,24 @@ Git config that moves hooks, such as `core.hooksPath`, is not read in broad step
   the adapter uses the built-in `question` tool. The client shows the session as waiting for that form.
 
 At `start` the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`, `turnEnded`,
-`questions`, `notifications`, `commandExpansion`, `approvalPrompt`. A run on a harness that lacks one still runs.
+`questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `usage`. A run on a harness that lacks one still runs.
 **Proposed (#502).** `questions` means the harness has a `question` form that only the person's client answers;
 the core then offers `questionPrompt` (§7.2). The certificate lists
 what was missing, and a policy can require capabilities where the gate enforces (**decided**).
+
+**Proposed (#365).** `usage` reports raw harness usage for a session belonging to the run, including a child whose
+parent chain reaches a run holder. Late reports for finished runs are accepted. Unrelated sessions are refused. The
+operation carries `session`, `parentSession` (or null), `source: opencode`, `semantics: opencode-v2`, a `dispatch`
+(or null), and `messages`. A dispatch has `call`, `agent`, `model`, and `briefSha256` of the exact prompt; it does not
+carry the prompt. Each assistant message carries `id`, `model`, `agent`, `time`, `finish`, `error`, `tokens`, and
+`cost` as exposed by the harness. The adapter sends new or changed messages after a successful turn and an empty
+message list when a subagent returns a child id. The core appends records to `usage.jsonl` and keeps the last record
+per source, session and message or dispatch call on read. A message is complete when its completion time, finish or
+error is present. Missing fields carry `not-exposed` or `message-incomplete`; zero cost reported with tokens stays
+unknown with `zero-cost-reported` and retains the raw value. OpenCode input excludes cache reads and writes; the
+relation of reasoning to output is unknown. The core assigns steps by message creation time and roles by holder,
+brief digest or unique model match; unmatched or ambiguous dispatches have an unknown role. Messages outside the run
+are excluded from totals.
 
 **Session titles (#520).** Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry
 `sessionTitle` only for the root session. `start` sets it. When `next` resumes the run from a different

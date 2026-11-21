@@ -602,14 +602,23 @@ fn role<'a>(
     AssignedRole::unknown("no-matching-dispatch")
 }
 
-fn belongs(scope: &Session, parents: &BTreeMap<(&str, &str), &str>, holders: &[&str]) -> bool {
-    let mut id = scope.session.as_str();
+fn belongs(
+    scope: &Session,
+    parents: &BTreeMap<(&str, &str), &str>,
+    holders: &[&str],
+    parent_of: &impl Fn(&str) -> Option<String>,
+) -> bool {
+    let mut id = scope.session.clone();
     let mut seen = BTreeSet::new();
-    while seen.insert(id) {
-        if holders.contains(&id) {
+    while seen.insert(id.clone()) && seen.len() <= 33 {
+        if holders.contains(&id.as_str()) {
             return true;
         }
-        let Some(parent) = parents.get(&(scope.source.as_str(), id)) else {
+        let Some(parent) = parents
+            .get(&(scope.source.as_str(), id.as_str()))
+            .map(|s| (*s).to_owned())
+            .or_else(|| parent_of(&id))
+        else {
             break;
         };
         id = parent;
@@ -623,6 +632,17 @@ pub fn summarize(
     windows: &[StepWindow<'_>],
     attribution: &Attribution<'_>,
     now: u64,
+) -> Value {
+    summarize_with_parents(log, windows, attribution, now, |_| None)
+}
+
+/// Summarize with additional recorded session ancestry.
+pub fn summarize_with_parents(
+    log: Option<&UsageLog>,
+    windows: &[StepWindow<'_>],
+    attribution: &Attribution<'_>,
+    now: u64,
+    parent_of: impl Fn(&str) -> Option<String>,
 ) -> Value {
     let Some(log) = log else {
         return json!({"status":"not-recorded"});
@@ -654,7 +674,7 @@ pub fn summarize(
             parents.insert(session(scope), parent);
         }
     }
-    let belongs = |scope| belongs(scope, &parents, attribution.holders);
+    let belongs = |scope| belongs(scope, &parents, attribution.holders, &parent_of);
     let mut candidates = BTreeMap::<_, Vec<_>>::new();
     for (i, d) in log
         .dispatches
