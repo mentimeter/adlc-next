@@ -377,6 +377,13 @@ fn check_with_ticket_write(
             next: error.next,
         };
     }
+    // Refuse a test command the runner cannot run before test-first freezes the config.
+    if let Err(error) = adlc_packs::config::check_repo_test_settings(ctx.top) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
     let repeated = repeated_test_checks(ctx.top, ctx.run).unwrap_or_default();
     let checked = match checked {
