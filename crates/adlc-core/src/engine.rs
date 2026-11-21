@@ -1400,8 +1400,15 @@ impl Engine {
                 Err(Refusal::new("not-ready", message, next))
             }
             Outcome::Ask { questions } => {
-                if terminal_review {
-                    publish(st)?;
+                if terminal_review && let Err(refusal) = publish(st) {
+                    return Err(self.flail(
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    ));
                 }
                 self.apply_questions(st, questions);
                 self.refresh_team_review(st, repo, announce)?;
@@ -1457,7 +1464,16 @@ impl Engine {
                 if review_record.review_pending {
                     // A clean but different HEAD cannot use the cached pass.
                     // The notice names how to restore the reviewed snapshot.
-                    publish(st)?;
+                    if let Err(refusal) = publish(st) {
+                        return Err(self.flail(
+                            st,
+                            repo,
+                            open.id,
+                            refusal.code,
+                            refusal.message,
+                            refusal.next,
+                        ));
+                    }
                     st.flail.remove(open.id);
                     let mut packet = self.packet(st, repo)?;
                     packet["notice"] = json!(review_notice);
@@ -1534,7 +1550,6 @@ impl Engine {
                     }
                     Ok(packet)
                 };
-                st.flail.remove(open.id);
                 let remaining = crate::signals::ids(&dir, &self.table)?;
                 let last = closes_before_tail(&remaining, st.open);
                 let refs_after = adlc_evidence::local_refs(&repo.top, &st.run)
@@ -1546,9 +1561,18 @@ impl Engine {
                         || refs_changed
                         || pending
                         || st.waiting_for == WaitingFor::Owner)
+                    && let Err(refusal) = publish(st)
                 {
-                    publish(st)?;
+                    return Err(self.flail(
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    ));
                 }
+                st.flail.remove(open.id);
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }

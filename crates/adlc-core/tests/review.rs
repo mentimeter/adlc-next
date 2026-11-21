@@ -1313,6 +1313,147 @@ fn an_empty_fix_hands_over_after_three_tries() {
     );
 }
 
+fn failing_origin(repo: &Repo, run: &str) -> (String, String) {
+    let remote = repo.top.join(".git/remote.git");
+    support::git(
+        &repo.top,
+        &["init", "--bare", "-q", remote.to_str().unwrap()],
+    );
+    support::git(
+        &repo.top,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    support::git(
+        &repo.top,
+        &["push", "-q", "origin", "HEAD:refs/heads/master"],
+    );
+    support::git(
+        &repo.top,
+        &["update-ref", "refs/remotes/origin/master", &repo.base],
+    );
+    support::git(
+        &repo.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/master",
+        ],
+    );
+    adlc_evidence::put_evidence(
+        &repo.top,
+        run,
+        adlc_evidence::EvidenceKind::Lesson,
+        b"Synthetic lesson\n",
+    )
+    .unwrap();
+    let reference = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
+    support::git(&remote, &["update-ref", &reference, &repo.base]);
+    let publication = adlc_evidence::publish(&repo.top, run).unwrap_err();
+    assert!(publication.message.contains("push"), "{publication:?}");
+    assert!(!publication.next.is_empty());
+    (publication.message, publication.next)
+}
+
+fn assert_publication_handover(
+    repo: &Repo,
+    engine: &Engine,
+    run: &str,
+    publication: &(String, String),
+) {
+    for count in 1..=adlc_core::engine::FLAIL_LIMIT {
+        let refused = ask(engine, "done");
+        assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("git push failed:"),
+            "{refused}"
+        );
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains(&publication.1),
+            "{refused}"
+        );
+        let state = adlc_core::state::load(&repo.top.join(".git"), run).unwrap();
+        assert_eq!(state.flail.get("review"), Some(&count), "{refused}");
+    }
+    let next = ask(engine, "next");
+    let question = review_handover(&next);
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert!(question["text"].as_str().unwrap().contains(&publication.1));
+}
+
+fn clean_review(ctx: &CheckCtx) -> Outcome {
+    adlc_core::review_step::check_with_provider(ctx, Some(&StandIn::default()))
+}
+
+fn clean_review_engine(repo: &Repo) -> Engine {
+    Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![
+            Step {
+                check: clean_review,
+                ..adlc_core::review_step::step()
+            },
+            Step {
+                id: "build",
+                instruction: "Synthetic build",
+                may_write: &["**"],
+                why: "Synthetic build",
+                check: |_| Outcome::Pass,
+                dispatch: None,
+            },
+        ])
+        .unwrap(),
+    )
+}
+
+#[test]
+fn terminal_review_ask_with_failing_push_hands_over() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "dismissed");
+    let publication = failing_origin(&repo, &run);
+    assert_publication_handover(&repo, &engine, &run, &publication);
+}
+
+#[test]
+fn checked_pass_with_failing_push_hands_over() {
+    let repo = Repo::default();
+    let engine = clean_review_engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let publication = failing_origin(&repo, &run);
+    assert_publication_handover(&repo, &engine, &run, &publication);
+}
+
+#[test]
+fn continue_with_failing_push_adds_no_try() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    let publication = failing_origin(&repo, &run);
+    let refused = ask(&engine, "done");
+    assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
+    assert_eq!(refused["refusal"]["message"], publication.0, "{refused}");
+    let state = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    assert_eq!(state.flail.get("review"), None);
+    let review = adlc_review::state::load(&repo.top.join(format!(".git/adlc-next/runs/{run}")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.phase, adlc_review::state::Phase::Verifying);
+}
+
 #[test]
 fn failed_review_publication_counts_tries_and_hands_over() {
     let repo = Repo::default();
