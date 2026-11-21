@@ -284,6 +284,31 @@ fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
     assert!(!text.contains("```"));
 }
 
+#[test]
+fn replaces_runs_of_three_or_more_tildes_in_report_fields() {
+    let (root, dir, _) = setup(
+        "report-tildes",
+        "Keep ~one~ and ~~two~~, replace ~~~three~~~",
+    );
+    state::append_log(
+        &dir,
+        &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
+            "code":"synthetic-refusal","message":"~~~~text\nExample\n~~~~~","next":format!("{}~~~~", "x".repeat(1999))
+        }}}),
+    )
+    .unwrap();
+    let text = bundle(report(&root, &["report"]));
+    assert_lines(
+        &text,
+        &[
+            "title: Keep ~one~ and ~~two~~, replace ---three---",
+            "  message: ----text Example -----",
+            &format!("  next: {}-", "x".repeat(1999)),
+        ],
+    );
+    assert!(!text.contains("~~~"));
+}
+
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files_by_path = BTreeMap::new();
     for entry in fs::read_dir(dir).unwrap() {

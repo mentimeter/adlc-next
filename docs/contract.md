@@ -900,7 +900,7 @@ One command, `/adlc-next` for now and `/adlc` after the final switch (**decided*
 | `/adlc-next <request>` | Starts a run; **Proposed (#324):** on a qualifying branch with unchecked commits, starts existing work with the request as intent |
 | `/adlc-next` | Resumes the run of this branch; **Proposed (#324):** with no text, starts a run for existing work on a branch with commits that no run has checked |
 | `/adlc-next settings` | **Proposed (#468):** one line naming the `adlc-next-user-config` skill, which holds the settings flow |
-| `/adlc-next bug-report` | Reports a bug, a wrong result, a slow run, an idea or a question |
+| `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill without starting a run |
 
 `adlc-next settings` prints settings and ready-made question arguments as JSON. `adlc-next settings set <key> <value>`
 changes a personal choice without a run or engine. The core's `command` operation supplies the settings flow:

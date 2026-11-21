@@ -607,7 +607,7 @@ fn serve_adapter_vectors_pass() {
 }
 #[test]
 fn command_text_with_arguments_starts_a_run() {
-    let (_, e) = engine();
+    let (repo, e) = engine();
     let text = "Keep  two spaces\nand a newline";
     let r = ask(&e, "s-1", "command", json!({"arguments": text}));
     assert_eq!(r["ok"], true, "{r}");
@@ -623,10 +623,14 @@ fn command_text_with_arguments_starts_a_run() {
             if command == "settings" {
                 text.contains("adlc-next-user-config") && !text.contains("\"select\"")
             } else {
-                text.contains("not built yet")
+                text == "Load the adlc-next-report-issue skill and follow it. Do not start a run."
             },
             "{reply}"
         );
+        if command == "bug-report" {
+            assert!(reply.get("request").is_none(), "{reply}");
+            assert!(!repo.join(".git/adlc-next/runs").exists());
+        }
     }
 }
 #[test]

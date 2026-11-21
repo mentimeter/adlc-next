@@ -139,16 +139,19 @@ fn display_field(scrubbed: &str, limit: usize) -> String {
     let mut remaining = limit;
     while remaining > 0 {
         let Some(ch) = chars.next() else { break };
-        if ch == '`' {
+        if matches!(ch, '`' | '~') {
             let mut count = 1;
-            while chars.next_if_eq(&'`').is_some() {
+            while chars.next_if_eq(&ch).is_some() {
                 count += 1;
             }
             let shown = count.min(remaining);
-            text.extend(std::iter::repeat_n(
-                if count >= 3 { '\'' } else { ch },
-                shown,
-            ));
+            // Apostrophes and hyphens cannot form Markdown fences.
+            let replacement = if count >= 3 {
+                if ch == '`' { '\'' } else { '-' }
+            } else {
+                ch
+            };
+            text.extend(std::iter::repeat_n(replacement, shown));
             remaining -= shown;
         } else {
             text.push(if ch.is_control() { ' ' } else { ch });
