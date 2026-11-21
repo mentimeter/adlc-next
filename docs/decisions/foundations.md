@@ -15,9 +15,9 @@ in [the contract](../contract.md). A later record in this folder replaces a line
 
 ## What a run does
 
-- **Risk signals switch on steps. There are no tiers or modes.** A change gets exactly the steps its signals need, and
-  a change with no signal gets the `minimal` path (contract §5, §6). Eleven signals are defined; the first checkpoint
-  builds four.
+- **Signals switch on steps. There are no tiers or modes.** A change gets exactly the steps its signals need, and a
+  change with no signal gets the `minimal` path (contract §5, §6). Signals come from risk and from the amount of
+  work, and they only add work ([amount signals](0584-amount-signals.md)).
 - **A person approves the plan** for sensitive code, hard-to-undo changes, trust-root changes and unclear requests.
   The agent never approves its own plan ([signing by identity](0011-signing-by-identity.md)).
 - **Fix forward after review.** Review finds problems; fixes are reviewed once; then the run moves on. Rounds are a
