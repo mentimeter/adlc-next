@@ -3,6 +3,8 @@ use adlc_paths::glob::matches;
 
 mod dependency;
 mod outside;
+mod wide;
+pub use wide::{manifest_dirs, wide_change};
 
 const TRUST: &[&str] = &[
     ".github/workflows/**",

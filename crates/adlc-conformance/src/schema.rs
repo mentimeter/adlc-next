@@ -632,7 +632,7 @@ pub const SPECS: &[Spec] = &[
         file: "signals/rules.jsonl",
         id_prefix: "signals.",
         fields: &[
-            req("phase", Ty::OneOf(&["request", "plan", "diff"])),
+            req("phase", Ty::OneOf(&["request", "plan", "diff", "wide"])),
             opt("request", Ty::Str),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
@@ -643,6 +643,9 @@ pub const SPECS: &[Spec] = &[
             opt("files", Ty::List),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
+            opt("tests", Ty::StrList),
+            opt("manifests", Ty::StrList),
+            opt("manifestsUnreadable", Ty::Bool),
             req("expect", Ty::Obj),
         ],
         check: check_signal_rules,
@@ -876,6 +879,7 @@ const SIGNAL_IDS: &[&str] = &[
     "existing-test-change",
     "outside-dependency",
     "dependency-change",
+    "wide-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

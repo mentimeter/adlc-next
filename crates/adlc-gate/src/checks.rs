@@ -70,6 +70,17 @@ pub(crate) fn check(
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
     signals.merge(rules.raised);
+    let packs = adlc_packs::manifest::builtin().map_err(|e| error(e.message, e.next))?;
+    let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
+    let manifests = git::text(top, &["merge-base", base, head])
+        .ok()
+        .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
+    signals.merge(adlc_signals::wide_change(
+        diff,
+        &policy.rules,
+        &is_test,
+        manifests.as_ref(),
+    ));
     for unsure in rules.undecided {
         signals.merge([Signal {
             id: unsure.id,

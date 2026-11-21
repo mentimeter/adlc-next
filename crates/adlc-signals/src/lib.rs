@@ -10,11 +10,12 @@ pub use adlc_paths::config::ConfigError;
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{
-    WorkingFileError, diff_between, diff_between_matching, generated_paths, mark_generated,
+    WorkingFileError, diff_between, diff_between_matching, generated_paths, manifests,
+    mark_generated,
 };
 pub use rules::{
-    config_unavailable, diff_rules, ignored, plan_rules, planner_signals, request_rules,
-    spec_path_signals,
+    config_unavailable, diff_rules, ignored, manifest_dirs, plan_rules, planner_signals,
+    request_rules, spec_path_signals, wide_change,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,9 +30,10 @@ pub enum SignalId {
     ExistingTestChange,
     OutsideDependency,
     DependencyChange,
+    WideChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -40,6 +42,7 @@ impl SignalId {
         Self::ExistingTestChange,
         Self::OutsideDependency,
         Self::DependencyChange,
+        Self::WideChange,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -51,6 +54,7 @@ impl SignalId {
             Self::ExistingTestChange => "existing-test-change",
             Self::OutsideDependency => "outside-dependency",
             Self::DependencyChange => "dependency-change",
+            Self::WideChange => "wide-change",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {
@@ -159,6 +163,10 @@ impl SignalSet {
 pub struct RepoRules {
     pub sensitive: Vec<String>,
     pub trust_root: Vec<String>,
+    /// Lower `wide-change` limits; a repository can only lower the built-in ones.
+    pub wide_lines: Option<u64>,
+    pub wide_files: Option<u64>,
+    pub wide_modules: Option<u64>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -176,12 +184,26 @@ impl RepoRules {
                     message: "Make signals in .adlc/config.json an object.".into(),
                 })?;
                 for (id, rule) in object {
+                    if id == "wide-change" {
+                        let valid = rule.as_object().is_some_and(|o| {
+                            o.iter().all(|(k, v)| {
+                                ["lines", "files", "modules"].contains(&k.as_str())
+                                    && v.as_u64().is_some_and(|n| (1..=100_000).contains(&n))
+                            })
+                        });
+                        if !valid {
+                            return Err(ConfigError {
+                                message: "Use only lines, files and modules, each an integer from 1 to 100000, for signals.wide-change in .adlc/config.json.".into(),
+                            });
+                        }
+                        continue;
+                    }
                     if !["sensitive-code", "trust-root-change"].contains(&id.as_str())
                         || !rule
                             .as_object()
                             .is_some_and(|o| o.keys().all(|k| k == "paths"))
                     {
-                        let message = "Use only paths for sensitive-code and trust-root-change in .adlc/config.json.";
+                        let message = "Use only paths for sensitive-code and trust-root-change, and lines, files and modules for wide-change, in .adlc/config.json.";
                         return Err(ConfigError {
                             message: message.into(),
                         });
@@ -189,7 +211,14 @@ impl RepoRules {
                 }
             }
         }
+        let wide = |key: &str| {
+            text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .and_then(|value| value["signals"]["wide-change"][key].as_u64())
+        };
         Ok(Self {
+            wide_lines: wide("lines"),
+            wide_files: wide("files"),
+            wide_modules: wide("modules"),
             sensitive: adlc_paths::config::patterns_at(
                 text,
                 &["signals", "sensitive-code", "paths"],
@@ -203,6 +232,13 @@ impl RepoRules {
     pub fn union(mut self, other: Self) -> Self {
         self.sensitive.extend(other.sensitive);
         self.trust_root.extend(other.trust_root);
+        let lower = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        self.wide_lines = lower(self.wide_lines, other.wide_lines);
+        self.wide_files = lower(self.wide_files, other.wide_files);
+        self.wide_modules = lower(self.wide_modules, other.wide_modules);
         self
     }
 }

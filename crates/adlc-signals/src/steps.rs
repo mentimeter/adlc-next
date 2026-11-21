@@ -84,6 +84,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::OutsideDependency => &[],
         // `advisory-check` joins once it is built (#183).
         SignalId::DependencyChange => &["build"],
+        // Adds the `spec-diff` reviewer; `split-offer` and `premortem` join once they are built.
+        SignalId::WideChange => &["review"],
     }
 }
 #[derive(Serialize)]
@@ -147,6 +149,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
         reviewers,
         size: if signals.contains(SignalId::SensitiveCode)
             || signals.contains(SignalId::TrustRootChange)
+            || signals.contains(SignalId::WideChange)
         {
             "deep"
         } else if wanted.is_empty() {

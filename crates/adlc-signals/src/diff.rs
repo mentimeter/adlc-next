@@ -144,6 +144,39 @@ pub fn mark_generated(top: &Path, base: &str, diff: &mut Diff) {
     }
 }
 
+/// The folders that hold a package manifest in the base or in the diff, for `wide-change`.
+/// `None` when the base tree cannot be read.
+pub fn manifests(
+    top: &Path,
+    base: &str,
+    diff: &Diff,
+) -> Option<std::collections::BTreeSet<String>> {
+    let reader = Git::new(top).ok()?;
+    let tree = reader
+        .run(&[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--end-of-options",
+            base,
+        ])
+        .ok()?;
+    let listed: Vec<String> = tree
+        .split(|b| *b == 0)
+        .filter(|b| !b.is_empty())
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .collect();
+    let added = diff
+        .files
+        .iter()
+        .filter(|f| f.status != Status::Deleted)
+        .map(|f| f.path.as_str());
+    Some(crate::manifest_dirs(
+        listed.iter().map(String::as_str).chain(added),
+    ))
+}
+
 /// The changed paths that the base marks generated, when another changed path is not.
 /// A failed read gives none, so every path follows the normal rules.
 pub fn generated_paths(

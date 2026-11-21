@@ -2974,6 +2974,48 @@ fn generated_files_need_a_companion_change_to_stay_minimal() {
 }
 
 #[test]
+fn a_change_in_four_packages_raises_wide_change() {
+    if signing_fixture::isolated("a_change_in_four_packages_raises_wide_change") {
+        return;
+    }
+    let mut r = Run::new("signals-wide");
+    r.table = "builtin";
+    for name in ["a", "b", "c", "d"] {
+        let dir = r.repo.join(format!("packages/{name}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("package.json"), "{}\n").unwrap();
+    }
+    r.commit_all();
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    for name in ["a", "b", "c", "d"] {
+        std::fs::write(
+            r.repo.join(format!("packages/{name}/index.js")),
+            "export const answer = 42;\n",
+        )
+        .unwrap();
+    }
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["step"], "plan", "{done}");
+    let saved = r.saved(id);
+    let wide = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "wide-change")
+        .unwrap_or_else(|| panic!("{saved}"));
+    assert_eq!(wide["reason"], "The change has 4 modules (limit 3)");
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("review"))
+    );
+    assert_eq!(saved["size"], "deep", "{saved}");
+}
+
+#[test]
 fn minimal_static_checks_still_require_a_non_ignored_change() {
     if signing_fixture::isolated("minimal_static_checks_still_require_a_non_ignored_change") {
         return;

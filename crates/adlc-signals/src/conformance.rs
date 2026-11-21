@@ -67,6 +67,23 @@ pub fn rules_reply(v: &Value) -> Value {
             ),
             undecided: vec![],
         },
+        Some("wide") => {
+            let tests = strings(&v["tests"]);
+            let paths = strings(&v["manifests"]);
+            let manifests = manifest_dirs(paths.iter().map(String::as_str));
+            let unreadable = v["manifestsUnreadable"] == true;
+            RuleOutcome {
+                raised: wide_change(
+                    &diff,
+                    &repo,
+                    &|path| tests.iter().any(|t| t == path),
+                    (!unreadable).then_some(&manifests),
+                )
+                .into_iter()
+                .collect(),
+                undecided: vec![],
+            }
+        }
         _ => diff_rules(&diff, &repo),
     };
     let result = if v["judge"]["error"].is_string() || v.get("judge").is_none() {
