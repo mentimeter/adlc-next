@@ -403,18 +403,16 @@ fn scenario_with_usage(
             std::fs::write(dir.join("usage.jsonl"), "not json\n").unwrap();
         }
         if usage_case == Some("secret") {
-            use std::io::Write;
-            let mut spend = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("spend.jsonl"))
-                .unwrap();
-            writeln!(
-                spend,
-                "{}",
-                json!({"step":secret,"tokens_in":1,"tokens_out":1,"cost_usd":0})
-            )
-            .unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            adlc_core::run_usage::record(&dir, &json!({
+                "op":"usage", "session":"usage-child", "parentSession":"lifecycle",
+                "source":"opencode", "semantics":"opencode-v2",
+                "dispatch":{"call":"synthetic-call", "agent":secret, "model":"synthetic/model", "briefSha256":null, "startedAt":now},
+                "messages":[]
+            })).unwrap();
         }
         reviewed = ask(&mut serve, "done");
     }

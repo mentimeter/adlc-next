@@ -95,25 +95,25 @@ pub(crate) fn eval_record_evidence(
     )?])
 }
 
-fn scrub_usage(value: &mut Value, known: &[&str]) {
+fn scrub_usage(value: &mut Value, known: &[&str]) -> Result<(), &'static str> {
     match value {
         Value::String(text) => *text = adlc_evidence::scrub(text, known),
         Value::Array(items) => {
             for item in items {
-                scrub_usage(item, known);
+                scrub_usage(item, known)?;
             }
         }
         Value::Object(fields) => {
-            *fields = std::mem::take(fields)
-                .into_iter()
-                .map(|(key, mut value)| {
-                    scrub_usage(&mut value, known);
-                    (adlc_evidence::scrub(&key, known), value)
-                })
-                .collect();
+            for (key, value) in fields {
+                if adlc_evidence::scrub(key, known) != *key {
+                    return Err("scrub-changed-key");
+                }
+                scrub_usage(value, known)?;
+            }
         }
         _ => {}
     }
+    Ok(())
 }
 
 pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::EvidenceRef> {
@@ -132,7 +132,7 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
             if summary.is_null() {
                 Err("summary-unavailable")
             } else {
-                scrub_usage(&mut summary, &known);
+                scrub_usage(&mut summary, &known)?;
                 Ok(summary)
             }
         })
@@ -144,10 +144,22 @@ pub(crate) fn usage_evidence(repo: &Repo, st: &RunState) -> Vec<adlc_evidence::E
         serde_json::json!({"schema":"adlc.usage/1", "usage":"unknown", "reason":reason}).to_string()
     });
     // The evidence writer scrubs the serialized text again. Never let that alter JSON syntax.
+    let escaped = known
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>();
+    let Ok(escaped) = escaped else { return vec![] };
+    let safe = |text: &str| {
+        adlc_evidence::scrub(text, &known) == text
+            && known.iter().all(|secret| !text.contains(secret))
+            && escaped
+                .iter()
+                .all(|secret| !text.contains(&secret[1..secret.len() - 1]))
+    };
     let fallback = r#"{"schema":"adlc.usage/1","usage":"unknown","reason":"scrub-changed-json"}"#;
-    let text = if adlc_evidence::scrub(&text, &known) == text {
+    let text = if safe(&text) {
         text.as_str()
-    } else if adlc_evidence::scrub(fallback, &known) == fallback {
+    } else if safe(fallback) {
         fallback
     } else {
         return vec![];
@@ -1018,14 +1030,25 @@ mod tests {
             ),
         )
         .unwrap();
-        std::fs::write(
-            dir.join("spend.jsonl"),
-            format!(
+        let step = if matches!(
+            case,
+            "escaped" | "marker" | "marker_escaped" | "numeric_fallback"
+        ) {
+            "build"
+        } else {
+            secret
+        };
+        let mut spend = format!(
+            "{}\n",
+            json!({"step":step,"tokens_in":123,"tokens_out":1,"cost_usd":0})
+        );
+        if case == "key" {
+            spend.push_str(&format!(
                 "{}\n",
-                json!({"step":secret,"tokens_in":123,"tokens_out":1,"cost_usd":0})
-            ),
-        )
-        .unwrap();
+                json!({"step":"[redacted]","tokens_in":1,"tokens_out":1,"cost_usd":0})
+            ));
+        }
+        std::fs::write(dir.join("spend.jsonl"), spend).unwrap();
         crate::run_usage::record(&dir, &json!({"op":"usage","session":"child","parentSession":"holder","source":"opencode","semantics":"opencode-v2","dispatch":{"call":"call","agent":secret,"model":"synthetic/model","briefSha256":null,"startedAt":150},"messages":[]})).unwrap();
         let entries = super::usage_evidence(&repo, &st);
         if case == "protected_key" {
@@ -1042,13 +1065,25 @@ mod tests {
         let bytes = super::git(&repo.top, &["show", &reference]).unwrap();
         let value: Value = serde_json::from_str(&bytes).expect("stored JSON");
         assert_eq!(value["schema"], "adlc.usage/1");
-        if case == "numeric_fallback" {
+        if matches!(
+            case,
+            "numeric_fallback" | "key" | "marker" | "marker_escaped"
+        ) {
             assert_eq!(value["usage"], "unknown");
-            assert_eq!(value["reason"], "scrub-changed-json");
+            assert_eq!(
+                value["reason"],
+                if case == "key" {
+                    "scrub-changed-key"
+                } else {
+                    "scrub-changed-json"
+                }
+            );
+            let encoded = serde_json::to_string(secret).unwrap();
+            assert!(!bytes.contains(&encoded[1..encoded.len() - 1]));
         } else {
             assert!(value["usage"].is_object(), "{value}");
             assert!(
-                value["usage"]["core"]["byStep"].get("[redacted]").is_some() || case == "key",
+                value["usage"]["core"]["byStep"].get("build").is_some(),
                 "{value}"
             );
             fn has_redacted_value(value: &Value) -> bool {
@@ -1062,9 +1097,6 @@ mod tests {
             assert!(has_redacted_value(&value["usage"]), "{value}");
             let encoded = serde_json::to_string(secret).unwrap();
             assert!(!bytes.contains(&encoded[1..encoded.len() - 1]));
-            if case == "key" {
-                assert!(value["usage"].get("[redacted]").is_some());
-            }
         }
     }
 
@@ -1075,6 +1107,20 @@ mod tests {
     #[test]
     fn usage_scrub_escaped() {
         usage_scrub_case("escaped", &["quoted", "\\\"value"].join("-"));
+    }
+    #[test]
+    fn usage_scrub_marker() {
+        usage_scrub_case(
+            "marker",
+            &["[", "redacted", "]", "opaque", "value"].concat(),
+        );
+    }
+    #[test]
+    fn usage_scrub_marker_escaped() {
+        usage_scrub_case(
+            "marker_escaped",
+            &["[", "redacted", "]", "quoted\\\"value"].concat(),
+        );
     }
     #[test]
     fn usage_scrub_protected_key() {

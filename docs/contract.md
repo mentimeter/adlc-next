@@ -2762,7 +2762,8 @@ Its scrubbed JSON has `schema: "adlc.eval-record/1"`, `digest` (the startup conf
 `policies` (the policy-name map from `eval.json`) and `interventions` (counts at close).
 It contains no brief, model reply or key path. Each new closing statement also carries one `usage` evidence entry.
 Its scrubbed JSON has `schema: "adlc.usage/1"` and the run usage summary. If the summary cannot be built,
-`usage` is `"unknown"` with a short `reason`. If the blob cannot be stored, close continues without the entry.
+`usage` is `"unknown"` with a short `reason`. If even the fallback cannot be stored safely, or the blob cannot be stored,
+close continues without the entry.
 The gate ignores usage for pass or fail. A retried close reuses the certificate already written for HEAD.
 It may store an extra unreferenced usage blob; nothing checks yet that a usage digest resolves to a stored blob (follow-up).
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl)
