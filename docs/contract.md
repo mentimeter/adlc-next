@@ -751,26 +751,29 @@ Before the baseline, mutation lints new test files added since build and not alr
 lint documents plus the always-on common rules, matching `test-first` for the built-in packs; a replaced lint check uses
 only common rules in process.
 An error finding refuses the step without changing the freeze. A reasoned ignore is accepted and listed for review.
-A deadline cut returns progress and asks the builder to call done again, without freezing. The run remembers each clean
-file by its bytes' digest, the lint assets and the binary version; an edited file or changed key is checked again.
+A deadline cut freezes nothing. If lint began with at least half the 540 s step budget left and the call recorded no
+clean file, it returns a counted `not-ready` refusal naming the test and asks the builder to split or simplify it.
+Otherwise a cut returns progress and asks the builder to call done again. The run remembers each clean file by its bytes'
+digest, the lint assets and the binary version; an edited file or changed key is checked again.
 Lint checks the deadline before each file, document, rule, linter preparation and lint file read. After recording at least
 one clean file in a call, it stops with `call done to continue` if less than 60 s remains before the next file, preparation
 or handoff. Thus later mutation work starts with at least 60 s left when this call linted a file; a call that only reuses
-clean records has no reserve cut. Before either lint read, lint checks the file size and refuses a test over 4 MiB, asking
-the builder to split or shrink it. Each read is limited to 4 MiB and checks size again in case the file grows. The earlier
-integrity snapshot may already have read the file.
+clean records has no reserve cut. Before either lint read, lint checks the file size and refuses a test over 4 MiB, even
+when no text rule applies, asking the builder to split or shrink it. Each read is limited to 4 MiB and checks size again in
+case the file grows. The earlier integrity snapshot may already have read the file.
 
 The 2 s lint margin and 60 s handoff reserve are not proven bounds. A linter preparation may compile multiple grammars;
 each compile, a lint file read up to the cap, a text rule over input up to the cap and the progress-file write can run past
 the deadline. Older mutation work, including integrity snapshots, `frozen.verify`, snapshot, freeze and summary after the
-mutator loop, also has unbounded operations. These risks are tracked in [#606](https://github.com/mentimeter/adlc-next/issues/606).
+mutator loop, also has unbounded operations (#610).
 
 The conformance checks are `mutation_new_test_lint_error_refuses_without_freezing`,
 `mutation_new_test_pack_lint_error_refuses_without_freezing`, `mutation_new_test_reasoned_lint_ignore_passes_and_freezes`,
 `mutation_lint_cut_records_clean_files_and_resumes`, `mutation_lint_rechecks_an_edited_recorded_file`,
 `mutation_lint_reserve_cuts_after_first_file_and_resumes`, `mutation_lint_reserve_cuts_after_last_file_before_handoff`,
-`mutation_lint_all_cached_does_not_require_handoff_reserve`, `mutation_oversized_new_test_is_refused_without_freezing` and
-`mutation_lint_rejects_oversized_before_digest_read` in
+`mutation_lint_all_cached_does_not_require_handoff_reserve`, `mutation_oversized_new_test_is_refused_without_freezing`,
+`mutation_lint_cut_without_progress_after_full_budget_is_counted`, `mutation_lint_rejects_growth_before_post_lint_read` and
+`mutation_lint_rejects_oversized_before_lint_read` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 The mutation step's intended hard deadline is the start of the check plus the 540 s step budget, subject to the unbounded

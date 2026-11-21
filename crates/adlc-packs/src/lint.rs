@@ -12,6 +12,12 @@ use std::{collections::BTreeSet, io::Read, path::Path, process::Stdio, time::Ins
 #[cfg(test)]
 thread_local! {
     static PREPARATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LINT_DEADLINE_AFTER_READ: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_lint_deadline_after_read(offset: Option<std::time::Duration>) {
+    LINT_DEADLINE_AFTER_READ.with(|clock| clock.set(offset));
 }
 
 #[cfg(test)]
@@ -320,6 +326,15 @@ fn run_files_inner(
         });
     }
     if let Some(prepared) = prepared {
+        #[cfg(test)]
+        let deadline = deadline.map(|deadline| {
+            LINT_DEADLINE_AFTER_READ.with(|clock| {
+                clock
+                    .get()
+                    .and_then(|offset| deadline.checked_sub(offset))
+                    .unwrap_or(deadline)
+            })
+        });
         return Ok(prepared.linter.lint(
             &inputs,
             &prepared.known,
