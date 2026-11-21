@@ -1182,7 +1182,10 @@ refused for timeout keeps paid usage on disk for manual accounting in `adlc-next
 the Git common directory. The core does not read these files yet. If that archive is blocked, it keeps only the
 spend file outside the ticket namespace and names it in the refusal. **Proposed (#575).** Any other failed `start`
 that already wrote a spend entry keeps it the same way, so a billed reply keeps its spend entry whatever refused the
-start. `done` judges the checked diff before recording
+start. A failed `start` also removes the local evidence refs it created for its ticket (`refs/adlc/cert/<run>`,
+`refs/adlc/reviewed/<run>` and `refs/adlc/evidence/<shard>/<run>`). It deletes a ref only if the ref did not exist
+before this `start` and still points at the object this `start` saw. It never deletes refs on origin: if origin is
+configured, the refusal names the refs that a push may have left there. `done` judges the checked diff before recording
 a passing statement, so a judge timeout does not advance or certify the step.
 
 **Proposed (#403).** If the catalogue lists the preferred judge as a decision model or another non-language

@@ -295,6 +295,79 @@ fn publication_failure_archives_paid_start() {
 }
 
 #[cfg(unix)]
+#[test]
+fn failed_start_refs_with_origin_are_removed_and_named() {
+    if signing_fixture::isolated("failed_start_refs_with_origin_are_removed_and_named") {
+        return;
+    }
+    let mut r = Run::new("failed-start-refs-origin");
+    let missing_remote = r.repo.join(".git/missing-remote.git");
+    signing_fixture::git(
+        &r.repo,
+        &["remote", "add", "origin", missing_remote.to_str().unwrap()],
+    );
+    r.stub = Stub::start(vec![judge_completion(json!([
+        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
+        {"signal":"unclear-request","verdict":"none","reason":"clear"}
+    ]))]);
+    let reply = r.call(&["start", "Edit README.md"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("Origin may still hold this start's evidence refs: refs/adlc/cert/"),
+        "{reply}"
+    );
+    assert_eq!(
+        signing_fixture::git(
+            &r.repo,
+            &["for-each-ref", "--format=%(refname)", "refs/adlc"]
+        ),
+        "",
+        "{reply}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_start_refs_without_origin_are_removed() {
+    if signing_fixture::isolated("failed_start_refs_without_origin_are_removed") {
+        return;
+    }
+    let mut r = Run::new("failed-start-refs-local");
+    let hook = r.repo.join(".git/hooks/reference-transaction");
+    signing_fixture::write_executable(
+        &hook,
+        "#!/bin/sh\nif [ \"$1\" = committed ]; then\n  while read -r old new ref; do\n    case \"$ref\" in\n      refs/adlc/cert/*)\n        run=${ref##*/}\n        mkdir -p \".git/adlc-next/runs/$run/state.json\"\n        touch .git/ref-created\n        ;;\n    esac\n  done\nfi\n",
+        0o755,
+    );
+    r.stub = Stub::start(vec![judge_completion(json!([
+        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
+        {"signal":"unclear-request","verdict":"none","reason":"clear"}
+    ]))]);
+    let reply = r.call(&["start", "Edit README.md"]);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        r.repo.join(".git/ref-created").exists(),
+        "fixture must create an evidence ref: {reply}"
+    );
+    assert!(
+        !reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Origin may still hold"),
+        "{reply}"
+    );
+    assert_eq!(
+        signing_fixture::git(
+            &r.repo,
+            &["for-each-ref", "--format=%(refname)", "refs/adlc"]
+        ),
+        "",
+        "{reply}"
+    );
+}
+
+#[cfg(unix)]
 fn check_paid_existing_work_start(block_archive: bool) {
     let mut r = Run::new("signals-refused-start-spend");
     let root = r.repo.join(".git/adlc-next");
