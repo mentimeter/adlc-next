@@ -242,6 +242,9 @@ impl Engine {
         let wake = match away {
             Ok(wake) => wake,
             Err(error) => {
+                if scheduled {
+                    return Ok(titled_open(&st, silent));
+                }
                 let Some(step) = self.open_step(&st, &repo) else {
                     return Ok(titled_open(&st, silent));
                 };
@@ -262,13 +265,20 @@ impl Engine {
                             .join("; ")
                     )
                 };
-                let reply = titled_open(
+                let mut reply = titled_open(
                     &st,
                     json!({"ok":true,"nudge":format!(
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
-                persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+                notifications.persist(
+                    &repo,
+                    &dir,
+                    &mut st,
+                    &Value::Object(obj.clone()),
+                    &mut reply,
+                    None,
+                )?;
                 return Ok(reply);
             }
         };
