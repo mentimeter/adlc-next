@@ -102,10 +102,8 @@ pub struct NamedIssue {
     pub read: bool,
 }
 
-pub(crate) const CLOSE_RESULT_FILE: &str = "close-result.json";
-
-/// Written by the engine in the protected Git run directory when it closes a run.
-#[derive(Deserialize, Serialize)]
+/// The core's local close result for the recorded branch and subject.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum CloseResult {
     Pass { branch: String, subject: String },
@@ -162,6 +160,9 @@ pub struct RunState {
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
+    /// Saved with the step's state, never independently of its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) close: Option<CloseResult>,
     /// The run finished with the pull request held, not merely without a record.
     #[serde(
         default,
@@ -407,54 +408,18 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
 }
 
 pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
-    save_json_atomic_inner(dir, name, value, false)
-}
-
-fn save_json_atomic_inner(
-    dir: &Path,
-    name: &str,
-    value: &impl Serialize,
-    exclusive_temp: bool,
-) -> io::Result<()> {
     let tmp = dir.join(format!("{name}.tmp"));
     let target = dir.join(name);
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
-    let mut file = if exclusive_temp {
-        OpenOptions::new().write(true).create_new(true).open(&tmp)?
-    } else {
-        File::create(&tmp)?
-    };
-    let write = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let mut file = File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
     drop(file);
-    let written = write.and_then(|()| std::fs::rename(&tmp, &target));
-    if exclusive_temp && written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written?;
+    // `rename` replaces an existing file on every platform Rust supports.
+    std::fs::rename(&tmp, &target)?;
     sync_dir(dir);
     Ok(())
-}
-
-/// The title record is advisory. Try to remove an old pass if the update fails.
-pub(crate) fn record_close_result(dir: &Path, result: &CloseResult) {
-    // An existing temporary file is a write failure, not a file to open or follow.
-    if let Err(error) = save_json_atomic_inner(dir, CLOSE_RESULT_FILE, result, true) {
-        let _ = writeln!(
-            io::stderr(),
-            "adlc-next: Could not write the session title's close result: {error}."
-        );
-        if let Err(error) = std::fs::remove_file(dir.join(CLOSE_RESULT_FILE))
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            let _ = writeln!(
-                io::stderr(),
-                "adlc-next: Could not remove the previous close result: {error}."
-            );
-        }
-    }
 }
 
 /// Makes the rename durable where the platform allows it. Best effort: a
@@ -618,6 +583,7 @@ mod tests {
             sessions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
+            close: None,
             pull_request_held: false,
             flail: BTreeMap::from([("stub-one".to_string(), 2)]),
             setup_refusals: BTreeMap::new(),

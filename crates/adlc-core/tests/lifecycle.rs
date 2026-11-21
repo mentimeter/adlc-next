@@ -854,30 +854,54 @@ fn finish_for_session_title(model: &mut Model) -> String {
 }
 
 #[test]
-fn session_title_write_failure_does_not_refuse_finish_or_keep_a_stale_pass() {
-    let mut model = Model::new("session-title-blocked-close");
-    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    assert_eq!(started["ok"], true, "{started}");
-    let run = started["run"].as_str().unwrap();
+fn session_title_failed_close_clears_an_earlier_pass() {
+    let mut model = Model::new("session-title-failed-close");
+    let run = finish_for_session_title(&mut model);
     let repo = run_documents_fixture::Repo(model.repo.clone());
-    let branch = repo.git(&["symbolic-ref", "--short", "HEAD"]);
-    let head = repo.git(&["rev-parse", "HEAD"]);
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let record = dir.join("close-result.json");
-    std::fs::write(
-        &record,
-        json!({"result":"pass","branch":branch.trim(),"subject":head.trim()}).to_string(),
-    )
-    .unwrap();
-    std::fs::create_dir(dir.join("close-result.json.tmp")).unwrap();
     std::fs::write(dir.join("pull-request.json"), r#"{"number":470}"#).unwrap();
-    for step in ["stub-one", "stub-two"] {
-        assert_eq!(finish(&mut model, run, step)["ok"], true);
-    }
-    let last = finish(&mut model, run, "stub-three");
+    assert_eq!(
+        model.one(Call::send("status"))["sessionTitle"],
+        "Export rows · PR #470 · certified"
+    );
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["close"]["result"], "pass", "{state}");
+    // Simulate reopening the final step without moving the branch tip. The
+    // certificate must be issued again, rather than reusing the existing ref.
+    state["status"] = json!("open");
+    state["open"] = json!(2);
+    state["waiting_for"] = json!("agent");
+    std::fs::write(&path, state.to_string()).unwrap();
+    repo.git(&["update-ref", "-d", &format!("refs/adlc/cert/{run}")]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"invalid"}}"#,
+    )]);
+    assert_refusal(&model.one(Call::send("done")), "signing-config");
+    let refused: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(refused["close"]["result"], "pass", "{refused}");
+    // Repeat from the same earlier pass, with a signer that fails during close.
+    std::fs::write(&path, state.to_string()).unwrap();
+    repo.git(&["config", "gpg.format", "openpgp"]);
+    let missing = model.repo.join(".git/nonexistent-signing-program");
+    repo.git(&["config", "gpg.program", missing.to_str().unwrap()]);
+    model.replay(vec![Call::write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"git"}}"#,
+    )]);
+
+    let last = model.one(Call::send("done"));
     assert_eq!(last["ok"], true, "{last}");
     assert!(last["step"].is_null(), "{last}");
-    assert!(!record.exists(), "stale close result survived");
+    let log = model.log(&run);
+    assert!(
+        log.iter()
+            .any(|entry| entry["event"] == "certificate-failed"),
+        "{log:?}"
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(saved["close"]["result"], "pass", "{saved}");
     assert_eq!(
         last["sessionTitle"], "Export rows · PR #470 · not certified",
         "{last}"
@@ -912,13 +936,17 @@ fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
     record(&head);
     title(&mut model, certified);
     title(&mut model, certified);
-    let close = dir.join("close-result.json");
-    let saved = std::fs::read(&close).unwrap();
-    std::fs::remove_file(&close).unwrap();
+    assert!(!dir.join("close-result.json").exists());
+    let saved = state.as_object_mut().unwrap().remove("close").unwrap();
+    std::fs::write(&path, state.to_string()).unwrap();
+    // An older state without the field cannot borrow a pass from a sidecar.
+    std::fs::write(dir.join("close-result.json"), saved.to_string()).unwrap();
     title(&mut model, not_certified);
-    std::fs::write(&close, r#"{"result":"failed"}"#).unwrap();
+    state["close"] = json!({"result":"failed"});
+    std::fs::write(&path, state.to_string()).unwrap();
     title(&mut model, not_certified);
-    std::fs::write(&close, saved).unwrap();
+    state["close"] = saved;
+    std::fs::write(&path, state.to_string()).unwrap();
     title(&mut model, certified);
 
     repo.git(&[
@@ -977,9 +1005,7 @@ fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
     let run = finish_for_session_title(&mut model);
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let pr = dir.join("pull-request.json");
-    let close = dir.join("close-result.json");
     let original_pr = dir.join("saved-pr.json");
-    let original_close = dir.join("saved-close.json");
     std::fs::write(&original_pr, r#"{"number":470}"#).unwrap();
     let assert_uncertified = |model: &mut Model, expected| {
         let started = std::time::Instant::now();
@@ -1003,10 +1029,11 @@ fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
     std::os::unix::fs::symlink(&original_pr, &pr).unwrap();
     assert_uncertified(&mut model, "Export rows · not certified");
     std::fs::remove_file(&pr).unwrap();
-    std::fs::copy(original_pr, pr).unwrap();
-    std::fs::rename(&close, &original_close).unwrap();
-    std::os::unix::fs::symlink(original_close, close).unwrap();
-    assert_uncertified(&mut model, "Export rows · PR #470 · not certified");
+    std::fs::copy(&original_pr, pr).unwrap();
+    std::os::unix::fs::symlink(original_pr, dir.join("close-result.json")).unwrap();
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["sessionTitle"], "Export rows · PR #470 · certified");
 }
 
 #[test]

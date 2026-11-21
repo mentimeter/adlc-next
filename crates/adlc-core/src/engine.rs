@@ -413,7 +413,10 @@ impl Engine {
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
+            let close = st.close.take();
             st = original;
+            // A refused close must not revive the previous pass on rollback.
+            st.close = close;
             if op == "done" {
                 st.counted_refusal = None;
             }
@@ -882,6 +885,7 @@ impl Engine {
                 sessions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
+                close: None,
                 pull_request_held: false,
                 flail: BTreeMap::new(),
                 setup_refusals: BTreeMap::new(),
@@ -1093,6 +1097,10 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        let closing = closes_before_tail(&steps, st.open);
+        if closing && open.id != "pull-request" {
+            st.close = None;
+        }
         if open.id == "plan"
             && crate::existing_work::planning_read::first_done(repo, st, || {
                 announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
@@ -1176,7 +1184,6 @@ impl Engine {
                 refusal.next,
             ));
         }
-        let closing = closes_before_tail(&steps, st.open);
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
@@ -1495,7 +1502,10 @@ impl Engine {
                 if st.waiting_for == WaitingFor::Owner && last {
                     return packet(st);
                 }
+                let mut closed = None;
                 if last {
+                    // The schedule can change during the check and make this the closing step.
+                    st.close = None;
                     if self.table.signal_driven() {
                         crate::statements::require_clean_or_head(repo, open.id, clean.as_ref())?;
                     }
@@ -1508,8 +1518,6 @@ impl Engine {
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     before_publish();
-                    // Invalidate an older result before attempting a new close.
-                    state::record_close_result(&dir, &state::CloseResult::Failed);
                     let report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_evidence(
                             &adlc_evidence::CloseRun {
@@ -1538,11 +1546,10 @@ impl Engine {
                         && report.event == "certificate"
                         && let (Some(branch), Some(subject)) = (&st.branch, report.subject)
                     {
-                        let close = state::CloseResult::Pass {
+                        closed = Some(state::CloseResult::Pass {
                             branch: branch.clone(),
                             subject,
-                        };
-                        state::record_close_result(&dir, &close);
+                        });
                     }
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;
@@ -1561,7 +1568,11 @@ impl Engine {
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                packet(st)
+                let reply = packet(st)?;
+                if let Some(closed) = closed {
+                    st.close = Some(closed);
+                }
+                Ok(reply)
             }
         }
     }

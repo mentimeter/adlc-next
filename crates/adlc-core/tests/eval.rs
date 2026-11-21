@@ -134,14 +134,12 @@ fn finished_eval_session_title_rejects_even_a_recorded_pass() {
         last["sessionTitle"], "Export rows · PR #470 · not certified",
         "{last}"
     );
-    let close = dir.join("close-result.json");
-    let recorded: Value = serde_json::from_slice(&std::fs::read(&close).unwrap()).unwrap();
-    assert_ne!(recorded["result"], "pass", "{recorded}");
-    std::fs::write(
-        close,
-        json!({"result":"pass","branch":repo.branch.unwrap(),"subject":head.trim()}).to_string(),
-    )
-    .unwrap();
+    let state = dir.join("state.json");
+    let mut recorded: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_ne!(recorded["close"]["result"], "pass", "{recorded}");
+    recorded["close"] =
+        json!({"result":"pass","branch":repo.branch.unwrap(),"subject":head.trim()});
+    std::fs::write(state, recorded.to_string()).unwrap();
     let status = model.one(Call::send("status"));
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(

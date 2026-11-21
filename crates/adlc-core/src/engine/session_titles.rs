@@ -145,10 +145,7 @@ impl CertificateMemo {
                 return None;
             }
         }
-        let certified = !st.eval
-            && self
-                .certified(repo, st, bytes, dir, deadline)
-                .unwrap_or(false);
+        let certified = !st.eval && self.certified(repo, st, bytes, deadline).unwrap_or(false);
         Some(match number {
             Some(number) => End::PullRequest { number, certified },
             None => End::Hold { certified },
@@ -160,17 +157,12 @@ impl CertificateMemo {
         repo: &Repo,
         st: &RunState,
         bytes: Option<Vec<u8>>,
-        dir: PathBuf,
         deadline: Instant,
     ) -> Option<bool> {
-        let close = self
-            .read_record(dir.join(state::CLOSE_RESULT_FILE), deadline, 0)
-            .ok()??;
-        let state::CloseResult::Pass { branch, subject } = serde_json::from_slice(&close).ok()?
-        else {
+        let Some(state::CloseResult::Pass { branch, subject }) = &st.close else {
             return Some(false);
         };
-        if st.branch.as_ref() != Some(&branch) {
+        if st.branch.as_ref() != Some(branch) {
             return Some(false);
         }
         let head =
@@ -181,7 +173,7 @@ impl CertificateMemo {
         let key = Snapshot {
             repository: repo.common_dir.clone(),
             run: st.run.clone(),
-            subject,
+            subject: subject.clone(),
             head,
             pull: bytes,
         };
