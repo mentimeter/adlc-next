@@ -92,6 +92,8 @@ jobs:
             target/nextest/ci/junit.xml
             target/nextest/ci/list.json
           if-no-files-found: error
+          # A re-run of a shard that uploaded and then failed must replace its old report.
+          overwrite: true
           retention-days: 1
 
   rust:

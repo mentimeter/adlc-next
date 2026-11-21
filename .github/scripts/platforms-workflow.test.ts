@@ -124,6 +124,7 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
   assert.match(shards, /if-no-files-found: error/);
+  assert.match(shards, /overwrite: true/);
   assert.match(shards, /shards: \$\{\{ steps\.count\.outputs\.shards \}\}/);
   assert.match(shards, /shards=\$\{\{ strategy\.job-total \}\}/);
   assert.match(job(platforms, "macos"), /^ {4}name: on request \/ rust \(macos-latest\)$/m);
