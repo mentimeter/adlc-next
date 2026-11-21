@@ -107,7 +107,11 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
   const shards = job(ci, "rust-tests");
   const setup = mac.slice(0, mac.indexOf("      - name: cargo fmt"));
-  assert.ok(steps(shards).startsWith(setup));
+  const ownCache = "      # The shards build the test binaries, which the checks job does not, so they keep\n" +
+    "      # their own cache; otherwise the checks job, finishing first, saves a cache without them.\n" +
+    "      - uses: ./.github/actions/rust-setup\n        with:\n          cache-key: rust-tests\n";
+  assert.ok(steps(shards).includes(ownCache));
+  assert.ok(steps(shards).replace(ownCache, "      - uses: ./.github/actions/rust-setup\n").startsWith(setup));
   assert.match(shards, /^ {4}timeout-minutes: 30$/m);
   const matrix = shards.match(/^ {8}shard: \[([\d, ]+)\]$/m);
   assert.ok(matrix);

@@ -68,7 +68,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # The shards build the test binaries, which the checks job does not, so they keep
+      # their own cache; otherwise the checks job, finishing first, saves a cache without them.
       - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-tests
 
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
