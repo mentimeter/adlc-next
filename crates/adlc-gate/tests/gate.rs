@@ -692,6 +692,59 @@ fn next_action_unknown_ticket_step() {
 }
 
 #[test]
+fn next_action_symlinked_data_file() {
+    let mut f = Fixture::standard();
+    let mut tree = run_data_vectors::Tree::head(&f.repo);
+    tree.entry(
+        &f.repo,
+        format!(".adlc/changes/{ID}/ticket.json").as_bytes(),
+        "120000",
+        b"other-ticket.json",
+    );
+    f.head = tree.commit(&f.repo);
+    assert_ticket_finding(
+        &f,
+        "Expected a regular data file; remove the symlink or submodule.",
+        "Replace the symlink or submodule with a regular data file, commit it, then retry verify.",
+    );
+}
+
+#[test]
+fn next_action_invalid_statement_blob() {
+    let f = Fixture::standard();
+    let blob = String::from_utf8(git_bytes(
+        &f.repo.0,
+        &["hash-object", "-w", "--stdin"],
+        b"not JSON\n",
+    ))
+    .unwrap();
+    let tree = String::from_utf8(git_bytes(
+        &f.repo.0,
+        &["mktree"],
+        format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
+    ))
+    .unwrap();
+    let commit = git(
+        &f.repo.0,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "Synthetic invalid statement",
+        ],
+    );
+    git(
+        &f.repo.0,
+        &["update-ref", &format!("refs/adlc/cert/{ID}"), &commit],
+    );
+    assert_ticket_finding(
+        &f,
+        "statement is not valid JSON.",
+        "Restore the original certificate ref, then check the chain again.",
+    );
+}
+
+#[test]
 fn next_action_missing_spec() {
     let f = Fixture::standard();
     let mut steps = vec!["plan-approval"];

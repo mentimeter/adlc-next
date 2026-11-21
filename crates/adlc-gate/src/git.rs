@@ -104,7 +104,7 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String, Error> {
         .map_err(|_| {
             error(
                 "Git returned non-UTF-8 data.",
-                "Check that git returns UTF-8 data, then retry verify.",
+                "Check the clone's git configuration and git version, then retry verify.",
             )
         })
 }
@@ -153,7 +153,7 @@ pub(crate) fn verbatim_patch_id(
     let id = std::str::from_utf8(&id).map_err(|_| {
         error(
             "Git returned non-UTF-8 data.",
-            "Check that git returns UTF-8 data, then retry verify.",
+            "Check the clone's git configuration and git version, then retry verify.",
         )
     })?;
     // An empty diff has no patch id and cannot equal a non-empty candidate diff.
@@ -334,7 +334,7 @@ impl GitRead for FetchingGit {
             .map(|p| format!("https://github.com/{p}"))
             .unwrap_or(url);
         let rest = url.strip_prefix("https://").ok_or_else(|| {
-            error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused.", "Set the certificate remote to the supported HTTPS URL, then retry verify.")
+            error("Set the certificate remote to a GitHub HTTPS URL; remote helpers and local transports are refused.", "Set the certificate remote to an https://github.com/ URL, then retry verify.")
         })?;
         if !rest.starts_with("github.com/")
             || !rest
@@ -347,7 +347,7 @@ impl GitRead for FetchingGit {
         {
             return Err(error(
                 "Use a github.com HTTPS remote for certificate fetches.",
-                "Set the certificate remote to a valid supported HTTPS URL, then retry verify.",
+                "Set the certificate remote to an https://github.com/ URL, then retry verify.",
             ));
         }
         let reference = format!("refs/adlc/cert/{id}");
@@ -441,7 +441,7 @@ fn basic(text: &str) -> String {
 
 #[cfg(test)]
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod test_repo;
+pub(crate) mod test_repo;
 
 #[cfg(test)]
 mod tests {
@@ -495,7 +495,7 @@ mod tests {
         );
         assert_eq!(
             e.next,
-            "Set the certificate remote to the supported HTTPS URL, then retry verify."
+            "Set the certificate remote to an https://github.com/ URL, then retry verify."
         );
         repo::git(
             &repo.0,
@@ -513,7 +513,7 @@ mod tests {
         );
         assert_eq!(
             e.next,
-            "Set the certificate remote to a valid supported HTTPS URL, then retry verify."
+            "Set the certificate remote to an https://github.com/ URL, then retry verify."
         );
     }
 

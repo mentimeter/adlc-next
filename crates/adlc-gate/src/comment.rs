@@ -49,6 +49,8 @@ pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error>
 }
 const COMMENT_NEXT: &str =
     "Check that the job token can read and write pull request comments, then rerun the job.";
+const INVALID_COMMENT_NEXT: &str =
+    "Rerun the job; if it fails again, check the GitHub API response.";
 
 fn comment_error(e: Error) -> Error {
     if e.message.starts_with("GitHub returned HTTP ")
@@ -106,14 +108,16 @@ impl Comments for GitHubComments {
                     bot: v["user"]["type"] == "Bot",
                     id: v["id"]
                         .as_u64()
-                        .ok_or_else(|| error("Invalid comment id; retry.", COMMENT_NEXT))?,
+                        .ok_or_else(|| error("Invalid comment id; retry.", INVALID_COMMENT_NEXT))?,
                     author: v["user"]["login"]
                         .as_str()
-                        .ok_or_else(|| error("Invalid comment author; retry.", COMMENT_NEXT))?
+                        .ok_or_else(|| {
+                            error("Invalid comment author; retry.", INVALID_COMMENT_NEXT)
+                        })?
                         .into(),
                     body: v["body"]
                         .as_str()
-                        .ok_or_else(|| error("Invalid comment body; retry.", COMMENT_NEXT))?
+                        .ok_or_else(|| error("Invalid comment body; retry.", INVALID_COMMENT_NEXT))?
                         .into(),
                 });
             }
@@ -152,7 +156,7 @@ impl Comments for GitHubComments {
 mod tests {
     use super::*;
     use adlc_evidence::Secret;
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
     fn response(body: &str, status: &str, call: impl FnOnce(&GitHubComments) -> Error) -> Error {
@@ -188,8 +192,13 @@ mod tests {
     #[test]
     fn next_action_comment_responses() {
         let next = "Check that the job token can read and write pull request comments, then rerun the job.";
+        let error = response("{}", "200 OK", |client| client.list(7).err().unwrap());
+        assert_eq!(
+            error.message,
+            "GitHub returned invalid comments; retry the job."
+        );
+        assert_eq!(error.next, next);
         for (body, message) in [
-            ("{}", "GitHub returned invalid comments; retry the job."),
             ("[{}]", "Invalid comment id; retry."),
             ("[{\"id\":1}]", "Invalid comment author; retry."),
             (
@@ -199,7 +208,10 @@ mod tests {
         ] {
             let error = response(body, "200 OK", |client| client.list(7).err().unwrap());
             assert_eq!(error.message, message);
-            assert_eq!(error.next, next);
+            assert_eq!(
+                error.next,
+                "Rerun the job; if it fails again, check the GitHub API response."
+            );
         }
         let error = response("{}", "200 OK", |client| client.author().unwrap_err());
         assert_eq!(
@@ -207,6 +219,78 @@ mod tests {
             "GitHub returned no comment author; check the job token."
         );
         assert_eq!(error.next, next);
+    }
+
+    #[test]
+    fn next_action_too_many_comments() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let body = serde_json::to_string(&vec![
+                json!({"id": 1, "user": {"login": "bot"}, "body": "status"});
+                100
+            ])
+            .unwrap();
+            for page in 1..=1000 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                assert!(request.contains(&format!("page={page} ")));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = GitHubComments(
+            GitHub::new(
+                format!("http://{addr}"),
+                "example/synthetic".into(),
+                Secret::new(["synthetic", "-value"].concat()),
+            )
+            .unwrap(),
+        );
+        let error = client.list(7).err().unwrap();
+        assert_eq!(
+            error.message,
+            "Too many comments to locate the status safely; remove old status comments and retry."
+        );
+        assert_eq!(
+            error.next,
+            "Remove old status comments, then rerun the job."
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn next_action_comment_request_failed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).unwrap();
+        });
+        let client = GitHubComments(
+            GitHub::new(
+                format!("http://{addr}"),
+                "example/synthetic".into(),
+                Secret::new(["synthetic", "-value"].concat()),
+            )
+            .unwrap(),
+        );
+        let error = client.list(7).err().unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            error.message,
+            "GitHub request failed; check access and retry."
+        );
+        assert_eq!(
+            error.next,
+            "Check that the job token can read and write pull request comments, then rerun the job."
+        );
     }
 
     #[test]

@@ -470,3 +470,70 @@ fn frozen(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::test_repo as repo;
+
+    struct Host;
+    impl HostVerifier for Host {
+        fn verify(&self, _: &str) -> Result<adlc_evidence::HostVerification, Error> {
+            unreachable!("invalid statements fail before host verification")
+        }
+    }
+
+    #[test]
+    fn next_action_invalid_statement_blob() {
+        let repo = repo::Repo::new();
+        let blob = String::from_utf8(
+            repo::output(&repo.0, &["hash-object", "-w", "--stdin"], b"not JSON\n").stdout,
+        )
+        .unwrap();
+        let tree = String::from_utf8(
+            repo::output(
+                &repo.0,
+                &["mktree"],
+                format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
+            )
+            .stdout,
+        )
+        .unwrap();
+        let commit = repo::git(
+            &repo.0,
+            &[
+                "commit-tree",
+                tree.trim(),
+                "-m",
+                "Synthetic invalid statement",
+            ],
+        );
+        repo::git(
+            &repo.0,
+            &["update-ref", "refs/adlc/cert/synthetic", &commit],
+        );
+        let view = git::View::new(&repo.0, "HEAD", "HEAD").unwrap();
+        git::GitRead::certificate(&git::SafeGit(repo.0.clone()), &view.path, "synthetic").unwrap();
+        let policy = BasePolicy::read(&view.path, &view.base, None).unwrap();
+        let error = match check(
+            &view,
+            "synthetic",
+            &serde_json::json!({}),
+            &policy,
+            &Host,
+            &adlc_signals::Diff::default(),
+            &Secret::new(String::new()),
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("invalid statement was accepted"),
+        };
+        assert_eq!(
+            error.message,
+            "Invalid statement; restore the certificate ref."
+        );
+        assert_eq!(
+            error.next,
+            "Restore the certificate ref with valid statements, then retry verify."
+        );
+    }
+}
