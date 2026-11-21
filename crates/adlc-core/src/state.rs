@@ -541,6 +541,7 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
+    crate::forward::invalidate_closed(dir, state)?;
     if state
         .harness
         .as_ref()
@@ -574,7 +575,7 @@ pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -
 
 /// Makes the rename durable where the platform allows it. Best effort: a
 /// folder cannot be opened this way on Windows.
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     if let Ok(handle) = File::open(dir) {
         let _ = handle.sync_all();
     }

@@ -25,14 +25,18 @@ fn setting(repo: &Repo) -> Value {
     json!({"kind":"setting","params":{"key":"approval.express","value":current},"reason":"Keep the setting"})
 }
 
-fn ask(repo: &Repo, value: Value) -> Value {
-    request(repo, value.as_object().unwrap(), "owner").unwrap()
+fn ask(repo: &Repo, mut value: Value) -> Value {
+    value["op"] = json!("confirm");
+    value["session"] = json!("owner");
+    let reply = testutil::serve_once(&Engine::new(repo.top.clone(), steps::stubs()), &value);
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply
 }
 
 fn click(repo: &Repo, prompt: &Value, button: &str) -> Value {
     chat(
         repo,
-        &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button}}),
+        &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
     )
 }
 

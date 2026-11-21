@@ -135,6 +135,10 @@ impl Engine {
         self
     }
 
+    pub(crate) fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     /// Answers one request. The reply has no `id`; the caller adds it.
     pub fn handle(&self, req: &Value) -> Value {
         self.handle_with_budget(req, &mut |_| ())

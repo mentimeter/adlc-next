@@ -902,6 +902,30 @@ pub(crate) fn request(
     )
 }
 
+pub(crate) fn issue_forward(
+    repo: &Repo,
+    session: &str,
+    reply: &Value,
+    hash: &str,
+) -> Result<(), Refusal> {
+    let dir = folder(repo)?;
+    let _lock = state::lock(&dir)?;
+    let path = dir.join(name(session));
+    let (mut pending, _) = read_pending(&path)?;
+    if pending["session"] != session
+        || pending["page"] != reply["confirmPage"]
+        || pending["question"] != reply["confirmPrompt"]["args"]
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "This confirmation is no longer current.",
+            "Request a new confirmation.",
+        ));
+    }
+    pending["forwardHash"] = json!(hash);
+    save_confirmation(&dir, &name(session), &pending)
+}
+
 fn pending_run(pending: &Value) -> Result<Option<&str>, Refusal> {
     match pending.get("run") {
         None | Some(Value::Null) => Ok(None),
@@ -956,7 +980,11 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
         Ok(None) => json!({"ok":true,"text":null}),
         Err(error) => {
             let mut reply = error.to_json();
-            reply["text"] = json!(format!("{} {}", error.message, error.next));
+            reply["text"] = if error.code == "confirmation-stale" {
+                json!(crate::forward::REFUSAL)
+            } else {
+                json!(format!("{} {}", error.message, error.next))
+            };
             reply
         }
     }
@@ -1125,7 +1153,11 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Choose an exact option on the current prompt.",
         ));
     }
+    if !crate::forward::matches(pending["forwardHash"].as_str(), request) {
+        return Ok(Some(json!({"ok":true,"text":crate::forward::REFUSAL})));
+    }
     remove_confirmation(&dir, &path, identity, &paths)?;
+    state::sync_dir(&dir);
     drop(lock);
     #[cfg(test)]
     run_after_consume_hook();
@@ -1458,10 +1490,14 @@ mod serialization_tests {
             .as_str()
             .unwrap_or_else(|| panic!("{started}"))
             .to_owned();
-        let prompt = engine.handle(&json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Restart"}));
+        let prompt = testutil::serve_once(
+            &engine,
+            &json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Restart"}),
+        );
         assert_eq!(prompt["ok"], true, "{prompt}");
         let repo = crate::git::discover(&top).unwrap();
         let input = prompt["confirmPage"].clone();
+        let nonce = prompt["forward"].clone();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
         let old_repo = repo.clone();
@@ -1473,7 +1509,7 @@ mod serialization_tests {
             }));
             chat(
                 &old_repo,
-                &json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"}}),
+                &json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"},"nonces":[nonce]}),
             )
         });
         ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -1491,7 +1527,7 @@ mod serialization_tests {
         );
         let replay = chat(
             &repo,
-            &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"}}),
+            &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]}),
         );
         assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
     }

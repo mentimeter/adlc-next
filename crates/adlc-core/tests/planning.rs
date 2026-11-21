@@ -1496,16 +1496,17 @@ fn approval_request_lists_away_answers() {
     input["questions"][0]["question"] = json!(stripped);
     let result = adlc_core::approve::chat(
         &repo,
-        &json!({"session":"s-1","input":input,"answers":[["Approve"]]}),
+        &json!({"session":"s-1","input":input,"answers":[["Approve"]],"nonces":[reply["forward"]]}),
     );
     assert!(
         result["text"].as_str().unwrap().contains("did not show"),
         "{result}"
     );
     // A prompt with the notice signs and then a late answer is refused.
+    let forwarded = model.one(Call::send("next"));
     let result = adlc_core::approve::chat(
         &repo,
-        &json!({"session":"s-1","input":reply["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+        &json!({"session":"s-1","input":reply["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
     );
     assert!(
         result["text"]

@@ -13,6 +13,7 @@ mod dispatch_state;
 pub mod doctor;
 pub mod engine;
 pub mod existing_work;
+mod forward;
 pub mod git;
 mod github_token;
 pub mod ids;

@@ -673,8 +673,10 @@ fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     };
     let digest = covered.hash();
     let id = format!("approval-{}", &digest[7..19]);
+    if !st.questions.iter().any(|question| question.id == id) {
+        return json!({"ok":true,"text":crate::forward::REFUSAL});
+    }
     if st.capabilities.get("approvalPage") != Some(&true)
-        || !st.questions.iter().any(|question| question.id == id)
         || page_args(repo, &st, &covered).ok().as_ref() != Some(&request["input"])
     {
         return refusal("This page is not the current approval page.");
@@ -705,7 +707,8 @@ fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     } else {
         button.to_string()
     };
-    let synthetic = json!({"session":session,"input":input,"answers":[[answer]]});
+    let synthetic =
+        json!({"session":session,"input":input,"answers":[[answer]],"nonces":request["nonces"]});
     let mut reply = chat_question(repo, &synthetic, judge, Some((&request["input"], digest)));
     if button == "Change"
         && !note.is_empty()
@@ -759,6 +762,15 @@ fn chat_question(
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
         return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
+    match crate::forward::consume_approval(repo, &st.run, &approval.id, request) {
+        Ok(true) => {}
+        Ok(false) => return text(crate::forward::REFUSAL.into()),
+        Err(error) => {
+            let mut reply = error.to_json();
+            reply["text"] = json!(crate::forward::REFUSAL);
+            return reply;
+        }
+    }
     let malformed = |problem: &str| {
         text(format!(
             "The approval prompt came back with {problem}, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal.",

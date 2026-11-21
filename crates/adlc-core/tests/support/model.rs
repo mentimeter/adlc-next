@@ -50,6 +50,7 @@ pub struct Model {
     table: &'static str,
     personal_settings: bool,
     env: Vec<(&'static str, String)>,
+    nonces: Vec<Value>,
 }
 
 impl Model {
@@ -104,6 +105,7 @@ impl Model {
             table,
             personal_settings: false,
             env: vec![],
+            nonces: vec![],
         };
         model.start_process();
         model
@@ -165,6 +167,12 @@ impl Model {
                         reply = serve.ask(&request.to_string(), REPLY).unwrap();
                     }
                     assert_eq!(reply["id"], request["id"], "the id must come back");
+                    if reply["forward"].is_string() {
+                        self.nonces.push(reply["forward"].clone());
+                        if self.nonces.len() > 16 {
+                            self.nonces.remove(0);
+                        }
+                    }
                     replies.push(reply);
                 }
                 Call::Kill => self.serve = None,
@@ -183,6 +191,10 @@ impl Model {
         let mut replies = self.replay(vec![call]);
         assert_eq!(replies.len(), 1, "expected one reply");
         replies.remove(0)
+    }
+
+    pub fn nonces(&self) -> &[Value] {
+        &self.nonces
     }
 
     /// The lines of the run's `log.jsonl`, parsed.

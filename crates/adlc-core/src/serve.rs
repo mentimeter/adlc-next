@@ -23,7 +23,7 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
                 let mut written = Ok(());
-                let reply = engine.handle_with_budget(&request, &mut |budget| {
+                let mut reply = engine.handle_with_budget(&request, &mut |budget| {
                     if written.is_ok() && request["replyBudget"] == true {
                         let frame = match budget {
                             ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
@@ -33,6 +33,26 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
                     }
                 });
                 written?;
+                if reply.get("approvalPrompt").is_some() || reply.get("approvalPage").is_some()
+                    || reply.get("confirmPrompt").is_some() || reply.get("confirmPage").is_some() {
+                    let issue = || -> Result<String, Refusal> {
+                        let repo = crate::git::discover(engine.cwd())?;
+                        let (nonce, hash) = crate::forward::create().map_err(|error| Refusal::new(
+                            "forward-io", format!("Cannot protect the prompt: {error}."),
+                            "Call adlc_next with action next to retry."))?;
+                        if reply.get("confirmPrompt").is_some() || reply.get("confirmPage").is_some() {
+                            let session = request["session"].as_str().unwrap_or_default();
+                            crate::confirm::issue_forward(&repo, session, &reply, &hash)?;
+                        } else {
+                            crate::forward::issue_approval(&repo, &reply, &hash)?;
+                        }
+                        Ok(nonce)
+                    };
+                    match issue() {
+                        Ok(nonce) => reply["forward"] = json!(nonce),
+                        Err(error) => reply = error.to_json(),
+                    }
+                }
                 with_id(reply, id)
             }
             Err(e) => with_id(

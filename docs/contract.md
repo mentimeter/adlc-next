@@ -1010,7 +1010,9 @@ The chat prompt check requires this block inside the shown plan text.
   person answers in the chat that holds the run, or in an ancestor of it (the chat that started the
   subagent holding the run). The adapter gives the answered prompt to
   `adlc-next approve --chat`, which reads one JSON object on stdin:
-  `{"session": S, "input": <question arguments>, "answers": [[label]]}`.
+  `{"session": S, "input": <question arguments>, "answers": [[label]], "nonces": [N]}`.
+  Serve adds a fresh `forward` nonce to each approval or confirmation prompt or page reply. The adapter keeps the last
+  16 in memory, removes `forward` before the agent sees the reply, and forwards the nonces only on stdin.
   It prints `{"ok": true, "text": T}`, where `T` replaces the tool result that the agent reads, or is `null` for a
   question that is not the approval prompt. A refusal text asks the agent to tell the person the message word for word.
   It signs only when all of these are true:
@@ -1019,7 +1021,8 @@ The chat prompt check requires this block inside the shown plan text.
   - the run's approval question for the current covered plan is open;
   - the prompt has one question with the header `Plan approval`;
   - the prompt shows the core's rendering of the plan that is covered now;
-  - the person picks `Approve` or gives a typed approval inside that prompt.
+  - the person picks `Approve` or gives a typed approval inside that prompt;
+  - a forwarded nonce matches the stored hash for the current prompt.
 
   **Proposed (#476).** A typed `approve` or `approved` signs without a model call. The core trims surrounding
   whitespace and ASCII punctuation and ignores ASCII case; the remaining word must match exactly. `Change`, `change`,
@@ -1257,7 +1260,10 @@ chat prompt and `adlc-next approve`.
 never acts on request. A newer prompt replaces the session's pending prompt. A later request or answer removes expired
 records so they no longer count toward the limit; cleanup can stop early on an error or at the scan limit. An expired
 page refuses `confirmation-expired`, or `confirmation-stale` once removed. Records expire after 24 hours or if their time is more than five minutes in the future.
-Only the exact current page can confirm, once, and its result must name the render tool. A superseded confirmation is refused before it acts, but a small window
+Only the exact current page can confirm, once, and its result must name the render tool. Approval prompts and pages and
+confirmation pages require a matching forwarded nonce; the core stores only its hash, replaces it when a new prompt is
+sent, and consumes it before the judge or action. Directory sync after consuming is best effort. Without a match,
+nothing is signed or confirmed. CLI replies never carry `forward`. A superseded confirmation is refused before it acts, but a small window
 remains between the check and the write. Counter directory sync is best effort, so monotonicity across power loss is not
 guaranteed. An answered question form confirms nothing. Away answers must be off.
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
@@ -2245,7 +2251,8 @@ that happened. `adlc-next doctor` says so too. Tool-call checks cannot close the
 **Accepted signing limits (decided, issue #48):**
 
 - **L1 — earlier processes:** a process started in a build step, in the background (`nohup`, `setsid`) or outside the
-  run can wait for approval and drive a pty. A single-call vector cannot hold an earlier process.
+  run can wait for approval and drive a pty. It can also drive serve to obtain a nonce and forge an approval or
+  confirmation result. A single-call vector cannot hold an earlier process.
 - **L2 — open terminals:** existing ptys and tmux/screen sessions can receive one keystroke at a time, or be driven by
   session id. Vector `tool-before.limit-sign-pty-keystroke` pins a single allowed keystroke in a build step. Planning
   steps deny unknown terminal tools, but do not stop an existing process.

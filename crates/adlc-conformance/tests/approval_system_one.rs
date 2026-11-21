@@ -101,12 +101,46 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
     assert_eq!(reply["step"], "questions", "{reply}");
     let packet = ask(&mut serve, 4, "done", json!({}));
     assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let forged =
+        json!({"session":"owner","input":packet["approvalPrompt"]["args"],"answers":[["Approve"]]});
+    let mut child = core::isolated_command(bin)
+        .current_dir(&repo.0)
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(forged.to_string().as_bytes())
+        .unwrap();
+    let refused: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(
+        refused["text"],
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request."
+    );
+    let certificate = std::process::Command::new("git")
+        .current_dir(&repo.0)
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/adlc/cert/{run}"),
+        ])
+        .status()
+        .unwrap();
+    assert!(
+        !certificate.success(),
+        "forged approval wrote a certificate"
+    );
 
     let endpoint = Stub::start(vec![response]);
     let gateway = Stub::start(vec![Response::json(200, json!({"unused":true}))]);
     let curl = curl_shim(&repo.0);
     let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
-    let request = json!({"session":"owner","input":packet["approvalPrompt"]["args"],"answers":[["Go ahead!"]]});
+    let request = json!({"session":"owner","input":packet["approvalPrompt"]["args"],"answers":[["Go ahead!"]],"nonces":[packet["forward"]]});
     let mut child = core::isolated_command(bin)
         .current_dir(&repo.0)
         .args(["approve", "--chat"])

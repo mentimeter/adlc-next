@@ -169,7 +169,7 @@ fn existing_work_can_configure_its_test_command_before_base_proof() {
     let repo = adlc_core::git::discover(&f.repo).unwrap();
     adlc_core::approve::chat(
         &repo,
-        &json!({"session":"synthetic","input":packet["approvalPrompt"]["args"],"answers":[["Approve"]]}),
+        &json!({"session":"synthetic","input":packet["approvalPrompt"]["args"],"answers":[["Approve"]],"nonces":[packet["forward"]]}),
     );
     let proof = f.done_plan();
     assert_eq!(proof["step"], "base-proof", "{proof}");
