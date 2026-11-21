@@ -1571,6 +1571,11 @@ Rules for `done` (**decided**, spike 6):
   the publication's code, message and next action. A pass clears its try count only after publication succeeds. A
   review step that moves on and then fails to publish adds no try: its new state is kept, and the next review result
   publishes again and counts as above, so a lasting push failure still reaches the owner.
+- **Proposed (#285).** When the session that holds the run ends a turn at a step whose three nudges are spent, the
+  core opens `handover-<step>` (`retry` or `stop`) and nudges the agent to call `next`. This happens only when the run
+  waits for the agent, has no open questions and no running planner or builder, the step is not review-like, and the
+  checkout did not change since the last observation. It adds no try. Scheduled wakes, builder turns, other sessions
+  and eval runs never open it. `retry` starts a new nudge count, as below.
 - (**proposed**, #300) In `review` and `second-opinion`, `done` with no verdict file on disk answers with the step
   packet and the verifier dispatch again. The instruction says to wait if the verifier is still running. A builder
   gets the hand-back packet without a dispatch. A verdict file unchanged since the dispatch answers `not-ready`;
