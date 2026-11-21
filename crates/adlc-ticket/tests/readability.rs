@@ -351,3 +351,105 @@ fn all_planning_stages_refuse_long_text() {
     }
     std::fs::remove_dir_all(top).unwrap();
 }
+
+/// `n` words in sentences of at most 20 words and paragraphs of at most 40.
+fn prose(n: usize) -> String {
+    let mut paragraphs = vec![];
+    let mut left = n;
+    while left > 0 {
+        let size = left.min(40);
+        let mut sentences = vec![];
+        let mut rest = size;
+        while rest > 0 {
+            let len = rest.min(20);
+            sentences.push(format!("{}.", words(len)));
+            rest -= len;
+        }
+        paragraphs.push(sentences.join(" "));
+        left -= size;
+    }
+    paragraphs.join("\n\n")
+}
+
+/// One Done-when outcome of `n` words: a 3-word first line and sub-items of at most 20 words.
+fn outcome(number: usize, n: usize) -> String {
+    let mut text = format!("Outcome {number} holds:");
+    let mut left = n - 3;
+    while left > 0 {
+        let len = left.min(20);
+        text.push_str(&format!("\n  - {}.", words(len)));
+        left -= len;
+    }
+    text
+}
+
+fn document(intent: &str, outcomes: &[String]) -> String {
+    let checks: Vec<_> = (1..=outcomes.len())
+        .map(|n| format!("Check {n}: `cargo test`"))
+        .collect();
+    format!(
+        "# Export rows\n\n## Intent\n{intent}\n\n## Done when\n{}\n\n## Out of scope\nRemote storage.\n\n---\n\n## Appendix\n\n### Checks\n{}\n",
+        outcomes.join("\n"),
+        checks.join("\n")
+    )
+}
+
+fn length_problems(problems: &[adlc_ticket::Problem]) -> Vec<String> {
+    problems
+        .iter()
+        .filter(|p| p.message.contains("over the limit"))
+        .map(|p| format!("{} {}", p.message, p.next))
+        .collect()
+}
+
+#[test]
+fn intent_is_refused_only_above_its_margin() {
+    assert!(length_problems(&check(&prose(110), false)).is_empty());
+    let problems = length_problems(&check(&prose(111), false));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].starts_with(
+            "## Intent has 111 words, over the limit of 110. Aim for 100 words or fewer"
+        ),
+        "{problems:?}"
+    );
+    // The owner's quoted words in an existing-work Intent are not counted.
+    let quoted = format!("> {}\n\n{}", words(200), prose(20));
+    assert!(length_problems(&check(&quoted, true)).is_empty());
+}
+
+#[test]
+fn each_outcome_counts_its_sub_list() {
+    let ok = document(&prose(10), &[outcome(1, 66), outcome(2, 5)]);
+    assert!(length_problems(&check_document(&ok, false)).is_empty());
+    let long = document(&prose(10), &[outcome(1, 5), outcome(2, 67)]);
+    let problems = check_document(&long, false);
+    let found = length_problems(&problems);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("## Done when outcome 2 has 67 words, over the limit of 66."));
+    let problem = problems
+        .iter()
+        .find(|p| p.message.contains("outcome 2"))
+        .unwrap();
+    assert_eq!(problem.line, Some(9));
+}
+
+#[test]
+fn outcomes_and_the_whole_approved_text_have_limits() {
+    let eleven: Vec<_> = (1..=11).map(|n| outcome(n, 5)).collect();
+    assert!(length_problems(&check_document(&document(&prose(10), &eleven), false)).is_empty());
+    let twelve: Vec<_> = (1..=12).map(|n| outcome(n, 5)).collect();
+    let found = length_problems(&check_document(&document(&prose(10), &twelve), false));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("## Done when has 12 outcomes, over the limit of 11. Aim for 10"));
+    // 100 + 10 x 55 + 2 = 652 words, then 662 with a longer Intent.
+    let outcomes: Vec<_> = (1..=10).map(|n| outcome(n, 55)).collect();
+    assert!(length_problems(&check_document(&document(&prose(100), &outcomes), false)).is_empty());
+    let found = length_problems(&check_document(&document(&prose(110), &outcomes), false));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0]
+            .starts_with("The text above --- has 662 words, over the limit of 660. Aim for 600"),
+        "{found:?}"
+    );
+}

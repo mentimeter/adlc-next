@@ -288,10 +288,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
             .get("target")
             .and_then(Value::as_str)
             .unwrap_or("Intent");
-        let original = if section == "Out of scope" {
-            "Remote storage."
-        } else {
-            "Keep exported rows readable."
+        let original = match section {
+            "Out of scope" => "Remote storage.",
+            "Done when" => "Rows are exported.",
+            _ => "Keep exported rows readable.",
         };
         let mut spec = support::planning::SPEC.replace(original, case.str("intent"));
         if case.get("existingWork") == true {

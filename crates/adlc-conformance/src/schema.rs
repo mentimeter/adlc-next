@@ -196,11 +196,11 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "spec-readability.",
         fields: &[
             req("intent", Ty::Str),
-            opt("target", Ty::OneOf(&["Out of scope"])),
+            opt("target", Ty::OneOf(&["Out of scope", "Done when"])),
             req("existingWork", Ty::Bool),
             req(
                 "expect",
-                Ty::OneOf(&["accept", "sentence", "paragraph", "item", "sub-list"]),
+                Ty::OneOf(&["accept", "sentence", "paragraph", "item", "sub-list", "aim"]),
             ),
         ],
         check: |_| Ok(()),
