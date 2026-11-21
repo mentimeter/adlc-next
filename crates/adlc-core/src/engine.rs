@@ -1381,8 +1381,17 @@ impl Engine {
                 Err(Refusal::new("not-ready", message, next))
             }
             Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
-                if crate::second_opinion_step::review_like(open.id) {
-                    publish(st)?;
+                if crate::second_opinion_step::review_like(open.id)
+                    && let Err(refusal) = publish(st)
+                {
+                    return Err(self.flail(
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    ));
                 }
                 let message = review_notice
                     .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));

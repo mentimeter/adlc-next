@@ -1314,6 +1314,88 @@ fn an_empty_fix_hands_over_after_three_tries() {
 }
 
 #[test]
+fn failed_review_publication_counts_tries_and_hands_over() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+
+    let remote = repo.top.join(".git/remote.git");
+    support::git(
+        &repo.top,
+        &["init", "--bare", "-q", remote.to_str().unwrap()],
+    );
+    support::git(
+        &repo.top,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    support::git(
+        &repo.top,
+        &["push", "-q", "origin", "HEAD:refs/heads/master"],
+    );
+    adlc_evidence::put_evidence(
+        &repo.top,
+        &run,
+        adlc_evidence::EvidenceKind::Lesson,
+        b"Synthetic lesson\n",
+    )
+    .unwrap();
+    let reference = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(&run));
+    support::git(&remote, &["update-ref", &reference, &repo.base]);
+    let publication = adlc_evidence::publish(&repo.top, &run).unwrap_err();
+    assert!(publication.message.contains("push"), "{publication:?}");
+    assert!(!publication.next.is_empty());
+
+    for count in 1..=3 {
+        let refused = ask(&engine, "done");
+        assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
+        assert_eq!(
+            refused["refusal"]["message"], publication.message,
+            "{refused}"
+        );
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains(&publication.next),
+            "{refused}"
+        );
+        if count < 3 {
+            assert_eq!(refused["refusal"]["next"], publication.next, "{refused}");
+        } else {
+            assert!(
+                refused["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("handover-review"),
+                "{refused}"
+            );
+        }
+        let state = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+        assert_eq!(state.flail.get("review"), Some(&count), "{refused}");
+    }
+    let next = ask(&engine, "next");
+    let question = review_handover(&next);
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .contains(&publication.message)
+    );
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .contains(&publication.next)
+    );
+}
+
+#[test]
 fn fixer_cannot_change_a_frozen_test() {
     let repo = Repo::default();
     let engine = engine(&repo);
