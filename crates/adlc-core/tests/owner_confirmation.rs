@@ -292,6 +292,43 @@ fn child_request_requires_a_strict_ancestor() {
     assert_eq!(current(&model, &run)["status"], "stopped");
 }
 
+#[cfg(unix)]
+#[test]
+fn symlinked_session_directory_cannot_authorize_a_confirmation() {
+    let mut model = Model::new("owner-confirm-sessions-symlink").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let linked = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{"path":"README.md"}}),
+    ));
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child","kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let sessions = model.repo.join(".git/adlc-next/sessions");
+    let actual = model.repo.join(".git/adlc-next/sessions-real");
+    std::fs::rename(&sessions, &actual).unwrap();
+    std::os::unix::fs::symlink(&actual, &sessions).unwrap();
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    assert!(adlc_core::state::is_self_or_ancestor(
+        &repo.common_dir,
+        "child",
+        "s-1"
+    ));
+    let reply = page_from(&model, "s-1", &prompt["confirmPage"], "Yes, stop this run");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(current(&model, &run)["status"], "open");
+    assert!(
+        model
+            .repo
+            .join(".git/adlc-next/confirmations/6368696c64.json")
+            .exists()
+    );
+}
+
 #[test]
 fn cyclic_session_ancestry_cannot_confirm() {
     let mut model = Model::new("owner-confirm-cycle").with_personal_settings();

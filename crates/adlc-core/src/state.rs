@@ -496,6 +496,18 @@ pub fn record_parent(common_dir: &Path, session: &str, parent: &str) -> io::Resu
 
 /// Read a recorded parent without treating an unreadable record as a root session.
 pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Option<String>> {
+    for dir in [common_dir.join("adlc-next"), sessions_dir(common_dir)] {
+        match std::fs::symlink_metadata(&dir) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                return Err(io::Error::other(
+                    "session ancestry folder is not a real directory",
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
     let path = session_file(common_dir, session);
     match std::fs::symlink_metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -506,8 +518,15 @@ pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Opt
         Ok(_) => {}
     }
     let parent = std::fs::read_to_string(path)?;
-    if parent.trim().is_empty() {
-        return Err(io::Error::other("empty parent session"));
+    if parent.len() > 512
+        || parent.trim().is_empty()
+        || parent.chars().any(char::is_control)
+        || parent.contains(['/', '\\'])
+        || Path::new(&parent)
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(io::Error::other("invalid parent session"));
     }
     Ok(Some(parent))
 }
@@ -640,6 +659,93 @@ mod tests {
             previous_signals_sha256: None,
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
         }
+    }
+
+    #[test]
+    fn parent_checked_rejects_invalid_values() {
+        let common = temp_dir("parent-checked-values");
+        let path = session_file(&common, "child");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let long = "x".repeat(600);
+        let invalid = [
+            "../x",
+            "a/b",
+            "a\\b",
+            "x\0",
+            "",
+            " \t ",
+            "parent\n",
+            long.as_str(),
+        ];
+        let mut accepted = Vec::new();
+        for parent in invalid {
+            std::fs::write(&path, parent).unwrap();
+            if parent_checked(&common, "child").is_ok() {
+                accepted.push(parent.to_string());
+            }
+        }
+        assert!(
+            accepted.is_empty(),
+            "accepted invalid parent values: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn parent_checked_preserves_normal_recorded_parent_and_missing_records() {
+        let common = temp_dir("parent-checked-normal");
+        assert_eq!(parent_checked(&common, "child").unwrap(), None);
+        std::fs::create_dir_all(common.join("adlc-next")).unwrap();
+        assert_eq!(parent_checked(&common, "child").unwrap(), None);
+        record_parent(&common, "child", "parent").unwrap();
+        assert_eq!(
+            parent_checked(&common, "child").unwrap().as_deref(),
+            Some("parent")
+        );
+        assert_eq!(
+            std::fs::read_to_string(session_file(&common, "child")).unwrap(),
+            "parent"
+        );
+        record_parent(&common, "child", "x".repeat(512).as_str()).unwrap();
+        assert_eq!(
+            parent_checked(&common, "child").unwrap().unwrap().len(),
+            512
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_checked_rejects_symlinked_sessions_directory() {
+        let common = temp_dir("parent-checked-sessions-link");
+        let adlc = common.join("adlc-next");
+        let target = common.join("other-sessions");
+        std::fs::create_dir_all(&adlc).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("6368696c64"), "parent").unwrap();
+        std::os::unix::fs::symlink(&target, adlc.join("sessions")).unwrap();
+        assert!(parent_checked(&common, "child").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_checked_rejects_symlinked_parent_record() {
+        let common = temp_dir("parent-checked-record-link");
+        let path = session_file(&common, "child");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let target = common.join("parent-record");
+        std::fs::write(&target, "parent").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(parent_checked(&common, "child").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_checked_rejects_symlinked_adlc_directory() {
+        let common = temp_dir("parent-checked-adlc-link");
+        let target = common.join("other-adlc");
+        std::fs::create_dir_all(target.join("sessions")).unwrap();
+        std::fs::write(target.join("sessions/6368696c64"), "parent").unwrap();
+        std::os::unix::fs::symlink(&target, common.join("adlc-next")).unwrap();
+        assert!(parent_checked(&common, "child").is_err());
     }
 
     #[test]
