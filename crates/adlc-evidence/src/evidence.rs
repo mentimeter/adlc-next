@@ -165,7 +165,7 @@ pub fn check_usage_entries(
         let (Ok(name), Ok(oid)) = (std::str::from_utf8(name), std::str::from_utf8(oid)) else {
             return Err(bad().into());
         };
-        if !lower_hex(name) {
+        if !lower_hex(name) || blobs.contains_key(name) {
             return Err(bad().into());
         }
         blobs.insert(name, oid);
