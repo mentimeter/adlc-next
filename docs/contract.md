@@ -1196,7 +1196,8 @@ once, and its result must name the render tool. An answered question form confir
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
 An unreadable run state has no verifiable holder, so archive refuses and tells the owner to move the run folder manually.
 Chat archive moves only a readable state folder into the common directory's archive; it never moves an open run or
-replaces an existing archive.
+replaces an existing archive. Archive checks each path component and the state and lock files for links before and after
+locking. A concurrent writer can still swap a component between the final check and the move; the move is not openat-based.
 
 **Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
 Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;

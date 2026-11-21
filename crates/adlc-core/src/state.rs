@@ -349,6 +349,30 @@ pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
     Ok(RunLock { _file: file })
 }
 
+/// Lock an archive candidate without creating a lock file through a link.
+pub(crate) fn archive_lock(dir: &Path) -> Result<RunLock, Refusal> {
+    let path = dir.join("state.lock");
+    let create = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_file() => false,
+        Ok(_) => {
+            return Err(lock_error(
+                dir,
+                io::Error::other("state.lock is not a regular file"),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(lock_error(dir, error)),
+    };
+    let file = OpenOptions::new()
+        .create_new(create)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| lock_error(dir, error))?;
+    file.lock().map_err(|error| lock_error(dir, error))?;
+    Ok(RunLock { _file: file })
+}
+
 /// Terminal approval refuses a busy run instead of waiting behind an operation.
 pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
     let file = open_lock(dir)?;

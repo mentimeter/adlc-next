@@ -6,7 +6,54 @@ use crate::{
     state::{self, RunState, RunStatus},
 };
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn archive_directory(path: &Path) -> Result<(), Refusal> {
+    let meta = std::fs::symlink_metadata(path).map_err(io_error)?;
+    if !meta.file_type().is_dir() {
+        return Err(io_error(format!(
+            "{} is not a real directory (links are refused)",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn archive_files(dir: &Path) -> Result<(), Refusal> {
+    for name in ["state.json", "state.lock"] {
+        let path = dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(io_error(format!(
+                    "{} is not a regular file (links are refused)",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(error)),
+        }
+    }
+    Ok(())
+}
+
+// The common directory is canonicalized by Git discovery; never walk above it.
+fn archive_paths(repo: &Repo, run: &str) -> Result<(), Refusal> {
+    let base = repo.common_dir.join("adlc-next");
+    let runs = base.join("runs");
+    let source = runs.join(run);
+    for dir in [&base, &runs, &source] {
+        archive_directory(dir)?;
+    }
+    archive_files(&source)?;
+    let root = base.join("archive");
+    match std::fs::symlink_metadata(&root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io_error(error)),
+        Ok(_) => archive_directory(&root)?,
+    }
+    Ok(())
+}
 
 const HEADER: &str = "Owner confirmation";
 const STOP: &str = "Yes, stop this run";
@@ -161,6 +208,13 @@ pub(crate) fn request(
     obj: &serde_json::Map<String, Value>,
     session: &str,
 ) -> Result<Value, Refusal> {
+    // The eval scan reads run states, so reject an unsafe archive path before it runs.
+    if obj.get("kind").and_then(Value::as_str) == Some("archive") {
+        let params = obj.get("params").unwrap_or(&Value::Null);
+        if let Some(id) = run_id(obj, params).filter(|id| crate::ids::is_ticket_id(id)) {
+            archive_paths(repo, id)?;
+        }
+    }
     if state::find_open_runs_of(&repo.common_dir, session)
         .iter()
         .any(|run| run.eval)
@@ -352,10 +406,9 @@ pub(crate) fn request(
                     )
                 })?;
             let dir = state::run_dir(&repo.common_dir, id);
-            let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
-            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-                return Err(io_error("the run folder is not a regular directory"));
-            }
+            archive_paths(repo, id)?;
+            let _lock = state::archive_lock(&dir)?;
+            archive_paths(repo, id)?;
             let st = archive_state(repo, id)?;
             if st.eval {
                 return Err(crate::approve::eval_refusal());
@@ -442,6 +495,15 @@ pub(crate) fn request(
 }
 
 pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> bool {
+    allowed_session_with_state(repo, pending, answerer, None)
+}
+
+fn allowed_session_with_state(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    archive: Option<&RunState>,
+) -> bool {
     let Some(requester) = pending["session"].as_str() else {
         return false;
     };
@@ -453,6 +515,9 @@ pub(crate) fn allowed_session(repo: &Repo, pending: &Value, answerer: &str) -> b
         return false;
     }
     if let Some(run) = pending["run"].as_str() {
+        if let Some(st) = archive {
+            return ancestor(repo, &st.session, answerer);
+        }
         let Ok(st) = state::load(&repo.common_dir, run) else {
             return false;
         };
@@ -569,20 +634,20 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Request a new confirmation.",
         ));
     };
-    if pending["kind"] == "archive" {
+    let allowed = if pending["kind"] == "archive" {
         let run = pending["run"]
             .as_str()
             .filter(|run| crate::ids::is_ticket_id(run))
             .ok_or_else(|| io_error("invalid run"))?;
-        archive_state(repo, run)?;
-    }
-    if !allowed_session(repo, &pending, answerer) {
-        if pending["kind"] == "archive" {
-            let run = pending["run"]
-                .as_str()
-                .ok_or_else(|| io_error("invalid run"))?;
-            archive_state(repo, run)?;
-        }
+        archive_paths(repo, run)?;
+        let _run_lock = state::archive_lock(&state::run_dir(&repo.common_dir, run))?;
+        archive_paths(repo, run)?;
+        let st = archive_state(repo, run)?;
+        allowed_session_with_state(repo, &pending, answerer, Some(&st))
+    } else {
+        allowed_session(repo, &pending, answerer)
+    };
+    if !allowed {
         return Err(refused(
             "confirmation-session",
             "This session cannot confirm the request.",
@@ -743,14 +808,12 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         .filter(|run| crate::ids::is_ticket_id(run))
         .ok_or_else(|| io_error("invalid run"))?;
     let source = state::run_dir(&repo.common_dir, run);
-    let meta = std::fs::symlink_metadata(&source).map_err(io_error)?;
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-        return Err(io_error("the run folder is not a regular directory"));
-    }
-    let _lock = state::lock(&source)?;
+    archive_paths(repo, run)?;
+    let _lock = state::archive_lock(&source)?;
+    archive_paths(repo, run)?;
     away_off()?;
     let st = archive_state(repo, run)?;
-    if !allowed_session(repo, pending, answerer) {
+    if !allowed_session_with_state(repo, pending, answerer, Some(&st)) {
         return Err(refused(
             "confirmation-session",
             "The session no longer may archive this run.",
@@ -776,17 +839,38 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         ));
     }
     let root = repo.common_dir.join("adlc-next/archive");
-    std::fs::create_dir_all(&root).map_err(io_error)?;
-    let meta = std::fs::symlink_metadata(&root).map_err(io_error)?;
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-        return Err(io_error("the archive folder is not a regular directory"));
+    match std::fs::create_dir(&root) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(io_error(error)),
     }
+    archive_paths(repo, run)?;
     let target = root.join(run);
     std::fs::create_dir(&target).map_err(io_error)?;
+    archive_directory(&target)?;
     let destination = target.join("state");
+    // A concurrent writer can still swap a component between these checks and rename;
+    // std does not provide an openat-based move to close that race.
     if let Err(error) = std::fs::rename(&source, &destination) {
         let _ = std::fs::remove_dir(&target);
         return Err(io_error(error));
+    }
+    for dir in [
+        repo.common_dir.join("adlc-next"),
+        root,
+        target,
+        destination.clone(),
+    ] {
+        archive_directory(&dir)?;
+    }
+    archive_files(&destination)?;
+    let expected = std::fs::canonicalize(&repo.common_dir)
+        .map_err(io_error)?
+        .join("adlc-next/archive")
+        .join(run)
+        .join("state");
+    if std::fs::canonicalize(&destination).map_err(io_error)? != expected {
+        return Err(io_error("the archive destination is not where expected"));
     }
     Ok(json!({"ok":true,"run":run,"archive":destination}))
 }

@@ -241,3 +241,77 @@ fn archive_refuses_if_state_becomes_unreadable_after_the_prompt() {
             .exists()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn archive_path_links_are_refused_before_request_and_click() {
+    use std::os::unix::fs::symlink;
+
+    let mut failures = Vec::new();
+    for when in ["request", "click"] {
+        for part in [
+            "adlc-next",
+            "runs",
+            "run",
+            "archive",
+            "state.json",
+            "state.lock",
+        ] {
+            let mut model =
+                Model::new(&format!("archive-link-{when}-{part}")).with_personal_settings();
+            let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+            let run = started["run"].as_str().unwrap().to_owned();
+            let state = state_path(&model.repo, &run);
+            let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            saved["status"] = json!("stopped");
+            std::fs::write(&state, saved.to_string()).unwrap();
+            let request = || {
+                Call::send_with(
+                    "confirm",
+                    json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+                )
+            };
+            let prompt = if when == "click" {
+                let prompt = model.one(request());
+                assert_eq!(prompt["ok"], true, "{prompt}");
+                Some(prompt)
+            } else {
+                None
+            };
+            let adlc = model.repo.join(".git/adlc-next");
+            let source = adlc.join("runs").join(&run);
+            let link = match part {
+                "adlc-next" => adlc.clone(),
+                "runs" => adlc.join("runs"),
+                "run" => source.clone(),
+                "archive" => adlc.join("archive"),
+                _ => source.join(part),
+            };
+            if part == "archive" && !link.exists() {
+                std::fs::create_dir(&link).unwrap();
+            }
+            if part == "state.lock" && !link.exists() {
+                std::fs::write(&link, "").unwrap();
+            }
+            let outside = model.repo.join(format!("outside-{part}"));
+            std::fs::rename(&link, &outside).unwrap();
+            symlink(&outside, &link).unwrap();
+            let reply = if let Some(prompt) = prompt {
+                page(&model.repo, &prompt, "Yes, archive this run")
+            } else {
+                model.one(request())
+            };
+            if reply["ok"] != false {
+                failures.push(format!("{when} {part}: {reply}"));
+            }
+            // The moved fixture must still be at its original outside location.
+            assert!(outside.exists(), "{when} {part}: moved outside target");
+            assert!(state.exists(), "{when} {part}: moved source state");
+            assert!(
+                !adlc.join("archive").join(&run).exists(),
+                "{when} {part}: created archive"
+            );
+        }
+    }
+    assert!(failures.is_empty(), "accepted links: {failures:#?}");
+}
