@@ -26,7 +26,7 @@
         "refuse": ["undeclared crate", "unlinked crate"]
       }
     },
-    { "id": "security-lint", "lint": "lint.json" }
+    { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "cargo check --offline --all-targets --quiet",
   "grammars": [{ "files": ["**/*.rs"], "wasm": "rust.wasm" }],
