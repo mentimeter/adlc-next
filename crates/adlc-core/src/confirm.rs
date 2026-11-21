@@ -885,23 +885,47 @@ fn recover_archive_move(
     target: &Path,
     destination: &Path,
     parent_unchanged: bool,
-) -> Result<(), Refusal> {
-    let source_free = matches!(std::fs::symlink_metadata(source), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    if source_free && parent_unchanged && std::fs::rename(destination, source).is_ok() {
-        let _ = std::fs::remove_dir(target);
-        return Ok(());
-    }
-    Err(refused(
+    source_identity: DirectoryIdentity,
+) -> Refusal {
+    // Only Unix has the identity needed to avoid moving a substituted folder back.
+    #[cfg(unix)]
+    let restored = {
+        let source_free = matches!(std::fs::symlink_metadata(source), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        let same_folder = archive_directory(destination).ok() == Some(source_identity);
+        if source_free
+            && parent_unchanged
+            && same_folder
+            && std::fs::rename(destination, source).is_ok()
+        {
+            let _ = std::fs::remove_dir(target);
+            true
+        } else {
+            false
+        }
+    };
+    #[cfg(not(unix))]
+    let restored = {
+        let _ = (target, parent_unchanged, source_identity);
+        false
+    };
+    let detail = if restored {
+        "The run folder was moved back"
+    } else {
+        "The run folder could not be safely moved back"
+    };
+    refused(
         "archive-recovery",
         format!(
-            "Archive verification failed and the run folder could not be moved back from {}.",
+            "Archive verification failed. {detail}. Run path: {}. Archive path: {}.",
+            source.display(),
             destination.display()
         ),
         format!(
-            "Inspect {} and the run folder before taking further action.",
+            "Inspect {} and {} before taking further action.",
+            source.display(),
             destination.display()
         ),
-    ))
+    )
 }
 
 fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
@@ -988,16 +1012,20 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         }
         Ok(())
     };
-    if let Err(error) = verify() {
+    if verify().is_err() {
         // Do not move an unrelated folder if an attacker swapped an archive path.
         let recovery_paths_unchanged = archive_directory(&repo.common_dir.join("adlc-next")).ok()
             == Some(paths.base)
             && archive_directory(&repo.common_dir.join("adlc-next/runs")).ok() == Some(paths.runs)
             && archive_directory(&root).ok() == Some(root_id)
-            && archive_directory(&target).ok() == Some(target_id)
-            && archive_directory(&destination).is_ok();
-        recover_archive_move(&source, &target, &destination, recovery_paths_unchanged)?;
-        return Err(error);
+            && archive_directory(&target).ok() == Some(target_id);
+        return Err(recover_archive_move(
+            &source,
+            &target,
+            &destination,
+            recovery_paths_unchanged,
+            paths.source,
+        ));
     }
     Ok(json!({"ok":true,"run":run,"archive":destination}))
 }
@@ -1016,16 +1044,50 @@ mod archive_recovery_tests {
         std::fs::create_dir_all(source.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&destination).unwrap();
         std::fs::write(destination.join("marker"), "saved").unwrap();
-        recover_archive_move(&source, &target, &destination, true).unwrap();
-        assert!(source.join("marker").exists());
-        assert!(!target.exists());
-
-        std::fs::create_dir_all(&destination).unwrap();
-        let error = recover_archive_move(&source, &target, &destination, true).unwrap_err();
+        let identity = archive_directory(&destination).unwrap();
+        let error = recover_archive_move(&source, &target, &destination, true, identity);
         assert_eq!(error.code, "archive-recovery");
+        assert!(error.message.contains(&source.display().to_string()));
+        #[cfg(unix)]
+        {
+            assert!(source.join("marker").exists());
+            assert!(!target.exists());
+            std::fs::create_dir_all(&destination).unwrap();
+        }
+        #[cfg(not(unix))]
+        assert!(!source.exists());
+        let error = recover_archive_move(&source, &target, &destination, true, identity);
+        assert_eq!(error.code, "archive-recovery");
+        assert!(error.message.contains(&source.display().to_string()));
         assert!(error.message.contains(&destination.display().to_string()));
         assert!(error.next.contains("Inspect"));
+        assert!(error.next.contains(&source.display().to_string()));
         assert!(error.next.contains(&destination.display().to_string()));
         assert!(destination.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn archive_recovery_refuses_a_substituted_destination() {
+        let common = temp_dir("archive-recovery-substitution");
+        let source = common.join("runs/T-test");
+        let target = common.join("archive/T-test");
+        let destination = target.join("state");
+        let original = common.join("original");
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("original"), "saved").unwrap();
+        let identity = archive_directory(&destination).unwrap();
+        std::fs::rename(&destination, &original).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join("replacement"), "other").unwrap();
+        let error = recover_archive_move(&source, &target, &destination, true, identity);
+        assert_eq!(error.code, "archive-recovery");
+        assert!(error.message.contains(&source.display().to_string()));
+        assert!(error.message.contains(&destination.display().to_string()));
+        assert!(error.next.contains("Inspect"));
+        assert!(!source.exists());
+        assert!(destination.join("replacement").exists());
+        assert!(original.join("original").exists());
     }
 }

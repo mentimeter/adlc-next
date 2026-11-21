@@ -1195,10 +1195,10 @@ never acts on request. A newer prompt replaces the session's pending prompt. Onl
 once, and its result must name the render tool. An answered question form confirms nothing. Away answers must be off.
 A child's request can be confirmed only by a strict ancestor. Run-bound actions require the holder or an ancestor.
 An unreadable run state has no verifiable holder, so archive refuses and tells the owner to move the run folder manually.
-Chat archive moves only a readable state folder into the common directory's archive; it never moves an open run or
-replaces an existing archive. Archive checks each path component and the state and lock files for links before and after
-locking. A concurrent writer can still swap a component during path-based opens or the move; Unix identity checks detect
-some swaps, but the move is not openat-based.
+Chat archive moves only a readable state folder into the common directory's archive and refuses open runs and existing
+targets, but a concurrent writer in the Git directory can still race the rename. Archive checks each path component and
+the state and lock files for links before and after locking; Unix identity checks detect some swaps during path-based opens
+or the move, but the move is not openat-based.
 
 **Away answers (#372).** Personal `owner.away` is `off` by default, or `5m`, `10m`, `30m`, `1h`.
 Only unanswered planner questions in `questions` qualify. The core records the first asked time by id;
