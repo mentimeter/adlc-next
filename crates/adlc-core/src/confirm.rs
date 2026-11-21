@@ -6,7 +6,10 @@ use crate::{
     state::{self, RunState, RunStatus},
 };
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::{
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
 
 #[cfg(unix)]
 type DirectoryIdentity = (u64, u64);
@@ -139,15 +142,16 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
 }
 
 fn folder(repo: &Repo) -> Result<PathBuf, Refusal> {
-    let dir = repo.common_dir.join("adlc-next/confirmations");
-    std::fs::create_dir_all(&dir).map_err(io_error)?;
-    let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
-    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
-        return Err(io_error(
-            "the confirmation folder is not a regular directory",
-        ));
+    let base = repo.common_dir.join("adlc-next");
+    for dir in [&base, &base.join("confirmations")] {
+        match std::fs::create_dir(dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error(error)),
+        }
+        archive_directory(dir)?;
     }
-    Ok(dir)
+    Ok(base.join("confirmations"))
 }
 
 fn name(session: &str) -> String {
@@ -164,17 +168,106 @@ fn generation_name(session: &str) -> String {
     format!("{}.generation", name(session))
 }
 
+fn regular_file(path: &Path) -> Result<Option<std::fs::Metadata>, Refusal> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => Ok(Some(meta)),
+        Ok(_) => Err(link_error(path, "regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    let Some(before) = regular_file(path)? else {
+        return Ok(None);
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(io_error)?;
+    let opened = file.metadata().map_err(io_error)?;
+    if !opened.is_file() || directory_identity(&before) != directory_identity(&opened) {
+        return Err(io_error("confirmation file changed while opening"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(io_error)?;
+    let after = regular_file(path)?.ok_or_else(|| io_error("confirmation file disappeared"))?;
+    if directory_identity(&opened) != directory_identity(&after) {
+        return Err(io_error("confirmation file changed while reading"));
+    }
+    Ok(Some(bytes))
+}
+
+fn save_confirmation(
+    dir: &Path,
+    filename: &str,
+    value: &impl serde::Serialize,
+) -> Result<(), Refusal> {
+    let target = dir.join(filename);
+    regular_file(&target)?;
+    let temporary = dir.join(format!("{filename}.tmp"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&temporary).map_err(io_error)?;
+    let text = serde_json::to_string_pretty(value).map_err(io_error)? + "\n";
+    file.write_all(text.as_bytes()).map_err(io_error)?;
+    file.sync_all().map_err(io_error)?;
+    drop(file);
+    regular_file(&target)?;
+    std::fs::rename(&temporary, &target).map_err(io_error)?;
+    // Directory sync is best effort: monotonicity across power loss is not guaranteed.
+    if let Ok(directory) = std::fs::File::open(dir) {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
 fn read_generation(dir: &Path, session: &str) -> Result<Option<u64>, Refusal> {
-    let bytes = match std::fs::read(dir.join(generation_name(session))) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(io_error(error)),
+    let Some(bytes) = read_regular(&dir.join(generation_name(session)))? else {
+        return Ok(None);
     };
     let generation: u64 = serde_json::from_slice(&bytes).map_err(io_error)?;
     if generation == 0 {
         return Err(io_error("invalid confirmation generation"));
     }
     Ok(Some(generation))
+}
+
+fn highest_pending_generation(dir: &Path, session: &str) -> Result<u64, Refusal> {
+    let mut highest = 0;
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir).map_err(io_error)? {
+        let path = entry.map_err(io_error)?.path();
+        if path.extension().and_then(|part| part.to_str()) != Some("json") {
+            continue;
+        }
+        count += 1;
+        if count > 1024 {
+            return Err(io_error("too many pending confirmations"));
+        }
+        let bytes =
+            read_regular(&path)?.ok_or_else(|| io_error("pending confirmation disappeared"))?;
+        let pending: Value = serde_json::from_slice(&bytes).map_err(io_error)?;
+        if pending["session"].as_str() == Some(session)
+            && let Some(value) = pending.get("generation")
+        {
+            let generation = value
+                .as_u64()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| io_error("invalid confirmation generation"))?;
+            highest = highest.max(generation);
+        }
+    }
+    Ok(highest)
 }
 
 pub(crate) fn check_generation(repo: &Repo, pending: &Value) -> Result<(), Refusal> {
@@ -186,14 +279,20 @@ pub(crate) fn check_generation(repo: &Repo, pending: &Value) -> Result<(), Refus
         .filter(|value| *value > 0)
         .ok_or_else(|| io_error("missing confirmation generation"))?;
     let dir = folder(repo)?;
-    let current =
-        read_generation(&dir, session)?.ok_or_else(|| io_error("missing confirmation counter"))?;
-    if current > expected {
-        return Err(refused(
+    let superseded = || {
+        refused(
             "confirmation-superseded",
             "A newer confirmation request replaced this one before it ran.",
             "Answer the newest confirmation page.",
-        ));
+        )
+    };
+    if regular_file(&dir.join(name(session)))?.is_some() {
+        return Err(superseded());
+    }
+    let current =
+        read_generation(&dir, session)?.ok_or_else(|| io_error("missing confirmation counter"))?;
+    if current > expected {
+        return Err(superseded());
     }
     if current != expected {
         return Err(io_error("confirmation counter moved backwards"));
@@ -594,14 +693,16 @@ pub(crate) fn request(
     }
     let dir = folder(repo)?;
     let _lock = state::lock(&dir)?;
-    let generation = read_generation(&dir, session)?
+    let current = read_generation(&dir, session)?
         .unwrap_or(0)
+        .max(highest_pending_generation(&dir, session)?);
+    let generation = current
         .checked_add(1)
         .ok_or_else(|| io_error("confirmation generation exhausted"))?;
     // Advance first: a failed pending write must not leave an older action valid.
-    state::save_json_atomic(&dir, &generation_name(session), &generation).map_err(io_error)?;
+    save_confirmation(&dir, &generation_name(session), &generation)?;
     let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
-    state::save_json_atomic(&dir, &name(session), &pending).map_err(io_error)?;
+    save_confirmation(&dir, &name(session), &pending)?;
     Ok(
         json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"]}),
     )
@@ -729,9 +830,9 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         if count > 1024 {
             return Err(io_error("too many pending confirmations"));
         }
-        let pending: Value =
-            serde_json::from_slice(&std::fs::read(entry.path()).map_err(io_error)?)
-                .map_err(io_error)?;
+        let bytes = read_regular(&entry.path())?
+            .ok_or_else(|| io_error("pending confirmation disappeared"))?;
+        let pending: Value = serde_json::from_slice(&bytes).map_err(io_error)?;
         let same = pending["page"] == *input;
         if same {
             if found.is_some() {
@@ -1041,10 +1142,6 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
     let destination = target.join("state");
     // Path-based opens and rename can still race. Unix checks file and directory
     // identities, but std has no openat-based move to close every race.
-    if let Err(error) = check_generation(repo, pending) {
-        let _ = std::fs::remove_dir(&target);
-        return Err(error);
-    }
     if let Err(error) = std::fs::rename(&source, &destination) {
         let _ = std::fs::remove_dir(&target);
         return Err(io_error(error));
@@ -1157,6 +1254,10 @@ mod serialization_tests {
         assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
     }
 }
+
+#[cfg(test)]
+#[path = "confirm_security_tests.rs"]
+mod security_tests;
 
 #[cfg(test)]
 mod archive_recovery_tests {
