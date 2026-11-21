@@ -541,7 +541,7 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
-    crate::forward::invalidate_closed(dir, state)?;
+    crate::forward::invalidate_closed(dir, state);
     if state
         .harness
         .as_ref()

@@ -981,6 +981,74 @@ fn provenance_replay_after_unsuccessful_judge_is_refused() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn provenance_unreadable_forward_does_not_block_state_and_next_recovers() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    let file = dir.join("approval-forward.json");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let unreadable = provenance_chat(&repo, &request);
+    assert_eq!(unreadable["ok"], true, "{unreadable}");
+    assert!(
+        unreadable["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{unreadable}"
+    );
+    let st = state::load(&repository.common_dir, &run).unwrap();
+    assert!(
+        state::save_atomic(&dir, &st).is_ok(),
+        "an unreadable forward file must not block state saves"
+    );
+    let refused = provenance_chat(&repo, &request);
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{refused}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let fresh = provenance_next(&repo);
+    assert!(fresh["forward"].is_string(), "{fresh}");
+    request["nonces"] = json!([fresh["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
+#[test]
+fn provenance_damaged_forward_refuses_and_next_recovers() {
+    let (_, repo, run, packet) = setup_chat();
+    let repository = git::discover(&repo).unwrap();
+    let dir = state::run_dir(&repository.common_dir, &run);
+    std::fs::write(dir.join("approval-forward.json"), "{broken").unwrap();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    let refused = provenance_chat(&repo, &request);
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert!(
+        refused["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing was signed or confirmed."),
+        "{refused}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    let st = state::load(&repository.common_dir, &run).unwrap();
+    assert!(state::save_atomic(&dir, &st).is_ok());
+    let fresh = provenance_next(&repo);
+    request["nonces"] = json!([fresh["forward"]]);
+    let accepted = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
+}
+
 #[test]
 fn provenance_approval_persists_only_the_nonce_hash() {
     let (_, repo, run, _) = setup_chat();

@@ -102,23 +102,19 @@ pub(crate) fn issue_approval(repo: &Repo, reply: &Value, hash: &str) -> Result<(
 
 /// Drop proof when its question closes, so reopening the same id cannot revive it.
 /// The caller holds the run lock when saving a production run state.
-pub(crate) fn invalidate_closed(dir: &std::path::Path, st: &state::RunState) -> io::Result<()> {
+pub(crate) fn invalidate_closed(dir: &std::path::Path, st: &state::RunState) {
     let path = dir.join(FILE);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let question = serde_json::from_slice::<Value>(&bytes)
+    let question = std::fs::read(&path)
         .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .and_then(|record| record["question"].as_str().map(str::to_owned));
     if st.status != state::RunStatus::Open
         || st.eval
         || !question.is_some_and(|id| st.questions.iter().any(|q| q.id == id))
     {
-        std::fs::remove_file(path)?;
+        // A broken proof must not prevent unrelated state updates.
+        let _ = std::fs::remove_file(path);
     }
-    Ok(())
 }
 
 pub(crate) fn consume_approval(
@@ -134,10 +130,11 @@ pub(crate) fn consume_approval(
         return Ok(false);
     }
     let path = dir.join(FILE);
-    let record: Value = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io_error)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(io_error(error)),
+    let Some(record) = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Ok(false);
     };
     if record["question"] != question || !matches(record["hash"].as_str(), request) {
         return Ok(false);
