@@ -153,6 +153,33 @@ fn doctor_reports_judge_endpoint_and_missing_key() {
 }
 
 #[test]
+fn doctor_names_missing_endpoint_url_for_key_only() {
+    let root = scratch_repo("doctor-judge-key-only");
+    let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
+    let output = support::command()
+        .arg("doctor")
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .env_remove("ADLC_JUDGE_URL")
+        .env("ADLC_JUDGE_API_KEY", &key)
+        .env("PATH", binary_dir())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.lines().any(
+            |line| line.contains("judge-endpoint: missing:") && line.contains("ADLC_JUDGE_URL")
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(&key));
+}
+
+#[test]
 fn doctor_reports_unlisted_role_fallback() {
     let root = scratch_repo("doctor-role-fallback");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();

@@ -567,6 +567,124 @@ fn system_one_defaults_model_and_redacts_response_metadata() {
     assert!(entry["cost_usd"].is_null());
 }
 
+#[cfg(unix)]
+#[test]
+fn system_one_key_is_not_in_curl_argv_or_environment() {
+    use std::os::unix::fs::PermissionsExt;
+    if signing_fixture::isolated("system_one_key_is_not_in_curl_argv_or_environment") {
+        return;
+    }
+    let root = repo("system-one-curl-secrets");
+    let key = secret("endpoint");
+    let endpoint = Stub::start(vec![system_one_reply(
+        json!({
+            "s0":{"type":"noul","noul":0.7},
+            "s1":{"type":"noul","noul":0.19}
+        }),
+        None,
+    )]);
+    let program = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("system-one-curl-wrapper-{}", std::process::id()));
+    std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *'{key}'*) exit 98;; esac\n[ -z \"${{ADLC_JUDGE_API_KEY+x}}\" ] || exit 99\n[ -z \"${{AI_GATEWAY_API_KEY+x}}\" ] || exit 99\nexec curl \"$@\"\n")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = support::command()
+        .args(["start", "Edit README.md"])
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .env("ADLC_CURL", &program)
+        .env("ADLC_NEXT_SESSION", "endpoint-test")
+        .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
+        .env("ADLC_JUDGE_URL", endpoint.url())
+        .env("ADLC_JUDGE_API_KEY", &key)
+        .env("ADLC_JUDGE_MODEL", "acme/endpoint")
+        .output()
+        .unwrap();
+    let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/v1/systemone");
+    assert_eq!(
+        requests[0].headers.get("authorization"),
+        Some(&format!("Bearer {key}"))
+    );
+    assert!(!evidence(&root, &started).contains(&key));
+}
+
+#[test]
+fn system_one_base_without_v1_reaches_same_path() {
+    if signing_fixture::isolated("system_one_base_without_v1_reaches_same_path") {
+        return;
+    }
+    let root = repo("system-one-base");
+    let endpoint = Stub::start(vec![system_one_reply(
+        json!({
+            "s0":{"type":"noul","noul":0.7},
+            "s1":{"type":"noul","noul":0.19}
+        }),
+        None,
+    )]);
+    let url = endpoint.url();
+    let base = url.strip_suffix("/v1").unwrap();
+    let out = support::command()
+        .args(["start", "Edit README.md"])
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env("XDG_CONFIG_HOME", root.join("home/config"))
+        .env_remove("GH_CONFIG_DIR")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .env("ADLC_NEXT_SESSION", "endpoint-test")
+        .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
+        .env("ADLC_JUDGE_URL", base)
+        .env("ADLC_JUDGE_API_KEY", secret("endpoint"))
+        .env("ADLC_JUDGE_MODEL", "acme/endpoint")
+        .output()
+        .unwrap();
+    let started: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let requests = endpoint.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/v1/systemone");
+}
+
+#[test]
+fn system_one_spend_uses_response_model_or_namespaced_configured_model() {
+    if signing_fixture::isolated(
+        "system_one_spend_uses_response_model_or_namespaced_configured_model",
+    ) {
+        return;
+    }
+    for (index, response_model, expected) in [
+        (0, Some("returned-model"), "returned-model"),
+        (1, None, "judge-endpoint/acme/endpoint"),
+    ] {
+        let root = repo(&format!("system-one-model-{index}"));
+        let mut response = json!({"answers":{"s0":{"type":"noul","noul":0.7},"s1":{"type":"noul","noul":0.19}},"usage":{"input_tokens":17,"output_tokens":3,"cost":0.012}});
+        if let Some(model) = response_model {
+            response["model"] = json!(model);
+        }
+        let endpoint = Stub::start(vec![Response::json(200, response)]);
+        let gateway = Stub::start(vec![]);
+        let started = start(&root, &gateway, &endpoint, "", &secret("endpoint"));
+        assert_eq!(started["ok"], true, "{started}");
+        assert_eq!(endpoint.requests()[0].path, "/v1/systemone");
+        assert!(gateway.requests().is_empty());
+        let spend = std::fs::read_to_string(root.join(format!(
+            ".git/adlc-next/runs/{}/spend.jsonl",
+            started["run"].as_str().unwrap()
+        )))
+        .unwrap();
+        let entry: Value = serde_json::from_str(spend.trim()).unwrap();
+        assert_eq!(entry["model"], expected);
+        assert_eq!(entry["tokens_in"], 17);
+        assert_eq!(entry["tokens_out"], 3);
+        assert_eq!(entry["cost_usd"], 0.012);
+    }
+}
+
 #[test]
 fn system_one_http_errors_fall_back_once() {
     if signing_fixture::isolated("system_one_http_errors_fall_back_once") {

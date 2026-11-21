@@ -207,6 +207,15 @@ fn judge_endpoint_without_gateway_key_follows_the_contract() {
 }
 
 #[test]
+fn contract_specifies_system_one_signal_judge() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let contract = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    for term in ["/v1/systemone", "jev-latest", "32 KiB", "0.20", "0.70"] {
+        assert!(contract.contains(term), "contract must specify {term}");
+    }
+}
+
+#[test]
 fn contract_names_the_endpoint_and_fallback_evidence() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let contract = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
