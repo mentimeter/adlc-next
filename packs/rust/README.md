@@ -22,6 +22,8 @@ is needed. It also runs on changed tests at `test-first`, before freezing. Error
 advice goes into the diagnostic `<run dir>/lint.json` and the review packet without failing the step. Common text
 rules run on every changed file and cannot be replaced.
 A repository replacement for `rust/security-lint` skips only this pack's rules and is recorded in the statement.
+At `test-first`, the replacement command runs for the changed tests, and the common rules still run in process.
+A replacement that compiles code can refuse a test for code not yet written: lint replacements have no allow list.
 Use a reasoned `adlc-lint-ignore` for a specific exception; every ignore is listed for reviewers. Other tools'
 disable comments do not suppress these checks, and blanket disables are refused. See the
 [lint guide](../../crates/adlc-lint/README.md) for syntax and limits.

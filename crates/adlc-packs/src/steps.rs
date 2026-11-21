@@ -365,35 +365,36 @@ fn test_file_checks(
                 let id = format!("{}-{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
                 let command = resolved.command.as_ref();
-                if let Some(file) = check
-                    .lint
-                    .as_ref()
-                    .filter(|_| resolved.source == Source::Pack)
-                {
+                if check.lint.is_none() || resolved.source != Source::Pack {
+                    let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
+                        let mut limit = limits(ctx, "test-first", &id)?;
+                        if !format {
+                            limit.kind = Kind::Static;
+                        }
+                        let ran = crate::trace::without_causes(|| {
+                            command::run_args(ctx.top, command, files, &limit)
+                        });
+                        Ok((ran, limit))
+                    })?;
+                    check_test_file_output(ctx, check, &key, command, files, &limit, ran)?;
+                }
+                if let Some(file) = &check.lint {
                     let report = guard_test_file_check(ctx, frozen, format, || {
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
                             changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-                        let doc = crate::lint::document(pack, file)?;
-                        crate::lint::run_files(ctx.top, &mut changed, vec![doc], files)
+                        let docs = if resolved.source == Source::Pack {
+                            vec![crate::lint::document(pack, file)?]
+                        } else {
+                            Vec::new()
+                        };
+                        crate::lint::run_files(ctx.top, &mut changed, docs, files)
                     })?;
                     test_file_check_budget(ctx.deadline, &key, None)?;
                     if let Some(message) = crate::lint::failure(&report) {
                         return Err(static_test_error(&key, command, &message));
                     }
-                    continue;
                 }
-                let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
-                    let mut limit = limits(ctx, "test-first", &id)?;
-                    if !format {
-                        limit.kind = Kind::Static;
-                    }
-                    let ran = crate::trace::without_causes(|| {
-                        command::run_args(ctx.top, command, files, &limit)
-                    });
-                    Ok((ran, limit))
-                })?;
-                check_test_file_output(ctx, check, &key, command, files, &limit, ran)?;
             }
         }
     }

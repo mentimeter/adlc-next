@@ -126,6 +126,22 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
 }
 
 fn rust_test_first(name: &str, test: &str, source: &str, check: impl FnOnce(&Ctx, Verdict)) {
+    rust_test_first_with_config(
+        name,
+        test,
+        source,
+        r#"{"test":{"command":"cargo test --offline"}}"#,
+        check,
+    );
+}
+
+fn rust_test_first_with_config(
+    name: &str,
+    test: &str,
+    source: &str,
+    config: &str,
+    check: impl FnOnce(&Ctx, Verdict),
+) {
     if !support::isolate_cargo(name) {
         return;
     }
@@ -153,11 +169,7 @@ fn rust_test_first(name: &str, test: &str, source: &str, check: impl FnOnce(&Ctx
     .unwrap();
     ticket["id"] = serde_json::json!(ctx.run);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    std::fs::write(
-        top.join(".adlc/config.json"),
-        r#"{"test":{"command":"cargo test --offline"}}"#,
-    )
-    .unwrap();
+    std::fs::write(top.join(".adlc/config.json"), config).unwrap();
     std::fs::write(change.join("spec.md"), "# Static checks\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline`\n").unwrap();
     adlc_packs::freeze::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
     std::fs::write(top.join("tests/new.rs"), test).unwrap();
@@ -195,6 +207,29 @@ fn test_first_rust_security_lint_refuses_run_data_reference() {
 }
 
 #[test]
+fn test_first_rust_replaced_security_lint_refuses_common_rule() {
+    let test = format!(
+        "#[test]\nfn fee() {{\n    let _folder = \"{}/changes/\";\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}}\n",
+        ".adlc"
+    );
+    rust_test_first_with_config(
+        "test_first_rust_replaced_security_lint_refuses_common_rule",
+        &test,
+        "",
+        r#"{"test":{"command":"cargo test --offline"},"staticChecks":{"rust/security-lint":"git --version"}}"#,
+        |ctx, verdict| {
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("expected common lint refusal, got {verdict:?}");
+            };
+            assert!(message.contains("run-data-reference"), "{message}");
+            assert!(message.contains("rust/security-lint"), "{message}");
+            assert!(test_first_log(ctx, "rust-security-lint").contains("git version"));
+            assert!(!ctx.run_dir.join("frozen.json").exists());
+        },
+    );
+}
+
+#[test]
 fn test_first_rust_security_lint_accepts_reasoned_ignore() {
     let test = format!(
         "#[test]\nfn fee() {{\n    // adlc-lint-ignore run-data-reference -- This fixture only names the run folder\n    let _folder = \"{}/changes/\";\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}}\n",
@@ -207,6 +242,26 @@ fn test_first_rust_security_lint_accepts_reasoned_ignore() {
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
             assert!(ctx.run_dir.join("frozen.json").exists());
+            let file = ctx.top.join("src/lib.rs");
+            let source = std::fs::read_to_string(&file).unwrap().replace(
+                "    if weight_kg > 30 {",
+                "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+            );
+            std::fs::write(file, source).unwrap();
+            assert_eq!(adlc_packs::steps::build(ctx), Verdict::Pass);
+            assert_eq!(static_checks(ctx), Verdict::Pass);
+            let report: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(ctx.run_dir.join("lint.json")).unwrap())
+                    .unwrap();
+            assert!(
+                report["ignores"].as_array().unwrap().iter().any(|ignore| {
+                    ignore["path"] == "tests/new.rs"
+                        && ignore["rules"] == serde_json::json!(["run-data-reference"])
+                        && ignore["reason"] == "This fixture only names the run folder"
+                        && ignore["used"] == true
+                }),
+                "{report}"
+            );
         },
     );
 }
