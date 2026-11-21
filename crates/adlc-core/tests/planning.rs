@@ -2040,7 +2040,14 @@ fn broken_models_config_is_not_needed_without_model_per_dispatch() {
 fn start_failure_leaves_no_run_directory() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Stdio;
+    use std::process::{Command, Stdio};
+
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can write to directories created with umask 0222");
+        return;
+    }
 
     let repo = signing_fixture::Repo::new();
     let runs = repo.0.join(".git/adlc-next/runs");

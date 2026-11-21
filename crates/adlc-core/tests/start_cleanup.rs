@@ -15,8 +15,8 @@ fn entries(dir: &Path) -> BTreeSet<std::ffi::OsString> {
 }
 
 fn block_persistence(ctx: &CheckCtx, file: &str) -> Option<Dispatch> {
-    // Packet creation happens after the other startup writes. Fail only the
-    // subsequent persistence call, without permissions or timing assumptions.
+    // Packet calls this step's dispatch hook once, after the startup writes and
+    // before persist. Fail only the subsequent persistence call.
     assert!(ctx.state_dir.join("base").is_file());
     assert!(ctx.state_dir.join("step-table.json").is_file());
     assert_eq!(
@@ -96,6 +96,81 @@ fn start_state_persistence_failure_leaves_no_run_directory() {
 #[test]
 fn start_log_persistence_failure_leaves_no_run_directory() {
     persistence_failure_leaves_no_run_directory(block_log);
+}
+
+#[cfg(unix)]
+fn block_log_and_cleanup(ctx: &CheckCtx) -> Option<Dispatch> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let result = block_log(ctx);
+    // Allow creating and unlinking entries, but not listing them for recursive removal.
+    std::fs::set_permissions(ctx.state_dir, std::fs::Permissions::from_mode(0o333)).unwrap();
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_cleanup_does_not_leave_an_open_run() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let uid = Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success());
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        eprintln!("skipped: root can list a directory with mode 333");
+        return;
+    }
+
+    let repo = repo_fixture::Repo::new();
+    let runs = repo.0.join(".git/adlc-next/runs");
+    let request = json!({"op":"start", "session":"s-1", "request":"Export rows"});
+    let first = engine(&repo.0, Some(block_log_and_cleanup)).handle(&request);
+    let dirs: Vec<_> = std::fs::read_dir(&runs)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    let denied: Vec<_> = dirs
+        .iter()
+        .map(|dir| std::fs::read_dir(dir).is_err())
+        .collect();
+    // Restore access before assertions so fixture teardown can remove the directory.
+    for dir in &dirs {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert_eq!(dirs.len(), 1, "failed cleanup must leave its directory");
+    assert_eq!(
+        denied,
+        [true],
+        "cleanup must fail to list the run directory"
+    );
+    let dir = &dirs[0];
+    let error = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("log.jsonl"))
+        .unwrap_err();
+    assert_eq!(first["ok"], false, "{first}");
+    assert_eq!(first["refusal"]["code"], "state-io", "{first}");
+    assert_eq!(
+        first["refusal"]["message"],
+        format!(
+            "Could not write the run state at {}: {error}.",
+            dir.canonicalize().unwrap().display()
+        ),
+        "{first}"
+    );
+    assert_eq!(
+        first["refusal"]["next"],
+        "Check that the folder is writable and the disk is not full, then repeat the request.",
+        "{first}"
+    );
+    let state_exists = dir.join("state.json").exists();
+    let second = engine(&repo.0, None).handle(&request);
+    assert!(!state_exists, "failed cleanup left state.json");
+    assert_eq!(
+        second["ok"], true,
+        "second start must not be refused: {second}"
+    );
 }
 
 #[test]
