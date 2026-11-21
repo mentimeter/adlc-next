@@ -694,7 +694,7 @@ fn start_read_failure(error: impl std::fmt::Display) -> Refusal {
         "Check git, the repository path and the run base, then call start again.",
     )
 }
-fn git_stderr(command: &str, stderr: &[u8]) -> String {
+pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
     let line: String = String::from_utf8_lossy(stderr)
         .lines()
         .map(str::trim)
@@ -740,6 +740,28 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
             .output()
             .map_err(start_read_failure)?;
         if !base.status.success() {
+            let next = if base.status.code() == Some(1) {
+                let shallow = reader(top)?
+                    .args(["rev-parse", "--is-shallow-repository"])
+                    .output()
+                    .map_err(start_read_failure)?;
+                if !shallow.status.success() {
+                    return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
+                }
+                match String::from_utf8_lossy(&shallow.stdout).trim() {
+                    "true" => "Run `git fetch --unshallow origin`, then call start again.",
+                    "false" => {
+                        "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
+                    }
+                    _ => {
+                        return Err(start_read_failure(
+                            "git did not report whether the repository is shallow",
+                        ));
+                    }
+                }
+            } else {
+                "Fix the git error above, then call start again."
+            };
             return Err(Refusal::new(
                 "signals-diff",
                 format!(
@@ -747,7 +769,7 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
                     base.status,
                     git_stderr("merge-base", &base.stderr)
                 ),
-                "Fetch the base history (for example `git fetch --unshallow` in a shallow clone), then call start again.",
+                next,
             ));
         }
         let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
@@ -2044,11 +2066,9 @@ mod planted_tests {
         }
     }
 
-    fn assert_base_history_refusal(error: Refusal) {
+    fn assert_base_history_refusal(error: Refusal, next: &str) {
         assert_eq!(error.code, "signals-diff");
-        assert!(error.next.contains("Fetch the base history"), "{error:?}");
-        assert!(error.next.contains("git fetch --unshallow"), "{error:?}");
-        assert!(error.next.ends_with("then call start again."), "{error:?}");
+        assert_eq!(error.next, next, "{error:?}");
     }
 
     #[test]
@@ -2058,7 +2078,10 @@ mod planted_tests {
         fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
         let head = repo.commit("branch.md", "Branch change\n");
         std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
-        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+        assert_base_history_refusal(
+            run_base(&repo.0, &head).unwrap_err(),
+            "Run `git fetch --unshallow origin`, then call start again.",
+        );
     }
 
     #[test]
@@ -2080,7 +2103,10 @@ mod planted_tests {
             &repo.0,
             &["update-ref", "refs/remotes/origin/main", &orphan],
         );
-        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+        assert_base_history_refusal(
+            run_base(&repo.0, &head).unwrap_err(),
+            "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again.",
+        );
     }
 
     #[test]
@@ -2097,7 +2123,10 @@ mod planted_tests {
                 .join(&middle[2..]),
         )
         .unwrap();
-        assert_base_history_refusal(run_base(&repo.0, &head).unwrap_err());
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert!(error.message.contains("git merge-base said:"), "{error:?}");
+        assert!(error.message.contains(&middle), "{error:?}");
+        assert_base_history_refusal(error, "Fix the git error above, then call start again.");
     }
 
     #[test]

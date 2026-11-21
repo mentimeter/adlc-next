@@ -18,6 +18,7 @@ struct Run {
     base: String,
     id: String,
     models: Stub,
+    _source: Option<Repo>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,6 +135,16 @@ impl Run {
         setup: impl FnOnce(&Repo),
         start: Start,
     ) -> Self {
+        Self::open_with_mode_and_shallow(behavior_change, test, static_checks, setup, start, false)
+    }
+    fn open_with_mode_and_shallow(
+        behavior_change: bool,
+        test: Value,
+        static_checks: Value,
+        setup: impl FnOnce(&Repo),
+        start: Start,
+        shallow: bool,
+    ) -> Self {
         let minimal = start != Start::Planned;
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
@@ -172,6 +183,26 @@ impl Run {
         let base = repo.commit(".adlc/config.json", &config.to_string());
         let remote = repo.bare();
         git(&repo.0, &["push", "origin", "main"]);
+        let (repo, source) = if shallow {
+            let clone = repo.0.join(".git/shallow-clone");
+            git(
+                &repo.0,
+                &[
+                    "clone",
+                    "--quiet",
+                    "--depth",
+                    "1",
+                    &format!("file://{}", remote.display()),
+                    clone.to_str().unwrap(),
+                ],
+            );
+            let clone = Repo(clone);
+            git(&clone.0, &["config", "user.name", "Test Author"]);
+            support::signing::signal_repo(&clone.0);
+            (clone, Some(repo))
+        } else {
+            (repo, None)
+        };
         git(
             &repo.0,
             &[
@@ -224,6 +255,7 @@ impl Run {
             base,
             id: String::new(),
             models,
+            _source: source,
         };
         let started = run.call(&[
             "start",
@@ -2379,13 +2411,16 @@ fn merge_base_failure_refuses_done_with_history_recovery() {
 
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    assert!(!next.contains("set-head"), "{reply}");
-    assert!(next.contains("git fetch --unshallow origin"), "{reply}");
-    assert!(next.contains("history"), "{reply}");
-    assert!(next.contains("default branch"), "{reply}");
-    assert!(next.contains("share"), "{reply}");
-    assert!(next.contains("retry done"), "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "The origin default branch and the run branch have no shared history.",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then retry done.",
+        "{reply}"
+    );
     assert_eq!(run.chain(), before);
     assert_eq!(run.call(&["next"])["step"], "build");
     assert_eq!(run.call(&["status"])["finished"], false);
@@ -2396,6 +2431,130 @@ fn merge_base_failure_refuses_done_with_history_recovery() {
     );
     run.finish(false);
     assert!(run.verify().status.success());
+}
+
+#[test]
+fn shallow_clone_without_common_history_refuses_done() {
+    if fixture::isolated("shallow_clone_without_common_history_refuses_done") {
+        return;
+    }
+    let run = Run::open_with_mode_and_shallow(
+        false,
+        Run::test_config(false, None),
+        Run::default_static_checks(),
+        |_| {},
+        Start::Planned,
+        true,
+    );
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    // The default branch is behind the clone's shallow boundary, although its
+    // commit is present. Unshallowing can restore the missing connection.
+    let source = &run._source.as_ref().unwrap().0;
+    let older = git(source, &["rev-parse", &format!("{}^", run.base)]);
+    git(&run.repo.0, &["fetch", "--depth", "1", "origin", &older]);
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &older],
+    );
+    assert_eq!(
+        fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[])
+            .status
+            .code(),
+        Some(1)
+    );
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "The origin default branch and the run branch have no shared history in this shallow clone.",
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"], "Run `git fetch --unshallow origin`, then retry done.",
+        "{reply}"
+    );
+    assert_eq!(run.chain(), before);
+    git(&run.repo.0, &["fetch", "--unshallow", "origin"]);
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", "--is-shallow-repository"]),
+        "false"
+    );
+    assert!(
+        fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[])
+            .status
+            .success()
+    );
+    run.finish(false);
+    assert!(run.verify().status.success());
+}
+
+#[test]
+fn merge_base_git_error_refuses_done_with_stderr() {
+    if fixture::isolated("merge_base_git_error_refuses_done_with_stderr") {
+        return;
+    }
+    let run = Run::build_open();
+    let parent = git(
+        &run.repo.0,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "Synthetic missing parent",
+        ],
+    );
+    let base = git(
+        &run.repo.0,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            &parent,
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &base],
+    );
+    std::fs::remove_file(
+        run.repo
+            .0
+            .join(".git/objects")
+            .join(&parent[..2])
+            .join(&parent[2..]),
+    )
+    .unwrap();
+    let output = fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[]);
+    assert_ne!(output.status.code(), Some(1));
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap()
+        .to_string();
+    let before = run.chain();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        format!(
+            "Cannot find the run's merge base: git merge-base exited with {}. git merge-base said: {stderr}",
+            output.status
+        ),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"], "Fix the git error above, then retry done.",
+        "{reply}"
+    );
+    assert_eq!(run.chain(), before);
 }
 
 #[cfg(unix)]
