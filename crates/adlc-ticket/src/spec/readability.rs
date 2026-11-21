@@ -137,9 +137,36 @@ fn finish_item(problems: &mut Vec<Problem>, section: Section, item: Item<'_>) {
     }
 }
 
+/// Length limits of the approved text (#581). The planner brief aims at the target; the
+/// core refuses only above the target plus a 10% margin.
+pub const INTENT_WORDS: (usize, usize) = (100, 110);
+pub const OUTCOME_WORDS: (usize, usize) = (60, 66);
+pub const OUTCOMES: (usize, usize) = (10, 11);
+pub const APPROVED_WORDS: (usize, usize) = (600, 660);
+
+fn over(
+    problems: &mut Vec<Problem>,
+    line: Option<usize>,
+    what: String,
+    count: usize,
+    (target, limit): (usize, usize),
+    unit: &str,
+) {
+    if count > limit {
+        problems.push(problem(
+            line,
+            format!("{what} has {count} {unit}, over the limit of {limit}."),
+            format!(
+                "Aim for {target} {unit} or fewer: cut it, or move detail below ---. Update spec.md, then call done."
+            ),
+        ));
+    }
+}
+
 impl Spec {
     pub(crate) fn check_readability(&self, existing_work: bool) -> Vec<Problem> {
         let mut problems = Vec::new();
+        let mut approved_words = 0;
         for section in [
             Section::Intent,
             Section::DoneWhen,
@@ -151,6 +178,8 @@ impl Spec {
             let Some(body) = self.section(section) else {
                 continue;
             };
+            let mut section_words = 0;
+            let mut outcomes: Vec<(usize, usize)> = Vec::new();
             let mut words = Vec::new();
             let mut items: Vec<Item<'_>> = Vec::new();
             let mut fence = None;
@@ -187,6 +216,16 @@ impl Spec {
                     continue;
                 }
                 let line_number = self.starts[&section] + offset;
+                let count = line.split_whitespace().count() - usize::from(marker);
+                section_words += count;
+                if section == Section::DoneWhen {
+                    if indent == 0 {
+                        outcomes.push((line_number, 0));
+                    }
+                    if let Some((_, words)) = outcomes.last_mut() {
+                        *words += count;
+                    }
+                }
                 if marker {
                     items.push(Item {
                         indent,
@@ -211,7 +250,61 @@ impl Spec {
             while let Some(item) = items.pop() {
                 finish_item(&mut problems, section, item);
             }
+            approved_words += section_words;
+            match section {
+                Section::Intent => over(
+                    &mut problems,
+                    self.starts.get(&section).copied(),
+                    "## Intent".into(),
+                    section_words,
+                    INTENT_WORDS,
+                    "words",
+                ),
+                Section::DoneWhen => {
+                    for (n, (line, words)) in outcomes.iter().enumerate() {
+                        over(
+                            &mut problems,
+                            Some(*line),
+                            format!("## Done when outcome {}", n + 1),
+                            *words,
+                            OUTCOME_WORDS,
+                            "words",
+                        );
+                    }
+                    over(
+                        &mut problems,
+                        self.starts.get(&section).copied(),
+                        "## Done when".into(),
+                        outcomes.len(),
+                        OUTCOMES,
+                        "outcomes",
+                    );
+                }
+                _ => {}
+            }
         }
+        // Outside states keep their own line shape (#479); they count only toward the total.
+        let mut fence = None;
+        for line in self
+            .section(Section::OutsideStates)
+            .unwrap_or_default()
+            .lines()
+        {
+            let fenced = fence.is_some();
+            track_fence(line, &mut fence);
+            let trimmed = line.trim_start();
+            if !(fenced || fence.is_some() || trimmed.starts_with(['#', '|'])) {
+                approved_words += line.split_whitespace().count();
+            }
+        }
+        over(
+            &mut problems,
+            None,
+            "The text above ---".into(),
+            approved_words,
+            APPROVED_WORDS,
+            "words",
+        );
         problems
     }
 }

@@ -217,6 +217,21 @@ valid. [The planning vectors](../conformance/vectors/planning/spec-readability.j
 exemption. The planner brief asks for an Intent shaped as an outcome sentence with the issue link, the reason as 2
 to 4 bullets and one boundary line, and for Done-when outcomes whose first line reads alone.
 
+**Proposed (#581).** At the same steps, under the same exemptions, the approved text also has length limits. Each
+has a target and a refusal limit 10% above it:
+
+| Part | Target | Refused above |
+|---|---|---|
+| `## Intent` | 100 words | 110 words |
+| One Done-when outcome, with its continuation lines and sub-list | 60 words | 66 words |
+| `## Done when` | 10 outcomes | 11 outcomes |
+| All text above `---`, `## Outside states` included | 600 words | 660 words |
+
+Words are counted as for #524. The limits are fixed: they do not depend on signals or on `size`, because the planner
+can add signals and no diff exists at `plan`. The refusal names the section or outcome, the count and the limit, and
+asks to aim for the target by cutting text or moving detail below `---`. The planning and readability vectors pin
+each limit at and over it.
+
 Sort a choice by what someone who uses the change can see, not by whether the work is product or platform work. A
 **behavior choice** changes what a user, an API caller, another team or a CI job can see, or the owner answered it. An
 **implementation choice** has one clear answer that only the code shows.
