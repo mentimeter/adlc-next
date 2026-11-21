@@ -1905,6 +1905,7 @@ impl Engine {
             match choice.as_str() {
                 "retry" => {
                     st.flail.remove(step);
+                    st.nudges.remove(step);
                     st.setup_refusals.remove(step);
                     st.waits.remove(step);
                 }
