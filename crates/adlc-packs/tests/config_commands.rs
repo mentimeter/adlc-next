@@ -110,3 +110,35 @@ fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
     assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn check_refuses_static_check_overrides_the_runner_refuses() {
+    for (command, reason) in [("cargo clippy *", "'*'"), ("A=1", "no program")] {
+        let text = json!({"staticChecks":{"rust/clippy": command}}).to_string();
+        let error = check_test_settings(&text).expect_err("invalid override must be refused");
+        assert!(error.message.contains(".adlc/config.json"), "{error}");
+        assert!(
+            error.message.contains("staticChecks.rust/clippy"),
+            "{error}"
+        );
+        assert!(error.message.to_lowercase().contains(reason), "{error}");
+        assert!(error.next.contains("staticChecks.rust/clippy"), "{error}");
+        assert!(error.next.contains("script"), "{error}");
+    }
+    let text = json!({"staticChecks":{"rust/clippy": 5}}).to_string();
+    let error = check_test_settings(&text).expect_err("a non-string override must be refused");
+    assert!(
+        error.message.contains("staticChecks.rust/clippy"),
+        "{error}"
+    );
+}
+
+#[test]
+fn check_accepts_static_check_overrides_the_runner_accepts() {
+    let text = json!({"staticChecks":{
+        "typescript/typecheck":"node lint.js {files}",
+        "rust/clippy":"cargo clippy -- \"-D warnings\""
+    }})
+    .to_string();
+    assert!(check_test_settings(&text).is_ok());
+}

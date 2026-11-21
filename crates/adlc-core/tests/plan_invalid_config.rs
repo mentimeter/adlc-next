@@ -48,3 +48,34 @@ fn assert_plan_refuses(test: serde_json::Value, label: &str, field: &str, reason
     assert!(message.contains(field), "{reply}");
     assert!(message.contains(reason), "{reply}");
 }
+
+#[test]
+fn plan_refuses_invalid_static_check_override_before_freezing() {
+    let mut model = Model::builtin("static-check-glob");
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows as text"}),
+    ));
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let config = json!({
+        "signing":{"mode":"unsigned"},
+        "test":{"command":"node test"},
+        "staticChecks":{"rust/clippy":"cargo clippy *"}
+    })
+    .to_string();
+    std::fs::write(model.repo.join(".adlc/config.json"), &config).unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    support::planning::write_plan(&model.repo, run);
+    let reply = model.one(Call::send("done"));
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/frozen.json"))
+            .exists()
+    );
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(".adlc/config.json"), "{reply}");
+    assert!(message.contains("staticChecks.rust/clippy"), "{reply}");
+    assert!(message.contains("'*'"), "{reply}");
+}

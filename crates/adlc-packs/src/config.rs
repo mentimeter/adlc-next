@@ -85,9 +85,6 @@ fn commands(test: Option<TestSettings>) -> Vec<String> {
 }
 
 pub fn check_test_settings(text: &str) -> Result<(), PackError> {
-    let Some(test) = parse_test_settings(text)? else {
-        return Ok(());
-    };
     let check = |field: &str, command: &str| {
         crate::command::parse(command).map(|_| ()).map_err(|error| {
             PackError::new(
@@ -97,6 +94,31 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
                 ),
             )
         })
+    };
+    // Overrides run through the same runner; key and pack checks stay with their reader.
+    if let Some(overrides) = serde_json::from_str::<Value>(text).ok().and_then(|value| {
+        value
+            .get("staticChecks")
+            .and_then(Value::as_object)
+            .cloned()
+    }) {
+        for (key, command) in &overrides {
+            let field = format!("staticChecks.{key}");
+            match command.as_str() {
+                Some(command) => check(&field, command)?,
+                None => {
+                    return Err(PackError::new(
+                        format!(".adlc/config.json: {field} must be a nonempty command string."),
+                        format!(
+                            "Set {field} in .adlc/config.json to a command, or call a repository script, then call done."
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    let Some(test) = parse_test_settings(text)? else {
+        return Ok(());
     };
     check("test.command", &test.command)?;
     for (index, scope) in test.scopes.iter().enumerate() {
