@@ -48,6 +48,28 @@ fn test_packs() -> Result<&'static [adlc_packs::manifest::Pack], Refusal> {
     adlc_packs::manifest::builtin().map_err(|e| Refusal::new("not-ready", e.message, e.next))
 }
 
+/// `wide-change` for a diff from `base`. Without a base, only the diff's own manifests count.
+fn wide_signal(
+    top: &Path,
+    base: Option<&str>,
+    diff: &Diff,
+    rules: &RepoRules,
+) -> Result<Option<Signal>, Refusal> {
+    let is_test = test_path_matcher()?;
+    let manifests = match base {
+        Some(base) => adlc_signals::manifests(top, base, diff),
+        None => Some(adlc_signals::manifest_dirs(
+            diff.files.iter().map(|f| f.path.as_str()),
+        )),
+    };
+    Ok(adlc_signals::wide_change(
+        diff,
+        rules,
+        &is_test,
+        manifests.as_ref(),
+    ))
+}
+
 pub(crate) fn test_path_matcher() -> Result<impl Fn(&str) -> bool, Refusal> {
     let packs = test_packs()?;
     Ok(move |path: &str| packs.iter().any(|pack| pack.is_test(path)))
@@ -1199,7 +1221,13 @@ pub(crate) fn start(
         if !existing_test_change_details(&diff)?.is_empty() {
             signals.merge([existing_test_signal()]);
         }
-        let outcome = adlc_signals::diff_rules(&diff, &rules);
+        let mut outcome = adlc_signals::diff_rules(&diff, &rules);
+        outcome.raised.extend(wide_signal(
+            &repo.top,
+            work["base"].as_str(),
+            &diff,
+            &rules,
+        )?);
         Some((diff, outcome))
     } else {
         None
@@ -1365,6 +1393,9 @@ pub(crate) fn after_judgment(
         adlc_signals::mark_generated(&repo.top, base, &mut diff);
     }
     let mut outcome = adlc_signals::diff_rules(&diff, &rules);
+    outcome
+        .raised
+        .extend(wide_signal(&repo.top, base, &diff, &rules)?);
     outcome.undecided.retain(|u| {
         !run.signals
             .iter()

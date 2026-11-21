@@ -2,7 +2,7 @@
 use crate::{FileChange, Status};
 use serde_json::Value;
 
-const LOCKFILES: &[&str] = &[
+pub(super) const LOCKFILES: &[&str] = &[
     "Cargo.lock",
     "package-lock.json",
     "npm-shrinkwrap.json",

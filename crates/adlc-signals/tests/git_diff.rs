@@ -777,7 +777,7 @@ fn deletions_do_not_turn_missing_modes_into_mode_changes() {
         assert!(!diff.files[0].mode_changed, "{path}");
         let rules = RepoRules {
             sensitive: vec!["auth/**".into()],
-            trust_root: vec![],
+            ..RepoRules::default()
         };
         let outcome = diff_rules(&diff, &rules);
         assert!(outcome.undecided.is_empty());

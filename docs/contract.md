@@ -307,7 +307,7 @@ The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_t
 
 ## 5. Signals
 
-**Proposed (#23).** Until the contract-change, wide-change and ui-change signals exist, rules add reviewers to an
+**Proposed (#23).** Until the contract-change and ui-change signals exist, rules add reviewers to an
 already scheduled review step. `contract` matches `**/migrations/**`, `**/migrate/**`, `**/openapi.*`, `**/swagger.*`,
 `**/*.proto`, `**/*.graphql`, `**/*.graphqls` and `**/*.avsc`, plus repository contract paths. `accessibility` matches
 `**/*.tsx`, plus repository UI paths. Built-in patterns ignore ASCII case; repository patterns keep case.
@@ -326,7 +326,7 @@ Identifiers of the starting list (**decided**):
 | `sensitive-code` | reviewer `security`, `premortem`, `plan-approval`, `second-opinion` |
 | `contract-change` | reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `split-offer`, `premortem`, reviewer `spec-diff` |
+| `wide-change` (**Proposed #588**) | `review` with reviewer `spec-diff`; `split-offer` and `premortem` join once they are built |
 | `removal` | `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
@@ -374,6 +374,13 @@ Rules (**decided**):
   special case: the test command still runs in `build`. Any other edit, a rename, a binary file, a mode or symlink
   change follows the normal rules. Code in the same diff still raises `behavior-change`. The request judgment asks
   whether the request changes behavior rather than only docs, formatting, copy or dependency versions.
+- **Proposed (#588).** The core and the gate raise `wide-change` from the diff when it has more than 500 changed
+  lines, more than 20 files, or more than 3 modules. Tests (by the packs' `testFiles`), docs, lockfiles, generated
+  files and exempt run data are not counted. Changed lines are the removed and added lines of each file's changed
+  region; a binary file adds none. A module is the nearest folder that holds a `package.json` or `Cargo.toml` in the
+  run base or the diff, or the root when only the root holds one, or else the path's first folder; a rename counts
+  both sides. If the manifests cannot be read, the signal is added. `signals.wide-change` in the repository config
+  can lower each limit, never raise it (§12). `size` is `deep` with `wide-change`.
 - **Proposed (#586).** The core reads `linguist-generated` from the `.gitattributes` files of the run's base, never
   from the branch, so a mark the branch adds counts only after it merges. A `.gitattributes` file is never generated.
   If the marks cannot be read, no path is generated. A marked path counts as generated only when the same diff also
@@ -3396,6 +3403,8 @@ refuse `config` with the key and its fix.
 **Proposed (#5).** `.adlc/config.json` may hold `"signals": {"sensitive-code": {"paths": []},
 "trust-root-change": {"paths": []}}`. Patterns use the path globs. Listed paths only add; built-in
 trust roots cannot be removed. The core uses both the config at the run's base and the working tree.
+**Proposed (#588).** `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`, each
+an integer from 1 to 100000 and each optional. The lowest of the base, working and built-in values applies.
 
 The run base must be a commit. Another object type, which only a changed saved base can produce, refuses
 `signals-diff` and names starting a new run.
