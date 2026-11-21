@@ -2382,7 +2382,7 @@ impl Engine {
                     {
                         use adlc_models::Provider;
                         let listed =
-                            provider.lists_with_deadline(&resolution.model, catalogue_deadline);
+                            provider.lists_for_dispatch(&resolution.model, catalogue_deadline);
                         let non_language = listed == Some(true)
                             && provider.lists_as_non_language_with_deadline(
                                 &resolution.model,
@@ -2403,27 +2403,21 @@ impl Engine {
                                     Some(catalogue_deadline),
                                 )
                             })
-                        {
-                            adlc_models::call::record_dispatch_fallback(
+                            && adlc_models::call::record_dispatch_fallback(
                                 &provider,
                                 &state_dir.join("log.jsonl"),
                                 step.as_str().expect("dispatch step"),
                                 &resolution,
                                 &candidate,
                             )
-                            .map_err(|error| {
-                                Refusal::new(
-                                    "provider-log",
-                                    error.to_string(),
-                                    "Make the run folder writable, then call next.",
-                                )
-                            })?;
+                            .is_ok()
+                        {
                             dispatch = candidate.dispatch(&brief, harness.as_ref());
-                            let fallback = format!(
+                            let fallback = provider.scrub(&format!(
                                 "Fallback: {} ({} not listed by the gateway catalogue).",
                                 candidate.model.as_str(),
                                 resolution.model.as_str()
-                            );
+                            ));
                             note = Some(match note {
                                 Some(note) => format!("{note} {fallback}"),
                                 None => fallback,

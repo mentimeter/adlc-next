@@ -15,6 +15,8 @@ const CATALOGUE_TIMEOUT: Duration = Duration::from_secs(10);
 // Values identify models explicitly listed as non-language. Older catalogues omit type.
 type Catalogue = Result<BTreeMap<String, bool>, ProviderError>;
 static CATALOGUES: OnceLock<Mutex<BTreeMap<String, Catalogue>>> = OnceLock::new();
+// A short dispatch deadline must not poison discovery for callers with longer budgets.
+static DISPATCH_TIMEOUTS: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
 pub struct GatewayProvider {
     key: ApiKey,
@@ -94,7 +96,8 @@ impl GatewayProvider {
         keys
     }
 
-    fn scrub(&self, text: &str) -> String {
+    /// Remove provider keys from text before exposing it to a caller.
+    pub fn scrub(&self, text: &str) -> String {
         self.keys()
             .into_iter()
             .fold(text.to_owned(), |text, key| key.scrub(&text))
@@ -111,6 +114,34 @@ impl GatewayProvider {
     pub fn catalogue(&self) -> Result<BTreeSet<String>, ProviderError> {
         self.catalogue_entries()
             .map(|entries| entries.into_keys().collect())
+    }
+
+    /// Bound packet discovery without caching its deadline failure for other callers.
+    pub fn lists_for_dispatch(&self, model: &ModelId, deadline: Instant) -> Option<bool> {
+        let timeouts = DISPATCH_TIMEOUTS.get_or_init(|| Mutex::new(BTreeSet::new()));
+        if timeouts
+            .lock()
+            .expect("dispatch timeout lock")
+            .contains(&self.base)
+        {
+            // A longer discovery may since have populated the shared cache.
+            let cache = CATALOGUES.get()?.try_lock().ok()?;
+            return cache
+                .get(&self.base)?
+                .as_ref()
+                .ok()
+                .map(|entries| entries.contains_key(model.as_str()));
+        }
+        let result = self.catalogue_entries_until(Some(deadline));
+        if result.is_err() && Instant::now() >= deadline {
+            timeouts
+                .lock()
+                .expect("dispatch timeout lock")
+                .insert(self.base.clone());
+        }
+        result
+            .ok()
+            .map(|entries| entries.contains_key(model.as_str()))
     }
 
     fn catalogue_entries(&self) -> Catalogue {
@@ -152,7 +183,7 @@ impl GatewayProvider {
             return Err(timeout());
         }
         let result = self.fetch_catalogue(deadline);
-        if result.is_err() || deadline.is_none_or(|deadline| Instant::now() < deadline) {
+        if deadline.is_none_or(|deadline| Instant::now() < deadline) {
             cache.insert(self.base.clone(), result.clone());
         }
         result

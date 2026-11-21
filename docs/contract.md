@@ -1727,10 +1727,12 @@ tools. The core calls it, not the main agent, at three points:
   the harness uses gateway naming, and a gateway key is available, check the resolved model against the gateway catalogue.
   If it is missing or non-language, use the first listed language candidate of the same strength, preserving the reviewer
   family ordering and role effort. If none is listed or discovery is unavailable, keep the resolved model. Discovery has
-  a two-second deadline from packet build and caches failures. Provider-prefix dispatches and pinned roles make no check.
-  Append `Fallback: <to> (<from> not listed by the gateway catalogue).` to any existing dispatch note. Record a scrubbed
-  `model-fallback` event with the step, role, from, to and reason `not listed`; skip it when the last such event for the
-  step and role has the same from and to. Verifier and fixer models can change at dispatch time, shown in the note and log.
+  a two-second deadline from packet build. A dispatch timeout is remembered for dispatches only; other discovery can retry.
+  Discovery failures within the caller's deadline are cached. Provider-prefix dispatches and pinned roles make no check.
+  Append a scrubbed `Fallback: <to> (<from> not listed by the gateway catalogue).` to any existing dispatch note. Record a
+  scrubbed `model-fallback` event with the step, role, from, to and reason `not listed`; skip it when the last such event
+  for the step and role has the same from and to. If the event cannot be saved, keep the original dispatch. Verifier and
+  fixer models can change at dispatch time, shown in the note and log.
 
 **Proposed (#361).** A pinned judge uses the gateway. Otherwise, for signals and chat approval, when both `ADLC_JUDGE_URL` and
 `ADLC_JUDGE_API_KEY` are set, the judge posts to the System One endpoint at `<base>/v1/systemone` without a catalogue check.
