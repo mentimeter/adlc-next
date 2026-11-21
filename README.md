@@ -52,4 +52,4 @@ a comment only when none can be edited.
 - [`release/`](release): distribution tooling.
 
 [Getting started](docs/getting-started.md) · [Contract](docs/contract.md) · [Decisions](docs/decisions/README.md) ·
-[Agent rules](AGENTS.md) · [Notice](NOTICE.md)
+[Contributing](CONTRIBUTING.md) · [Agent rules](AGENTS.md) · [Notice](NOTICE.md)
