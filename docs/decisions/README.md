@@ -31,3 +31,4 @@ here says why. A newer record replaces an older one where they disagree.
 - [A run for existing work](0324-existing-work.md)
 - [The planner's model finds concerns in a request](0440-request-concerns.md)
 - [GitHub CLI as a credential source](0511-gh-credential-lookup.md)
+- [Signals add work by risk and by amount](0584-amount-signals.md)
