@@ -379,6 +379,73 @@ fn step_cells_show_exact_percentages_and_phases() {
 }
 
 #[test]
+fn percentage_padding_matches_the_widest_displayed_percentage() {
+    for (larger, expected) in [
+        (9, ["5%", "9%"]),
+        (90, [" 5%", "90%"]),
+        (100, ["  5%", "100%"]),
+    ] {
+        let mut view = snapshot();
+        view.runs.truncate(3);
+        for (row, done) in view.runs.iter_mut().zip([5, larger]) {
+            row.progress = Progress { done, total: 100 };
+            row.step.as_mut().unwrap().label = "P1".into();
+        }
+        view.runs[2].progress = Progress {
+            done: 100,
+            total: 0,
+        };
+        let mut hidden = view.runs[0].clone();
+        hidden.state = State::Done;
+        hidden.group = "done";
+        hidden.progress = Progress {
+            done: 100,
+            total: 100,
+        };
+        view.runs.push(hidden);
+        for (group, count) in view.groups.iter_mut().zip([1, 2, 0, 0, 0]) {
+            group.count = count;
+        }
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, 120, style);
+            let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+            let header = &lines[0];
+            let phase_col = width::display_width(&header[..header.find("Phase").unwrap()]);
+            let separator = if style.emoji { '·' } else { '|' };
+            let mut label_columns = vec![];
+            for (row, percent) in view.runs.iter().zip(expected) {
+                let line = lines
+                    .iter()
+                    .find(|line| line.starts_with(render::state_symbol(row.state, style.emoji)))
+                    .unwrap();
+                let start = line
+                    .char_indices()
+                    .find(|(byte, _)| width::display_width(&line[..*byte]) == phase_col)
+                    .unwrap()
+                    .0;
+                assert!(
+                    line[start..].starts_with(&format!("{percent} {separator} P1")),
+                    "{line}\n{header}"
+                );
+                label_columns.push(width::display_width(&line[..line.find("P1").unwrap()]));
+            }
+            assert_eq!(label_columns[0], label_columns[1], "{text}");
+        }
+    }
+}
+
+#[test]
 fn progress_floors_clamps_and_leaves_zero_total_blank() {
     let mut view = snapshot();
     view.runs[1].progress = Progress {
@@ -1400,6 +1467,83 @@ fn narrow_layout_shortens_request_before_repo_and_keeps_branch() {
 }
 
 #[test]
+fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
+    let mut view = snapshot();
+    view.runs.truncate(2);
+    view.groups[1].count = 1;
+    view.groups[2].count = 0;
+    view.groups[3].count = 0;
+    view.runs[0].branch = Some(format!("feature/{}", "x".repeat(24)));
+    for row in &mut view.runs {
+        row.repo = "repo-one".into();
+        row.step.as_mut().unwrap().label = "P7 (PR)".into();
+    }
+    let mut failed = view.runs[1].clone();
+    failed.n = 3;
+    failed.state = State::Failed;
+    failed.branch = Some("main".into());
+    failed.step.as_mut().unwrap().label = "P3 (Guardrails)".into();
+
+    for style in [
+        PLAIN,
+        STYLED,
+        Style {
+            emoji: false,
+            ..PLAIN
+        },
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        view.runs.truncate(2);
+        view.groups[1].count = 1;
+        for added in [false, true] {
+            if added {
+                view.runs.push(failed.clone());
+                view.groups[1].count = 2;
+            }
+            let text = render::table(&view, 80, style);
+            let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+            let header = &lines[0];
+            assert!(
+                header.contains("#") && header.contains("Repo") && header.contains("Branch"),
+                "{text}"
+            );
+            let repo_col = width::display_width(&header[..header.find("Repo").unwrap()]);
+            for row in &view.runs {
+                let line = lines
+                    .iter()
+                    .find(|line| line.starts_with(render::state_symbol(row.state, style.emoji)))
+                    .unwrap();
+                let repo = line.find("rep").expect("repository name is visible");
+                assert_eq!(
+                    width::display_width(&line[..repo]),
+                    repo_col,
+                    "{line}\n{header}"
+                );
+                assert!(width::display_width(line) <= 80, "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repo_header_fits_at_the_smallest_possible_width() {
+    for cols in 14..=80 {
+        let cells = render::layout(cols).cells;
+        assert!(cells[2] >= 4, "{cols}: {cells:?}");
+        let occupied = cells.iter().sum::<usize>()
+            + cells
+                .iter()
+                .filter(|width| **width > 0)
+                .count()
+                .saturating_sub(1);
+        assert!(occupied <= cols, "{cols}: {cells:?}");
+    }
+}
+
+#[test]
 fn blank_line_before_nonempty_groups_but_not_footer() {
     let mut view = snapshot();
     view.runs[0].state = State::Abandoned;
@@ -1564,4 +1708,199 @@ fn dropped_columns_give_their_space_back_to_repo_and_request() {
         "{row}"
     );
     assert!(width::display_width(row) <= 60, "{row}");
+}
+
+#[test]
+fn in_step_width_matches_the_displayed_clock() {
+    let cases = [
+        (State::Waiting, NOW, NOW - 60_000, None, false, "1m"),
+        (State::Waiting, NOW, NOW + 60_000, None, false, "0s"),
+        (State::Waiting, NOW, 0, None, false, "--"),
+        (State::Done, NOW, NOW - 65 * 60_000, None, false, "--"),
+        (
+            State::Done,
+            NOW,
+            NOW - 65 * 60_000,
+            Some(NOW),
+            false,
+            "1h 5m",
+        ),
+        (
+            State::Done,
+            NOW,
+            NOW - 60_000,
+            Some(NOW - 120_000),
+            false,
+            "0s",
+        ),
+        (State::Waiting, NOW, 0, None, true, "session gone"),
+        (State::Done, NOW, 0, None, true, "session gone"),
+        (
+            State::Waiting,
+            u64::MAX,
+            1,
+            None,
+            false,
+            "213503982334d 14h",
+        ),
+        (
+            State::Done,
+            u64::MAX,
+            1,
+            Some(u64::MAX),
+            false,
+            "213503982334d 14h",
+        ),
+        (
+            State::Waiting,
+            u64::MAX,
+            u64::MAX - 60_000,
+            None,
+            false,
+            "1m",
+        ),
+    ];
+    for (state, now, since, finished, gone, expected) in cases {
+        let mut view = snapshot();
+        view.now = now;
+        view.runs.truncate(1);
+        let row = &mut view.runs[0];
+        row.state = state;
+        row.group = state.group();
+        row.branch = Some("feature/full-branch".into());
+        row.times.step_since = since;
+        row.times.finished = finished;
+        row.session.gone = Some(gone);
+        for group in &mut view.groups {
+            group.count = usize::from(group.id == state.group());
+        }
+        // Neither a missing group nor a zero-count group renders its rows.
+        let mut hidden = view.runs[0].clone();
+        hidden.group = "unlisted";
+        hidden.session.gone = Some(true);
+        view.runs.push(hidden.clone());
+        hidden.group = if state == State::Done {
+            "waiting"
+        } else {
+            "done"
+        };
+        hidden.session.gone = Some(false);
+        hidden.times.step_since = 1;
+        view.runs.push(hidden);
+
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, 160, style);
+            let lines: Vec<_> = text.lines().map(visible).collect();
+            let header = &lines[0].0;
+            let clock_col = width::display_width(&header[..header.find("In step").unwrap()]);
+            let cost_col = width::display_width(&header[..header.find("Cost").unwrap()]);
+            assert_eq!(cost_col - clock_col - 1, expected.len().max(7), "{text}");
+            let rows: Vec<_> = lines
+                .iter()
+                .filter(|(line, _)| line.starts_with(render::state_symbol(state, style.emoji)))
+                .collect();
+            assert_eq!(rows.len(), 1, "{text}");
+            let line = &rows[0].0;
+            let start = line.find(expected).unwrap();
+            assert_eq!(width::display_width(&line[..start]), clock_col, "{text}");
+            assert!(line[start..].starts_with(&format!("{expected} ")), "{text}");
+            assert!(line.contains("feature/full-branch"), "{text}");
+            assert!(lines.iter().all(|(line, moves)| {
+                width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
+            }));
+        }
+    }
+}
+
+#[test]
+fn in_step_header_reserves_width_without_rows() {
+    let mut view = snapshot();
+    view.runs.clear();
+    for group in &mut view.groups {
+        group.count = 0;
+    }
+    let text = render::table(&view, 120, PLAIN);
+    let header = text.lines().next().unwrap();
+    let clock = header.find("In step").unwrap();
+    let cost = header.find("Cost").unwrap();
+    assert_eq!(width::display_width(&header[clock..cost]) - 1, 7);
+}
+
+#[test]
+fn in_step_uses_the_widest_row_and_stays_bounded_at_narrow_widths() {
+    let mut view = snapshot();
+    view.now = u64::MAX;
+    for row in &mut view.runs {
+        row.repo = "repo".into();
+        row.branch = Some("feature/full-branch".into());
+        row.times.step_since = u64::MAX - 60_000;
+    }
+    view.runs[1].session.gone = Some(true);
+    view.runs[2].times.step_since = 1;
+    view.runs[3].times.step_since = u64::MAX;
+    view.runs[4].times.step_since = 0;
+    view.runs[5].times.finished = Some(u64::MAX);
+    let clocks = ["1m", "session gone", "213503982334d 14h", "0s", "--", "1m"];
+
+    for cols in [25, 27, 40, 60, 80, 120, 160, usize::MAX] {
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, cols, style);
+            let lines: Vec<_> = text.lines().map(visible).collect();
+            let header = &lines[0].0;
+            if cols >= 27 {
+                assert!(header.contains("Repo"), "{cols}: {text}");
+            }
+            if let (Some(clock), Some(cost)) = (header.find("In step"), header.find("Cost")) {
+                assert_eq!(
+                    width::display_width(&header[clock..cost]) - 1,
+                    "213503982334d 14h".len(),
+                    "{cols}: {text}"
+                );
+            }
+            for (row, clock) in view.runs.iter().zip(clocks) {
+                let line = &lines
+                    .iter()
+                    .find(|(line, _)| {
+                        line.starts_with(render::state_symbol(row.state, style.emoji))
+                    })
+                    .unwrap()
+                    .0;
+                assert!(line.contains("feature/full-branch"), "{cols}: {line}");
+                if let Some(header_clock) = header.find("In step") {
+                    let clock_col = width::display_width(&header[..header_clock]);
+                    let start = line.find(clock).unwrap();
+                    assert_eq!(
+                        width::display_width(&line[..start]),
+                        clock_col,
+                        "{cols}: {line}"
+                    );
+                }
+            }
+            let limit = cols.min(render::MAX_COLUMNS);
+            assert!(
+                lines.iter().all(|(line, moves)| {
+                    width::display_width(line) <= limit && moves.iter().all(|col| *col <= limit)
+                }),
+                "{cols}: {text}"
+            );
+        }
+    }
 }

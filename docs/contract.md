@@ -2132,6 +2132,9 @@ it scrolls, waiting runs stay at the top when space permits.
 
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
+- The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
+  columns or seven rows, or when the selected row and candidate waiting rows, with their group title, header and
+  intervening lines, do not fit. It also omits them when they would leave a row without its group title and header.
 - Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
   column headers are dimmed. Table output keeps one header at the top.
 - When the view scrolls, the selected row's group title and column header stay above its first visible row. The view
@@ -2139,10 +2142,8 @@ it scrolls, waiting runs stay at the top when space permits.
 - The live view ends with these lines, from top to bottom:
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
   2. The keys: `<N> runs | Enter to open | w wait | / find | a all | x stop | q quit`.
-  3. `Last updated: <age>`. The age is the time since the last successful refresh, in whole units: `1 second`,
-     `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
-- A screen of three rows drops the last line. A screen of two rows keeps only the keys. A screen of one row shows only
-  the table. While a question is open, a screen of two rows or fewer shows only the question.
+- A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
+  of two rows or fewer shows only the question.
 
 | Key | Effect |
 |---|---|
@@ -2184,8 +2185,10 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
-- Narrow terminals shorten Request first, then Repo. Then they drop Step, In step, Phase and `#`, in that order.
-  Space freed by a dropped column goes to Repo, up to 12 cells, and then to Request.
+- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Step, In step, Phase
+  and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop these columns only
+  when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12 cells, and then to
+  Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
 - Repo and Request are cut at the end with `…`. In ASCII mode the mark is `~`.
@@ -2218,7 +2221,7 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
-`  5% · P4 (Build)`.
+`5% · P4 (Build)`.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 [`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
@@ -2235,10 +2238,12 @@ The phase label is fixed for each step. It does not depend on which steps the ru
 `P0` is the request and `P6` the certificate. Neither is a step, so neither appears in the column. A step with no
 phase shows `P?`.
 
-- The percentage is capped at 100 and rounded down. It is left-padded with spaces to three characters.
+- The percentage is capped at 100 and rounded down. It is left-padded to match the widest displayed percentage.
+  In the live view, only rows retained after screen clipping count for this padding.
 - With `--ascii`, `TERM=dumb` or a non-UTF-8 locale, `|` replaces `·`.
-- A zero total, a missing step or an empty schedule leaves the whole cell blank.
-- The widest visible cell sets the column width. The header takes at least five cells.
+- A zero total, a missing step or an empty schedule leaves the whole cell blank and does not affect the padding.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least five cells.
 
 **The Step column.** Step shows the current step's id, such as `premortem` or `second-opinion`. It is blank when the
 Phase cell is blank. The widest visible id sets the column width. The header takes at least four cells.
@@ -2277,6 +2282,8 @@ Phase cell is blank. The widest visible id sets the column width. The header tak
 **The In step column.**
 
 - It shows the elapsed time since `stepSince`, or `--` when that is unknown.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least seven cells.
 - Finished rows use their finish time, or `--` without one.
 - Open-run time turns yellow at 20 minutes and red at 60 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
