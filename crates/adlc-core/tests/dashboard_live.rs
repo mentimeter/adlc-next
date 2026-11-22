@@ -555,17 +555,50 @@ fn open_command_rejects_text_that_terminal_cleaning_would_change() {
         assert!(live::open_command(&path).is_none());
 
         let mut argument = row(1, State::Working);
-        argument
-            .open
-            .as_mut()
-            .unwrap()
-            .command
-            .push(format!("arg{control}value"));
+        argument.open.as_mut().unwrap().command[2] = format!("session{control}value");
         assert!(live::open_command(&argument).is_none());
     }
     let mut safe = row(1, State::Working);
-    safe.open.as_mut().unwrap().command.push("café 🦀".into());
+    safe.open.as_mut().unwrap().command[2] = "café 🦀".into();
     assert!(live::open_command(&safe).unwrap().contains("'café 🦀'"));
+}
+
+#[test]
+fn open_command_rejects_invalid_session_commands() {
+    let too_long = "s".repeat(513);
+    // Even if validation regresses, an absent working directory prevents launching a program.
+    let missing = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dashboard-invalid-open-missing");
+    assert!(!missing.exists());
+    for args in [
+        vec!["different-program", "--session", "session-1"],
+        vec!["opencode", "--other", "session-1"],
+        vec!["opencode", "--session", "session-1", "extra"],
+        vec!["opencode", "--session"],
+        vec!["opencode", "--session", ""],
+        vec!["opencode", "--session", "-invalid"],
+        vec!["opencode", "--session", "bad\nvalue"],
+        vec!["opencode", "--session", too_long.as_str()],
+    ] {
+        let mut candidate = row(1, State::Working);
+        let open = candidate.open.as_mut().unwrap();
+        open.command = args.iter().map(|s| (*s).to_owned()).collect();
+        open.cwd = missing.clone();
+        assert!(live::open_command(&candidate).is_none(), "{args:?}");
+        let error = live::open_session(&candidate).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            std::io::ErrorKind::InvalidInput,
+            "{args:?}: {error}"
+        );
+    }
+}
+
+#[test]
+fn open_session_rejects_unexpected_program_before_launch() {
+    let mut candidate = row(1, State::Working);
+    candidate.open.as_mut().unwrap().command[0] = "dashboard-synthetic-unavailable-program".into();
+    let error = live::open_session(&candidate).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 #[test]

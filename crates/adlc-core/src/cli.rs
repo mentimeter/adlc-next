@@ -180,7 +180,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                                 println!("{command}");
                                 return Ok(0);
                             }
-                            eprintln!("No session or worktree is available for row {number}.");
+                            eprintln!(
+                                "No usable session command is available for row {number}. Check the run's session and worktree."
+                            );
                             return Ok(1);
                         }
                         return Ok(match crate::dashboard::live::open_session(row) {

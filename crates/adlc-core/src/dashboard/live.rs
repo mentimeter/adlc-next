@@ -1,5 +1,5 @@
 //! Unix live dashboard. The terminal guard restores the saved mode on every return.
-use super::{Dashboard, Row};
+use super::{Dashboard, Open, Row};
 use std::{io, path::Path};
 
 /// The live UI needs both ends of an interactive, ANSI-capable Unix terminal.
@@ -7,9 +7,27 @@ pub fn available(stdin: bool, stdout: bool, term: Option<&str>) -> bool {
     cfg!(unix) && stdin && stdout && term != Some("dumb")
 }
 
+fn checked_open(row: &Row) -> Option<(&Open, &str)> {
+    let open = row.open.as_ref()?;
+    let [program, flag, session] = open.command.as_slice() else {
+        return None;
+    };
+    if program != "opencode"
+        || flag != "--session"
+        || session.is_empty()
+        || session.starts_with('-')
+        || session.len() > 512
+        || session.chars().any(char::is_control)
+        || super::width::clean(session) != session.as_str()
+    {
+        return None;
+    }
+    Some((open, session))
+}
+
 /// A shell-readable command for a non-interactive caller; never execute this text.
 pub fn open_command(row: &Row) -> Option<String> {
-    let open = row.open.as_ref()?;
+    let (open, _) = checked_open(row)?;
     let cwd = open.cwd.to_str()?;
     if cwd.chars().any(char::is_control)
         || open
@@ -43,16 +61,15 @@ pub fn open_command(row: &Row) -> Option<String> {
 
 /// Open directly with argument boundaries preserved, without a shell.
 pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
-    let open = row
-        .open
-        .as_ref()
-        .ok_or_else(|| io::Error::other("No session or worktree is available for this run"))?;
-    let (program, args) = open
-        .command
-        .split_first()
-        .ok_or_else(|| io::Error::other("No session command is available"))?;
-    std::process::Command::new(program)
-        .args(args)
+    let (open, session) = checked_open(row).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "No valid session command is available. Check the run's session and worktree.",
+        )
+    })?;
+    std::process::Command::new("opencode")
+        .arg("--session")
+        .arg(session)
         .current_dir(&open.cwd)
         .status()
 }

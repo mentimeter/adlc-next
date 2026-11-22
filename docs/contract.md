@@ -1090,8 +1090,10 @@ and says that the live view needs a Unix terminal. This table is for people; scr
 `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned runs. `--ascii` uses an ASCII
 state symbol and shortening mark. These flags can be combined; JSON takes precedence over table output and styling.
 `--open N` opens row N's session on a terminal, or prints its command without executing it when output is not a
-terminal; it cannot be combined with `--once` or `--json`. A table without an interactive terminal also prints a
-copyable open command below each row with a known session and worktree. Commands are not shortened and can wrap.
+terminal; it cannot be combined with `--once` or `--json`. Opening accepts only the fixed OpenCode session command;
+an empty session id, leading `-`, control or directional characters, or an id over 512 bytes makes the command
+unavailable. A table without an interactive terminal also prints a copyable open command below each row with a valid
+session and worktree. Commands are not shortened and can wrap.
 Other arguments, including `--session` and `--run`, are usage errors that name the accepted command. `status` keeps its existing meaning.
 Snapshots write nothing and need no terminal. The live view can stop a run only with a person's confirmation.
 A pipe has no colour or terminal escape bytes. Repository-list
