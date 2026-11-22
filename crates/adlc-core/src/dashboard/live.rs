@@ -363,7 +363,7 @@ mod unix {
         let mut input = io::stdin();
         let mut redraw = true;
         // OpenCode data loads on a worker so a slow server cannot delay keys or redraws.
-        let mut known = opencode::Known::default();
+        let mut known = std::collections::BTreeMap::new();
         let start_loading = |rows: &[super::super::Row]| {
             let ids = opencode::session_ids(rows);
             let (sender, receiver) = mpsc::channel();
@@ -380,8 +380,12 @@ mod unix {
             if let Some(receiver) = &loading {
                 match receiver.try_recv() {
                     Ok(result) => {
-                        known.update(result);
-                        known.apply(&mut view.dashboard.runs);
+                        // No server clears the costs; a missed reply keeps the last known one.
+                        match result {
+                            Some(costs) => known.extend(costs),
+                            None => known.clear(),
+                        }
+                        opencode::apply(&mut view.dashboard.runs, &known);
                         loading = None;
                         redraw = true;
                     }
@@ -437,7 +441,7 @@ mod unix {
             if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
                 match super::super::collect(cwd, list, view.all, now()) {
                     Ok(mut snapshot) => {
-                        known.apply(&mut snapshot.runs);
+                        opencode::apply(&mut snapshot.runs, &known);
                         view.refresh(snapshot);
                         loading = loading.or_else(|| start_loading(&view.dashboard.runs));
                     }

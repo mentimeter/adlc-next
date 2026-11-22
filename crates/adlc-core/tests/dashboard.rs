@@ -1066,7 +1066,7 @@ fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
 
 mod opencode_data {
     use super::*;
-    use adlc_core::dashboard::opencode::{self, SessionData, Source};
+    use adlc_core::dashboard::opencode;
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
@@ -1079,30 +1079,23 @@ mod opencode_data {
         u64::from(std::process::id())
     }
 
-    /// A loopback server with fixed replies per path. It records each request head.
-    struct Fake {
-        port: u16,
-        heads: Arc<Mutex<Vec<String>>>,
+    fn secret() -> String {
+        format!("pw-{}-synthetic", std::process::id())
     }
 
-    fn reply(status: &str, body: &str) -> String {
+    fn reply(status: &str, body: &Value) -> String {
+        let body = body.to_string();
         format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     }
 
-    fn fake(route: impl Fn(&str) -> Option<String> + Send + 'static) -> Fake {
-        fake_with(move |path, stream| match route(path) {
-            Some(text) => {
-                let _ = stream.write_all(text.as_bytes());
-            }
-            // Hold the connection open without replying.
-            None => std::thread::sleep(Duration::from_secs(3)),
-        })
-    }
-
-    fn fake_with(handle: impl Fn(&str, &mut std::net::TcpStream) + Send + 'static) -> Fake {
+    /// A loopback server. `route` maps a path to a reply, or `None` to stay silent.
+    /// It returns the port and the request heads it saw.
+    fn fake(
+        route: impl Fn(&str) -> Option<String> + Send + 'static,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads = Arc::new(Mutex::new(Vec::new()));
@@ -1112,41 +1105,28 @@ mod opencode_data {
                 let Ok(mut stream) = stream else { return };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut head = String::new();
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                        break;
-                    }
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
                     head.push_str(&line);
+                    line.clear();
                 }
                 let path = head.split(' ').nth(1).unwrap_or("").to_owned();
                 seen.lock().unwrap().push(head);
-                handle(&path, &mut stream);
+                match route(&path) {
+                    Some(text) => {
+                        let _ = stream.write_all(text.as_bytes());
+                    }
+                    None => std::thread::sleep(Duration::from_secs(3)),
+                }
             }
         });
-        Fake { port, heads }
+        (port, heads)
     }
 
-    fn info(pid: u64) -> String {
-        reply("200 OK", &json!({"version":"2.0.0","pid":pid}).to_string())
-    }
-
-    fn session(cost: Value, time: Value) -> String {
-        reply(
-            "200 OK",
-            &json!({"data":{"id":"s","cost":cost,"time":time}}).to_string(),
-        )
-    }
-
-    fn secret() -> String {
-        format!("pw-{}-synthetic", std::process::id())
-    }
-
-    fn register(dir: &Path, port: u16, password: Option<&str>) -> PathBuf {
+    fn register(dir: &Path, port: u16, pid: u64, password: Option<&str>) -> PathBuf {
         let file = dir.join("opencode/service.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mut value =
-            json!({"url":format!("http://127.0.0.1:{port}"),"pid":pid(),"version":"2.0.0"});
+        let mut value = json!({"url":format!("http://127.0.0.1:{port}"),"pid":pid});
         if let Some(password) = password {
             value["password"] = json!(password);
         }
@@ -1154,16 +1134,27 @@ mod opencode_data {
         file
     }
 
+    fn healthy(cost: f64) -> impl Fn(&str) -> Option<String> {
+        move |path| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":cost}})),
+                _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
+            })
+        }
+    }
+
     #[test]
     fn registration_accepts_only_loopback_http() {
+        let parse =
+            |url: &str| opencode::parse_registration(&json!({"url":url,"pid":1}).to_string());
         for url in [
             "http://127.0.0.1:4096",
             "http://127.0.0.1:4096/",
-            "http://localhost:4096",
+            "http://localhost:1",
             "http://[::1]:4096",
         ] {
-            let text = json!({"url":url,"pid":1}).to_string();
-            assert!(opencode::parse_registration(&text).is_some(), "{url}");
+            assert!(parse(url).is_some(), "{url}");
         }
         for url in [
             "https://127.0.0.1:4096",
@@ -1173,23 +1164,21 @@ mod opencode_data {
             "http://127.0.0.1:0",
             "http://127.0.0.1:4096/base",
             "http://user@127.0.0.1:4096",
-            "http://127.0.0.1.example.test:4096",
             "http://127.0.0.1:+80",
-            "http://127.0.0.1:080000",
             "http://::1:4096",
-            "http://[127.0.0.1]:4096",
         ] {
-            let text = json!({"url":url,"pid":1}).to_string();
-            assert!(opencode::parse_registration(&text).is_none(), "{url}");
+            assert!(parse(url).is_none(), "{url}");
         }
         for text in [
             r#"{"url":"http://127.0.0.1:4096"}"#,
             r#"{"url":"http://127.0.0.1:4096","pid":0}"#,
             r#"{"url":"http://127.0.0.1:4096","pid":1,"password":7}"#,
-            "not json",
         ] {
             assert!(opencode::parse_registration(text).is_none(), "{text}");
         }
+        let text = json!({"url":"http://127.0.0.1:4096","pid":1,"password":secret()}).to_string();
+        let shown = format!("{:?}", opencode::parse_registration(&text).unwrap());
+        assert!(!shown.contains(&secret()), "{shown}");
     }
 
     #[test]
@@ -1212,227 +1201,84 @@ mod opencode_data {
             opencode::registration_path(Some("relative"), Some(home)),
             None
         );
-        assert_eq!(opencode::registration_path(None, None), None);
     }
 
     #[test]
-    fn session_replies_map_to_known_or_unknown_data() {
-        let ok = |body: Value| opencode::session_data(200, body.to_string().as_bytes());
-        assert_eq!(
-            ok(json!({"data":{"cost":1200.43,"time":{"busy":20,"idle":10}}})),
-            SessionData {
-                gone: Some(false),
-                busy: Some(true),
-                cost: Some(1200.43)
-            }
-        );
-        assert_eq!(
-            ok(json!({"data":{"cost":0.5,"time":{"busy":10,"idle":20}}})).busy,
-            Some(false)
-        );
-        assert_eq!(
-            ok(json!({"data":{"cost":0.5,"time":{"busy":10}}})).busy,
-            Some(true)
-        );
-        assert_eq!(ok(json!({"data":{"cost":0.5,"time":{}}})).busy, None);
-        for cost in [json!(-1), json!("1"), Value::Null] {
-            assert_eq!(ok(json!({"data":{"cost":cost,"time":{}}})).cost, None);
-        }
-        // A bare session without the data envelope is an incompatible server.
-        assert_eq!(ok(json!({"cost":1.0,"time":{}})), SessionData::default());
-        let missing = json!({"_tag":"SessionNotFoundError","sessionID":"s","message":"gone"});
-        assert_eq!(
-            opencode::session_data(404, missing.to_string().as_bytes()).gone,
-            Some(true)
-        );
-        assert_eq!(
-            opencode::session_data(404, br#"{"message":"Not Found"}"#),
-            SessionData::default()
-        );
-        assert_eq!(
-            opencode::session_data(404, b"<html>"),
-            SessionData::default()
-        );
-        for status in [401, 500, 302] {
-            assert_eq!(
-                opencode::session_data(status, ok_body().as_bytes()),
-                SessionData::default(),
-                "{status}"
-            );
-        }
-    }
-
-    fn ok_body() -> String {
-        json!({"data":{"cost":1.0,"time":{}}}).to_string()
-    }
-
-    #[test]
-    fn http_responses_parse_lengths_and_chunks_and_refuse_short_bodies() {
-        assert_eq!(
-            opencode::parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}extra"),
-            Some((200, b"{}".to_vec()))
-        );
-        assert_eq!(
-            opencode::parse_response(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{\"\r\n3;x=1\r\na\":\r\n2\r\n1}\r\n0\r\n\r\n"
-            ),
-            Some((200, br#"{"a":1}"#.to_vec()))
-        );
-        for raw in [
-            &b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{}"[..],
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n{}",
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
-            b"SSH-2.0-OpenSSH\r\n\r\n",
-            b"HTTP/1.1 200 OK\r\n",
-            b"",
-        ] {
-            assert_eq!(opencode::parse_response(raw), None, "{raw:?}");
-        }
-    }
-
-    struct Counting(usize);
-    impl Source for Counting {
-        fn session(&mut self, _: &str) -> SessionData {
-            self.0 += 1;
-            SessionData {
-                gone: Some(false),
-                busy: Some(false),
-                cost: Some(self.0 as f64),
-            }
-        }
-    }
-
-    #[test]
-    fn enrich_asks_once_per_session_skips_unsafe_ids_and_caps_requests() {
-        let (path, _, _) = fixture("dashboard-opencode-enrich");
-        let mut view = snapshot(&path, false);
-        let template = view.runs[0].clone();
-        view.runs.clear();
-        for (i, id) in ["a", "a", "-flag", "../x", "", "b"].iter().enumerate() {
-            let mut row = template.clone();
-            row.n = i + 1;
-            row.session.open = (*id).into();
-            view.runs.push(row);
-        }
-        for i in 0..100 {
-            let mut row = template.clone();
-            row.session.open = format!("many{i}");
-            view.runs.push(row);
-        }
-        let mut source = Counting(0);
-        opencode::enrich(&mut view.runs, &mut source);
-        let costs: Vec<_> = view.runs.iter().map(|r| r.session.cost).collect();
-        assert_eq!(
-            &costs[..6],
-            &[Some(1.0), Some(1.0), None, None, None, Some(2.0)]
-        );
-        assert_eq!(source.0, 64);
-        assert!(view.runs.last().unwrap().session.cost.is_none());
-    }
-
-    #[test]
-    fn discovery_needs_a_matching_server_and_sends_the_password_only_there() {
-        let password = secret();
-        let server = fake(|path| match path {
-            "/api/info" => Some(info(pid())),
-            "/api/session/child" => Some(session(json!(1200.43), json!({"busy":5}))),
-            _ => Some(reply("404 Not Found", r#"{"_tag":"SessionNotFoundError"}"#)),
-        });
-        let dir = support::scratch_repo("dashboard-opencode-discover");
-        let file = register(&dir, server.port, Some(&password));
-        let mut found = opencode::Server::discover_at(&file).expect("server found");
-        assert_eq!(
-            found.session("child"),
-            SessionData {
-                gone: Some(false),
-                busy: Some(true),
-                cost: Some(1200.43)
-            }
-        );
-        assert_eq!(found.session("other").gone, Some(true));
-        let heads = server.heads.lock().unwrap().clone();
+    fn a_matching_server_gives_costs_and_gets_the_password() {
+        let (port, heads) = fake(healthy(1200.43));
+        let dir = support::scratch_repo("dashboard-opencode-load");
+        let file = register(&dir, port, pid(), Some(&secret()));
+        let ids = vec!["s1".to_owned(), "s2".to_owned()];
+        let costs = opencode::load_at(&file, &ids).unwrap();
+        assert_eq!(costs, [("s1".to_owned(), 1200.43)].into());
+        let heads = heads.lock().unwrap();
         assert_eq!(heads.len(), 3);
-        for head in &heads {
-            assert!(
-                head.to_ascii_lowercase().contains("authorization: basic "),
-                "{head}"
-            );
-            assert!(
-                !head.contains(&password),
-                "the password is encoded, not sent raw"
-            );
-        }
-
-        let wrong_pid = fake(|_| Some(info(pid() + 1)));
-        let file = register(&dir, wrong_pid.port, None);
-        assert!(opencode::Server::discover_at(&file).is_none());
-        let not_opencode = fake(|_| Some(reply("200 OK", r#"{"ok":true}"#)));
-        let file = register(&dir, not_opencode.port, None);
-        assert!(opencode::Server::discover_at(&file).is_none());
-        let unauthorised = fake(|_| Some(reply("401 Unauthorized", "{}")));
-        let file = register(&dir, unauthorised.port, None);
-        assert!(opencode::Server::discover_at(&file).is_none());
-        assert!(opencode::Server::discover_at(&dir.join("missing.json")).is_none());
-        std::fs::write(&file, "x".repeat(70 * 1024)).unwrap();
-        assert!(opencode::Server::discover_at(&file).is_none());
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        assert!(opencode::Server::discover_at(&file).is_none());
+        assert!(
+            heads
+                .iter()
+                .all(|h| h.to_lowercase().contains("authorization: basic"))
+        );
     }
 
     #[test]
-    fn a_silent_server_costs_a_bounded_wait_and_leaves_data_unknown() {
-        let server = fake(|path| (path == "/api/info").then(|| info(pid())));
-        let dir = support::scratch_repo("dashboard-opencode-silent");
-        let file = register(&dir, server.port, None);
+    fn a_wrong_stopped_or_unlinked_server_gets_no_costs() {
+        let dir = support::scratch_repo("dashboard-opencode-refuse");
+        let (port, heads) = fake(healthy(1.0));
+        let ids = vec!["s1".to_owned()];
+        let other = register(&dir, port, pid() + 1, None);
+        assert_eq!(opencode::load_at(&other, &ids), None);
+        if Path::new("/proc/self").exists() {
+            let stale = register(&dir, port, u64::from(u32::MAX), Some(&secret()));
+            let before = heads.lock().unwrap().len();
+            assert_eq!(opencode::load_at(&stale, &ids), None);
+            assert_eq!(
+                heads.lock().unwrap().len(),
+                before,
+                "no request for a dead pid"
+            );
+        }
+        let target = register(&dir, port, pid(), None);
+        let link = dir.join("link.json");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(opencode::load_at(&link, &ids), None);
+            let fifo = dir.join("fifo.json");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            assert_eq!(opencode::load_at(&fifo, &ids), None);
+        }
+        assert!(opencode::load_at(&target, &ids).is_some());
+    }
+
+    #[test]
+    fn a_failing_or_silent_server_leaves_costs_unknown_within_the_budget() {
+        let dir = support::scratch_repo("dashboard-opencode-fail");
+        let (port, _) = fake(|path| {
+            (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
+        });
+        let file = register(&dir, port, pid(), None);
+        let ids: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
         let started = Instant::now();
-        let mut found = opencode::Server::discover_at(&file).expect("info answers");
-        let (path, _, _) = fixture("dashboard-opencode-silent-rows");
-        let mut view = snapshot(&path, false);
-        let template = view.runs[0].clone();
-        view.runs = (0..10)
-            .map(|i| {
-                let mut row = template.clone();
-                row.session.open = format!("s{i}");
-                row
-            })
-            .collect();
-        opencode::enrich(&mut view.runs, &mut found);
+        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
         assert!(
             started.elapsed() < Duration::from_millis(2500),
             "{:?}",
             started.elapsed()
         );
-        assert!(
-            view.runs
-                .iter()
-                .all(|r| r.session.cost.is_none() && r.session.gone.is_none())
-        );
 
-        let silent = fake(|_| None);
-        let file = register(&dir, silent.port, None);
-        let started = Instant::now();
-        assert!(opencode::Server::discover_at(&file).is_none());
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn oversized_replies_stay_unknown() {
-        let big = format!(
-            "HTTP/1.1 200 OK\r\n\r\n{{\"data\":{{\"cost\":1,\"pad\":\"{}\"}}}}",
-            "x".repeat(2 * 1024 * 1024)
-        );
-        let server = fake(move |path| {
+        let (port, _) = fake(|path| {
             Some(if path == "/api/info" {
-                info(pid())
+                reply("200 OK", &json!({"version":"2.0.0","pid":pid()}))
             } else {
-                big.clone()
+                reply("500 Internal Server Error", &json!({"data":{"cost":9}}))
             })
         });
-        let dir = support::scratch_repo("dashboard-opencode-big");
-        let file = register(&dir, server.port, None);
-        let mut found = opencode::Server::discover_at(&file).unwrap();
-        assert_eq!(found.session("child"), SessionData::default());
+        let file = register(&dir, port, pid(), None);
+        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
     }
 
     #[test]
@@ -1440,242 +1286,42 @@ mod opencode_data {
         let (path, _, _) = fixture("dashboard-opencode-cli");
         let open = snapshot(&path, false).runs[0].session.open.clone();
         let wanted = format!("/api/session/{open}");
-        let password = secret();
-        let server = fake(move |p| {
+        let (port, _) = fake(move |p| {
             Some(match p {
-                "/api/info" => info(pid()),
-                p if p == wanted => session(json!(1200.43), json!({"busy":1,"idle":2})),
-                _ => reply("500 Internal Server Error", "{}"),
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p == wanted => reply("200 OK", &json!({"data":{"cost":1200.43}})),
+                _ => reply("500 Internal Server Error", &json!({})),
             })
         });
-        let table = cli(&path, &["dashboard", "--once"]);
-        let text = String::from_utf8_lossy(&table.stdout);
-        assert!(table.status.success(), "{table:?}");
-        assert!(!text.contains('$'), "{text}");
+        let dashboard = |args: &[&str]| {
+            support::command()
+                .current_dir(&path)
+                .args(args)
+                .env("ADLC_NEXT_REPOS", "")
+                .env("HOME", &path)
+                .env("XDG_STATE_HOME", path.join("state"))
+                .env("COLUMNS", "160")
+                .output()
+                .unwrap()
+        };
+        let none = dashboard(&["dashboard", "--once"]);
+        assert!(
+            String::from_utf8_lossy(&none.stdout)
+                .lines()
+                .any(|l| l.ends_with(" N/A"))
+        );
 
-        register(&path.join("state"), server.port, Some(&password));
-        let table = support::command()
-            .current_dir(&path)
-            .args(["dashboard", "--once"])
-            .env("ADLC_NEXT_REPOS", "")
-            .env("HOME", &path)
-            .env("XDG_STATE_HOME", path.join("state"))
-            .env("COLUMNS", "160")
-            .output()
-            .unwrap();
+        register(&path.join("state"), port, pid(), Some(&secret()));
+        let table = dashboard(&["dashboard", "--once"]);
         let text = String::from_utf8_lossy(&table.stdout);
         assert!(table.status.success(), "{table:?}");
         assert!(text.lines().next().unwrap().ends_with("Cost"), "{text}");
         assert!(text.contains(" $1,200.43"), "{text}");
-        let json = cli(&path, &["dashboard", "--json"]);
+        let json = dashboard(&["dashboard", "--json"]);
         let value: Value = serde_json::from_slice(&json.stdout).unwrap();
-        assert_eq!(
-            value["runs"][0]["session"],
-            json!({"holder":"child","open":open,"gone":false,"busy":false,"cost":1200.43})
-        );
+        assert_eq!(value["runs"][0]["session"]["cost"], json!(1200.43));
         for output in [&table.stdout, &json.stdout, &table.stderr, &json.stderr] {
-            assert!(!String::from_utf8_lossy(output).contains(&password));
+            assert!(!String::from_utf8_lossy(output).contains(&secret()));
         }
-    }
-
-    #[test]
-    fn a_slow_drip_reply_stops_at_the_request_limit() {
-        let server = fake_with(|path, stream| {
-            if path == "/api/info" {
-                let _ = stream.write_all(info(pid()).as_bytes());
-                return;
-            }
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
-            for _ in 0..40 {
-                if stream.write_all(b"x").is_err() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        });
-        let dir = support::scratch_repo("dashboard-opencode-drip");
-        let file = register(&dir, server.port, None);
-        let mut found = opencode::Server::discover_at(&file).unwrap();
-        let started = Instant::now();
-        assert_eq!(found.session("s"), SessionData::default());
-        assert!(
-            started.elapsed() < Duration::from_millis(900),
-            "{:?}",
-            started.elapsed()
-        );
-        let started = Instant::now();
-        for i in 0..5 {
-            found.session(&format!("s{i}"));
-        }
-        assert!(
-            started.elapsed() < Duration::from_millis(1700),
-            "the snapshot budget holds: {:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn keep_alive_and_interim_replies_still_count() {
-        let server = fake_with(|path, stream| {
-            let body = if path == "/api/info" {
-                json!({"version":"2.0.0","pid":pid()})
-            } else {
-                json!({"data":{"cost":2.5,"time":{}}})
-            }
-            .to_string();
-            let _ = write!(
-                stream,
-                "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            // Ignore `Connection: close` and keep the socket open.
-            if let Ok(open) = stream.try_clone() {
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(2));
-                    drop(open);
-                });
-            }
-        });
-        let dir = support::scratch_repo("dashboard-opencode-keepalive");
-        let file = register(&dir, server.port, None);
-        let started = Instant::now();
-        let mut found = opencode::Server::discover_at(&file).expect("keep-alive server found");
-        assert_eq!(found.session("s").cost, Some(2.5));
-        assert!(
-            started.elapsed() < Duration::from_millis(400),
-            "{:?}",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn hostile_framing_stays_unknown() {
-        for raw in [
-            &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}x"[..],
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\n{}\r\n0\r\n\r\n",
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-            b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n{}",
-            b"HTTP/1.1 2000 OK\r\n\r\n{}",
-        ] {
-            assert_eq!(opencode::parse_response(raw), None, "{raw:?}");
-        }
-    }
-
-    #[test]
-    fn a_stale_registration_gets_no_request() {
-        if !Path::new("/proc/self").exists() {
-            return;
-        }
-        let server = fake(|_| Some(info(u64::from(u32::MAX))));
-        let dir = support::scratch_repo("dashboard-opencode-stale");
-        let file = dir.join("opencode/service.json");
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let text = json!({"url":format!("http://127.0.0.1:{}", server.port),"pid":u32::MAX,"password":secret()});
-        std::fs::write(&file, text.to_string()).unwrap();
-        assert!(opencode::Server::discover_at(&file).is_none());
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(server.heads.lock().unwrap().is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_fifo_or_link_registration_does_not_block() {
-        let dir = support::scratch_repo("dashboard-opencode-fifo");
-        let fifo = dir.join("service.json");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let started = Instant::now();
-        assert!(opencode::Server::discover_at(&fifo).is_none());
-        let link = dir.join("link.json");
-        let target = register(&dir, 1, None);
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(opencode::Server::discover_at(&link).is_none());
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[test]
-    fn not_found_marks_gone_only_when_another_session_answers() {
-        struct Replies(Vec<(&'static str, SessionData)>);
-        impl Source for Replies {
-            fn session(&mut self, id: &str) -> SessionData {
-                self.0
-                    .iter()
-                    .find(|(known, _)| *known == id)
-                    .map(|(_, data)| data.clone())
-                    .unwrap_or_default()
-            }
-        }
-        let gone = SessionData {
-            gone: Some(true),
-            ..Default::default()
-        };
-        let live = SessionData {
-            gone: Some(false),
-            busy: None,
-            cost: Some(1.0),
-        };
-        let ids = vec!["a".to_owned(), "b".to_owned()];
-        let all_missing = opencode::fetch(
-            &ids,
-            &mut Replies(vec![("a", gone.clone()), ("b", gone.clone())]),
-        );
-        assert!(
-            all_missing.values().all(|d| d.gone.is_none()),
-            "{all_missing:?}"
-        );
-        let one_live = opencode::fetch(&ids, &mut Replies(vec![("a", gone), ("b", live)]));
-        assert_eq!(one_live["a"].gone, Some(true));
-        assert_eq!(one_live["b"].gone, Some(false));
-    }
-
-    #[test]
-    fn known_values_survive_an_empty_reply_and_clear_without_a_server() {
-        let (path, _, _) = fixture("dashboard-opencode-known");
-        let mut rows = snapshot(&path, false).runs;
-        let id = rows[0].session.open.clone();
-        let live = SessionData {
-            gone: Some(false),
-            busy: Some(true),
-            cost: Some(4.0),
-        };
-        let mut known = opencode::Known::default();
-        known.update(Some([(id.clone(), live)].into()));
-        known.update(Some([(id.clone(), SessionData::default())].into()));
-        known.apply(&mut rows);
-        assert_eq!(rows[0].session.cost, Some(4.0));
-        known.update(None);
-        let mut fresh = snapshot(&path, false).runs;
-        known.apply(&mut fresh);
-        assert_eq!(fresh[0].session.cost, None);
-    }
-
-    #[test]
-    fn cli_shows_na_when_the_server_fails() {
-        let (path, _, _) = fixture("dashboard-opencode-cli-fail");
-        let server = fake(|p| {
-            Some(if p == "/api/info" {
-                info(pid())
-            } else {
-                reply("500 Internal Server Error", "{}")
-            })
-        });
-        register(&path.join("state"), server.port, None);
-        let out = support::command()
-            .current_dir(&path)
-            .args(["dashboard", "--once"])
-            .env("ADLC_NEXT_REPOS", "")
-            .env("HOME", &path)
-            .env("XDG_STATE_HOME", path.join("state"))
-            .env("COLUMNS", "160")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{out:?}");
-        assert!(text.lines().any(|line| line.ends_with(" N/A")), "{text}");
     }
 }

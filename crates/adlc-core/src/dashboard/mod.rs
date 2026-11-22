@@ -583,11 +583,10 @@ fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     result
 }
 
-/// Add optional OpenCode session data when a compatible local server runs.
-/// Without one, the server-only session fields stay null.
+/// Fill `session.cost` when a compatible OpenCode server runs; otherwise leave it null.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
-    if let Some(mut server) = opencode::Server::discover() {
-        opencode::enrich(&mut view.runs, &mut server);
+    if let Some(costs) = opencode::load(&opencode::session_ids(&view.runs)) {
+        opencode::apply(&mut view.runs, &costs);
     }
 }
 

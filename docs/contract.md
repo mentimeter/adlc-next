@@ -2232,46 +2232,30 @@ The fields follow these rules:
 - `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session.
 - `folder` is the worktree whose branch matches the run.
 - `open` is null without that folder or without a holder session.
-- `gone`, `busy` and `cost` come from an OpenCode server. Without one, they are null. The rules follow.
+- `cost` comes from a running OpenCode server. Without one, it is null. `gone` and `busy` are always null: the
+  dashboard does not read them.
 
-**OpenCode session data.** Session data is optional. Every failure leaves the fields null and the dashboard works as
-without a server.
+**OpenCode session cost.** Every failure leaves `cost` null, and the dashboard works as without a server.
 
-- The dashboard reads only the default registration file: `$XDG_STATE_HOME/opencode/service.json`, or
-  `$HOME/.local/state/opencode/service.json` when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME`
-  gives no file.
+- The dashboard reads only `$XDG_STATE_HOME/opencode/service.json`, or `$HOME/.local/state/opencode/service.json`
+  when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME` gives no file.
 - The file must be a regular file of at most 64 KiB, not a link. Its `url` must be `http://`, a loopback address
-  and a decimal port, with no path, query or user. An IPv6 address is in brackets. `localhost` means `127.0.0.1`.
-  The dashboard does no name lookup. `pid` must be a positive integer.
-- Where the system has `/proc`, the process `pid` must exist. So the dashboard sends nothing for a file that a
-  stopped server left behind.
-- The dashboard never starts a server and never reads the OpenCode database.
-- It sends the registered password only to that loopback address, with HTTP basic auth and the user `opencode`. It
-  never prints the password.
+  and a decimal port, with no path, query or user. `localhost` means `127.0.0.1`. `pid` must be a positive integer.
+  Where the system has `/proc`, that process must exist.
+- It uses `curl` with HTTP basic auth and the user `opencode`. The password goes to curl on stdin, only to that
+  loopback address. The dashboard never prints it, never starts a server and never reads the OpenCode database.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
-- It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot,
-  discovery included, share a 1.5 s limit. A reply over 1 MiB counts as no reply.
-
-The reply sets the fields:
-
-- A 200 reply with a `data` object sets `gone: false`.
-  - `cost` is `data.cost` when that is a finite number of zero or more.
-  - `busy` is true when `data.time.busy` is set and `data.time.idle` is absent or earlier. It is false when `idle`
-    is the same or later. It is null without `data.time.busy`.
-- A 404 reply with `_tag: "SessionNotFoundError"` sets `gone: true`. The other fields stay null.
-- Any other reply, or no reply, leaves all three fields null.
-- When no session of the snapshot gets a 200 reply, no session is `gone`. The server can then serve another
-  OpenCode profile.
+- `cost` is `data.cost` of a 200 reply when that is a finite number of zero or more. Any other reply sets nothing.
+- It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
+  a 1.5 s limit. A reply over 1 MiB counts as no reply.
 
 When to read:
 
 - `--once` and `--json` read the server before they print. `--open` does not read it.
-- The live view shows the core's data first and reads the server in the background, once per refresh at most. Keys
-  and redraws do not wait for it.
-- The live view keeps the last known values of a session when a later reply tells nothing. It clears all values when
-  it finds no server.
+- The live view reads the server in the background, once per refresh at most. Keys and redraws do not wait for it.
+  It keeps the last known cost of a session when a later reply has none. It clears all costs when it finds no server.
 
 Paths follow these rules:
 
