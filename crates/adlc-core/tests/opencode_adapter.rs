@@ -2003,6 +2003,28 @@ exec "{real}" "$@"
         std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
         Self { dir }
     }
+    fn abort_read(trigger: &str, signal: bool) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, marker) = slow_preflight_git("abort-read", "1");
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+        let abort = if signal {
+            "kill -KILL $$"
+        } else {
+            "exec /bin/sleep 20"
+        };
+        let script = format!(
+            "#!/bin/sh\ncase \" $* \" in\n *\" {trigger} \"*)\n  if /bin/rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; {abort}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+            marker.display(),
+            dir.join("pid").display()
+        );
+        std::fs::write(dir.join("git"), script).unwrap();
+        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
     fn alive(&self) -> bool {
         let pid =
             std::fs::read_to_string(self.dir.join("pid")).expect("wrapper must write its pid");
@@ -2094,6 +2116,151 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
         };
         assert_eq!(retry[0]["result"]["ok"], true, "{retry:?}");
     }
+}
+
+#[cfg(unix)]
+fn committed_start_repo(label: &str) -> std::path::PathBuf {
+    let repo = scratch_repo(label);
+    let out = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["commit", "--quiet", "--allow-empty", "-m", "Synthetic base"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    repo
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_refuses_a_signaled_head_read() {
+    let repo = committed_start_repo("signaled-head");
+    let wrapper = StuckGit::abort_read("rev-parse --verify HEAD", true);
+    let path = format!(
+        "{}:{}",
+        wrapper.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let Some(replies) = drive(
+        "signaled-head",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(
+        wrapper.dir.join("pid").exists(),
+        "HEAD read was not reached: {replies:?}"
+    );
+    assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
+    assert_eq!(
+        replies[0]["result"]["refusal"]["code"], "signals-diff",
+        "{replies:?}"
+    );
+    let message = replies[0]["result"]["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("starting commit"), "{message}");
+    let runs = repo.join(".git/adlc-next/runs");
+    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_start_keeps_its_behavior_after_a_signaled_head_read() {
+    let repo = committed_start_repo("legacy-signaled-head");
+    let wrapper = StuckGit::abort_read("rev-parse --verify HEAD", true);
+    let path = format!(
+        "{}:{}",
+        wrapper.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        Path::new(BIN),
+        &repo,
+        &[("PATH", &path), ("ADLC_NEXT_STEP_TABLE", "signals-fixture")],
+    )
+    .unwrap();
+    let reply = serve
+        .ask(
+            &json!({"id":"legacy","session":"synthetic","op":"start","request":"Edit README.md"})
+                .to_string(),
+            std::time::Duration::from_secs(20),
+        )
+        .unwrap();
+    assert!(
+        wrapper.dir.join("pid").exists(),
+        "HEAD read was not reached: {reply}"
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
+    let repo = committed_start_repo("swallowed-generated-rules");
+    for args in [
+        &["update-ref", "refs/remotes/origin/main", "HEAD"][..],
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+        &["switch", "--create", "synthetic-topic"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    std::fs::write(repo.join("guide.txt"), "Synthetic change\n").unwrap();
+    for args in [
+        &["add", "guide.txt"][..],
+        &["commit", "--quiet", "-m", "Synthetic change"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let wrapper = StuckGit::abort_read("config --includes --null --show-scope --get-regexp", false);
+    let path = format!(
+        "{}:{}",
+        wrapper.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let Some(replies) = drive(
+        "swallowed-generated-rules",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"args":{"action":"start","request":"Edit guide.txt"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(
+        wrapper.dir.join("pid").exists(),
+        "generated-rules read was not reached: {replies:?}"
+    );
+    assert!(!wrapper.alive(), "the timed-out Git child is still running");
+    assert_eq!(
+        replies[0]["result"]["refusal"]["code"], "start-git-timeout",
+        "{replies:?}"
+    );
+    let runs = repo.join(".git/adlc-next/runs");
+    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
+    let refs = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["for-each-ref", "refs/adlc"])
+        .output()
+        .unwrap();
+    assert!(refs.status.success());
+    assert!(refs.stdout.is_empty(), "{refs:?}");
 }
 
 #[cfg(unix)]

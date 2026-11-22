@@ -31,6 +31,41 @@ fn git_deadline_kills_and_reaps_the_child() {
     assert!(!alive.success(), "timed-out child {pid} is still alive");
 }
 
+#[cfg(unix)]
+#[test]
+fn git_cutoff_is_sticky_across_frames_and_resets_with_scope() {
+    crate::with_git_deadline(Some(Instant::now() + Duration::from_millis(150)), || {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 5"]);
+        let _ = crate::git_output(&mut command, &[]);
+        assert!(crate::git_deadline_expired());
+        crate::set_git_deadline(Some(Instant::now() + Duration::from_secs(2)));
+        assert!(
+            crate::git_deadline_expired(),
+            "a later frame must not hide a cutoff"
+        );
+    });
+    crate::with_git_deadline(None, || assert!(!crate::git_deadline_expired()));
+}
+
+#[cfg(unix)]
+#[test]
+fn git_writer_timeout_after_unsuccessful_child_is_an_error() {
+    let mut command = Command::new("sh");
+    // The background process retains stdin but closes the output pipes. It exits
+    // on its own, so this test leaves no long-lived process behind.
+    command.args(["-c", "exec 3<&0; sleep 2 >/dev/null 2>&1 & exit 7"]);
+    let input = vec![b'x'; 4 * 1024 * 1024];
+    let (result, cut_off) =
+        crate::with_git_deadline(Some(Instant::now() + Duration::from_millis(250)), || {
+            let result = crate::git_output(&mut command, &input);
+            (result, crate::git_deadline_expired())
+        });
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(cut_off, "a timed-out stdin writer must mark the scope");
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+}
+
 #[test]
 fn git_deadline_scopes_restore_on_unwind_and_are_thread_local() {
     let outer = Instant::now() + Duration::from_secs(10);
