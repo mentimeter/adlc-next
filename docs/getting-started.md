@@ -21,11 +21,12 @@ cp target/release/adlc-next "$HOME/.local/bin/adlc-next"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Or download the pre-release [`v0.1.0-alpha.5`](https://github.com/mentimeter/adlc-next/releases/tag/v0.1.0-alpha.5)
+Or download the pre-release [`v0.1.0-alpha.6`](https://github.com/mentimeter/adlc-next/releases/tag/v0.1.0-alpha.6)
 from the [releases page](https://github.com/mentimeter/adlc-next/releases). Raw executables are named
 `adlc-next-<version>-<target>`. The release workflow builds `aarch64-apple-darwin`,
 `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`. Past releases may also contain an Intel Mac binary.
 Intel Macs are not supported. On Apple silicon, the npm launcher requires arm64 Node, not x64 Node under Rosetta.
+The macOS arm64 archive has a separate `SHA256SUMS.archives`; see the [tester guide](testers.md) for verification.
 Download the matching executable and `SHA256SUMS` from the same release. In the download folder,
 set `ASSET` to the exact downloaded filename, then check only that entry:
 
