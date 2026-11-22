@@ -642,6 +642,96 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     assert_ne!(done["refusal"]["code"], "uncommitted-changes", "{done}");
 }
 
+/// The local-exclude kinds of the start-ignore vectors need a signal-driven table.
+#[test]
+fn signal_start_local_exclude_vectors() {
+    if signing_fixture::isolated("signal_start_local_exclude_vectors") {
+        return;
+    }
+    let file = "planning/start-ignore.jsonl";
+    let cases = adlc_conformance::vectors::load(file).unwrap();
+    let mut ran = 0;
+    for case in cases
+        .iter()
+        .filter(|case| case.str("kind").starts_with("local-"))
+    {
+        adlc_conformance::schema::check_vector(file, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        ran += 1;
+        let r = Run::new("signals-local-exclude");
+        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+        r.commit_all();
+        std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
+        let before = r.repo.join(case.str("before"));
+        std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+        std::fs::write(&before, "owner file\n").unwrap();
+        let expect = case.get("expect");
+        let started = r.call(&["start", "Edit README.md"]);
+        if case.str("kind") == "local-run-file" {
+            assert_eq!(started["refusal"]["code"], expect["code"], "{}", case.at());
+            let message = started["refusal"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(expect["messageIncludes"].as_str().unwrap()),
+                "{}: {started}",
+                case.at()
+            );
+            assert!(
+                !r.repo.join(".git/adlc-next/runs").exists(),
+                "{}",
+                case.at()
+            );
+            continue;
+        }
+        assert_eq!(started["ok"], true, "{}: {started}", case.at());
+        if case.str("kind") == "local-accept" {
+            assert!(
+                started["notice"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expect["noticeIncludes"].as_str().unwrap()),
+                "{}: {started}",
+                case.at()
+            );
+            continue;
+        }
+        std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+        r.commit_all();
+        let after = r.repo.join(case.str("after"));
+        std::fs::write(&after, "changed after start\n").unwrap();
+        let done = r.call(&["done"]);
+        assert_eq!(
+            done["refusal"]["code"],
+            expect["code"],
+            "{}: {done}",
+            case.at()
+        );
+        let message = done["refusal"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(expect["messageIncludes"].as_str().unwrap()),
+            "{}: {done}",
+            case.at()
+        );
+        if case.str("kind") == "local-new" {
+            assert!(
+                !message.contains(case.str("before")),
+                "{}: {done}",
+                case.at()
+            );
+            std::fs::remove_file(&after).unwrap();
+        } else {
+            std::fs::write(&after, "owner file\n").unwrap();
+        }
+        let done = r.call(&["done"]);
+        assert_ne!(
+            done["refusal"]["code"],
+            "uncommitted-changes",
+            "{}: {done}",
+            case.at()
+        );
+    }
+    assert_eq!(ran, 4);
+}
+
 #[test]
 fn signal_start_saves_ignore_baseline_after_repair() {
     if signing_fixture::isolated("signal_start_saves_ignore_baseline_after_repair") {

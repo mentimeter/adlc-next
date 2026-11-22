@@ -1239,6 +1239,18 @@ impl Engine {
                 .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
             reply["notice"] = json!(combined);
         }
+        // Name the files that only a clone-local exclude hides; start accepted them.
+        if let (Some(notice), Ok(reply)) = (
+            ignore_baseline
+                .as_ref()
+                .and_then(crate::ignore_baseline::Baseline::local_notice),
+            &mut result,
+        ) {
+            let combined = reply["notice"]
+                .as_str()
+                .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+            reply["notice"] = json!(combined);
+        }
         result.map_err(report_repair)
     }
 

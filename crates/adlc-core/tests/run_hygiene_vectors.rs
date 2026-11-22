@@ -343,6 +343,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
 #[test]
 fn start_ignore_vectors_execute_through_serve() {
     for case in cases("planning/start-ignore.jsonl") {
+        // The local-exclude kinds need a signal-driven table; signals.rs runs them.
+        if case.str("kind").starts_with("local-") {
+            continue;
+        }
         if case.str("kind") == "symlink" && !cfg!(unix) {
             eprintln!("{}: skipped, symlinks require Unix", case.at());
             continue;
