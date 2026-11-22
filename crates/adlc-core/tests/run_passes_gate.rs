@@ -2684,6 +2684,38 @@ fn scoped_mutation_open(checks: Value) -> Run {
 
 #[cfg(unix)]
 #[test]
+fn mutation_rechecks_a_test_restored_after_static_checks() {
+    if fixture::isolated("mutation_rechecks_a_test_restored_after_static_checks") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        |repo| {
+            repo.commit("static-check.sh", "if test -f tests/late.rs && grep -q STATIC_FAILURE tests/late.rs; then echo restored-test-static-failure; exit 1; fi\n");
+        },
+    );
+    run.repo.commit("tests/expected.rs", "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n");
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let text = "// STATIC_FAILURE\n#[test]\nfn late() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+    run.repo.commit("tests/late.rs", text);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    git(&run.repo.0, &["rm", "--", "tests/late.rs"]);
+    git(&run.repo.0, &["commit", "--quiet", "--no-gpg-sign", "-m", "Remove late test"]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    run.repo.commit("tests/late.rs", text);
+    let denied = run.call(&["done"]);
+    assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
+    assert!(denied.to_string().contains("restored-test-static-failure"), "{denied}");
+    assert_eq!(run.call(&["next"])["step"], "mutation");
+    assert!(run.chain().iter().all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate"));
+}
+
+#[cfg(unix)]
+#[test]
 fn mutation_added_clean_test_finishes_without_rebuilding() {
     if fixture::isolated("mutation_added_clean_test_finishes_without_rebuilding") {
         return;
@@ -3119,6 +3151,41 @@ fn second_opinion_without_fix_rechecks_a_change_committed_before_review() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn accepted_not_run_second_opinion_rechecks_a_changed_tree() {
+    if fixture::isolated("accepted_not_run_second_opinion_rechecks_a_changed_tree") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline","scopes":[{"paths":["src/**", ".github/workflows/**"],"command":"cargo test --offline"}]}),
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        |repo| {
+            repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
+        },
+    );
+    run.repo.commit("tests/expected.rs", "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n");
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(".github/workflows/README.md", "# Workflow\n");
+    for step in ["static-checks", "mutation", "review", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    run.repo.commit("src/lib.rs", "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n");
+    let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
+    let question = run.call_with_env(&["done"], without_key);
+    assert_eq!(question["questions"][0]["id"], "not-run-second-opinion", "{question}");
+    let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
+    assert_eq!(answered["ok"], true, "{answered}");
+    let packet = run.call_with_env(&["done"], without_key);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_final_static_refusal(&run);
 }
 
 #[cfg(unix)]

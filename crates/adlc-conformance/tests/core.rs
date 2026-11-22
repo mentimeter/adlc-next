@@ -17,21 +17,28 @@ mod scheduling_repo;
 /// Contract 6: mutation checks added tests without reopening build.
 #[test]
 fn mutation_added_test_does_not_reopen_build_contract() {
-    mutation_rebuild_contract(false, false);
+    mutation_rebuild_contract(false, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn mutation_static_failure_keeps_mutation_open_contract() {
-    mutation_rebuild_contract(true, false);
+    mutation_rebuild_contract(true, false, false);
 }
 
 #[test]
 fn review_pass_rechecks_a_tree_changed_since_build_contract() {
-    mutation_rebuild_contract(false, true);
+    mutation_rebuild_contract(false, true, false);
 }
 
-fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
+/// Contract 6 (#626): mutation checks a file restored after static-checks.
+#[cfg(unix)]
+#[test]
+fn mutation_checks_a_file_restored_after_static_checks_contract() {
+    mutation_rebuild_contract(true, false, true);
+}
+
+fn mutation_rebuild_contract(fail_static: bool, test_review: bool, restore: bool) {
     use adlc_models::stub::{Response, Stub};
     let Some(bin) = core::bin_or_skip("mutation_rebuild_contract") else {
         return;
@@ -115,9 +122,20 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
     let packet = ask("done", json!({}));
     assert_eq!(packet["step"], "build", "{packet}");
     repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    for step in ["static-checks", "mutation"] {
+    let extra = "#[test]\nfn extra() { assert_eq!(synthetic::answer(), 42); }\n";
+    if restore {
+        repo.commit("tests/extra.rs", extra);
         let packet = ask("done", json!({}));
-        assert_eq!(packet["step"], step, "{packet}");
+        assert_eq!(packet["step"], "static-checks", "{packet}");
+        scheduling_repo::git(&repo.0, &["rm", "-q", "--", "tests/extra.rs"]);
+        scheduling_repo::git(&repo.0, &["commit", "-qm", "Remove extra test"]);
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "mutation", "{packet}");
+    } else {
+        for step in ["static-checks", "mutation"] {
+            let packet = ask("done", json!({}));
+            assert_eq!(packet["step"], step, "{packet}");
+        }
     }
     if test_review {
         let packet = ask("done", json!({}));
@@ -135,10 +153,7 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
         assert_eq!(packet["step"], "pull-request", "{packet}");
         return;
     }
-    repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic::answer(), 42); }\n",
-    );
+    repo.commit("tests/extra.rs", extra);
     let packet = ask("done", json!({}));
     if fail_static {
         assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");

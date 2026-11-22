@@ -917,17 +917,20 @@ code-changing review fix passes review, build reopens with the full `test.comman
 static checks and mutation before certification. Review reopens only for code that changes again, and checks only
 that new diff. A reopened round at the limit also needs an owner decision.
 
-**Proposed (#309).** Before mutation passes, it runs the packs' static checks and lint on files changed since the
-checked build. It keeps the new-test lint and freeze checks. No changed files means no extra static checks. Mutation's
-passing evidence names the build tree used to select those checks. When review or second-opinion passes, a tree that
-differs from the latest passing build or mutation tree reopens build and its scheduled checks before certification.
-An older mutation statement without the checked-build evidence falls back to the build tree. A mutation-added test alone
-does not reopen build. The check commands use the same frozen config, overrides and scripts as static-checks, within
+**Proposed (#309).** Before mutation passes, it runs the packs' static checks and lint on files changed since the tree
+of the latest passing static-checks statement, or the build tree if there is none. It keeps the new-test lint and freeze
+checks. No changed files means no extra static checks. Mutation's passing evidence names the tree used to select those
+checks. When review or second-opinion passes, or the owner accepts a second opinion that did not run, a changed tree
+reopens build and its scheduled checks before certification. The checked tree is the latest passing mutation tree only
+when its evidence names the latest passing static-checks tree; otherwise it is that static-checks tree, or the build tree
+if there is no passing static-checks statement. A mutation-added test alone does not reopen build. The check commands use
+the same frozen config, overrides and scripts as static-checks, within
 mutation's own step deadline. Pack checks such as `tsc --noEmit` or clippy check the whole project, and they run on
 each mutation `done` with changed files. A failure keeps mutation open for the builder. `verify` may still warn about
 stale build and static-checks patch IDs after mutation adds tests; #622 tracks that gate change.
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
-`mutation_static_failure_keeps_mutation_open_contract` and `review_pass_rechecks_a_tree_changed_since_build_contract` in
+`mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`
+and `review_pass_rechecks_a_tree_changed_since_build_contract` in
 [`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 ## 7. The core's interface

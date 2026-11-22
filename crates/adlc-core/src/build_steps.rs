@@ -403,9 +403,10 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         step,
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation"
     ) {
-        if let Err(outcome) = statement_state(ctx, &mut pack) {
-            return outcome;
-        }
+        let static_tree = match statement_state(ctx, &mut pack) {
+            Ok(tree) => tree,
+            Err(outcome) => return outcome,
+        };
         let scheduled = match crate::signals::load(ctx.state_dir) {
             Ok(signals) => signals.map(|signals| {
                 if signals
@@ -446,6 +447,10 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
                 Err(refusal) => return Outcome::Refused(refusal),
                 _ => {}
             }
+        }
+        // Mutation uses this context tree only to select and record static checks.
+        if step == "mutation" && static_tree.is_some() {
+            pack.built_tree = static_tree;
         }
         if !matches!(step, "test-first" | "base-proof")
             && scheduled.is_some_and(|proof| pack.tests_required || proof.is_some())
@@ -557,7 +562,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         existing_work: None,
     }
 }
-fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
+fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Outcome> {
     let failure = |error: adlc_evidence::Error| Outcome::NotReady {
         message: error.message,
         next: error.next,
@@ -583,6 +588,7 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
             });
         }
     };
+    let mut static_tree = None;
     for (_, bytes) in adlc_evidence::read_chain(ctx.top, ctx.run).map_err(failure)? {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
@@ -596,6 +602,7 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
         match statement.predicate.step.as_str() {
             step if step == proof => pack.frozen_at = Some(digest.git_commit.clone()),
             "build" | "minimal" => pack.built_tree = Some(digest.git_tree.clone()),
+            "static-checks" => static_tree = Some(digest.git_tree.clone()),
             _ => {}
         }
     }
@@ -608,7 +615,7 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<(), Outcome> {
                 }
             })?;
     }
-    Ok(())
+    Ok(static_tree)
 }
 #[cfg(test)]
 mod tests {

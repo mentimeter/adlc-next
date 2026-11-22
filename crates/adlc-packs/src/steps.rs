@@ -35,7 +35,8 @@ pub struct Ctx<'a> {
     pub frozen_at: Option<String>,
     /// Run start checked against the core's saved signal baseline.
     pub frozen_base: Option<String>,
-    /// Tree of the last passing build statement, or a checked minimal refresh.
+    /// Last passing build tree (or checked minimal refresh); for mutation, the
+    /// last passing static-checks tree, falling back to the build tree.
     pub built_tree: Option<String>,
     /// Starting head and intent source from the core's sealed ticket.
     pub existing_work: Option<ExistingWork>,
