@@ -3,6 +3,7 @@
 mod answer_choice;
 pub mod approve;
 pub mod away;
+pub mod build_info;
 mod build_steps;
 pub mod cli;
 mod confirm;
@@ -45,6 +46,7 @@ pub mod steps;
 pub mod stop;
 mod team_review;
 mod timing;
+pub mod update;
 
 mod statements;
 

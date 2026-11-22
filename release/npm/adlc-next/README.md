@@ -17,4 +17,7 @@ The Linux binaries are static musl builds and do not require a particular libc.
 
 This package supplies only the binary launcher. Run `adlc-next doctor` to install the OpenCode plugin.
 
+To update, run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`. `adlc-next update` does not
+replace an npm install; it names this command instead.
+
 Source and license: <https://github.com/mentimeter/adlc-next> (MIT).

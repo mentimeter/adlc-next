@@ -25,7 +25,7 @@ every line.
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
-| `binary:` | The binary that this shell finds. | Check that it is the version you expect. |
+| `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |

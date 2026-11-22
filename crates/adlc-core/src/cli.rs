@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | serve | conformance <area>`.
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | serve | conformance <area>
+//! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
@@ -38,6 +39,8 @@ Verbs:
   doctor                  install the OpenCode plugin and report skill; check signing, gateway key and gh
   init                    add missing repository test, signing and model settings
   settings [set <key> <value>]  show settings or change a personal choice
+  update [v<version> | <branch>]
+                          install a release, or build a branch in a person's terminal
 
 The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
 
@@ -82,7 +85,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Ok(0);
             }
             Some("-V" | "--version") => {
-                println!("adlc-next {}", crate::version());
+                println!(
+                    "{}",
+                    crate::build_info::current_version_line(io::stdout().is_terminal())
+                );
                 return Ok(0);
             }
             Some(verb) => break verb.to_string(),
@@ -120,6 +126,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 1
             }
         });
+    }
+    if verb == "update" {
+        if explicit_session || run_id.is_some() {
+            return Err(usage(
+                "update takes no --session or --run. Use adlc-next update [v<version> | <branch>].",
+            ));
+        }
+        // Update replaces the binary; it needs no repository, run or eval settings.
+        return crate::update::main(&rest).map_err(usage);
     }
     let eval = crate::eval::EvalMode::from_env(&cwd)
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;

@@ -1167,6 +1167,64 @@ fn keyless_single_family_records_missing_capability() {
     );
 }
 
+const VIRTUAL: &str = r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"]}}"#;
+
+#[test]
+fn keyless_virtual_alias_review_records_assumed_family() {
+    for (mapped, missing) in [
+        (Some("virt/frontier"), "reviewer-family-proof"),
+        (Some("virt/mid"), "reviewer-other-family"),
+        (None, "reviewer-other-family"),
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "changed\n");
+        let config = ModelsConfig::from_config_json(Some(VIRTUAL)).unwrap();
+        let ctx = context(&repo, &config);
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        for id in ["correctness", "tests"] {
+            step::record_harness_model(&repo.dir, id, mapped).unwrap();
+            answer(&repo, 1, id, json!({"findings":[]}));
+            step::advance(&ctx).unwrap();
+        }
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        for result in &state.results {
+            assert_eq!(
+                result.assumed_family,
+                missing == "reviewer-family-proof",
+                "{mapped:?}"
+            );
+            assert_eq!(result.same_family, missing == "reviewer-other-family");
+        }
+        let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(terminal.missing_capabilities, [missing], "{mapped:?}");
+    }
+}
+
+#[test]
+fn keyless_real_family_review_records_no_assumption() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    for id in ["correctness", "tests"] {
+        step::record_harness_model(&repo.dir, id, Some("anthropic/claude-sonnet-5.5")).unwrap();
+        answer(&repo, 1, id, json!({"findings":[]}));
+        step::advance(&ctx).unwrap();
+    }
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert!(
+        state
+            .results
+            .iter()
+            .all(|r| !r.assumed_family && !r.same_family)
+    );
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert!(terminal.missing_capabilities.is_empty());
+    let saved = std::fs::read_to_string(repo.dir.join("review.json")).unwrap();
+    assert!(!saved.contains("assumed_family"), "{saved}");
+}
+
 #[test]
 fn provider_route_writes_no_harness_packet() {
     let repo = Repo::default();

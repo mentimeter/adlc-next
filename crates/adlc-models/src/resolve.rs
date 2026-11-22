@@ -38,7 +38,7 @@ pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
         .or_else(|| strength.and_then(|s| cfg.effort.get(&s).cloned()));
     Resolution {
         role: role.clone(),
-        family: model.family().into(),
+        family: cfg.family(&model),
         model,
         strength,
         effort,
@@ -91,7 +91,8 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
                     Choice::Strength(_) => None,
                 }),
         );
-    if let Some((model, strength, effort)) = candidates.find(|(m, ..)| m.family() != builder.family)
+    if let Some((model, strength, effort)) =
+        candidates.find(|(m, ..)| cfg.family(m) != builder.family)
     {
         reviewer.note = Some(format!(
             "Replaced {} with {} to review from another model family.",
@@ -99,7 +100,7 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
             model.as_str()
         ));
         reviewer.model = model.clone();
-        reviewer.family = model.family().into();
+        reviewer.family = cfg.family(model);
         reviewer.strength = strength;
         reviewer.timeout = strength
             .unwrap_or_else(|| role.default_strength())
@@ -153,7 +154,7 @@ pub fn resolve_second_opinion(
         for model in &cfg.strengths[&strength] {
             let mut candidate = preferred.clone();
             candidate.model = model.clone();
-            candidate.family = model.family().into();
+            candidate.family = cfg.family(model);
             candidate.strength = Some(strength);
             candidate.timeout = strength.timeout();
             candidate.effort = if preferred.strength == Some(strength) {
@@ -168,7 +169,7 @@ pub fn resolve_second_opinion(
         if let Choice::Model(model) = &setting.choice {
             let mut candidate = preferred.clone();
             candidate.model = model.clone();
-            candidate.family = model.family().into();
+            candidate.family = cfg.family(model);
             candidate.strength = None;
             candidate.effort = setting.effort.clone();
             candidates.push(candidate);

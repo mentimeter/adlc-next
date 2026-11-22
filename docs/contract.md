@@ -1717,6 +1717,11 @@ When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after th
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
 pin, the effort, and any family advice.
 
+- A line whose model is under a `models.virtualFamilies` prefix says that the model counts as its own family, with
+  independence assumed.
+- For each listed prefix that no strength or pinned role uses, doctor prints a `models: note:` line before the role
+  lines.
+
 - For a packet-only role, discovery can say that the first strength model is not listed. When another candidate is
   available, the role line names that fallback.
 - Harness role lines do not show this fallback. Dispatch can still fall back (§7.4).
@@ -1777,6 +1782,77 @@ not change the separate check of the PATH that doctor inherited.
 
 **Report skill.** Doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a `skill:` line.
 It prints `OK` only when the plugin and both skills are current.
+
+#### Update the core: `adlc-next update`
+
+`adlc-next update` replaces the running binary with a release or with a build of a branch. It works on macOS and
+Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-in that doctor checks.
+
+| Command | What it installs | Asks first |
+|---|---|---|
+| `adlc-next update` on a terminal | A release that the person picks from the three newest, or a branch typed in the picker | Picker |
+| `adlc-next update` without a terminal | The newest release | No |
+| `adlc-next update v<version>` | That release | No |
+| `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
+
+- An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
+- "Newest" counts pre-releases. Drafts do not count.
+- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
+
+**Releases.**
+
+- The picker starts with `Pick a release:`. Each release row shows the tag, `stable` or `pre-release`, the publish
+  date and an `(installed)` mark. Up and down move. Enter installs. Escape, or `q` on a release row, cancels, and
+  nothing changes.
+- Below the releases, the `Build from a branch:` field takes a branch name. Down from the last release, or typing a
+  branch character on a release row, moves to it. Enter with a valid name continues as `adlc-next update <branch>`,
+  with its question. Enter with an empty or invalid name shows a hint and stays.
+- Update prefers the archive `adlc-next-<version>-<target>.tar.gz`, and accepts the raw `adlc-next-<version>-<target>`
+  when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
+- A `SHA256SUMS` file of the release must list the download, and the download must match it.
+- The new binary must report `adlc-next <version>` before it replaces anything.
+- When the chosen release has the installed version and the installed binary has no build info, update says so.
+  Without a terminal, it changes nothing. On a terminal, it asks
+  `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
+  A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
+  replace it with the release.
+- Without a terminal, update refuses a release older than the installed one. A person on a terminal may pick it.
+
+**Branches.**
+
+- Update reads the branch's commit, then asks:
+  `Install adlc-next from branch <branch> at <short commit> (<time>)? This builds code that may not be reviewed. [y/N]`
+- `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
+- On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
+  after the answer changes nothing.
+- Without a terminal, update refuses and builds nothing. The agent's shell guard denies this form too (§8).
+
+**Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
+atomic, and doctor's pin stays valid. Then update runs the new binary's `doctor`. When doctor fails, update exits one
+and says that the new binary is installed.
+
+**Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
+
+| Situation | Next action |
+|---|---|
+| The binary is in an npm platform package, `@mentimeter/adlc-next-<platform>/bin/` | The `npm install -g` command, or for a branch, how to leave npm |
+| `gh` is missing, signed out or fails | Install `gh` or run `gh auth login` |
+| The release or the branch does not exist | Check the name |
+| No download for this computer | Pick another release, or build from source |
+| A checksum is missing or does not match | Retry or pick another release |
+| `cargo` is missing or the build fails | Install Rust with `rustup`, or fix the branch |
+| The installed folder is not writable | Make it writable, or install in a folder you own |
+| Windows | Build from source |
+
+**Version line.** A release build prints `adlc-next <version>`, as before. A branch build prints:
+
+`adlc-next <version> (<branch> <short commit>, <YYYY-MM-DD HH:MM> <zone>)`
+
+- The build stores the commit time. `--version` shows it in the local time zone of the person who runs it.
+- The zone label is the zone's name when it has letters, such as `CET`. Otherwise it is the offset, such as `GMT+1`.
+  When the time zone cannot be read, the time is in UTC and says `UTC`.
+- On a terminal, the short commit links to the commit page. When stdout is not a terminal, the commit URL follows on
+  the same line.
 
 #### Report a problem: `adlc-next report`
 
@@ -3596,6 +3672,7 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | `adlc-next hook <event>` | Not built yet. One shot, JSON on stdin, for harnesses that run hooks as shell commands |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of §8 |
+| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
 `verify --chain` and full `verify` both accept the valueless `--allow-eval` flag (§7.5, §10). Without it, eval
@@ -3839,6 +3916,9 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
   so.
+- The family of a model is the text before the first `/` of its id. A model under a `models.virtualFamilies` prefix
+  is its own family, named by its full id (§12). Every family comparison uses this rule, also for a model that the
+  harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
 #### Model fallback for packet-only roles
@@ -4616,6 +4696,14 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 
 - Literal `--once` and `--json` snapshots stay available in shell commands.
 - Inline code in another language that names the dashboard is denied, even with those flags.
+
+A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
+`adlc-next update <branch>`.
+
+- The denial says "Installing a branch build of adlc-next is reserved for the person." Its next action asks the owner
+  to run the command in their terminal.
+- `adlc-next update` and `adlc-next update v<version>` stay allowed.
+- Inline code in another language that names `adlc-next` and `update` is denied, even with a release tag.
 
 #### Arguments to `adlc-next`
 
@@ -5453,6 +5541,17 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
+- `missingCapabilities` of a `review` or `second-opinion` statement holds at most one family value:
+
+| Value | When |
+|---|---|
+| `reviewer-other-family` | A reviewer shares the builder's family, or its model is unknown |
+| `reviewer-family-proof` | Every reviewer has another family than the builder's, but a family difference rests on a model under a `models.virtualFamilies` prefix |
+| `second-opinion-third-family` | `second-opinion` shares a reviewer's family |
+| `second-opinion-family-proof` | `second-opinion` shares no reviewer's family, but the builder, a reviewer or `second-opinion` uses a model under a `models.virtualFamilies` prefix |
+
+A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
+behind a virtual alias.
 
 #### Stored bytes and the chain
 
@@ -7081,6 +7180,10 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - The policy maps each strength to a model per provider. It may set an effort level.
+- `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
+  white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
+  two aliases are two families, and one alias is one family. A prefix that no model uses is allowed.
+- `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
 
@@ -7265,6 +7368,7 @@ Reviewer models:
   dispatch. It holds `null` when the model was unmapped.
 - A missing record also means an unknown model and no family independence. It must not silently become the
   configured other-family model.
+- A mapped model is compared by the family rule of §7.4.
 
 #### Team plan review
 
