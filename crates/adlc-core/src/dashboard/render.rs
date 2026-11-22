@@ -153,11 +153,17 @@ fn layout_with(
     Widths { cells }
 }
 
-/// Drop columns only when they cannot fit even without Repo and Request;
-/// state and Branch are never shortened or dropped.
+/// Keep the Repo header when it fits alongside state and Branch. State and
+/// Branch are never shortened or dropped.
 fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
+    let repo_min = "Repo".len();
+    let reserve_repo = if occupied(&[cells[0], repo_min, cells[3]]) <= cols {
+        repo_min + 1
+    } else {
+        0
+    };
     for index in [6, 7, 5, 1] {
-        if occupied(&cells) > cols {
+        if occupied(&cells) + reserve_repo > cols {
             cells[index] = 0;
         }
     }
@@ -221,16 +227,35 @@ fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
-fn phase_cell(row: &Row, style: Style) -> String {
+fn percentage(row: &Row) -> Option<u128> {
     if !known_step(row) {
-        return String::new();
+        return None;
     }
     let done = row.progress.done.min(row.progress.total) as u128;
     let total = row.progress.total as u128;
-    let percent = done * 100 / total;
+    Some(done * 100 / total)
+}
+
+fn percentage_digits(view: &Dashboard) -> usize {
+    view.runs
+        .iter()
+        .filter(|row| {
+            view.groups
+                .iter()
+                .any(|group| group.count > 0 && group.id == row.group)
+        })
+        .filter_map(percentage)
+        .max()
+        .map_or(1, |percent| percent.to_string().len())
+}
+
+fn phase_cell(row: &Row, style: Style, digits: usize) -> String {
+    let Some(percent) = percentage(row) else {
+        return String::new();
+    };
     let label = row.step.as_ref().map_or("", |step| step.label.as_str());
     format!(
-        "{percent:>3}% {} {}",
+        "{percent:>digits$}% {} {}",
         style.separator(),
         width::clean(label)
     )
@@ -298,12 +323,30 @@ fn fields(
 }
 
 pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, false, false, None)
+    table_inner(view, cols, style, false, None)
 }
 
 /// Piped rows include a copyable command when the session and worktree are known.
 pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, true, false, None)
+    table_inner(view, cols, style, true, None)
+}
+
+pub(crate) struct SelectedRow {
+    pub offset: usize,
+    pub digits: Option<usize>,
+    pub waiting: bool,
+}
+
+pub(crate) struct SelectedTable {
+    pub text: String,
+    pub rows: Vec<SelectedRow>,
+    pub digits: usize,
+}
+
+struct LiveOptions<'a> {
+    selected: Option<(&'a std::path::Path, &'a str)>,
+    digits: Option<usize>,
+    rows: &'a mut Vec<SelectedRow>,
 }
 
 /// The live table: rows marked by identity, independently of which columns fit,
@@ -313,8 +356,25 @@ pub(crate) fn table_selected(
     cols: usize,
     style: Style,
     selected: Option<(&std::path::Path, &str)>,
-) -> String {
-    table_inner(view, cols, style, false, true, selected)
+    digits: Option<usize>,
+) -> SelectedTable {
+    let mut rows = Vec::new();
+    let text = table_inner(
+        view,
+        cols,
+        style,
+        false,
+        Some(LiveOptions {
+            selected,
+            digits,
+            rows: &mut rows,
+        }),
+    );
+    SelectedTable {
+        text,
+        rows,
+        digits: percentage_digits(view),
+    }
 }
 
 fn table_inner(
@@ -322,14 +382,20 @@ fn table_inner(
     cols: usize,
     style: Style,
     open_commands: bool,
-    live: bool,
-    selected: Option<(&std::path::Path, &str)>,
+    mut live_options: Option<LiveOptions<'_>>,
 ) -> String {
+    let live = live_options.is_some();
+    let selected = live_options.as_ref().and_then(|options| options.selected);
     let cols = cols.min(MAX_COLUMNS);
+    let digits = percentage_digits(view);
+    let display_digits = live_options
+        .as_ref()
+        .and_then(|options| options.digits)
+        .unwrap_or(digits);
     let phase = view
         .runs
         .iter()
-        .map(|row| width::display_width(&phase_cell(row, style)))
+        .map(|row| width::display_width(&phase_cell(row, style, digits)))
         .max()
         .unwrap_or(0);
     let step = view
@@ -473,7 +539,7 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
-                phase_cell(row, style),
+                phase_cell(row, style, display_digits),
                 step_cell(row),
                 clock,
                 format!("{:>cost$}", cost_cell(row.session.cost)),
@@ -492,6 +558,13 @@ fn table_inner(
             let line = fields(&values, &widths, &codes, style, cols);
             if line.is_empty() {
                 continue;
+            }
+            if let Some(options) = &mut live_options {
+                options.rows.push(SelectedRow {
+                    offset: output.len(),
+                    digits: percentage(row).map(|percent| percent.to_string().len()),
+                    waiting: row.state == State::Waiting,
+                });
             }
             let highlighted = selected
                 .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);

@@ -41,21 +41,6 @@ pub struct View {
     selected: Option<(std::path::PathBuf, String)>,
     mode: Mode,
     pub message: String,
-    /// The clock for "Last updated", in Unix milliseconds. Without it, the
-    /// snapshot's own time is used, so the age reads zero.
-    pub now: Option<u64>,
-}
-
-/// A whole-unit age such as `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
-pub fn age_text(ms: u64) -> String {
-    let secs = ms / 1000;
-    let (n, unit) = match secs {
-        0..60 => (secs, "second"),
-        60..3600 => (secs / 60, "minute"),
-        3600..86400 => (secs / 3600, "hour"),
-        _ => (secs / 86400, "day"),
-    };
-    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 fn identity(row: &Row) -> (std::path::PathBuf, String) {
@@ -76,7 +61,6 @@ impl View {
             selected,
             mode: Mode::Normal,
             message: String::new(),
-            now: None,
         }
     }
 
@@ -320,7 +304,7 @@ impl View {
             .filter(|group| rows.iter().any(|row| row.group == group.id))
             .count();
         // Each group takes a blank line, its title and a column header.
-        let budget = height.saturating_sub(3 * groups + 3).max(minimum);
+        let budget = height.saturating_sub(3 * groups + 2).max(minimum);
         let waiting = rows
             .iter()
             .take_while(|r| r.state == State::Waiting)
@@ -391,22 +375,50 @@ impl View {
             .selected
             .as_ref()
             .map(|(path, run)| (path.as_path(), run.as_str()));
-        let table = render::table_selected(&self.dashboard, cols, style, selected);
-        self.dashboard.runs = old_rows;
-        self.dashboard.groups = old_groups;
+        let table = render::table_selected(&self.dashboard, cols, style, selected, None);
+        let candidate_rows = std::mem::replace(&mut self.dashboard.runs, old_rows);
+        let candidate_groups = std::mem::replace(&mut self.dashboard.groups, old_groups);
         self.dashboard.warnings = warnings;
-        let mut lines: Vec<String> = table.lines().map(str::to_owned).collect();
+
+        #[derive(Clone)]
+        struct Line {
+            text: String,
+            row: Option<usize>,
+        }
+        let mut row_offsets = table.rows.iter().enumerate().peekable();
+        let mut offset = 0;
+        let mut lines: Vec<Line> = table
+            .text
+            .split_inclusive('\n')
+            .map(|segment| {
+                let row = if row_offsets
+                    .peek()
+                    .is_some_and(|(_, row)| row.offset == offset)
+                {
+                    row_offsets.next().map(|(index, _)| index)
+                } else {
+                    None
+                };
+                offset += segment.len();
+                let text = segment
+                    .strip_suffix('\n')
+                    .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                    .unwrap_or(segment);
+                Line {
+                    text: text.into(),
+                    row,
+                }
+            })
+            .collect();
         // The table's own footer is replaced with the live controls. Account for
         // group headings and wrapped rows, not just the number of runs.
         lines.pop();
         // The live table starts with the first group's title and column header,
         // and every group repeats that same header line.
-        let header = lines.get(1).cloned();
-        let is_header = |line: &String| Some(line) == header.as_ref();
+        let header = lines.get(1).map(|line| line.text.clone());
+        let is_header = |line: &Line| Some(&line.text) == header.as_ref();
         let asking = !matches!(self.mode, Mode::Normal);
-        let controls = if height >= 4 {
-            3
-        } else if height == 3 {
+        let controls = if height >= 3 {
             2
         } else if asking {
             height.min(1)
@@ -414,31 +426,47 @@ impl View {
             height.saturating_sub(1)
         };
         let budget = height.saturating_sub(controls);
-        let selected_line = lines.iter().position(|line| line.starts_with("\x1b[7m"));
+        let selected_line = lines
+            .iter()
+            .position(|line| line.text.starts_with("\x1b[7m"));
+        let heading = cols >= 4
+            && height >= 7
+            && selected_line.is_none_or(|index| {
+                let first_waiting = lines[..index]
+                    .iter()
+                    .position(|line| line.row.is_some_and(|row| table.rows[row].waiting));
+                let first = first_waiting.unwrap_or(index);
+                lines[first..=index]
+                    .iter()
+                    .map(|line| line_height(&line.text, cols))
+                    .sum::<usize>()
+                    <= budget.saturating_sub(2)
+            });
+        let budget = budget.saturating_sub(if heading { 2 } else { 0 });
         if let Some(index) = selected_line {
-            if line_height(&lines[index], cols) > budget {
+            if line_height(&lines[index].text, cols) > budget {
                 lines.clear();
             } else {
                 let mut start = index;
-                let mut used = line_height(&lines[index], cols);
-                while start > 0 && used + line_height(&lines[start - 1], cols) <= budget {
+                let mut used = line_height(&lines[index].text, cols);
+                while start > 0 && used + line_height(&lines[start - 1].text, cols) <= budget {
                     start -= 1;
-                    used += line_height(&lines[start], cols);
+                    used += line_height(&lines[start].text, cols);
                 }
                 // When the cut hides the selected row's group title, show the
                 // title and its column header above the first visible row.
                 let group_header = (1..=index).rev().find(|&i| is_header(&lines[i]));
                 match group_header {
                     Some(at) if start >= at => {
-                        let sticky =
-                            line_height(&lines[at - 1], cols) + line_height(&lines[at], cols);
+                        let sticky = line_height(&lines[at - 1].text, cols)
+                            + line_height(&lines[at].text, cols);
                         let mut from = start.max(at + 1);
                         let mut used: usize = lines[from..=index]
                             .iter()
-                            .map(|l| line_height(l, cols))
+                            .map(|line| line_height(&line.text, cols))
                             .sum();
                         while used + sticky > budget && from < index {
-                            used -= line_height(&lines[from], cols);
+                            used -= line_height(&lines[from].text, cols);
                             from += 1;
                         }
                         if used + sticky <= budget {
@@ -465,16 +493,19 @@ impl View {
             // not present a clipped branch as a usable branch name.
             let summary = format!("#{} row too wide; use --once", row.n);
             let mark = if style.emoji { '…' } else { '~' };
-            lines.push(format!(
-                "\x1b[7m{}\x1b[0m",
-                width::cut_end_with(&width::clean(&summary), cols, mark)
-            ));
+            lines.push(Line {
+                text: format!(
+                    "\x1b[7m{}\x1b[0m",
+                    width::cut_end_with(&width::clean(&summary), cols, mark)
+                ),
+                row: None,
+            });
         }
         let mut used = 0;
         let fitting = lines
             .iter()
             .take_while(|line| {
-                used += line_height(line, cols);
+                used += line_height(&line.text, cols);
                 used <= budget
             })
             .count();
@@ -488,8 +519,44 @@ impl View {
             } else if next_is_header {
                 lines.pop();
             }
-            while lines.last().is_some_and(String::is_empty) {
+            while lines.last().is_some_and(|line| line.text.is_empty()) {
                 lines.pop();
+            }
+        }
+        // Keep the candidate layout, but align percentages only to retained rows.
+        // Row indices are stable across the two renders, even when groups scroll.
+        let candidate_digits = table.digits;
+        let visible_digits = lines
+            .iter()
+            .filter_map(|line| line.row.and_then(|index| table.rows[index].digits))
+            .max()
+            .unwrap_or(1);
+        if visible_digits != candidate_digits {
+            let old_rows = std::mem::replace(&mut self.dashboard.runs, candidate_rows);
+            let old_groups = std::mem::replace(&mut self.dashboard.groups, candidate_groups);
+            let warnings = std::mem::take(&mut self.dashboard.warnings);
+            let selected = self
+                .selected
+                .as_ref()
+                .map(|(path, run)| (path.as_path(), run.as_str()));
+            let adjusted = render::table_selected(
+                &self.dashboard,
+                cols,
+                style,
+                selected,
+                Some(visible_digits),
+            );
+            self.dashboard.runs = old_rows;
+            self.dashboard.groups = old_groups;
+            self.dashboard.warnings = warnings;
+            for line in &mut lines {
+                if let Some(index) = line.row {
+                    line.text = adjusted.text[adjusted.rows[index].offset..]
+                        .split('\n')
+                        .next()
+                        .unwrap()
+                        .to_owned();
+                }
             }
         }
         let prompt = match &self.mode {
@@ -538,6 +605,18 @@ impl View {
                 }
             }
         };
+        let mut lines: Vec<String> = lines.into_iter().map(|line| line.text).collect();
+        if heading {
+            lines.insert(0, String::new());
+            lines.insert(
+                0,
+                if style.bold {
+                    "\x1b[1mADLC\x1b[0m".into()
+                } else {
+                    "ADLC".into()
+                },
+            );
+        }
         let ellipsis = if style.emoji { '…' } else { '~' };
         if controls >= 2 {
             lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
@@ -556,14 +635,6 @@ impl View {
                 )
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
-        }
-        if controls == 3 {
-            let age = self
-                .now
-                .unwrap_or(self.dashboard.now)
-                .saturating_sub(self.dashboard.now);
-            let updated = format!("Last updated: {}", age_text(age));
-            lines.push(width::cut_end_with(&updated, cols, ellipsis));
         }
         lines.join("\r\n")
     }

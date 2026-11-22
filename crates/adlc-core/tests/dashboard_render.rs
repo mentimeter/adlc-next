@@ -379,6 +379,73 @@ fn step_cells_show_exact_percentages_and_phases() {
 }
 
 #[test]
+fn percentage_padding_matches_the_widest_displayed_percentage() {
+    for (larger, expected) in [
+        (9, ["5%", "9%"]),
+        (90, [" 5%", "90%"]),
+        (100, ["  5%", "100%"]),
+    ] {
+        let mut view = snapshot();
+        view.runs.truncate(3);
+        for (row, done) in view.runs.iter_mut().zip([5, larger]) {
+            row.progress = Progress { done, total: 100 };
+            row.step.as_mut().unwrap().label = "P1".into();
+        }
+        view.runs[2].progress = Progress {
+            done: 100,
+            total: 0,
+        };
+        let mut hidden = view.runs[0].clone();
+        hidden.state = State::Done;
+        hidden.group = "done";
+        hidden.progress = Progress {
+            done: 100,
+            total: 100,
+        };
+        view.runs.push(hidden);
+        for (group, count) in view.groups.iter_mut().zip([1, 2, 0, 0, 0]) {
+            group.count = count;
+        }
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, 120, style);
+            let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+            let header = &lines[0];
+            let phase_col = width::display_width(&header[..header.find("Phase").unwrap()]);
+            let separator = if style.emoji { '·' } else { '|' };
+            let mut label_columns = vec![];
+            for (row, percent) in view.runs.iter().zip(expected) {
+                let line = lines
+                    .iter()
+                    .find(|line| line.starts_with(render::state_symbol(row.state, style.emoji)))
+                    .unwrap();
+                let start = line
+                    .char_indices()
+                    .find(|(byte, _)| width::display_width(&line[..*byte]) == phase_col)
+                    .unwrap()
+                    .0;
+                assert!(
+                    line[start..].starts_with(&format!("{percent} {separator} P1")),
+                    "{line}\n{header}"
+                );
+                label_columns.push(width::display_width(&line[..line.find("P1").unwrap()]));
+            }
+            assert_eq!(label_columns[0], label_columns[1], "{text}");
+        }
+    }
+}
+
+#[test]
 fn progress_floors_clamps_and_leaves_zero_total_blank() {
     let mut view = snapshot();
     view.runs[1].progress = Progress {
@@ -1396,6 +1463,83 @@ fn narrow_layout_shortens_request_before_repo_and_keeps_branch() {
             .unwrap();
         assert_eq!(row.contains("repository12"), repo_full, "{cols}: {row}");
         assert_eq!(row.contains('x'), request_visible, "{cols}: {row}");
+    }
+}
+
+#[test]
+fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
+    let mut view = snapshot();
+    view.runs.truncate(2);
+    view.groups[1].count = 1;
+    view.groups[2].count = 0;
+    view.groups[3].count = 0;
+    view.runs[0].branch = Some(format!("feature/{}", "x".repeat(24)));
+    for row in &mut view.runs {
+        row.repo = "repo-one".into();
+        row.step.as_mut().unwrap().label = "P7 (PR)".into();
+    }
+    let mut failed = view.runs[1].clone();
+    failed.n = 3;
+    failed.state = State::Failed;
+    failed.branch = Some("main".into());
+    failed.step.as_mut().unwrap().label = "P3 (Guardrails)".into();
+
+    for style in [
+        PLAIN,
+        STYLED,
+        Style {
+            emoji: false,
+            ..PLAIN
+        },
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        view.runs.truncate(2);
+        view.groups[1].count = 1;
+        for added in [false, true] {
+            if added {
+                view.runs.push(failed.clone());
+                view.groups[1].count = 2;
+            }
+            let text = render::table(&view, 80, style);
+            let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+            let header = &lines[0];
+            assert!(
+                header.contains("#") && header.contains("Repo") && header.contains("Branch"),
+                "{text}"
+            );
+            let repo_col = width::display_width(&header[..header.find("Repo").unwrap()]);
+            for row in &view.runs {
+                let line = lines
+                    .iter()
+                    .find(|line| line.starts_with(render::state_symbol(row.state, style.emoji)))
+                    .unwrap();
+                let repo = line.find("rep").expect("repository name is visible");
+                assert_eq!(
+                    width::display_width(&line[..repo]),
+                    repo_col,
+                    "{line}\n{header}"
+                );
+                assert!(width::display_width(line) <= 80, "{line}");
+            }
+        }
+    }
+}
+
+#[test]
+fn repo_header_fits_at_the_smallest_possible_width() {
+    for cols in 14..=80 {
+        let cells = render::layout(cols).cells;
+        assert!(cells[2] >= 4, "{cols}: {cells:?}");
+        let occupied = cells.iter().sum::<usize>()
+            + cells
+                .iter()
+                .filter(|width| **width > 0)
+                .count()
+                .saturating_sub(1);
+        assert!(occupied <= cols, "{cols}: {cells:?}");
     }
 }
 
