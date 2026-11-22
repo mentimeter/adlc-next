@@ -331,11 +331,13 @@ fn safe_error(message: &str) -> String {
 
 fn committed_plan(repo: &Repo, st: &RunState, head: &str) -> Option<Covered> {
     let show = |name: &str| {
-        let out = adlc_evidence::git_read_command(&repo.top)
-            .ok()?
-            .args(["show", &format!("{head}:.adlc/changes/{}/{name}", st.run)])
-            .output()
-            .ok()?;
+        let out = adlc_evidence::git_output(
+            adlc_evidence::git_read_command(&repo.top)
+                .ok()?
+                .args(["show", &format!("{head}:.adlc/changes/{}/{name}", st.run)]),
+            &[],
+        )
+        .ok()?;
         out.status.success().then_some(out.stdout)
     };
     let spec = adlc_ticket::spec::parse(std::str::from_utf8(&show("spec.md")?).ok()?).ok()?;

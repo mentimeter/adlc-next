@@ -26,16 +26,18 @@ pub fn diff_between_matching(
     let top = absolute_top(top)?;
     let top = top.as_path();
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = adlc_evidence::git_read_command(top)
-            .map_err(io::Error::other)?
-            // Keep this pure reader's tracing behavior: callers trace the gate
-            // and evidence commands, not every blob read used by signal rules.
-            .env_remove("GIT_TRACE2_EVENT")
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .arg("--work-tree")
-            .arg(top)
-            .args(args)
-            .output()?;
+        let out = adlc_evidence::git_output(
+            adlc_evidence::git_read_command(top)
+                .map_err(io::Error::other)?
+                // Keep this pure reader's tracing behavior: callers trace the gate
+                // and evidence commands, not every blob read used by signal rules.
+                .env_remove("GIT_TRACE2_EVENT")
+                .env("GIT_OPTIONAL_LOCKS", "0")
+                .arg("--work-tree")
+                .arg(top)
+                .args(args),
+            &[],
+        )?;
         if !out.status.success() {
             return Err(io::Error::other(
                 "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
@@ -219,6 +221,8 @@ struct Git {
     objects: Option<PathBuf>,
     autocrlf: bool,
     index: Option<PathBuf>,
+    // The temporary attribute index has a write step; do not kill it or its later reads.
+    unbounded: bool,
 }
 
 impl Git {
@@ -260,6 +264,7 @@ impl Git {
             objects: None,
             autocrlf,
             index: None,
+            unbounded: false,
         };
         if git.autocrlf {
             git.overrides.push(("core.autocrlf".into(), "true".into()));
@@ -333,7 +338,10 @@ impl Git {
         input: Option<&[u8]>,
     ) -> io::Result<std::process::Output> {
         let mut command = self.command(args)?;
-        let out = if let Some(input) = input {
+        let out = if adlc_evidence::git_deadline().is_some() && !self.unbounded {
+            adlc_evidence::git_output(&mut command, input.unwrap_or_default())
+                .map_err(|e| self.context(args, &e))?
+        } else if let Some(input) = input {
             let mut child = command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -480,6 +488,7 @@ impl CommittedRules {
                 objects: None,
                 autocrlf: reader.autocrlf,
                 index: None,
+                unbounded: true,
             },
         };
         let gitdir = rules.git.top.join(".git");
@@ -1040,11 +1049,13 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
 }
 
 fn gitlink_head(directory: &Path) -> Option<String> {
-    let output = adlc_evidence::git_read_command(directory)
-        .ok()?
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()
-        .ok()?;
+    let output = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(directory)
+            .ok()?
+            .args(["rev-parse", "--verify", "HEAD"]),
+        &[],
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }

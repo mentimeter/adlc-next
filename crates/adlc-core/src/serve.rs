@@ -27,6 +27,7 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
                     if written.is_ok() && request["replyBudget"] == true {
                         let frame = match budget {
                             ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
+                            ReplyBudget::Staged(limit, stage) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
                             ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
                         };
                         written = writeln!(out, "{frame}").and_then(|()| out.flush());

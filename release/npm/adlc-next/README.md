@@ -8,7 +8,8 @@ adlc-next --version
 adlc-next --help
 ```
 
-Requires Node.js 24 or later. Supports macOS and Linux on arm64 and x64.
+Requires Node.js 24 or later. Supports macOS arm64 and Linux arm64/x64. Intel Macs are not supported.
+On Apple silicon, use arm64 Node rather than x64 Node under Rosetta.
 Keep npm optional dependencies enabled: they supply the binary for your platform.
 The Linux binaries are static musl builds and do not require a particular libc.
 

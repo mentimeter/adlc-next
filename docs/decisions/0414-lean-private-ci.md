@@ -1,5 +1,7 @@
 # Lean CI while the repository is private
 
+The target and package counts below record the original decision. See the [release workflow](../../.github/workflows/release.yml) for the current targets.
+
 Private repositories pay for every runner minute, and a macOS or Windows minute costs a multiple of a Linux minute.
 Before this decision, every push to `main` ran Ubuntu, macOS and 14 Windows jobs, pull requests ran the macOS suite,
 and the release dry run built two macOS targets for any Rust change. This record replaces

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,6 @@ import { spawnSync } from 'node:child_process';
 const pack = fileURLToPath(new URL('../pack.mjs', import.meta.url));
 const platforms = {
   'darwin-arm64': 'aarch64-apple-darwin',
-  'darwin-x64': 'x86_64-apple-darwin',
   'linux-arm64': 'aarch64-unknown-linux-musl',
   'linux-x64': 'x86_64-unknown-linux-musl',
 };
@@ -27,7 +26,7 @@ test('packs matching versions, exact optional dependencies and executable platfo
   const result = spawnSync(process.execPath, [pack, version, binaries, output], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const archives = readdirSync(output).filter((name) => name.endsWith('.tgz'));
-  assert.equal(archives.length, 5);
+  assert.equal(archives.length, 4);
   const manifests = archives.map((name) => {
     const archive = join(output, name);
     const result = spawnSync('tar', ['-xOf', archive, 'package/package.json'], { encoding: 'utf8' });
@@ -52,7 +51,20 @@ test('packs matching versions, exact optional dependencies and executable platfo
     }
     return manifest.name;
   });
-  assert.equal(new Set(manifests).size, 5);
+  assert.equal(new Set(manifests).size, 4);
+});
+
+test('source manifest has exactly the supported optional packages', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../adlc-next/package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(manifest.optionalDependencies).sort(), Object.keys(platforms).map((p) => `@mentimeter/adlc-next-${p}`).sort());
+});
+
+test('packing explicitly rejects the removed macOS x64 platform', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'adlc-pack-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const result = spawnSync(process.execPath, [pack, '1.2.3', root, join(root, 'out'), 'darwin-x64'], { encoding: 'utf8' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unknown platform darwin-x64/);
 });
 
 test('check-tag accepts only v followed by the exact version', () => {

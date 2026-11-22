@@ -54,6 +54,11 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     }
     #[cfg(test)]
     SPAWNS.set(SPAWNS.get() + 1);
+    if crate::git_deadline().is_some()
+        && (object_read || args.first() == Some(&"symbolic-ref") && args.contains(&"--quiet"))
+    {
+        return crate::git_output(&mut command, input).map_err(io_error);
+    }
     let mut child = command.spawn().map_err(io_error)?;
     let written = child.stdin.take().expect("piped stdin").write_all(input);
     let out = child.wait_with_output().map_err(io_error)?;
@@ -289,7 +294,7 @@ impl crate::GitReader {
                 // Collapse it instead of walking generated trees for ignore files.
                 command.args(["--ignored", "--directory"]);
             }
-            let out = command.output().map_err(io_error)?;
+            let out = crate::git_output(&mut command, &[]).map_err(io_error)?;
             if !out.status.success() {
                 return Err(Error::new(
                     "Cannot list untracked files.",

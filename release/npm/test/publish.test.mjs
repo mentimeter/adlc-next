@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
 const pack = fileURLToPath(new URL('../pack.mjs', import.meta.url));
-const packages = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64']
+const packages = ['darwin-arm64', 'linux-arm64', 'linux-x64']
   .map((platform) => `@mentimeter/adlc-next-${platform}`).concat('@mentimeter/adlc-next');
 
 function fixture(t, existing = {}, options = {}) {
@@ -59,7 +59,7 @@ for (const version of ['1.2.3', '1.2.3-rc.1']) {
     const result = npm.run(version);
     assert.equal(result.status, 0, result.stderr);
     const calls = npm.calls();
-    assert.equal(calls.length, 10);
+    assert.equal(calls.length, 8);
     for (const [index, name] of packages.entries()) {
       assert.deepEqual(calls[index * 2], ['view', `${name}@${version}`, 'version']);
       assert.deepEqual(calls[index * 2 + 1], [
@@ -76,12 +76,12 @@ test('a partial publish can be rerun without republishing existing versions', (t
   const npm = fixture(t, { [`${packages[0]}@${version}`]: { version, integrity }, [`${packages[1]}@${version}`]: '1.2.2' });
   const first = npm.run(version);
   assert.equal(first.status, 0, first.stderr);
-  assert.equal(npm.calls().filter((args) => args[0] === 'publish').length, 4);
+  assert.equal(npm.calls().filter((args) => args[0] === 'publish').length, 3);
   const second = npm.run(version);
   assert.equal(second.status, 0, second.stderr);
-  assert.equal(npm.calls().filter((args) => args[0] === 'publish').length, 4);
-  assert.equal(npm.calls().filter((args) => args[0] === 'view' && args[2] === 'version').length, 10);
-  assert.equal(npm.calls().filter((args) => args[2] === 'dist.integrity').length, 6);
+  assert.equal(npm.calls().filter((args) => args[0] === 'publish').length, 3);
+  assert.equal(npm.calls().filter((args) => args[0] === 'view' && args[2] === 'version').length, 8);
+  assert.equal(npm.calls().filter((args) => args[2] === 'dist.integrity').length, 5);
 });
 
 test('a different published build fails instead of skipping', (t) => {

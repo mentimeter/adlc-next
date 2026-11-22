@@ -292,11 +292,28 @@ fn git_init(dir: &Path) {
 }
 
 pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
+    run_serve_vectors_matching(bin, scratch_base, None);
+}
+
+pub fn run_serve_vector(bin: &Path, scratch_base: &Path, id: &str) {
+    run_serve_vectors_matching(bin, scratch_base, Some(id));
+}
+
+fn run_serve_vectors_matching(bin: &Path, scratch_base: &Path, id: Option<&str>) {
     use crate::{fixture::Scratch, vectors};
     const REPLY: Duration = Duration::from_secs(10);
     let mut errors = Vec::new();
     let cases = vectors::load("adapter/serve.jsonl").unwrap();
-    for case in &cases {
+    if let Some(id) = id {
+        assert!(
+            cases.iter().any(|case| case.id() == id),
+            "unknown serve vector: {id}"
+        );
+    }
+    for case in cases
+        .iter()
+        .filter(|case| id.is_none_or(|id| case.id() == id))
+    {
         let scratch = Scratch::new(scratch_base, "serve").expect("cannot make a scratch folder");
         git_init(&scratch.path);
         let mut serve = if case.value["providerFixture"] == true {
@@ -330,7 +347,11 @@ pub fn run_serve_vectors(bin: &Path, scratch_base: &Path) {
                 let Some(ms) = step["expect"]["replyTimeoutMs"].as_u64() else {
                     return Ok(first);
                 };
-                let expected = serde_json::json!({"id":step["send"]["id"], "replyTimeoutMs":ms});
+                let mut expected =
+                    serde_json::json!({"id":step["send"]["id"], "replyTimeoutMs":ms});
+                if let Some(stage) = step["expect"]["replyStage"].as_str() {
+                    expected["stage"] = stage.into();
+                }
                 if first != expected {
                     return Err(format!("expected budget {expected}, got {first}"));
                 }

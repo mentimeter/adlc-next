@@ -134,7 +134,9 @@ fn from_batch<T>(
     oid: &str,
     read: impl FnOnce(&mut crate::batch::Batch) -> Result<T, crate::Error>,
 ) -> Option<Result<T, crate::Error>> {
-    if !active() || !full_oid(oid) {
+    // A batch owns a long-lived child with blocking reads; use one-shot reads
+    // while a phased start has a deadline instead.
+    if !active() || !full_oid(oid) || crate::git_deadline().is_some() {
         return None;
     }
     Some(MEMO.with_borrow_mut(|memo| {

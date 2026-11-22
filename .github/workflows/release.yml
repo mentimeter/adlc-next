@@ -74,7 +74,7 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-24.04"},{"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04"}'
           # Move aarch64-unknown-linux-musl to ubuntu-24.04-arm once the repository is public.
-          targets='[{"target":"aarch64-apple-darwin","os":"macos-15"},{"target":"x86_64-apple-darwin","os":"macos-15-intel"},'"$linux"']'
+          targets='[{"target":"aarch64-apple-darwin","os":"macos-15"},'"$linux"']'
           full=true
           if [[ "$EVENT_NAME" == pull_request ]]; then
             targets="[$linux]"
@@ -188,7 +188,7 @@ jobs:
       - name: Join and verify checksums
         working-directory: dist
         run: |
-          # Exactly the planned targets, and all four on a full run.
+          # Exactly the planned targets, and all three on a full run.
           expected=$(jq -r '.[].target' <<< "$TARGETS" | sort)
           actual=$(find . -maxdepth 1 -name '*.sha256' | sed -e "s|^\./adlc-next-$V-||" -e 's|\.sha256$||' | sort)
           if [[ "$expected" != "$actual" ]]; then
@@ -196,7 +196,7 @@ jobs:
             exit 1
           fi
           if [[ "$FULL" == true ]]; then
-            test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 4
+            test "$(find . -maxdepth 1 -name '*.sha256' | wc -l)" -eq 3
           fi
           cat ./*.sha256 > SHA256SUMS
           sha256sum -c --strict SHA256SUMS
@@ -246,7 +246,7 @@ jobs:
           path: archives/*
           if-no-files-found: error
 
-  # npm packages need all four binaries, so a pull request's Linux-only run stops at
+  # npm packages need all three binaries, so a pull request's Linux-only run stops at
   # checksums. npm-install and every publishing job depend on this job.
   npm-pack:
     needs: [plan, checksums, node-tests]
@@ -266,13 +266,13 @@ jobs:
         with:
           name: binaries
           path: dist
-      - name: Pack all five packages
+      - name: Pack all four packages
         env:
           V: ${{ needs.plan.outputs.version }}
         run: |
           (cd dist && sha256sum -c --strict SHA256SUMS)
           node release/npm/pack.mjs "$V" dist tarballs
-          test "$(find tarballs -name '*.tgz' | wc -l)" -eq 5
+          test "$(find tarballs -name '*.tgz' | wc -l)" -eq 4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-tarballs

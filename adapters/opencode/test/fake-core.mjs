@@ -37,6 +37,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (mode === "double-publication-budget") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000, "publication"); }
     if (mode === "work-after-publication") { sendBudget(r.id, 600000, "publication"); sendBudget(r.id, 600000); }
     if (mode === "unknown-budget-phase") sendBudget(r.id, 600000, "other");
+    if (mode === "staged-repeats") {
+      for (const stage of ["git", "issue", "judge"]) {
+        console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 1500, stage }));
+        await new Promise(resolve => setTimeout(resolve, 900));
+      }
+    }
+    if (mode === "stage-after-publication") {
+      sendBudget(r.id, 600000, "publication");
+      console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "git" }));
+    }
+    if (mode === "stage-and-phase") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "git", phase: "publication" }));
+    if (mode === "unknown-stage") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "unknown" }));
     const bad = { "budget-zero": 0, "budget-fraction": 10000.5, "budget-overflow": 2147483648, "budget-string": "10000" };
     if (Object.hasOwn(bad, mode)) sendBudget(r.id, bad[mode]);
   }
@@ -58,6 +70,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
+  if (mode === "staged-repeats" && r.op === "start") reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && r.op === "confirm") reply.request = r;
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;

@@ -74,7 +74,24 @@ const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 
 pub(crate) enum ReplyBudget {
     Work(Duration),
+    Staged(Duration, &'static str),
     Publication(Duration),
+}
+
+fn start_git_timeout() -> Refusal {
+    Refusal::new(
+        "start-git-timeout",
+        "Git did not finish before the start deadline.",
+        "Check the repository with git status, then call start again.",
+    )
+}
+
+pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
+    if phased && adlc_evidence::git_deadline_expired() {
+        Err(start_git_timeout())
+    } else {
+        Ok(())
+    }
 }
 
 fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> bool {
@@ -153,9 +170,82 @@ impl Engine {
         // Without replace objects or grafts, those bytes cannot change.
         // Refs are resolved again on every read.
         timing::scope(|| {
-            adlc_evidence::reuse_object_reads(|| match self.dispatch(req, announce) {
-                Ok(reply) => reply,
-                Err(refusal) => refusal.to_json(),
+            adlc_evidence::reuse_object_reads(|| {
+                let phased = req["op"] == "start"
+                    && req["replyBudget"] == true
+                    && req["replyPhases"] == true;
+                let run =
+                    |announce: &mut dyn FnMut(ReplyBudget)| self.dispatch(req, announce, phased);
+                let result = if phased {
+                    adlc_evidence::with_git_deadline(None, || {
+                        let mut stage = ("Git preflight", Duration::from_secs(15));
+                        let result = run(&mut |budget| {
+                            match &budget {
+                                ReplyBudget::Staged(limit, name) => {
+                                    let git_limit = limit.saturating_sub(Duration::from_secs(5));
+                                    stage = (
+                                        match *name {
+                                            "issue" => "named issue",
+                                            "judge" => "judge",
+                                            _ => "Git preflight",
+                                        },
+                                        git_limit,
+                                    );
+                                    adlc_evidence::set_git_deadline(Some(
+                                        std::time::Instant::now() + git_limit,
+                                    ));
+                                }
+                                ReplyBudget::Publication(_) => {
+                                    adlc_evidence::set_git_deadline(None)
+                                }
+                                ReplyBudget::Work(_) => {}
+                            }
+                            announce(budget);
+                        });
+                        if adlc_evidence::git_deadline_expired() {
+                            let mut refusal = result.err().unwrap_or_else(start_git_timeout);
+                            let repaired = refusal
+                                .message
+                                .starts_with("The core repaired and committed .gitignore")
+                                || refusal.message.starts_with(
+                                    "A previous .gitignore repair is not yet cleared.",
+                                );
+                            refusal.code = "start-git-timeout";
+                            let timeout = format!(
+                                "Git did not finish the {} within {} s.",
+                                stage.0,
+                                stage.1.as_secs()
+                            );
+                            if refusal.message == "Git did not finish before the start deadline." {
+                                refusal.message = timeout;
+                            } else {
+                                refusal.message = format!("{} {timeout}", refusal.message);
+                            }
+                            let mut action = String::from(
+                                "Check the repository with git status, then call start again.",
+                            );
+                            if repaired {
+                                action.push_str(" The .gitignore repair commit remains; a later start clears any pending repair marker.");
+                            }
+                            if refusal.next
+                                == "Check the repository with git status, then call start again."
+                            {
+                                refusal.next = action;
+                            } else {
+                                refusal.next = format!("{action} {}", refusal.next);
+                            }
+                            Err(refusal)
+                        } else {
+                            result
+                        }
+                    })
+                } else {
+                    run(announce)
+                };
+                match result {
+                    Ok(reply) => reply,
+                    Err(refusal) => refusal.to_json(),
+                }
             })
         })
     }
@@ -164,6 +254,7 @@ impl Engine {
         &self,
         req: &Value,
         announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
     ) -> Result<Value, Refusal> {
         let Some(obj) = req.as_object() else {
             return Err(bad_request(
@@ -209,14 +300,18 @@ impl Engine {
                 ),
             ));
         }
+        if phased {
+            announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+        }
         let repo = git::discover(&self.cwd)?;
+        check_start_git_deadline(phased)?;
         let harness = if op == "next" {
             adapter::parse_harness(obj.get("harness"))?
         } else {
             None
         };
         if op == "start" {
-            return self.start(&repo, obj, &session, announce);
+            return self.start(&repo, obj, &session, announce, phased);
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
@@ -810,6 +905,7 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
         announce: &mut dyn FnMut(ReplyBudget),
+        phased: bool,
     ) -> Result<Value, Refusal> {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
@@ -870,7 +966,8 @@ impl Engine {
                 crate::statements::require_clean_with_baseline(repo, "start", clean_next)
                     .map_err(&report_repair)?;
         }
-        if repair_notice.is_some() {
+        check_start_git_deadline(phased).map_err(&report_repair)?;
+        if repair_notice.is_some() && !phased {
             crate::run_documents::finish_start_repair(repo).map_err(&report_repair)?;
         }
         // A start that skips the clean check still saves what it can; without a
@@ -913,18 +1010,21 @@ impl Engine {
                 ..Settings::default()
             })
         };
+        check_start_git_deadline(phased).map_err(&report_repair)?;
         let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
         let before = adlc_evidence::local_refs(&repo.top, &run);
         let id = run.clone();
         let mut result: Result<_, Refusal> = (|| {
+            check_start_git_deadline(phased)?;
             let recorded = if let Some(work) = &existing_work {
                 adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
             } else {
                 adlc_packs::changes::record_base(&repo.top, &dir)
             };
             recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            check_start_git_deadline(phased)?;
             if let Some(baseline) = &ignore_baseline {
                 crate::ignore_baseline::save(&dir, baseline)?;
             }
@@ -980,20 +1080,31 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
+            check_start_git_deadline(phased)?;
             let mut issue_budget = false;
             if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
             {
                 let (issue, markdown) = reference.capture(repo, || {
                     issue_budget = true;
-                    // The adapter accepts one work frame per request. Include the
-                    // largest start judge window in case there is a judgment next.
-                    announce(ReplyBudget::Work(
-                        crate::named_issue::TIMEOUT
-                            + crate::signals::START_JUDGE_LIMIT
-                            + Duration::from_secs(10),
-                    ));
+                    if phased {
+                        announce(ReplyBudget::Staged(
+                            crate::named_issue::TIMEOUT + Duration::from_secs(5),
+                            "issue",
+                        ));
+                    } else {
+                        // Legacy adapters accept one work frame per request.
+                        announce(ReplyBudget::Work(
+                            crate::named_issue::TIMEOUT
+                                + crate::signals::START_JUDGE_LIMIT
+                                + Duration::from_secs(10),
+                        ));
+                    }
                 });
+                check_start_git_deadline(phased)?;
+                if phased && issue_budget {
+                    announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                }
                 let path = dir.join("issue.md");
                 std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
                 st.named_issue = Some(issue);
@@ -1004,31 +1115,63 @@ impl Engine {
                 &self.table,
                 self.eval.as_ref(),
                 &mut |budget| {
-                    if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
+                    if phased {
+                        match budget {
+                            ReplyBudget::Work(limit) => {
+                                announce(ReplyBudget::Staged(limit, "judge"))
+                            }
+                            other => announce(other),
+                        }
+                    } else if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
                         announce(budget);
                     }
                 },
                 |announce| {
+                    check_start_git_deadline(phased)?;
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
+                    Ok(())
                 },
             )?;
+            check_start_git_deadline(phased)?;
             self.probe(&mut st, repo);
+            check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
+            check_start_git_deadline(phased)?;
             if let Some(mode) = &self.eval {
-                self.settle_eval(repo, &mut st, mode, None);
+                if phased {
+                    // Eval settlement can sign or write refs; do not kill its children.
+                    adlc_evidence::with_git_deadline(None, || {
+                        self.settle_eval(repo, &mut st, mode, None)
+                    });
+                } else {
+                    self.settle_eval(repo, &mut st, mode, None);
+                }
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
             self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
+            check_start_git_deadline(phased)?;
+            // A timed-out phased start must leave a completed repair pending for retry.
+            if phased && repair_notice.is_some() {
+                crate::run_documents::finish_start_repair(repo)?;
+            }
+            check_start_git_deadline(phased)?;
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             let _ = record_dispatch(&dir, &st, &reply);
             Ok(reply)
         })();
+        if phased && adlc_evidence::git_deadline_expired() && result.is_ok() {
+            result = Err(start_git_timeout());
+        }
         if let Err(refusal) = &mut result {
+            // Cleanup must finish even when the read deadline expired.
+            if phased {
+                adlc_evidence::set_git_deadline(None);
+            }
             match adlc_evidence::local_refs(&repo.top, &id) {
                 Ok(seen) => {
                     if let Ok(before) = &before {

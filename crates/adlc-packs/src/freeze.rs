@@ -348,11 +348,13 @@ impl Record {
 }
 
 fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
-    let out = adlc_evidence::git_read_command(top)
-        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?
-        .args(args)
-        .output()
-        .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?
+            .args(args),
+        &[],
+    )
+    .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
     if !out.status.success() {
         return Err(error(format!(
             "Cannot read frozen test objects: {}.",
