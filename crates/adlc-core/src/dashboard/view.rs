@@ -1,0 +1,409 @@
+//! Live dashboard state. Input and refresh are independent of terminal I/O.
+use super::{Dashboard, Group, Row, State, keys::Key, order, render, width};
+
+#[derive(Debug)]
+pub enum Action {
+    None,
+    Quit,
+    Open(Box<Row>),
+    Stop(Box<Row>),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Search,
+}
+
+pub struct View {
+    pub dashboard: Dashboard,
+    pub all: bool,
+    waiting_only: bool,
+    query: String,
+    input: String,
+    number: String,
+    selected: Option<(std::path::PathBuf, String)>,
+    mode: Mode,
+    pub message: String,
+}
+
+fn identity(row: &Row) -> (std::path::PathBuf, String) {
+    (row.common_dir.clone(), row.run.clone())
+}
+
+impl View {
+    pub fn new(dashboard: Dashboard, all: bool) -> Self {
+        let selected = dashboard.runs.first().map(identity);
+        Self {
+            dashboard,
+            all,
+            waiting_only: false,
+            query: String::new(),
+            input: String::new(),
+            number: String::new(),
+            selected,
+            mode: Mode::Normal,
+            message: String::new(),
+        }
+    }
+
+    pub fn refresh(&mut self, mut dashboard: Dashboard) {
+        let previous: Vec<_> = self.dashboard.runs.iter().map(Row::key).collect();
+        dashboard.runs = order(&previous, dashboard.runs);
+        self.dashboard = dashboard;
+        self.ensure_selection();
+    }
+
+    pub fn visible(&self) -> Vec<&Row> {
+        let query = self.query.to_lowercase();
+        self.dashboard
+            .runs
+            .iter()
+            .filter(|row| {
+                (!self.waiting_only || row.state == State::Waiting)
+                    && (query.is_empty()
+                        || row.repo.to_lowercase().contains(&query)
+                        || row
+                            .branch
+                            .as_deref()
+                            .unwrap_or("")
+                            .to_lowercase()
+                            .contains(&query)
+                        || row.request.to_lowercase().contains(&query))
+            })
+            .collect()
+    }
+
+    fn ensure_selection(&mut self) {
+        let rows = self.visible();
+        if !rows.iter().any(|row| Some(identity(row)) == self.selected) {
+            self.selected = rows.first().map(|row| identity(row));
+        }
+    }
+
+    pub fn selected(&self) -> Option<&Row> {
+        self.visible()
+            .into_iter()
+            .find(|row| Some(identity(row)) == self.selected)
+    }
+
+    pub fn handle(&mut self, key: Key) -> Action {
+        if key == Key::Interrupt {
+            return Action::Quit;
+        }
+        if self.mode != Mode::Normal {
+            match key {
+                Key::Escape => {
+                    self.mode = Mode::Normal;
+                    self.input.clear();
+                }
+                Key::Backspace => {
+                    self.input.pop();
+                }
+                Key::Char(ch) if !ch.is_control() && self.input.len() < 1024 => {
+                    self.input.push(ch);
+                }
+                Key::Enter => {
+                    let text = std::mem::take(&mut self.input);
+                    self.mode = Mode::Normal;
+                    self.query = text;
+                    self.ensure_selection();
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
+        match key {
+            Key::Char('q') => return Action::Quit,
+            Key::Down | Key::Char('j') | Key::Up | Key::Char('k') => {
+                let rows = self.visible();
+                if !rows.is_empty() {
+                    let index = rows
+                        .iter()
+                        .position(|row| Some(identity(row)) == self.selected)
+                        .unwrap_or(0);
+                    let next = if matches!(key, Key::Down | Key::Char('j')) {
+                        (index + 1).min(rows.len() - 1)
+                    } else {
+                        index.saturating_sub(1)
+                    };
+                    self.selected = Some(identity(rows[next]));
+                }
+                self.number.clear();
+            }
+            Key::Char(ch) if ch.is_ascii_digit() && self.number.len() < 20 => {
+                self.number.push(ch);
+            }
+            Key::Backspace => {
+                self.number.pop();
+            }
+            Key::Enter => {
+                let number = std::mem::take(&mut self.number);
+                let row = if number.is_empty() {
+                    self.selected()
+                } else {
+                    number
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| self.visible().into_iter().find(|row| row.n == n))
+                };
+                if let Some(row) = row {
+                    return Action::Open(Box::new(row.clone()));
+                }
+                self.message = "No matching row. Select a row and press Enter.".into();
+            }
+            Key::Char('w') => {
+                self.waiting_only = !self.waiting_only;
+                self.number.clear();
+                self.ensure_selection();
+            }
+            Key::Char('a') => {
+                self.all = true;
+                self.waiting_only = false;
+                self.query.clear();
+                self.number.clear();
+                self.ensure_selection();
+            }
+            Key::Char('/') => {
+                self.mode = Mode::Search;
+                self.input = self.query.clone();
+                self.number.clear();
+            }
+            Key::Char('x') => {
+                if let Some(row) = self.selected() {
+                    return Action::Stop(Box::new(row.clone()));
+                }
+            }
+            Key::Escape => {
+                self.number.clear();
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    /// Select the viewport by rows, keeping waiting runs visible when possible.
+    pub fn viewport(&self, height: usize) -> Vec<Row> {
+        let rows = self.visible();
+        let budget = height.saturating_sub(14).max(1);
+        let waiting = rows
+            .iter()
+            .take_while(|r| r.state == State::Waiting)
+            .count();
+        let selected = rows
+            .iter()
+            .position(|r| Some(identity(r)) == self.selected)
+            .unwrap_or(0);
+        if rows.len() <= budget {
+            return rows.into_iter().cloned().collect();
+        }
+        let pinned = waiting.min(if selected >= waiting {
+            budget.saturating_sub(1)
+        } else {
+            budget
+        });
+        let wait_start = if selected < waiting {
+            selected
+                .saturating_add(1)
+                .saturating_sub(pinned)
+                .min(waiting.saturating_sub(pinned))
+        } else {
+            0
+        };
+        let mut result: Vec<Row> = rows[wait_start..wait_start + pinned]
+            .iter()
+            .map(|r| (*r).clone())
+            .collect();
+        let remaining = budget - pinned;
+        if remaining > 0 && waiting < rows.len() {
+            let start = if selected >= waiting {
+                selected
+                    .saturating_add(1)
+                    .saturating_sub(remaining)
+                    .max(waiting)
+            } else {
+                waiting
+            };
+            result.extend(
+                rows[start..(start + remaining).min(rows.len())]
+                    .iter()
+                    .map(|r| (*r).clone()),
+            );
+        }
+        result
+    }
+
+    pub fn draw(&mut self, cols: usize, height: usize, style: render::Style) -> String {
+        let visible_count = self.visible().len();
+        let rows = self.viewport(height);
+        let selected_number = self.selected().map(|r| r.n);
+        let groups = self
+            .dashboard
+            .groups
+            .iter()
+            .map(|g| Group {
+                id: g.id,
+                count: if rows.iter().any(|r| r.group == g.id) {
+                    self.visible().iter().filter(|r| r.group == g.id).count()
+                } else {
+                    0
+                },
+            })
+            .collect();
+        let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
+        let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
+        let warnings = std::mem::take(&mut self.dashboard.warnings);
+        let table = render::table(&self.dashboard, cols, style);
+        self.dashboard.runs = old_rows;
+        self.dashboard.groups = old_groups;
+        self.dashboard.warnings = warnings;
+        let mut lines: Vec<String> = table
+            .lines()
+            .map(|line| {
+                if selected_number.is_some_and(|n| row_number(line) == Some(n)) {
+                    format!("\x1b[7m{line}\x1b[0m")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect();
+        // The table's own footer is replaced with the live controls. Account for
+        // group headings and wrapped rows, not just the number of runs.
+        lines.pop();
+        let controls = if height >= 3 {
+            2
+        } else {
+            height.saturating_sub(1)
+        };
+        let budget = height.saturating_sub(controls);
+        let selected_line = lines.iter().position(|line| line.starts_with("\x1b[7m"));
+        if let Some(index) = selected_line {
+            if line_height(&lines[index], cols) > budget {
+                lines.clear();
+            } else {
+                let mut start = index;
+                let mut used = line_height(&lines[index], cols);
+                while start > 0 && used + line_height(&lines[start - 1], cols) <= budget {
+                    start -= 1;
+                    used += line_height(&lines[start], cols);
+                }
+                lines.drain(..start);
+            }
+        } else if self.selected().is_some() {
+            lines.clear();
+        }
+        if lines.is_empty()
+            && budget > 0
+            && let Some(row) = self.selected()
+        {
+            // A row wider than the whole viewport cannot be shown in full. Do
+            // not present a clipped branch as a usable branch name.
+            let summary = format!("#{} row too wide; use --once", row.n);
+            let mark = if style.emoji { '…' } else { '~' };
+            lines.push(format!(
+                "\x1b[7m{}\x1b[0m",
+                width::cut_end_with(&width::clean(&summary), cols, mark)
+            ));
+        }
+        let mut used = 0;
+        lines = lines
+            .into_iter()
+            .take_while(|line| {
+                used += line_height(line, cols);
+                used <= budget
+            })
+            .collect();
+        let prompt = match self.mode {
+            Mode::Search => format!("Search: {}", self.input),
+            Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
+            Mode::Normal if self.message.is_empty() && !self.dashboard.warnings.is_empty() => {
+                format!(
+                    "Warning: {} {}",
+                    self.dashboard.warnings[0].message, self.dashboard.warnings[0].next
+                )
+            }
+            Mode::Normal => self.message.clone(),
+        };
+        let ellipsis = if style.emoji { '…' } else { '~' };
+        if controls == 2 {
+            lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
+        }
+        if controls > 0 {
+            let footer = if height == 1 && !prompt.is_empty() {
+                prompt
+            } else {
+                format!(
+                    "{visible_count} runs | up/down j/k | Enter open | w wait | / find | a all | x stop | q quit"
+                )
+            };
+            lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
+        }
+        lines.join("\r\n")
+    }
+}
+
+// Count wrapped terminal rows, including the renderer's absolute column moves.
+fn line_height(line: &str, cols: usize) -> usize {
+    let mut column = 0usize;
+    let mut max_column = 0usize;
+    let mut text = String::new();
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\x1b' {
+            text.push(ch);
+            continue;
+        }
+        column += width::display_width(&text);
+        max_column = max_column.max(column);
+        text.clear();
+        if chars.next() == Some('[') {
+            let mut parameter = String::new();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    if c == 'G' {
+                        column = parameter.parse::<usize>().unwrap_or(1).saturating_sub(1);
+                    }
+                    break;
+                }
+                parameter.push(c);
+            }
+        }
+    }
+    max_column = max_column.max(column + width::display_width(&text));
+    max_column.max(1).div_ceil(cols.max(1))
+}
+
+// Strip terminal styling and absolute column moves before identifying a row.
+fn row_number(line: &str) -> Option<usize> {
+    let mut plain = String::new();
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        if c == 'G' {
+                            plain.push(' ');
+                        }
+                        break;
+                    }
+                }
+            }
+        } else {
+            plain.push(ch);
+        }
+    }
+    for symbol in [
+        "🙋", "🧊", "❌", "⚙️", "⏸️", "✅", "💤", "?", "~", "!", "*", "-", "+", "z",
+    ] {
+        if let Some(rest) = plain.strip_prefix(symbol) {
+            let digits: String = rest
+                .trim_start()
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            return digits.parse().ok();
+        }
+    }
+    None
+}

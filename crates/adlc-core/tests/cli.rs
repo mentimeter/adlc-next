@@ -292,7 +292,7 @@ fn explicit_json_is_json_on_a_terminal() {
         "why --json stub-one",
         "why --json no-such-step",
     ] {
-        let mut command = Command::new("script");
+        let mut command = adlc_conformance::core::isolated_command("script");
         if cfg!(target_os = "macos") {
             command.args(["-q", "/dev/null", support::BIN]);
             command.args(args.split_whitespace());
@@ -327,8 +327,8 @@ fn status_and_why_are_readable_on_a_terminal() {
     let repo = scratch_repo("cli-human-terminal");
     let (_, started) = run(&repo, &["start", "Add a note"]);
     let run_id = started["run"].as_str().unwrap();
-    for args in ["status", "why stub-one", "why no-such-step"] {
-        let mut command = Command::new("script");
+    for args in ["status", "why stub-one", "why no-such-step", "done"] {
+        let mut command = adlc_conformance::core::isolated_command("script");
         if cfg!(target_os = "macos") {
             command.args(["-q", "/dev/null", support::BIN]);
             command.args(args.split_whitespace());
@@ -353,7 +353,7 @@ fn status_and_why_are_readable_on_a_terminal() {
         assert!(!text.contains('\u{1b}'), "{text:?}");
         if args == "status" {
             assert!(text.contains(run_id), "{text}");
-        } else if args.contains("no-such-step") {
+        } else if args.contains("no-such-step") || args == "done" {
             assert!(text.contains("Next:"), "{text}");
         } else {
             assert!(text.contains("stub-one"), "{text}");

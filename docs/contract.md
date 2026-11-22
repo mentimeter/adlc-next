@@ -1083,17 +1083,27 @@ The chat prompt check requires this block inside the shown plan text.
 Neither is an agent verb; tool calls have the best-effort restrictions in [section 8](#8-the-adapter).
 Local git-mode approval checks only signature shape; only the host check counts ([section 9.3](#93-signing)).
 
-**Dashboard (#332, slices 1–2).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
-and the current repository. `--once` prints a table and exits. This table is for people;
-scripts should use `--json`. With no flags it does the same:
-the live view comes later. `--json` prints the versioned snapshot below. `--all` also includes old done and abandoned
-runs. `--ascii` uses one ASCII state symbol and ASCII bars. These flags can be combined; JSON takes precedence over
-table output and its styling flags. Other arguments, including `--session`,
-`--run` and `--open`, are usage errors that name the accepted command. `status` keeps its existing meaning.
-The dashboard writes nothing and needs no terminal. A pipe has no colour or terminal escape bytes. Repository-list
+**Dashboard (#332).** `adlc-next dashboard` (short `dash`) lists local runs across registered repositories
+and the current repository. On a capable Unix terminal, the bare command opens a live view; `--once` prints a table and
+exits. Without a terminal, or with `TERM=dumb`, the bare command prints the table once. Windows falls back to the table
+and says that the live view needs a Unix terminal. This table is for people; scripts should use `--json`.
+`--json` prints the versioned snapshot below. `--all` also includes old done and abandoned runs. `--ascii` uses an ASCII
+state symbol and shortening mark. These flags can be combined; JSON takes precedence over table output and styling.
+`--open N` opens row N's session on a terminal, or prints its command without executing it when output is not a
+terminal; it cannot be combined with `--once` or `--json`. A table without an interactive terminal also prints a
+copyable open command below each row with a known session and worktree. Commands are not shortened and can wrap.
+Other arguments, including `--session` and `--run`, are usage errors that name the accepted command. `status` keeps its existing meaning.
+Snapshots write nothing and need no terminal. The live view can stop a run only with a person's confirmation.
+A pipe has no colour or terminal escape bytes. Repository-list
 read failures do not hide the current repository: `warnings` contains `{code:"repos-unreadable",message,next}`, and
 table output prints the warning before its header, wrapping to the available width. A successful snapshot without
 warnings has `warnings:[]`.
+
+The live view refreshes about every two seconds and keeps unchanged runs in their prior order. Up and down, or `j` and
+`k`, select a row; Enter opens its session, and a number followed by Enter opens that numbered row. `w` filters to runs
+waiting for a person, `/` searches the repository, branch and request, and `a` shows all. `x` asks the person to type
+`stop` before using the core's stop path. `q` or Ctrl-C exits and restores the terminal. When scrolling, waiting runs
+stay at the top when space permits. No writes occur unless the person confirms a stop.
 
 Each run's JSON includes `awayAnswers`: `{question, text, by: "away", at}` entries, with `at` in Unix milliseconds.
 The table adds one footer line per run with current away answers and their times, within the terminal width.
@@ -1101,41 +1111,36 @@ The table adds one footer line per run with current away answers and their times
 omit the field. While it waits, the table adds a footer line `#<row> Team review: waiting on #<N> since <time>`, as
 for away answers, or names the failure. Neither `status` nor the dashboard calls the host.
 
-The columns are a state symbol, `#`, Repo, Branch, Request, Progress and In step. Headers are capitalised and bold
+The columns are a state symbol, `#`, Repo, Branch, Request, Step and In step. Headers are capitalised and bold
 only on a capable terminal. All rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
 on a terminal, else 80 cells. Width is capped at 1000 cells, including direct renderer calls. Repo and Request cut
-at the end with `…` (`~` in ASCII mode); Branch cuts in the middle. Cuts keep
-zero-width marks with their base. Saved control characters become spaces. Widths count East Asian wide/fullwidth
-characters and emoji as two cells, combining marks, ZWJ and variation selectors as zero, and other characters as one.
-VS16 promotes an emoji-capable base, not ordinary letters, to two cells. Regional-indicator pairs and joined emoji
-form indivisible two-cell units; skin-tone modifiers attach to their base without adding width. Hangul medial/final
-jamo and the byte-order mark add no cells. Uncertain East Asian block gaps count wider to avoid overflow.
-On a capable Unix terminal, each column
-after the state cell starts with an absolute horizontal cursor move, so a terminal's emoji widths cannot shift bars.
-Piped output uses computed cell widths. Narrow terminals shorten text columns; output never exceeds the width.
+at the end with `…` (`~` in ASCII mode); Branch is never cut. When a branch cannot fit even after other columns
+are dropped, the row can exceed the terminal width and wrap. Cuts keep zero-width marks with their base.
+Saved control characters become spaces. Widths count East Asian wide/fullwidth characters and emoji as two cells,
+combining marks, ZWJ and variation selectors as zero, and other characters as one. VS16 promotes an emoji-capable
+base, not ordinary letters, to two cells. Regional-indicator pairs and joined emoji form indivisible two-cell units;
+skin-tone modifiers attach to their base without adding width. Hangul medial/final jamo and the byte-order mark add
+no cells. Uncertain East Asian block gaps count wider to avoid overflow. On a capable Unix terminal, each column
+after the state cell starts with an absolute horizontal cursor move, so a terminal's emoji widths cannot shift columns.
+Piped output uses computed cell widths. Narrow terminals shorten Request first, then Repo, before dropping columns.
 
-Progress has a fixed-width bar, a `P<n>` column at least three cells wide and a step-name column. The widest visible
-label determines the label column, so P100 and larger labels stay intact. The number column fits the visible run
-count and every row number. Every row shares these widths. The step number is zero-based
-within this run's schedule, not a count or a shared phase number. Running rows show the bar, label and name.
-Done rows show a full bar, the last step's label and `done`. Failed rows keep the stopped position, label and name,
-then `failed`. Every bar, label and step name starts at the same column. Bar fill rounds `done * width / total` to
-the nearest cell; an unknown schedule has an unfilled bar, a blank label column and no step name. Its step column
-still says `done` or `failed` for those states. No `n/m` count is shown. Narrow layouts preserve status text before
-dropping complete label or number columns; they never cut an identifier. Parts with no width add no separators,
-and rows without cells are omitted. Lines have no trailing padding or empty styling spans.
+Step shows the zero-based `P<n>` label in the run's own schedule, or is blank for an unknown schedule. The widest
+visible label determines its width, at least three cells, so P100 and larger labels stay intact. The number column fits
+the visible run count and every row number. Parts with no width add no separators, and rows without cells are omitted.
+Lines have no trailing padding or empty styling spans.
 
 State symbols are 🙋 waiting, 🧊 stalled, ❌ failed, ⚙️ working, ⏸️ idle, ✅ done and 💤 abandoned.
-With `--ascii`, `TERM=dumb`, or a non-UTF-8 locale, they become `? ~ ! * - + z`, respectively, and bars use `#`/`-`
-instead of `█`/`░`. Locale precedence is nonempty `LC_ALL`, `LC_CTYPE`, then `LANG`. Colour appears only on a capable
+With `--ascii`, `TERM=dumb`, or a non-UTF-8 locale, they become `? ~ ! * - + z`, respectively, and the shortening
+mark becomes `~`. Locale precedence is nonempty `LC_ALL`, `LC_CTYPE`, then `LANG`. Colour appears only on a capable
 Unix terminal unless `NO_COLOR` is set to a nonempty value; colour is never the only signal. An empty `NO_COLOR`
 does not disable colour. Windows output has no ANSI styling or cursor moves because this command does not enable
 console VT processing. In step shows elapsed time since `stepSince`, or `--` when unknown; finished rows use their
 finish time, or `--` without one. Open-run time turns yellow at 20 minutes and red at 60 minutes, inclusive.
 When `session.gone` is true, this cell instead shows `session gone`, red only for an open run. Done rows never use
 urgent yellow or red. Nonempty groups have dimmed titles with
-their counts; empty groups are omitted. The abandoned group and its rows are dimmed and appear only with `--all`.
-A footer shows hidden done and abandoned counts and the visible run count, shortening only when space runs out.
+their counts and a blank line before each heading; empty groups are omitted. The abandoned group and its rows are
+dimmed and appear only with `--all`. A footer shows hidden done and abandoned counts and the visible run count,
+shortening only when space runs out.
 Terminal styling is also available through explicit `render::Style` inputs for tests without a pty.
 
 ```json
@@ -1167,21 +1172,21 @@ On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before
 step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
 or null. `session.open` follows the holder's recorded parents, stopping at 32 links or a repeated session.
 `folder` is the worktree whose branch matches the run; `open` is null without that folder or a holder session.
-Server-only `gone`, `busy` and `cost` remain null until slice 3. Opening, stopping and live refresh come later.
+Server-only `gone`, `busy` and `cost` are null when server data is unavailable.
 
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
 It shows the id, branch, request, open step and `waitingFor`, then asks
 the person to type `stop`. Both stdin and stdout must be terminals. After confirmation, a busy run prints
 "Waiting for the running operation to finish…" on stderr and waits for the run lock. It reloads before saving
-`status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. It prints
+`status: stopped` and clearing open questions; it keeps progress, answers and `waitingFor`. With `--json` its reply is
 `{"ok":true,"run":"T-…","status":"stopped","step":"…","sessions":[…],"notice":"…"}`; `sessions` lists the recorded holders
 and ancestors this run no longer guards. Another open run can still guard them. **Proposed (#491).** `notice` explains
 that stopping keeps commits and the run folder, removes and certifies nothing, and that removing the folder in a commit
 keeps it out of a later pull request. If the chain has no certificate or minimal closing statement, it says a check
 requiring a certificate fails until a run on the branch is certified. An unreadable schedule shows
 `Step: (unknown)` and replies with `"step":null`; it does not prevent stopping. A malformed different schedule entry
-does not hide a readable open step. A refusal prints JSON and exits one.
+does not hide a readable open step. A refusal exits one.
 Finished or stopped runs, including ones closed while stop waits, refuse `run-finished` or `run-stopped`;
 absent branch runs, cancelled confirmation and non-terminal calls refuse `no-run`, `stop-cancelled` and `person-stop-required`. Stopping writes no
 certificate. A late answer is `unknown-question`; `start` begins a new run from its first step.
@@ -1210,6 +1215,10 @@ Agent actions (**decided**), on the command line or over the adapter: (the `conf
 | `confirm` (**Proposed #532**) | Ask the owner to confirm a stop, setting change, team-review skip or archive; the request never acts. |
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
+
+On a terminal, CLI `status`, `stop` and `why` show a readable view; core refusals show their message and next action.
+With stdout piped, these commands keep their JSON output. `--json` after any of these verbs forces JSON even on a
+terminal. It does not change exit codes or bypass the person's stop confirmation. The `serve` protocol is unchanged.
 
 **Proposed (#234, S0).** `status` adds `timing`, per-step `wallMs`, `coreMs`, `done`, `refused`, `causes` and
 commands by kind, derived from the log. `wallMs` runs from the first accepted packet naming the step to the first
@@ -2189,8 +2198,9 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 
 **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
 wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action names the `confirm`
-action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. **Proposed (#532).** A dynamic
-verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
+action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. Since the live dashboard
+can stop a run, agent tool calls cannot launch it interactively; literal `--once` and `--json` snapshots remain available.
+**Proposed (#532).** A dynamic verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
 argument is denied, including an inherited variable or one with a known value. Only the early-exit `help`, `--help`, `-h`,
 `--version` and `-V` options allow simple variable arguments with no recorded value or an unknown value. Known values
 naming a reserved action or signing text stay denied. `status` and `why` can write run state; `dashboard`, `dash` and
@@ -3403,7 +3413,7 @@ adds only a new entry, sorts and deduplicates, writes a same-folder temporary fi
 failure never fails `start`. Lock acquisition uses at most ten nonblocking attempts, with nine 50 ms waits between
 attempts (450 ms of scheduled delay, no wait after the last attempt);
 after that it skips registration, so a busy list cannot indefinitely block `start` or `serve`.
-The dashboard reads only: it adds the current repository in memory, deduplicates linked
+Dashboard collection reads the index only: it adds the current repository in memory, deduplicates linked
 worktrees, keeps missing entries with `found:false` and skips their runs. Repo names come from the main worktree's
 folder name. An unreadable list produces a `repos-unreadable` warning (§7.1), not a refusal; current-repository runs
 still appear. Under the writer lock, `add_at` moves an unparsable list to `<path>.bad-<unix-ms>-<n>` and writes a fresh

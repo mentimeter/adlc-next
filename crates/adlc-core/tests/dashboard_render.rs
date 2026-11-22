@@ -821,10 +821,10 @@ fn narrow_header_clock_and_status_stay_aligned() {
     for cols in 8..60 {
         let text = render::table(&view, cols, STYLED);
         let header_moves = visible(text.lines().next().unwrap()).1;
-        for line in text
-            .lines()
-            .filter(|line| line.ends_with("1m") || line.ends_with("--"))
-        {
+        for line in text.lines().filter(|line| {
+            let plain = visible(line).0;
+            plain.ends_with("1m") || plain.ends_with("--")
+        }) {
             let (plain, moves) = visible(line);
             assert!(
                 width::display_width(&plain) <= cols

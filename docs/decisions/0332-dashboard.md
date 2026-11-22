@@ -9,12 +9,14 @@ waits for a person. The display must not keep a stalled run looking active just 
 
 Build the data first in [`dashboard`](../../crates/adlc-core/src/dashboard/mod.rs). Keep the existing run state as the
 source. Register canonical shared git folders after a successful start, best effort, in a locked personal index.
-The dashboard never writes that index or run state. Read schedules through the same display-only reader as stop.
-Stop reads only its selected entry, so a malformed different entry cannot hide the open step.
+Snapshots never write that index or run state. The live dashboard stops a run only through the core's person-confirmed
+stop path. Read schedules through the same display-only reader as stop. Stop reads only its selected entry, so a
+malformed different entry cannot hide the open step.
 
-Expose `dashboard` and `dash`, `--once`, `--json`, `--all` and `--ascii`. Both `--once` and the bare verb print an
-aligned table; the live view comes later. Keep zero-based step indexes and P labels, progress, clocks, questions, session ancestry,
-worktree paths and optional open commands in rows so rendering and interaction can use the same snapshot.
+Expose `dashboard` and `dash`, `--once`, `--json`, `--all`, `--ascii` and `--open N`. A capable Unix terminal gets
+the live view; `--once` and non-terminal output use an aligned table. Keep zero-based step indexes and P labels,
+progress, clocks, questions, session ancestry, worktree paths and optional open commands in rows so rendering and
+interaction can use the same snapshot.
 The exact fields and thresholds are in [contract §7.1](../contract.md#71-for-people), index paths in
 [§12](../contract.md#12-settings-and-policy), and derivation in [§13](../contract.md#13-a-runs-state).
 
@@ -51,20 +53,17 @@ gaps within wide blocks count wider. This is a conservative terminal-cell model,
 or a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
 
 On a capable terminal, start every column after the state cell with `CSI <column> G`. Even terminals that draw ⚙️
-or ⏸️ at different widths then agree on the bar, P label and step-name positions. Pipes use computed padding and no
-escapes. Read `COLUMNS`, else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Clamp both
-the read width and renderer input to 1000 before arithmetic or allocation. The CLI spawns `tput` at most once per
-render when `COLUMNS` is absent; slice 3 will cache the width instead of spawning it on each refresh. The query keeps
-a read-only terminal descriptor on stderr so captured stdout does not force tput's default width.
-Below 60 cells, shorten columns; below eight, show only a bounded run count. Size the P column from the widest label
-(at least three cells) and the number column from the row count and row numbers. Neither cuts an identifier.
-Preserve at least four step-text cells before dropping label or number columns. Skip zero-width separators and
-empty rows; trim trailing padding and do not emit empty bold spans. Done keeps the last label and a full bar; failed keeps the stopped label,
-step name and bar position. An unknown schedule has an unfilled bar and blank label; keep only its state word for
-done or failed. Done and failed rows do not show a redundant count. Round bar fill to the nearest cell.
+or ⏸️ at different widths then agree on column positions. Pipes use computed padding and no escapes. Read `COLUMNS`,
+else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Clamp the requested width to 1000.
+The query keeps a read-only terminal descriptor on stderr so captured stdout does not force tput's default width.
 
-ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII bars use `#`/`-`
-and ASCII cuts use `~`, so the renderer adds no non-ASCII bytes to ASCII source text.
+Show the full branch rather than shortening an identifier a person needs to find or check out. Give the request the
+space freed by removing the bar and step name. Size the P column from the widest label, at least three cells, and the
+number column from the row count and row numbers. A branch that cannot fit makes the row wrap instead of being cut.
+State symbols and group headings distinguish done and failed runs without repeating those words in the step column.
+
+ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII cuts use `~`,
+so the renderer adds no non-ASCII bytes to ASCII source text.
 Choose ASCII for `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. No terminal means no colour, bold, dim or cursor moves;
 only a nonempty `NO_COLOR` removes colour on a terminal. Windows output has no ANSI styling or cursor moves until
 VT processing is explicitly enabled; this command does not enable it. Open-run step time turns yellow at 20 minutes
@@ -74,15 +73,13 @@ that optional field null. Group titles show counts and are dimmed; abandoned row
 explicit [Style](../../crates/adlc-core/src/dashboard/render.rs) inputs so tests can force it without a pty.
 
 The [rendering conformance tests](../../crates/adlc-core/tests/dashboard_render.rs) cover plain, styled and cursor-move
-output at 60, 80, 120 and 200 cells, including CJK, emoji, ASCII bars, missing labels, empty and one-step schedules,
-done, failed and P100 labels. Every row's bar, label, step and clock columns align. Smaller widths stay bounded.
+output, including CJK, emoji, missing labels, empty and one-step schedules, done, failed and P100 labels.
 On Unix, `script` supplies a real pty for the CLI colour check; it skips with a note only if `script` is absent.
 Existing snapshot JSON is unchanged. Its consumers do not need to parse the table.
 
 ## Limits
 
-These slices have no raw mode, keys, session launching, stopping or server requests. Server-only session
-fields stay null. In slice 3, Windows live view falls back to `--once`; raw mode needs a Unix terminal.
+Windows live view falls back to `--once`; raw mode needs a Unix terminal.
 Reads are per-file snapshots, not a transaction across all runs. A partial trailing log line is ignored until complete.
 An unreadable state remains visible as failed; a start that has not written state yet is skipped. Unknown clocks use
 zero. This view grants no authority and never weakens run checks.

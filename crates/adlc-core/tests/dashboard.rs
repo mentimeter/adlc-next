@@ -460,7 +460,7 @@ fn once_and_json_work_piped_without_escape_bytes() {
         }
     }
     for args in [
-        vec!["dashboard", "--open", "1"],
+        vec!["dashboard", "--open", "1", "--once"],
         vec!["dashboard", "oops"],
         vec!["--run", RUN, "dashboard"],
         vec!["--session", "s", "dashboard"],
@@ -469,6 +469,23 @@ fn once_and_json_work_piped_without_escape_bytes() {
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("Use adlc-next dashboard"));
     }
+}
+
+#[test]
+fn piped_table_shows_the_open_command_for_a_known_session() {
+    let (path, common, mut st) = fixture("dashboard-piped-open");
+    st.branch = git::discover(&path).unwrap().branch;
+    st.session = "example-session".into();
+    save(&common, &st, NOW);
+    let output = cli(&path, &["dashboard", "--once"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("#1 Open:"), "{text}");
+    assert!(
+        text.contains("'opencode' '--session' 'example-session'"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'), "{text:?}");
 }
 
 #[test]

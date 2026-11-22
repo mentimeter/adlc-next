@@ -7,9 +7,31 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+pub struct StopSummary<'a> {
+    pub run: &'a str,
+    pub branch: &'a str,
+    pub request: &'a str,
+    pub step: &'a str,
+    pub waiting: &'a str,
+}
+
+impl StopSummary<'_> {
+    fn plain(&self) -> String {
+        format!(
+            "Run: {}\nBranch: {}\nRequest: {}\nStep: {}\nwaitingFor: {}",
+            self.run, self.branch, self.request, self.step, self.waiting
+        )
+    }
+}
+
 pub trait Confirm {
     /// Show the run summary; return true only when the person types `stop`.
     fn confirm(&mut self, text: &str) -> bool;
+
+    /// Structured summary for clients that present the fields separately.
+    fn confirm_run(&mut self, summary: &StopSummary<'_>) -> bool {
+        self.confirm(&summary.plain())
+    }
 }
 
 /// Stop by id from any worktree, or stop this branch's run. Confirmation belongs
@@ -52,15 +74,14 @@ pub(crate) fn stop_with_eval(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let step = state::step_id(&dir, st.open);
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
-    let summary = format!(
-        "Run: {}\nBranch: {}\nRequest: {}\nStep: {}\nwaitingFor: {}",
-        st.run,
-        st.branch.as_deref().unwrap_or("(detached)"),
-        st.request,
-        step.as_deref().unwrap_or("(unknown)"),
-        waiting.as_str().unwrap_or_default()
-    );
-    if !confirm.confirm(&summary) {
+    let summary = StopSummary {
+        run: &st.run,
+        branch: st.branch.as_deref().unwrap_or("(detached)"),
+        request: &st.request,
+        step: step.as_deref().unwrap_or("(unknown)"),
+        waiting: waiting.as_str().unwrap_or_default(),
+    };
+    if !confirm.confirm_run(&summary) {
         return Err(Refusal::new(
             "stop-cancelled",
             "The run was not stopped.",
