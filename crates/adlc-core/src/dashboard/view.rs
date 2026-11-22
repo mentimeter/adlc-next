@@ -562,6 +562,9 @@ impl View {
                 lines.pop();
             }
         }
+        if heading && lines.first().is_some_and(|line| line.row.is_some()) {
+            return self.draw_inner(cols, height, style, false);
+        }
         // Keep the candidate layout, but align percentages only to retained rows.
         // Row indices are stable across the two renders, even when groups scroll.
         let candidate_digits = table.digits;

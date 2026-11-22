@@ -676,6 +676,22 @@ fn heading_yields_when_waiting_rows_need_their_group_header() {
 }
 
 #[test]
+fn heading_yields_to_keep_an_earlier_group_header() {
+    let rows = vec![row(1, State::Stalled), row(2, State::Working)];
+    let mut view = View::new(snapshot(rows), false);
+    view.handle(Key::Down);
+    let screen = view.draw(120, 9, plain_style());
+    assert!(!screen.contains("ADLC"), "{screen:?}");
+    let lines: Vec<_> = screen.split("\r\n").collect();
+    for title in ["Stalled and failed (1)", "Working and idle (1)"] {
+        let at = lines.iter().position(|line| *line == title).unwrap();
+        assert!(lines[at + 1].contains("Branch"), "{screen:?}");
+        assert!(lines[at + 2].contains("topic/"), "{screen:?}");
+    }
+    assert!(screen.contains("2 runs |"), "{screen:?}");
+}
+
+#[test]
 fn heading_remains_when_the_waiting_rows_and_header_fit() {
     let mut rows: Vec<_> = (1..=5).map(|n| row(n, State::Waiting)).collect();
     rows.push(row(6, State::Working));
