@@ -1133,7 +1133,9 @@ fn every_group_repeats_the_column_header_with_dim_headers_and_bold_titles() {
     let screen = view.draw(100, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     let header = |line: &str| line.contains("Repo") && line.contains("In step");
-    assert_eq!(lines[0], "Waiting for you (1)", "{screen:?}");
+    assert_eq!(lines[0], "ADLC", "{screen:?}");
+    assert_eq!(lines[1], "", "{screen:?}");
+    assert_eq!(lines[2], "Waiting for you (1)", "{screen:?}");
     for title in ["Waiting for you (1)", "Stalled and failed (1)"] {
         let at = lines.iter().position(|l| *l == title).unwrap();
         assert!(header(lines[at + 1]), "{title}: {screen:?}");
