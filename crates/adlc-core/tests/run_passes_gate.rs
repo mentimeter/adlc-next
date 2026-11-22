@@ -2733,6 +2733,65 @@ fn mutation_rechecks_a_test_restored_after_static_checks() {
             .iter()
             .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
     );
+
+    git(&run.repo.0, &["rm", "--", "tests/late.rs"]);
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove late test again",
+        ],
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "build")
+        .unwrap()
+        .1;
+    let checked = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    assert_eq!(checked.predicate.result, StepResult::Pass);
+    assert_ne!(
+        checked.subject[0].digest.git_tree,
+        build.subject[0].digest.git_tree
+    );
+    let mutation = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation.predicate.result, StepResult::Pass);
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{}",
+                adlc_evidence::shard(&run.id),
+                run.id,
+                entry.digest.strip_prefix("sha256:").unwrap()
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        evidence["staticCheckBase"],
+        checked.subject[0].digest.git_tree
+    );
 }
 
 #[cfg(unix)]

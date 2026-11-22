@@ -924,13 +924,14 @@ checks. When review or second-opinion passes, or the owner accepts a second opin
 reopens build and its scheduled checks before certification. The checked tree is the latest passing mutation tree only
 when its evidence names the latest passing static-checks tree; otherwise it is that static-checks tree, or the build tree
 if there is no passing static-checks statement. A mutation-added test alone does not reopen build. The check commands use
-the same frozen config, overrides and scripts as static-checks, within
-mutation's own step deadline. Pack checks such as `tsc --noEmit` or clippy check the whole project, and they run on
-each mutation `done` with changed files. A failure keeps mutation open for the builder. `verify` may still warn about
-stale build and static-checks patch IDs after mutation adds tests; #622 tracks that gate change.
+the same frozen config, overrides and scripts as static-checks, within mutation's own step deadline. Pack checks such as
+`tsc --noEmit` or clippy check the whole project, and they run on each mutation `done` with changed files. A failure keeps
+mutation open for the builder. `verify` may still warn about stale build and static-checks patch IDs after mutation adds
+tests; #622 tracks that gate change.
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
-`mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`
-and `review_pass_rechecks_a_tree_changed_since_build_contract` in
+`mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`,
+`review_pass_rechecks_a_tree_changed_since_build_contract` and
+`accepted_not_run_second_opinion_rechecks_changed_tree_contract` in
 [`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 ## 7. The core's interface
