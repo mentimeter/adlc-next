@@ -1121,15 +1121,19 @@ Saved control characters become spaces. Widths count East Asian wide/fullwidth c
 combining marks, ZWJ and variation selectors as zero, and other characters as one. VS16 promotes an emoji-capable
 base, not ordinary letters, to two cells. Regional-indicator pairs and joined emoji form indivisible two-cell units;
 skin-tone modifiers attach to their base without adding width. Hangul medial/final jamo and the byte-order mark add
-no cells. Uncertain East Asian block gaps count wider to avoid overflow. On a capable Unix terminal, each column
-after the state cell starts with an absolute horizontal cursor move, so a terminal's emoji widths cannot shift columns.
-Wrapping rows advance naturally instead of using absolute moves. Piped output uses computed cell widths. Narrow
-terminals shorten Request first, then Repo, then drop In step, Step and `#` in that order.
+no cells. Uncertain East Asian block gaps count wider to avoid overflow. On a capable Unix terminal, columns use
+absolute horizontal cursor moves so a terminal's emoji widths cannot shift them. A wrapping row moves to the Branch
+column when that column fits, then lets the branch wrap. No move goes beyond the terminal edge; after a skipped move,
+the rest of the row advances naturally. When rows wrap, the header keeps an empty state cell so Branch lines up if the
+full header fits; otherwise Branch starts the header. Piped output uses computed cell widths. Narrow terminals shorten
+Request first, then Repo, then drop In step, Step and `#` in that order.
 
-Step shows the zero-based `P<n>` label in the run's own schedule, or is blank for an unknown schedule. The widest
-visible label determines its width, at least four cells (the header's width), so P100 and larger labels stay intact. The number column fits
-the visible run count and every row number. Parts with no width add no separators, and rows without cells are omitted.
-Lines have no trailing padding or empty styling spans.
+Step shows the completed-step percentage followed by the zero-based `P<n>` label in the run's own schedule, such as
+`  5% · P4`. The percentage is capped at 100, rounded down and left-padded with spaces to three characters. With
+`--ascii`, `TERM=dumb` or a non-UTF-8 locale, `|` replaces `·`. A zero total, missing step or empty schedule leaves
+the entire cell blank. The widest visible cell determines its width, at least four cells for the header, so P100 and
+larger labels stay intact. The number column fits the visible run count and every row number. Parts with no width add
+no separators, and rows without cells are omitted. Lines have no trailing padding or empty styling spans.
 
 State symbols are 🙋 waiting, 🧊 stalled, ❌ failed, ⚙️ working, ⏸️ idle, ✅ done and 💤 abandoned.
 With `--ascii`, `TERM=dumb`, or a non-UTF-8 locale, they become `? ~ ! * - + z`, respectively, and the shortening

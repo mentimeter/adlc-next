@@ -52,18 +52,21 @@ checked against [Unicode 17 EastAsianWidth](https://www.unicode.org/Public/17.0.
 gaps within wide blocks count wider. This is a conservative terminal-cell model, not a complete grapheme segmenter
 or a promise that every terminal agrees. Keep the ranges local so a width correction needs no dependency change.
 
-On a capable terminal, start every column after the state cell with `CSI <column> G`. Even terminals that draw ⚙️
-or ⏸️ at different widths then agree on column positions. Pipes use computed padding and no escapes. Read `COLUMNS`,
-else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is needed. Clamp the requested width to 1000.
-The query keeps a read-only terminal descriptor on stderr so captured stdout does not force tput's default width.
+On a capable terminal, start columns with `CSI <column> G` where the target fits. Even terminals that draw ⚙️
+or ⏸️ at different widths then agree on column positions. A wrapping row still moves to Branch when it fits; after
+a skipped move it advances naturally. Keep an empty state cell in the wrapping header if the full Branch header fits.
+Pipes use computed padding and no escapes. Read `COLUMNS`, else query `tput cols` only on a terminal, else use 80;
+no unsafe ioctl is needed. Clamp the requested width to 1000. The query keeps a read-only terminal descriptor on stderr
+so captured stdout does not force tput's default width.
 
 Show the full branch rather than shortening an identifier a person needs to find or check out. Give the request the
-space freed by removing the bar and step name. Size the P column from the widest label, at least four cells for its header, and the
-number column from the row count and row numbers. If the state symbol and branch cannot fit together, the row wraps
-instead of dropping either. Groups combine several states, so the symbol is needed to tell them apart.
+space freed by removing the bar and step name. The Step cell pairs completed-step percentage, rounded down and padded
+to three characters, with the run's P label. Size the column from the widest cell, at least four cells for its header,
+and the number column from the row count and row numbers. If the state symbol and branch cannot fit together, the row
+wraps instead of dropping either. Groups combine several states, so the symbol is needed to tell them apart.
 
-ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII cuts use `~`,
-so the renderer adds no non-ASCII bytes to ASCII source text.
+ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII cuts use `~`
+and the Step separator is `|`, so the renderer adds no non-ASCII bytes to ASCII source text.
 Choose ASCII for `--ascii`, `TERM=dumb`, or a non-UTF-8 locale. No terminal means no colour, bold, dim or cursor moves;
 only a nonempty `NO_COLOR` removes colour on a terminal. Windows output has no ANSI styling or cursor moves until
 VT processing is explicitly enabled; this command does not enable it. Open-run step time turns yellow at 20 minutes

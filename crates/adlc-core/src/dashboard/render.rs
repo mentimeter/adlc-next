@@ -64,6 +64,10 @@ impl Style {
     fn ellipsis(self) -> char {
         if self.emoji { '…' } else { '~' }
     }
+
+    fn separator(self) -> char {
+        if self.emoji { '·' } else { '|' }
+    }
 }
 
 /// COLUMNS also gives deterministic pipe output. Query tput only on a terminal.
@@ -101,12 +105,12 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, P label, elapsed.
+    /// State, number, repo, branch, request, progress and P label, elapsed.
     pub cells: [usize; 7],
 }
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 4, if cols >= 60 { 3 } else { 2 }, 6, 2)
+    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2)
 }
 
 fn occupied(cells: &[usize]) -> usize {
@@ -167,10 +171,32 @@ fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
+fn step_cell(row: &Row, style: Style) -> String {
+    if !known_step(row) {
+        return String::new();
+    }
+    let done = row.progress.done.min(row.progress.total) as u128;
+    let total = row.progress.total as u128;
+    let percent = done * 100 / total;
+    let label = row.step.as_ref().map_or("", |step| step.label.as_str());
+    format!(
+        "{percent:>3}% {} {}",
+        style.separator(),
+        width::clean(label)
+    )
+}
+
 // ANSI is added after cutting/padding, never included in width calculations.
-fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: Style) -> String {
+fn fields(
+    values: &[String],
+    widths: &[usize],
+    codes: &[Option<&str>],
+    style: Style,
+    cols: usize,
+) -> String {
     let mut result = String::new();
     let mut col = 1;
+    let mut can_move = true;
     let Some(last) = values
         .iter()
         .zip(widths)
@@ -189,10 +215,11 @@ fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: St
             continue;
         }
         if col > 1 {
-            if style.cursor_moves {
+            if style.cursor_moves && can_move && col <= cols {
                 result.push_str(&format!("\x1b[{col}G"));
             } else {
                 result.push(' ');
+                can_move = false;
             }
         }
         let text = width::cut_end_with(value, *w, style.ellipsis());
@@ -241,12 +268,10 @@ fn table_inner(
     let label = view
         .runs
         .iter()
-        .filter(|r| known_step(r))
-        .filter_map(|r| r.step.as_ref())
-        .map(|s| width::display_width(&width::clean(&s.label)))
+        .map(|row| width::display_width(&step_cell(row, style)))
         .max()
-        .unwrap_or(3)
-        .max(3);
+        .unwrap_or(4)
+        .max(4);
     let number = view
         .runs
         .iter()
@@ -293,12 +318,16 @@ fn table_inner(
         .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
-        // Only rows need the state symbol; keep the header inside the terminal.
-        header_widths[0] = 0;
-        header_widths[3] = header_widths[3].min(cols);
+        let state_and_gap = header_widths[0] + 1;
+        if cols >= state_and_gap + width::display_width("Branch") {
+            header_widths[3] = header_widths[3].min(cols - state_and_gap);
+        } else {
+            header_widths[0] = 0;
+            header_widths[3] = header_widths[3].min(cols);
+        }
     }
     let codes = vec![style.bold.then_some("1"); titles.len()];
-    output.push_str(&fields(&titles, &header_widths, &codes, style));
+    output.push_str(&fields(&titles, &header_widths, &codes, style, cols));
     output.push('\n');
     for group in &view.groups {
         if group.count == 0 {
@@ -335,19 +364,13 @@ fn table_inner(
             } else {
                 elapsed(age)
             };
-            let known = known_step(row);
-            let step_label = if known {
-                row.step.as_ref().map_or("", |s| s.label.as_str())
-            } else {
-                ""
-            };
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
-                width::clean(step_label),
+                step_cell(row, style),
                 clock,
             ];
             let mut codes = [None; 7];
@@ -361,17 +384,7 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            // Absolute cursor moves clamp at the right edge; let a wrapping row
-            // advance naturally so the state and full branch stay visible.
-            let row_style = if occupied(&widths) > cols {
-                Style {
-                    cursor_moves: false,
-                    ..style
-                }
-            } else {
-                style
-            };
-            let line = fields(&values, &widths, &codes, row_style);
+            let line = fields(&values, &widths, &codes, style, cols);
             if line.is_empty() {
                 continue;
             }
