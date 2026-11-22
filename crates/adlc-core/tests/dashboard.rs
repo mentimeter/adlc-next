@@ -553,6 +553,30 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
 }
 
 #[test]
+fn snapshot_keeps_unchecked_session_data_but_opening_validates_it() {
+    let (path, common, mut st) = fixture("dashboard-open-unchecked");
+    st.branch = git::discover(&path).unwrap().branch;
+    save(&common, &st, NOW);
+    state::record_parent(&common, "child", "-synthetic-root").unwrap();
+    let view = snapshot(&path, false);
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["runs"][0]["session"]["open"], "-synthetic-root");
+    assert_eq!(
+        value["runs"][0]["open"]["command"],
+        json!(["opencode", "--session", "-synthetic-root"])
+    );
+    let mut row = view.runs[0].clone();
+    let missing = path.join("missing-worktree");
+    assert!(!missing.exists());
+    row.open.as_mut().unwrap().cwd = missing;
+    assert!(dashboard::live::open_command(&row).is_none());
+    assert_eq!(
+        dashboard::live::open_session(&row).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
 fn unreadable_schedule_and_partial_log_are_display_only() {
     let (path, common, _) = fixture("dashboard-partial");
     let dir = state::run_dir(&common, RUN);

@@ -1093,7 +1093,8 @@ state symbol and shortening mark. These flags can be combined; JSON takes preced
 terminal; it cannot be combined with `--once` or `--json`. Opening accepts only the fixed OpenCode session command;
 an empty session id, leading `-`, control or directional characters, or an id over 512 bytes makes the command
 unavailable. A table without an interactive terminal also prints a copyable open command below each row with a valid
-session and worktree. Commands are not shortened and can wrap.
+session and worktree. Commands are not shortened and can wrap. In JSON, `session.open` and `open.command` retain the
+recorded session id without these checks. A consumer that runs `open.command` must validate the id first.
 Other arguments, including `--session` and `--run`, are usage errors that name the accepted command. `status` keeps its existing meaning.
 Snapshots write nothing and need no terminal. The live view can stop a run only with a person's confirmation.
 A pipe has no colour or terminal escape bytes. Repository-list

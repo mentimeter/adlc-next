@@ -7,6 +7,13 @@ pub fn available(stdin: bool, stdout: bool, term: Option<&str>) -> bool {
     cfg!(unix) && stdin && stdout && term != Some("dumb")
 }
 
+fn unsafe_text(text: &str) -> bool {
+    super::width::clean(text) != text
+        || text
+            .chars()
+            .any(|c| matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}'))
+}
+
 fn checked_open(row: &Row) -> Option<(&Open, &str)> {
     let open = row.open.as_ref()?;
     let [program, flag, session] = open.command.as_slice() else {
@@ -17,8 +24,7 @@ fn checked_open(row: &Row) -> Option<(&Open, &str)> {
         || session.is_empty()
         || session.starts_with('-')
         || session.len() > 512
-        || session.chars().any(char::is_control)
-        || super::width::clean(session) != session.as_str()
+        || unsafe_text(session)
     {
         return None;
     }
@@ -56,7 +62,7 @@ pub fn open_command(row: &Row) -> Option<String> {
         format!("cd {} && {command}", quote(cwd))
     };
     // A sanitized command would no longer preserve the path or arguments.
-    (super::width::clean(&command) == command).then_some(command)
+    (!unsafe_text(&command)).then_some(command)
 }
 
 /// Open directly with argument boundaries preserved, without a shell.

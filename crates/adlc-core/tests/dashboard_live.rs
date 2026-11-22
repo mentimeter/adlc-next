@@ -549,7 +549,9 @@ fn non_terminal_open_is_a_quoted_command_and_dumb_term_is_not_live() {
 
 #[test]
 fn open_command_rejects_text_that_terminal_cleaning_would_change() {
-    for control in ['\u{202e}', '\u{2066}', '\u{2028}', '\n'] {
+    for control in [
+        '\u{061c}', '\u{200e}', '\u{200f}', '\u{202e}', '\u{2066}', '\u{2028}', '\n',
+    ] {
         let mut path = row(1, State::Working);
         path.open.as_mut().unwrap().cwd = PathBuf::from(format!("/example/{control}name"));
         assert!(live::open_command(&path).is_none());
@@ -577,6 +579,8 @@ fn open_command_rejects_invalid_session_commands() {
         vec!["opencode", "--session", ""],
         vec!["opencode", "--session", "-invalid"],
         vec!["opencode", "--session", "bad\nvalue"],
+        vec!["opencode", "--session", "session\u{202e}value"],
+        vec!["opencode", "--session", "session\u{200f}value"],
         vec!["opencode", "--session", too_long.as_str()],
     ] {
         let mut candidate = row(1, State::Working);
@@ -591,6 +595,9 @@ fn open_command_rejects_invalid_session_commands() {
             "{args:?}: {error}"
         );
     }
+    let mut accepted = row(1, State::Working);
+    accepted.open.as_mut().unwrap().command[2] = "s".repeat(512);
+    assert!(live::open_command(&accepted).is_some());
 }
 
 #[test]
