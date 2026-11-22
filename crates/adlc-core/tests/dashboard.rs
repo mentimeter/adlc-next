@@ -342,7 +342,7 @@ fn done_hides_after_24h_unless_all() {
     save(&common, &st, NOW - dashboard::DONE_AFTER);
     assert_eq!(snapshot(&path, false).hidden.done, 1);
     let view = snapshot(&path, true);
-    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P5");
+    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P5 (Review)");
     assert_eq!(view.runs[0].progress.done, 3);
     assert_eq!(
         view.runs[0].times.finished,
@@ -423,7 +423,10 @@ fn json_shape_has_every_field() {
         row["session"],
         json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null})
     );
-    assert_eq!(row["step"], json!({"index":1,"label":"P4","id":"build"}));
+    assert_eq!(
+        row["step"],
+        json!({"index":1,"label":"P4 (Build)","id":"build"})
+    );
     assert_eq!(
         row["times"],
         json!({"started":NOW-60_000,"lastEvent":NOW-60_000,"stepSince":NOW-60_000,"waitingSince":null,"finished":null})

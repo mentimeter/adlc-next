@@ -105,33 +105,47 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, progress and P label, elapsed.
-    pub cells: [usize; 7],
+    /// State, number, repo, branch, request, phase, step, elapsed.
+    pub cells: [usize; 8],
 }
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2)
+    layout_with(cols, 9, 4, if cols >= 60 { 3 } else { 2 }, 6, 2)
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, label: usize, number: usize, branch: usize, state: usize) -> Widths {
+fn layout_with(
+    cols: usize,
+    phase: usize,
+    step: usize,
+    number: usize,
+    branch: usize,
+    state: usize,
+) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = [state, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
-    // Reserve one separator for Request when there is room for it.
-    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
-    // Request gets the remaining space. Shorten Repo before dropping the
-    // remaining columns; state and Branch are never shortened or dropped.
-    while occupied(&cells) > cols && cells[2] > 0 {
-        cells[2] -= 1;
-    }
-    for index in [6, 5, 1] {
+    let mut cells = [
+        state,
+        number.max(3),
+        0,
+        branch.max(6),
+        0,
+        phase.max(5),
+        step.max(4),
+        12,
+    ];
+    // Drop columns only when they cannot fit even without Repo and Request;
+    // state and Branch are never shortened or dropped.
+    for index in [6, 7, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
         }
     }
+    // Each of Repo and Request needs one separator when it has width.
+    cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
+    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
     Widths { cells }
 }
 
@@ -171,7 +185,7 @@ fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
-fn step_cell(row: &Row, style: Style) -> String {
+fn phase_cell(row: &Row, style: Style) -> String {
     if !known_step(row) {
         return String::new();
     }
@@ -184,6 +198,15 @@ fn step_cell(row: &Row, style: Style) -> String {
         style.separator(),
         width::clean(label)
     )
+}
+
+fn step_cell(row: &Row) -> String {
+    if !known_step(row) {
+        return String::new();
+    }
+    row.step
+        .as_ref()
+        .map_or_else(String::new, |step| width::clean(&step.id))
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
@@ -267,13 +290,18 @@ fn table_inner(
     selected: Option<(&std::path::Path, &str)>,
 ) -> String {
     let cols = cols.min(MAX_COLUMNS);
-    let label = view
+    let phase = view
         .runs
         .iter()
-        .map(|row| width::display_width(&step_cell(row, style)))
+        .map(|row| width::display_width(&phase_cell(row, style)))
         .max()
-        .unwrap_or(4)
-        .max(4);
+        .unwrap_or(0);
+    let step = view
+        .runs
+        .iter()
+        .map(|row| width::display_width(&step_cell(row)))
+        .max()
+        .unwrap_or(0);
     let number = view
         .runs
         .iter()
@@ -289,7 +317,8 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
-    let widths = layout_with(cols, label, number, branch, if style.emoji { 2 } else { 1 }).cells;
+    let state = if style.emoji { 2 } else { 1 };
+    let widths = layout_with(cols, phase, step, number, branch, state).cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -314,10 +343,12 @@ fn table_inner(
         output.push_str(&line);
         output.push('\n');
     }
-    let titles: Vec<String> = ["", "#", "Repo", "Branch", "Request", "Step", "In step"]
-        .iter()
-        .map(|s| (*s).into())
-        .collect();
+    let titles: Vec<String> = [
+        "", "#", "Repo", "Branch", "Request", "Phase", "Step", "In step",
+    ]
+    .iter()
+    .map(|s| (*s).into())
+    .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
         let state_and_gap = header_widths[0] + 1;
@@ -393,12 +424,13 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
-                step_cell(row, style),
+                phase_cell(row, style),
+                step_cell(row),
                 clock,
             ];
-            let mut codes = [None; 7];
+            let mut codes = [None; 8];
             if style.color && !done {
-                codes[6] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
+                codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
                 } else if row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
                     Some("33")

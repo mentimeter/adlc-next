@@ -426,7 +426,7 @@ fn row(
     let step = index.and_then(|index| {
         steps.get(index).map(|id| Step {
             index,
-            label: adlc_signals::steps::phase(id).map_or_else(|| "P?".into(), |p| format!("P{p}")),
+            label: adlc_signals::steps::phase_label(id).unwrap_or_else(|| "P?".into()),
             id: id.clone(),
         })
     });
