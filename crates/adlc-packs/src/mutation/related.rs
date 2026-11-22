@@ -46,22 +46,77 @@ fn matches_words(actual: &[Word], expected: &[String]) -> bool {
     program_name(&first.text) == name && tail.iter().map(|word| &word.text).eq(args.iter())
 }
 
-fn form<'a>(pack: &'a Pack, args: &[Word]) -> Option<(usize, &'a manifest::RelatedForm)> {
+fn match_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<&'a str>> {
+    let (first, tail) = actual.split_first()?;
+    let (name, args) = expected.split_first()?;
+    if program_name(&first.text) != name || tail.len() != args.len() {
+        return None;
+    }
+    let mut dir = None;
+    for (word, expected) in tail.iter().zip(args) {
+        if expected == "{dir}" {
+            dir = Some(word.text.as_str());
+        } else if word.text != *expected {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+fn form<'a, 'b>(
+    pack: &'a Pack,
+    args: &'b [Word],
+) -> Option<(usize, &'a manifest::RelatedForm, Option<&'b str>)> {
     pack.mutation.related.iter().find_map(|rule| {
         let start = args.len().checked_sub(rule.ends_with.len())?;
         let (prefix, suffix) = args.split_at(start);
-        (matches_words(suffix, &rule.ends_with)
-            && (prefix.is_empty()
-                || pack
-                    .mutation
-                    .related_prefixes
-                    .iter()
-                    .any(|allowed| matches_words(prefix, allowed))))
-        .then_some((start, rule))
+        if !matches_words(suffix, &rule.ends_with) {
+            return None;
+        }
+        let dir = if prefix.is_empty() {
+            None
+        } else {
+            pack.mutation
+                .related_prefixes
+                .iter()
+                .find_map(|allowed| match_prefix(prefix, allowed))?
+        };
+        Some((start, rule, dir))
     })
 }
 
-fn planned(packs: &[Pack], selected: &str, mutants: &[Mutant]) -> BTreeMap<String, (String, bool)> {
+fn scoped_file<'a>(top: &Path, dir: &str, file: &'a str) -> Option<&'a str> {
+    // Do not rely on Windows canonical paths to verify the no-symlink rule.
+    if cfg!(windows)
+        || dir.is_empty()
+        || dir.starts_with('-')
+        || dir.contains(['\\', '\0', '\r', '\n'])
+        || Path::new(dir).is_absolute()
+    {
+        return None;
+    }
+    let dir = dir.strip_prefix("./").unwrap_or(dir).trim_end_matches('/');
+    if dir.is_empty() || dir.split('/').any(|part| part == "." || part == "..") {
+        return None;
+    }
+    let relative = file.strip_prefix(dir)?.strip_prefix('/')?;
+    if relative.is_empty() {
+        return None;
+    }
+    let top = top.canonicalize().ok()?;
+    let folder = top.join(dir);
+    if !folder.is_dir() || folder.canonicalize().ok()? != folder || !folder.starts_with(&top) {
+        return None;
+    }
+    Some(relative)
+}
+
+pub(crate) fn planned(
+    top: &Path,
+    packs: &[Pack],
+    selected: &str,
+    mutants: &[Mutant],
+) -> BTreeMap<String, (String, bool)> {
     let Ok(words) = words(selected) else {
         return BTreeMap::new();
     };
@@ -76,12 +131,17 @@ fn planned(packs: &[Pack], selected: &str, mutants: &[Mutant]) -> BTreeMap<Strin
         .into_iter()
         .filter_map(|file| {
             let pack = packs.iter().find(|pack| pack.owns(file))?;
-            let (start, rule) = form(pack, &words[program..])?;
+            let (start, rule, dir) = form(pack, &words[program..])?;
             let mut command = render_prefix(&words[..=program + start], program)?;
-            let file_arg = if file.starts_with('-') {
-                format!("./{file}")
+            let relative = if let Some(dir) = dir {
+                scoped_file(top, dir, file)?
             } else {
-                file.into()
+                file
+            };
+            let file_arg = if relative.starts_with('-') {
+                format!("./{relative}")
+            } else {
+                relative.into()
             };
             // Keep the matched executable and replace only its trailing arguments.
             for word in &rule.args {
@@ -126,7 +186,7 @@ pub(crate) fn prepare(
     baselines: Baselines<'_>,
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<BTreeMap<String, String>, PackError> {
-    let candidates = planned(packs, selected, mutants);
+    let candidates = planned(top, packs, selected, mutants);
     // Commands that serve more than one file need the strongest requirement.
     let require_test: BTreeSet<_> = candidates
         .values()

@@ -269,6 +269,28 @@ fn mutation_manifest_accepts_literal_related_forms_and_added_test_globs() {
 }
 
 #[test]
+fn mutation_related_prefix_dir_placeholder_is_one_noninitial_word() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    for prefix in [
+        json!(["wrapper", "{dir}", "exec"]),
+        json!(["wrapper", "exec"]),
+    ] {
+        value["mutation"] = json!({"relatedPrefixes": [prefix]});
+        assert!(parse("rust", &value.to_string()).is_ok());
+    }
+    for prefix in [
+        json!(["{dir}", "exec"]),
+        json!(["wrapper", "{dir}", "{dir}"]),
+        json!(["wrapper", "--dir={dir}"]),
+        json!(["wrapper", "{dir}{dir}"]),
+    ] {
+        value["mutation"] = json!({"relatedPrefixes": [prefix]});
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(error.message.contains("relatedPrefixes/0"), "{error}");
+    }
+}
+
+#[test]
 fn focus_and_skip_markers_match_at_identifier_boundaries() {
     let packs = builtin().unwrap();
     let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();
