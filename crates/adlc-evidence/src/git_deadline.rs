@@ -77,6 +77,7 @@ pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
     if Instant::now() >= deadline {
         return Err(timed_out());
     }
+    command.env("GIT_OPTIONAL_LOCKS", "0");
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

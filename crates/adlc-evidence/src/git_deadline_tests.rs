@@ -33,6 +33,22 @@ fn git_deadline_kills_and_reaps_the_child() {
 
 #[cfg(unix)]
 #[test]
+fn git_output_disables_optional_locks_only_with_a_deadline() {
+    let run = |deadline| {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "printf %s \"$GIT_OPTIONAL_LOCKS\""])
+            .env("GIT_OPTIONAL_LOCKS", "fixture");
+        crate::with_git_deadline(deadline, || crate::git_output(&mut command, &[]))
+            .unwrap()
+            .stdout
+    };
+    assert_eq!(run(None), b"fixture");
+    assert_eq!(run(Some(Instant::now() + Duration::from_secs(2))), b"0");
+}
+
+#[cfg(unix)]
+#[test]
 fn git_output_without_deadline_preserves_output_and_status() {
     let mut command = Command::new("sh");
     command.args(["-c", "printf out; printf err >&2; exit 7"]);
