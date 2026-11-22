@@ -729,10 +729,14 @@ pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
     format!("git {command} said: {line}")
 }
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
-    let out = reader(top)?
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()
+    let out = adlc_evidence::git_output(reader(top)?.args(["rev-parse", "--verify", "HEAD"]), &[])
         .map_err(start_read_failure)?;
+    let signaled = cfg!(unix) && out.status.code().is_none();
+    if adlc_evidence::git_deadline().is_some()
+        && (adlc_evidence::git_deadline_expired() || signaled)
+    {
+        return Err(start_read_failure("the HEAD read was interrupted"));
+    }
     Ok(out
         .status
         .success()
@@ -744,29 +748,32 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
         ("refs/remotes/origin/main", "origin/main"),
         ("refs/remotes/origin/master", "origin/master"),
     ] {
-        let candidate = reader(top)?
-            .args([
+        let candidate = adlc_evidence::git_output(
+            reader(top)?.args([
                 "rev-parse",
                 "--verify",
                 "-q",
                 &format!("{reference}^{{commit}}"),
-            ])
-            .output()
-            .map_err(start_read_failure)?;
+            ]),
+            &[],
+        )
+        .map_err(start_read_failure)?;
         if !candidate.status.success() {
             continue;
         }
         let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
-        let base = reader(top)?
-            .args(["merge-base", candidate.trim(), head])
-            .output()
-            .map_err(start_read_failure)?;
+        let base = adlc_evidence::git_output(
+            reader(top)?.args(["merge-base", candidate.trim(), head]),
+            &[],
+        )
+        .map_err(start_read_failure)?;
         if !base.status.success() {
             let next = if base.status.code() == Some(1) {
-                let shallow = reader(top)?
-                    .args(["rev-parse", "--is-shallow-repository"])
-                    .output()
-                    .map_err(start_read_failure)?;
+                let shallow = adlc_evidence::git_output(
+                    reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
+                    &[],
+                )
+                .map_err(start_read_failure)?;
                 if !shallow.status.success() {
                     return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
                 }
@@ -867,7 +874,7 @@ pub(crate) fn base_config(top: &Path, base: Option<&str>) -> Result<Option<Vec<u
         )
     };
     let read = |args: &[&str]| {
-        let output = reader(top)?.args(args).output().map_err(|e| {
+        let output = adlc_evidence::git_output(reader(top)?.args(args), &[]).map_err(|e| {
             unreadable(format!(
                 "Cannot read the base commit's .adlc/config.json: {e}."
             ))
@@ -1174,7 +1181,7 @@ pub(crate) fn start(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
     announce: &mut dyn FnMut(ReplyBudget),
-    before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)),
+    before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
@@ -1239,6 +1246,7 @@ pub(crate) fn start(
             .undecided
             .retain(|u| u.id != SignalId::UnclearRequest);
     }
+    crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     let judge_request = !request.undecided.is_empty();
     let judge_diff = branch
         .as_ref()
@@ -1294,15 +1302,21 @@ pub(crate) fn start(
         signals,
         derived,
     };
+    crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
-    missing(repo, st, &run, true, mode)?;
+    // This operation can sign and write evidence refs. Do not kill any of its Git children.
+    if adlc_evidence::git_deadline().is_some() {
+        adlc_evidence::with_git_deadline(None, || missing(repo, st, &run, true, mode))?;
+    } else {
+        missing(repo, st, &run, true, mode)?;
+    }
     // Match the publisher: neither an absent origin nor an empty ref set needs network time.
     if crate::publication::has_origin(repo)?
         && !adlc_evidence::local_refs(&repo.top, &st.run)
             .map_err(|error| Refusal::new("evidence", error.message, error.next))?
             .is_empty()
     {
-        before_publish(announce);
+        before_publish(announce)?;
     }
     crate::publication::publish(repo, st)?;
     Ok(())

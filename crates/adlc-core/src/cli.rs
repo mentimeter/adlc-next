@@ -18,14 +18,14 @@ Verbs:
   next                    show the open step again
   done [--step ID]        report the open step finished
   answer <qid> <text…>    submit the owner's answer, word for word
-  status                  where the run is and who is waiting
-  dashboard | dash [--once] [--json] [--all] [--ascii]
-                          show a run table; --ascii uses plain state symbols and bars
-  why [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
+  status [--json]         where the run is and who is waiting
+  dashboard | dash [--once] [--json] [--all] [--ascii] [--open N]
+                          show a live dashboard or a run table
+  why [--json] [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID] [--without-team-review]
                           approve the covered plan in a person's terminal
-  stop [--run ID]         stop an open run in a person's terminal
+  stop [--run ID] [--json]  stop an open run in a person's terminal
   report [--run ID]       print a scrubbed diagnostic bundle
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
   verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
@@ -89,7 +89,16 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             None => return Err(usage("Give a verb.")),
         }
     };
-    let rest: Vec<String> = rest.collect();
+    let mut rest: Vec<String> = rest.collect();
+    let mut force_json = false;
+    if matches!(verb.as_str(), "status" | "stop" | "why") {
+        let count = rest.iter().filter(|arg| arg.as_str() == "--json").count();
+        if count > 1 {
+            return Err(usage("Pass --json at most once."));
+        }
+        force_json = count == 1;
+        rest.retain(|arg| arg != "--json");
+    }
     if verb == "report" {
         const FORM: &str = "Use adlc-next report [--run ID], without --session.";
         if explicit_session || repeated_run {
@@ -117,14 +126,33 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
         "dashboard" | "dash" => {
+            let mut open_number = None;
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--once" | "--json" | "--all" | "--ascii" => {}
+                    "--open" if open_number.is_none() => {
+                        open_number = Some(
+                            args.next()
+                                .and_then(|n| n.parse::<usize>().ok())
+                                .filter(|n| *n > 0)
+                                .ok_or_else(|| usage("Use --open with a positive row number."))?,
+                        );
+                    }
+                    _ => {
+                        return Err(usage(
+                            "Use adlc-next dashboard [--once] [--json] [--all] [--ascii] [--open N], without --session or --run.",
+                        ));
+                    }
+                }
+            }
             if explicit_session
                 || run_id.is_some()
-                || rest
-                    .iter()
-                    .any(|arg| !matches!(arg.as_str(), "--once" | "--json" | "--all" | "--ascii"))
+                || (open_number.is_some()
+                    && rest.iter().any(|arg| arg == "--once" || arg == "--json"))
             {
                 return Err(usage(
-                    "Use adlc-next dashboard [--once] [--json] [--all] [--ascii], without --session or --run.",
+                    "Use adlc-next dashboard [--once] [--json] [--all] [--ascii] [--open N], without --session or --run; --open cannot be combined with --once or --json.",
                 ));
             }
             let cwd = std::env::current_dir().map_err(|_| usage("Run from a folder that exists. Use adlc-next dashboard [--once] [--json] [--all] [--ascii]."))?;
@@ -139,6 +167,71 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 now,
             ) {
                 Ok(view) => {
+                    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+                    if let Some(number) = open_number {
+                        let Some(row) = view.runs.iter().find(|row| row.n == number) else {
+                            eprintln!(
+                                "No dashboard row {number}. Run adlc-next dashboard --once and choose a visible row."
+                            );
+                            return Ok(1);
+                        };
+                        if !terminal {
+                            if let Some(command) = crate::dashboard::live::open_command(row) {
+                                println!("{command}");
+                                return Ok(0);
+                            }
+                            eprintln!(
+                                "No usable session command is available for row {number}. Check the run's session and worktree."
+                            );
+                            return Ok(1);
+                        }
+                        return Ok(match crate::dashboard::live::open_session(row) {
+                            Ok(status) if status.success() => 0,
+                            Ok(status) => {
+                                eprintln!(
+                                    "OpenCode exited with {status}. Check the session and try again."
+                                );
+                                1
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "Cannot open the session: {error}. Check OpenCode and the worktree, then try again."
+                                );
+                                1
+                            }
+                        });
+                    }
+                    if !rest.iter().any(|arg| arg == "--once" || arg == "--json")
+                        && crate::dashboard::live::available(
+                            io::stdin().is_terminal(),
+                            io::stdout().is_terminal(),
+                            std::env::var("TERM").ok().as_deref(),
+                        )
+                    {
+                        return Ok(
+                            match crate::dashboard::live::run(
+                                &cwd,
+                                list.as_deref(),
+                                view,
+                                rest.iter().any(|arg| arg == "--all"),
+                                rest.iter().any(|arg| arg == "--ascii"),
+                                eval.as_ref(),
+                            ) {
+                                Ok(()) => 0,
+                                Err(error) => {
+                                    eprintln!(
+                                        "Cannot run the live dashboard: {error}. Retry with --once."
+                                    );
+                                    1
+                                }
+                            },
+                        );
+                    }
+                    if cfg!(windows) && !rest.iter().any(|arg| arg == "--once" || arg == "--json") {
+                        eprintln!(
+                            "The live dashboard needs a Unix terminal; showing --once instead."
+                        );
+                    }
                     if rest.iter().any(|arg| arg == "--json") {
                         match serde_json::to_string(&view) {
                             Ok(json) => println!("{json}"),
@@ -150,18 +243,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             }
                         }
                     } else {
-                        let terminal = io::stdout().is_terminal();
-                        print!(
-                            "{}",
-                            crate::dashboard::render::table(
-                                &view,
-                                crate::dashboard::render::terminal_columns(terminal),
-                                crate::dashboard::render::Style::from_env(
-                                    terminal,
-                                    rest.iter().any(|arg| arg == "--ascii"),
-                                ),
-                            )
+                        let output_terminal = io::stdout().is_terminal();
+                        let cols = crate::dashboard::render::terminal_columns(output_terminal);
+                        let style = crate::dashboard::render::Style::from_env(
+                            output_terminal,
+                            rest.iter().any(|arg| arg == "--ascii"),
                         );
+                        let text = if terminal {
+                            crate::dashboard::render::table(&view, cols, style)
+                        } else {
+                            crate::dashboard::render::table_with_open_commands(&view, cols, style)
+                        };
+                        print!("{text}");
                     }
                     return Ok(0);
                 }
@@ -226,7 +319,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 )
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
-            println!("{reply}");
+            print_reply(&verb, &reply, force_json);
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
         "approve" if rest.as_slice() == ["--chat"] => {
@@ -393,12 +486,29 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     let engine = engine()?.with_eval(eval);
     let reply: Value = engine.handle(&request);
-    println!("{reply}");
+    print_reply(&verb, &reply, force_json);
     Ok(if reply["ok"] == Value::Bool(true) {
         0
     } else {
         1
     })
+}
+
+/// Only verbs that accept `--json` get a readable view, so every caller can opt out.
+fn print_reply(verb: &str, reply: &Value, force_json: bool) {
+    if !force_json
+        && matches!(verb, "status" | "stop" | "why")
+        && io::stdout().is_terminal()
+        && let Some(text) = crate::human_output::format(
+            verb,
+            reply,
+            crate::human_output::Style::from_env(true, false),
+        )
+    {
+        print!("{text}");
+    } else {
+        println!("{reply}");
+    }
 }
 
 /// Reads one answered chat prompt as JSON on stdin and prints one JSON reply.
@@ -434,13 +544,25 @@ fn approve_chat() -> i32 {
 struct TerminalConfirm;
 impl crate::stop::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str) -> bool {
-        // Keep stdout for the machine-readable result.
+        // Keep stdout for the result, including JSON when requested.
         eprintln!("{text}\n\nType stop to stop this run:");
         if io::stderr().flush().is_err() {
             return false;
         }
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim() == "stop"
+    }
+
+    fn confirm_run(&mut self, summary: &crate::stop::StopSummary<'_>) -> bool {
+        let text = crate::human_output::stop_summary(
+            summary.run,
+            summary.branch,
+            summary.request,
+            summary.step,
+            summary.waiting,
+            crate::human_output::Style::from_env(io::stderr().is_terminal(), false),
+        );
+        self.confirm(text.trim_end())
     }
 }
 

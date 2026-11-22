@@ -16,6 +16,7 @@ pub mod existing_work;
 mod forward;
 pub mod git;
 mod github_token;
+pub mod human_output;
 pub mod ids;
 mod ignore_baseline;
 pub mod init;

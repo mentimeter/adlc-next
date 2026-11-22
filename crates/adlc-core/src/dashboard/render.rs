@@ -64,6 +64,10 @@ impl Style {
     fn ellipsis(self) -> char {
         if self.emoji { '…' } else { '~' }
     }
+
+    fn separator(self) -> char {
+        if self.emoji { '·' } else { '|' }
+    }
 }
 
 /// COLUMNS also gives deterministic pipe output. Query tput only on a terminal.
@@ -101,57 +105,29 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, bar, P label, step, elapsed.
-    pub cells: [usize; 9],
+    /// State, number, repo, branch, request, progress and P label, elapsed.
+    pub cells: [usize; 7],
 }
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 3, if cols >= 60 { 3 } else { 2 })
+    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2)
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, label: usize, number: usize) -> Widths {
+fn layout_with(cols: usize, label: usize, number: usize, branch: usize, state: usize) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = if cols >= 60 {
-        let extra = cols - 60;
-        let repo = extra / 8;
-        let branch = extra / 5;
-        let request = extra / 3;
-        let bar = (extra / 10).min(15);
-        [
-            2,
-            3,
-            4 + repo,
-            6 + branch,
-            5 + request,
-            5 + bar,
-            3,
-            12 + extra - repo - branch - request - bar,
-            12,
-        ]
-    } else {
-        [2, 2, 2, 3, 2, 3, 3, 9, 6]
-    };
-    // Below 60, grow the compact layout towards the normal one; below 40,
-    // sacrifice text columns first. Even a one-cell terminal stays bounded.
-    if (40..60).contains(&cols) {
-        for n in 0..cols - 40 {
-            cells[[8, 7, 4, 3, 2, 5, 1][n % 7]] += 1;
-        }
+    let mut cells = [state, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
+    // Reserve one separator for Request when there is room for it.
+    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
+    // Request gets the remaining space. Shorten Repo before dropping the
+    // remaining columns; state and Branch are never shortened or dropped.
+    while occupied(&cells) > cols && cells[2] > 0 {
+        cells[2] -= 1;
     }
-    cells[1] = cells[1].max(number);
-    cells[6] = cells[6].max(label);
-    // Preserve terminal status words before sacrificing complete label/number
-    // columns. An identifier is either shown in full or omitted, never cut.
-    for (index, minimum) in [(4, 0), (2, 0), (3, 0), (7, 6), (8, 0), (5, 0), (7, 4)] {
-        while occupied(&cells) > cols && cells[index] > minimum {
-            cells[index] -= 1;
-        }
-    }
-    for index in [6, 1, 0, 7] {
+    for index in [6, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
         }
@@ -178,16 +154,6 @@ pub fn state_symbol(state: State, emoji: bool) -> &'static str {
     }
 }
 
-pub fn bar(done: usize, total: usize, cols: usize, ascii: bool) -> String {
-    let fill = if total == 0 {
-        0
-    } else {
-        ((done.min(total) as u128 * cols as u128 + total as u128 / 2) / total as u128) as usize
-    };
-    let (full, empty) = if ascii { ("#", "-") } else { ("█", "░") };
-    format!("{}{}", full.repeat(fill), empty.repeat(cols - fill))
-}
-
 fn elapsed(age: u64) -> String {
     let secs = age / 1000;
     if secs < 60 {
@@ -205,34 +171,32 @@ fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
-fn step_text(row: &Row, cols: usize, style: Style) -> String {
-    if row.state == State::Done {
-        return width::cut_end_with("done", cols, style.ellipsis());
+fn step_cell(row: &Row, style: Style) -> String {
+    if !known_step(row) {
+        return String::new();
     }
-    if !known_step(row) || (row.state == State::Failed && cols < 8) {
-        return width::cut_end_with(
-            if row.state == State::Failed {
-                "failed"
-            } else {
-                ""
-            },
-            cols,
-            style.ellipsis(),
-        );
-    }
-    let name = row.step.as_ref().map_or("", |s| s.id.as_str());
-    if row.state == State::Failed && cols >= 7 {
-        let name = width::cut_end_with(&width::clean(name), cols - 7, style.ellipsis());
-        format!("{name} failed")
-    } else {
-        width::cut_end_with(&width::clean(name), cols, style.ellipsis())
-    }
+    let done = row.progress.done.min(row.progress.total) as u128;
+    let total = row.progress.total as u128;
+    let percent = done * 100 / total;
+    let label = row.step.as_ref().map_or("", |step| step.label.as_str());
+    format!(
+        "{percent:>3}% {} {}",
+        style.separator(),
+        width::clean(label)
+    )
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
-fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: Style) -> String {
+fn fields(
+    values: &[String],
+    widths: &[usize],
+    codes: &[Option<&str>],
+    style: Style,
+    cols: usize,
+) -> String {
     let mut result = String::new();
     let mut col = 1;
+    let mut can_move = true;
     let Some(last) = values
         .iter()
         .zip(widths)
@@ -251,10 +215,11 @@ fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: St
             continue;
         }
         if col > 1 {
-            if style.cursor_moves {
+            if style.cursor_moves && can_move && col <= cols {
                 result.push_str(&format!("\x1b[{col}G"));
             } else {
                 result.push(' ');
+                can_move = false;
             }
         }
         let text = width::cut_end_with(value, *w, style.ellipsis());
@@ -274,23 +239,39 @@ fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: St
 }
 
 pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
+    table_inner(view, cols, style, false, None)
+}
+
+/// Piped rows include a copyable command when the session and worktree are known.
+pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> String {
+    table_inner(view, cols, style, true, None)
+}
+
+/// Mark a live row by identity, independently of which columns fit.
+pub(crate) fn table_selected(
+    view: &Dashboard,
+    cols: usize,
+    style: Style,
+    selected: Option<(&std::path::Path, &str)>,
+) -> String {
+    table_inner(view, cols, style, false, selected)
+}
+
+fn table_inner(
+    view: &Dashboard,
+    cols: usize,
+    style: Style,
+    open_commands: bool,
+    selected: Option<(&std::path::Path, &str)>,
+) -> String {
     let cols = cols.min(MAX_COLUMNS);
-    // There is no room for columns below eight cells, but still show bounded lines.
-    if cols < 8 {
-        return format!(
-            "{}\n",
-            width::cut_end_with(&format!("{} runs", view.runs.len()), cols, style.ellipsis())
-        );
-    }
     let label = view
         .runs
         .iter()
-        .filter(|r| known_step(r))
-        .filter_map(|r| r.step.as_ref())
-        .map(|s| width::display_width(&width::clean(&s.label)))
+        .map(|row| width::display_width(&step_cell(row, style)))
         .max()
-        .unwrap_or(3)
-        .max(3);
+        .unwrap_or(4)
+        .max(4);
     let number = view
         .runs
         .iter()
@@ -298,7 +279,15 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
         .chain([view.runs.len().to_string().len()])
         .max()
         .unwrap_or(1);
-    let widths = layout_with(cols, label, number).cells;
+    let branch = view
+        .runs
+        .iter()
+        .map(|row| {
+            width::display_width(&width::clean(row.branch.as_deref().unwrap_or("(detached)")))
+        })
+        .max()
+        .unwrap_or(6);
+    let widths = layout_with(cols, label, number, branch, if style.emoji { 2 } else { 1 }).cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -323,21 +312,22 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
         output.push_str(&line);
         output.push('\n');
     }
-    let titles: Vec<String> = ["", "#", "Repo", "Branch", "Request", "Progress", "In step"]
+    let titles: Vec<String> = ["", "#", "Repo", "Branch", "Request", "Step", "In step"]
         .iter()
         .map(|s| (*s).into())
         .collect();
-    let header_widths = [
-        widths[0],
-        widths[1],
-        widths[2],
-        widths[3],
-        widths[4],
-        occupied(&widths[5..=7]),
-        widths[8],
-    ];
+    let mut header_widths = widths;
+    if occupied(&header_widths) > cols {
+        let state_and_gap = header_widths[0] + 1;
+        if cols >= state_and_gap + width::display_width("Branch") {
+            header_widths[3] = header_widths[3].min(cols - state_and_gap);
+        } else {
+            header_widths[0] = 0;
+            header_widths[3] = header_widths[3].min(cols);
+        }
+    }
     let codes = vec![style.bold.then_some("1"); titles.len()];
-    output.push_str(&fields(&titles, &header_widths, &codes, style));
+    output.push_str(&fields(&titles, &header_widths, &codes, style, cols));
     output.push('\n');
     for group in &view.groups {
         if group.count == 0 {
@@ -355,6 +345,7 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
             cols,
             style.ellipsis(),
         );
+        output.push('\n');
         output.push_str(&style.paint(&title, "2", style.bold || style.color));
         output.push('\n');
         for row in view.runs.iter().filter(|r| r.group == group.id) {
@@ -373,41 +364,18 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
             } else {
                 elapsed(age)
             };
-            let known = known_step(row);
-            let step_label = if known {
-                row.step.as_ref().map_or("", |s| s.label.as_str())
-            } else {
-                ""
-            };
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
-                width::cut_middle_with(
-                    &width::clean(row.branch.as_deref().unwrap_or("(detached)")),
-                    widths[3],
-                    style.ellipsis(),
-                ),
+                width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
-                if !known {
-                    bar(0, 0, widths[5], !style.emoji)
-                } else if done {
-                    bar(1, 1, widths[5], !style.emoji)
-                } else {
-                    bar(
-                        row.progress.done,
-                        row.progress.total,
-                        widths[5],
-                        !style.emoji,
-                    )
-                },
-                width::clean(step_label),
-                step_text(row, widths[7], style),
+                step_cell(row, style),
                 clock,
             ];
-            let mut codes = [None; 9];
+            let mut codes = [None; 7];
             if style.color && !done {
-                codes[8] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
+                codes[6] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
                 } else if row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
                     Some("33")
@@ -416,18 +384,31 @@ pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let line = fields(&values, &widths, &codes, style);
+            let line = fields(&values, &widths, &codes, style, cols);
             if line.is_empty() {
                 continue;
+            }
+            let highlighted = selected
+                .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
+            if highlighted {
+                output.push_str("\x1b[7m");
             }
             if dim {
                 output.push_str("\x1b[2m");
             }
-            output.push_str(&line);
-            if dim {
+            if highlighted {
+                // Cell colours reset styling; restore the row highlight after each reset.
+                output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
+            } else {
+                output.push_str(&line);
+            }
+            if dim || highlighted {
                 output.push_str("\x1b[0m");
             }
             output.push('\n');
+            if open_commands && let Some(command) = super::live::open_command(row) {
+                output.push_str(&format!("  #{} Open: {command}\n", row.n));
+            }
         }
     }
     for row in &view.runs {

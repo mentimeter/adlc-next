@@ -428,6 +428,66 @@ fn check_paid_existing_work_start(block_archive: bool) {
     assert_eq!(spend.run.cost_usd, 0.01);
 }
 
+fn judged_start_frames(name: &str, phased: bool) {
+    if std::env::var_os("ADLC_PHASED_SERVE_CHILD").is_none() {
+        let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
+        let stub = Stub::start(vec![Response::json(
+            200,
+            json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        )]);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env("ADLC_PHASED_SERVE_CHILD", "1")
+            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"))
+            .env(adlc_models::GatewayProvider::BASE_ENV, stub.url())
+            .env(adlc_models::GatewayProvider::CURL_ENV, "curl")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(stub.requests().len(), 1);
+        return;
+    }
+    let repo = support::scratch_repo("serve-start-judge");
+    let engine = adlc_core::engine::Engine::new(repo, adlc_core::steps::signals_fixture());
+    let mut request = json!({"id":1,"session":"signals-test","op":"start","request":"Edit README.md","replyBudget":true});
+    if phased {
+        request["replyPhases"] = json!(true);
+    }
+    let mut out = Vec::new();
+    adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out).unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let frames = &lines[..lines.len() - 1];
+    let expected = if phased {
+        vec![
+            json!({"id":1,"replyTimeoutMs":20000,"stage":"git"}),
+            json!({"id":1,"replyTimeoutMs":155000,"stage":"judge"}),
+        ]
+    } else {
+        vec![json!({"id":1,"replyTimeoutMs":155000})]
+    };
+    assert_eq!(frames, expected, "{lines:?}");
+    assert_eq!(lines.last().unwrap()["ok"], true, "{lines:?}");
+}
+
+#[test]
+fn phased_judged_start_sends_git_then_judge_frames() {
+    judged_start_frames("phased_judged_start_sends_git_then_judge_frames", true);
+}
+
+#[test]
+fn legacy_judged_start_sends_only_its_original_frame() {
+    judged_start_frames("legacy_judged_start_sends_only_its_original_frame", false);
+}
+
 #[test]
 fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
     if signing_fixture::isolated(

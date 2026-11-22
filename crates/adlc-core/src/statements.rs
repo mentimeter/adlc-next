@@ -164,6 +164,9 @@ fn git_with_input(top: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Str
     let mut command = adlc_evidence::git_read_command(top).map_err(failure)?;
     command.env("GIT_NO_REPLACE_OBJECTS", "1").args(args);
     let output = (|| -> std::io::Result<_> {
+        if adlc_evidence::git_deadline().is_some() {
+            return adlc_evidence::git_output(&mut command, input.unwrap_or_default());
+        }
         let Some(input) = input else {
             return command.output();
         };
@@ -458,7 +461,7 @@ fn collect(
         command
     };
     let read_bytes = |args: &[&str]| -> Result<Vec<u8>, Refusal> {
-        let output = command().args(args).output().map_err(|error| {
+        let output = adlc_evidence::git_output(command().args(args), &[]).map_err(|error| {
             Refusal::new(
                 "evidence",
                 format!("Cannot run git: {error}."),
@@ -474,16 +477,15 @@ fn collect(
         }
         Ok(output.stdout)
     };
-    let worktree = command()
-        .args(["config", "--get", "core.worktree"])
-        .output()
-        .map_err(|e| {
-            Refusal::new(
-                "evidence",
-                format!("Cannot read core.worktree: {e}."),
-                "Repair the git config, then retry done.",
-            )
-        })?;
+    let worktree =
+        adlc_evidence::git_output(command().args(["config", "--get", "core.worktree"]), &[])
+            .map_err(|e| {
+                Refusal::new(
+                    "evidence",
+                    format!("Cannot read core.worktree: {e}."),
+                    "Repair the git config, then retry done.",
+                )
+            })?;
     if worktree.status.success() {
         let gitdir = read_bytes(&["rev-parse", "--absolute-git-dir"])?;
         let gitdir = byte_path(Path::new(""), gitdir.strip_suffix(b"\n").unwrap_or(&gitdir))?;
@@ -531,16 +533,17 @@ fn collect(
         })
         .collect();
     if !flagged.is_empty() {
-        let sparse = command()
-            .args(["config", "--bool", "core.sparseCheckout"])
-            .output()
-            .map_err(|e| {
-                Refusal::new(
-                    "evidence",
-                    format!("Cannot read sparse checkout settings: {e}."),
-                    "Repair the git config, then retry done.",
-                )
-            })?;
+        let sparse = adlc_evidence::git_output(
+            command().args(["config", "--bool", "core.sparseCheckout"]),
+            &[],
+        )
+        .map_err(|e| {
+            Refusal::new(
+                "evidence",
+                format!("Cannot read sparse checkout settings: {e}."),
+                "Repair the git config, then retry done.",
+            )
+        })?;
         let sparse = sparse.status.success() && sparse.stdout == b"true\n";
         for (tag, path) in flagged {
             let name = String::from_utf8_lossy(path);

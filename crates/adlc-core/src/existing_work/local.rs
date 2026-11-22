@@ -6,11 +6,9 @@ use std::{path::Path, process::Output};
 
 pub const BASE_REF: &str = "refs/remotes/origin/HEAD";
 pub fn output(top: &Path, args: &[&str]) -> Result<Output, Refusal> {
-    adlc_evidence::git_read_command(top)
-        .map_err(|e| Refusal::new("trusted-git", e.message, e.next))?
-        .args(args)
-        .output()
-        .map_err(error)
+    let mut command = adlc_evidence::git_read_command(top)
+        .map_err(|e| Refusal::new("trusted-git", e.message, e.next))?;
+    adlc_evidence::git_output(command.args(args), &[]).map_err(error)
 }
 fn error(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(

@@ -73,10 +73,9 @@ pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
 }
 
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output()
+    let mut command = Command::new("git");
+    command.args(args).current_dir(cwd);
+    let out = adlc_evidence::git_output(&mut command, &[])
         .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
     if !out.status.success() {
         let why = String::from_utf8_lossy(&out.stderr);
@@ -87,6 +86,12 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
 
 /// Like `git`, retain the caller's git environment, with stdin and raw exit status.
 pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<Output, Refusal> {
+    if adlc_evidence::git_deadline().is_some() {
+        let mut command = Command::new("git");
+        command.args(args).current_dir(cwd);
+        return adlc_evidence::git_output(&mut command, input)
+            .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")));
+    }
     let mut child = Command::new("git")
         .args(args)
         .current_dir(cwd)

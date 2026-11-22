@@ -56,6 +56,41 @@ fn git(path: &Path, args: &[&str]) {
 }
 
 #[test]
+fn confirmation_receives_structured_fields_without_parsing_text() {
+    struct Inspect<'a> {
+        run: &'a str,
+        called: bool,
+    }
+    impl Confirm for Inspect<'_> {
+        fn confirm(&mut self, _: &str) -> bool {
+            panic!("expected structured confirmation")
+        }
+        fn confirm_run(&mut self, summary: &stop::StopSummary<'_>) -> bool {
+            self.called = true;
+            assert_eq!(summary.run, self.run);
+            assert_eq!(summary.request, "Add a synthetic note");
+            assert_eq!(summary.step, "stub-one");
+            assert!(!summary.branch.is_empty());
+            assert!(!summary.waiting.is_empty());
+            false
+        }
+    }
+    let (path, _, run) = setup("stop-structured-summary");
+    let repo = git::discover(&path).unwrap();
+    let mut confirm = Inspect {
+        run: &run,
+        called: false,
+    };
+    let error = stop::stop(&repo, Some(&run), &mut confirm).unwrap_err();
+    assert!(confirm.called);
+    assert_eq!(error.code, "stop-cancelled");
+    assert_eq!(
+        state::load(&repo.common_dir, &run).unwrap().status,
+        RunStatus::Open
+    );
+}
+
+#[test]
 fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let (path, _, run) = setup("stop-state");
     let repo = git::discover(&path).unwrap();

@@ -245,6 +245,129 @@ fn stop_requires_a_terminal_and_keeps_state() {
 }
 
 #[test]
+fn status_why_and_stop_keep_json_for_pipes_and_explicit_flag() {
+    let repo = scratch_repo("cli-human-json");
+    let (code, started) = run(&repo, &["start", "Add a note"]);
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap();
+
+    let (code, status) = run(&repo, &["status"]);
+    let (forced_code, forced_status) = run(&repo, &["status", "--json"]);
+    assert_eq!((code, forced_code), (0, 0));
+    for key in ["run", "step", "position", "waitingFor", "status"] {
+        assert_eq!(status[key], forced_status[key], "{key}");
+    }
+
+    for args in [
+        vec!["why", "stub-one"],
+        vec!["why", "--json", "stub-one"],
+        vec!["why", "stub-one", "--json"],
+    ] {
+        let (code, why) = run(&repo, &args);
+        assert_eq!(code, 0, "{args:?}: {why}");
+        assert_eq!(why["step"], "stub-one");
+        assert!(why["why"].is_string());
+    }
+
+    let (code, refusal) = run(&repo, &["stop", "--run", run_id]);
+    let (forced_code, forced_refusal) = run(&repo, &["stop", "--json", "--run", run_id]);
+    assert_eq!((code, forced_code), (1, 1));
+    assert_eq!(refusal, forced_refusal);
+    assert_eq!(refusal["refusal"]["code"], "person-stop-required");
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_json_is_json_on_a_terminal() {
+    use std::process::Command;
+
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: terminal check needs script installed");
+        return;
+    }
+    let repo = scratch_repo("cli-human-terminal-json");
+    assert_eq!(run(&repo, &["start", "Add a note"]).0, 0);
+    for args in [
+        "status --json",
+        "why --json stub-one",
+        "why --json no-such-step",
+    ] {
+        let mut command = adlc_conformance::core::isolated_command("script");
+        if cfg!(target_os = "macos") {
+            command.args(["-q", "/dev/null", support::BIN]);
+            command.args(args.split_whitespace());
+        } else {
+            let invocation = format!("'{}' {args}", support::BIN.replace('\'', "'\\''"));
+            command.args(["-q", "-e", "-c", &invocation, "/dev/null"]);
+        }
+        let output = command
+            .current_dir(&repo)
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .env("ADLC_NEXT_REPOS", "")
+            .env("TERM", "xterm-256color")
+            .env("LC_ALL", "C.UTF-8")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        let reply: Value = serde_json::from_str(text.trim()).expect("terminal output is JSON");
+        assert_eq!(reply["ok"], !args.contains("no-such-step"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn status_and_why_are_readable_on_a_terminal() {
+    use std::process::Command;
+
+    if Command::new("script").arg("--version").output().is_err() {
+        eprintln!("skipped: terminal check needs script installed");
+        return;
+    }
+    let repo = scratch_repo("cli-human-terminal");
+    let (_, started) = run(&repo, &["start", "Add a note"]);
+    let run_id = started["run"].as_str().unwrap();
+    for args in ["status", "why stub-one", "why no-such-step", "done"] {
+        let mut command = adlc_conformance::core::isolated_command("script");
+        if cfg!(target_os = "macos") {
+            command.args(["-q", "/dev/null", support::BIN]);
+            command.args(args.split_whitespace());
+        } else {
+            let invocation = format!("'{}' {args}", support::BIN.replace('\'', "'\\''"));
+            command.args(["-q", "-e", "-c", &invocation, "/dev/null"]);
+        }
+        let output = command
+            .current_dir(&repo)
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .env("ADLC_NEXT_REPOS", "")
+            .env("TERM", "dumb")
+            .env("LC_ALL", "C.UTF-8")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        if args == "done" {
+            // Agent verbs take no --json, so their refusals stay JSON on a terminal.
+            let reply: Value = serde_json::from_str(text.trim()).expect("done stays JSON");
+            assert_eq!(reply["ok"], false, "{text}");
+            continue;
+        }
+        assert!(
+            serde_json::from_str::<Value>(text.trim()).is_err(),
+            "{text}"
+        );
+        if args == "status" {
+            assert!(text.contains(run_id), "{text}");
+        } else if args.contains("no-such-step") {
+            assert!(text.contains("Next:"), "{text}");
+        } else {
+            assert!(text.contains("stub-one"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn stop_extra_arguments_are_usage_errors_and_help_lists_stop() {
     let repo = scratch_repo("cli-stop-usage");
     for args in [

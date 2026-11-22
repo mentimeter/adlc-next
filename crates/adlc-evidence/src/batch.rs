@@ -266,7 +266,7 @@ fn canonical_tree(raw: &[u8], width: usize) -> Option<&str> {
 }
 
 pub(crate) fn statement(repo: &Path, commit: &str, raw: &[u8]) -> Option<Result<Vec<u8>, Error>> {
-    if !crate::memo::active() {
+    if !crate::memo::active() || crate::git_deadline().is_some() {
         return None;
     }
     Some((|| {
