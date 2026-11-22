@@ -1,63 +1,63 @@
 # Release packaging
 
-Run the dependency-free tests with Node.js 24 and npm 11:
+This folder builds the npm packages and checks the release. It is for maintainers.
+
+## Test
+
+Run the tests with Node.js 24 and npm 11. They have no dependencies.
 
 ```sh
 node --test 'release/npm/test/*.test.mjs'
 ```
 
-`node release/npm/pack.mjs <version> <binaries-folder> <tarballs-folder>` packs all four packages.
-Inputs are named `adlc-next-<version>-<Rust target>`. Add `darwin-arm64` as the last argument for a
-local two-tarball proof. The main package always pins all three optional packages to the exact version.
-`node release/npm/pack.mjs check-tag <tag> <version>` checks the release tag.
-`node release/npm/pack.mjs publish <version> <tarballs-folder>` publishes platform packages before the
-launcher, skips versions already published, and uses the `next` dist-tag for prereleases.
+## Commands
 
-For a local install, start `node release/npm/test/registry.mjs <tarballs-folder> <registry-url-file>`.
-Wait for the URL file, then pass its contents to `npm install --registry` in a temporary project.
-Stop the registry after the check. It binds only to loopback and has no external dependencies.
+| Command | What it does |
+|---|---|
+| `node release/npm/pack.mjs <version> <binaries-folder> <tarballs-folder>` | Packs all four packages. |
+| `node release/npm/pack.mjs check-tag <tag> <version>` | Checks the release tag. |
+| `node release/npm/pack.mjs publish <version> <tarballs-folder>` | Publishes the packages. |
 
-The release workflow is a dry run on pull requests and manual dispatch. Only a pushed `v<version>` tag
-can publish. While the repository is private, a pull request runs it only for release files and builds only
-the Linux targets, without npm packing; run it by hand on the branch to prove all three targets. See
-[the decision](../../docs/decisions/0414-lean-private-ci.md). Before the first stable release:
+- Input binaries are named `adlc-next-<version>-<Rust target>`.
+- Add `darwin-arm64` as the last argument of the pack command for a local two-tarball check.
+- The main package always pins the three platform packages to the exact version.
+- Publishing sends the platform packages first and the launcher last. It skips versions already published.
+  Pre-releases use the `next` dist-tag.
 
-- Make the repository public: npm provenance requires it.
-- Bootstrap all four npm packages in the scope. Configure each trusted publisher for this repository,
-  workflow `release.yml`, environment `release`.
+### Check a local install
+
+1. Start a local registry: `node release/npm/test/registry.mjs <tarballs-folder> <registry-url-file>`.
+2. Wait for the URL file. Pass its contents to `npm install --registry` in a temporary project.
+3. Stop the registry after the check.
+
+The registry binds only to loopback and has no outside dependencies.
+
+## The release workflow
+
+- On pull requests and manual runs, the workflow is a dry run.
+- Only a pushed `v<version>` tag can publish. The tag must point to a commit on `main`.
+- While the repository is private, a pull request runs the workflow only when release files change. It builds only the
+  Linux targets and skips npm packing. Run it by hand on the branch to check all three targets.
+- The workflow uses npm trusted publishing, not a stored npm token.
+- The `release`, `npm-publish` and `publish-release` jobs need approval of the `release` environment.
+- Approval stages a draft GitHub Release. For stable versions, npm publishing runs next. A last approved job publishes
+  the draft only after npm succeeds.
+
+### Before the first stable release
+
+- Make the repository public. npm provenance needs it.
+- Create all four npm packages in the scope. Configure a trusted publisher for each one: this repository, workflow
+  `release.yml`, environment `release`.
 - Protect the `release` environment with a reviewer and a `v*` deployment-tag rule.
-- Restrict creation of `v*` tags to maintainers.
-
-The workflow uses npm trusted publishing, not a stored npm token. It never creates that setup.
-A release needs approval of the `release` environment for the `release`, `npm-publish` and `publish-release` jobs.
-The tag must point to a commit on `main`. Approval stages a draft GitHub Release, then npm publishing
-runs for stable versions. A final approved job publishes a stable draft only after npm succeeds.
+- Allow only maintainers to create `v*` tags.
 
 ## Pre-releases
 
-The owner pushes `v<version>` after the version change reaches `main`. A version containing `-`, such as
-`0.1.0-alpha.6`, produces a GitHub pre-release with three binaries and `SHA256SUMS`. npm publishing is
-skipped; the offline packaging and install checks still run before the draft is staged and published.
+The owner pushes `v<version>` after the version change reaches `main`.
 
-While the repository is private, testers need read access and must run `gh auth login` first.
-Download the binary for your Rust target in an empty folder. No Rust toolchain is needed. For macOS arm64:
+- A version with a `-`, such as `0.1.0-alpha.6`, makes a GitHub pre-release with three binaries and `SHA256SUMS`.
+- npm publishing is skipped. The offline packaging and install checks still run.
 
-```sh
-V=0.1.0-alpha.1
-T=aarch64-apple-darwin
-gh release download "v$V" -R mentimeter/adlc-next -p "adlc-next-$V-$T" -p SHA256SUMS
-# Check the checksum with the command for your OS:
-# macOS:
-grep -F "  adlc-next-$V-$T" SHA256SUMS | shasum -a 256 --check --strict
-# Linux:
-grep -F "  adlc-next-$V-$T" SHA256SUMS | sha256sum --check --strict
-# Continue only if the checksum check succeeds.
-chmod +x "adlc-next-$V-$T"
-./adlc-next-"$V"-"$T" --version
-```
-
-The current Linux targets are `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
-Past releases may also include an Intel Mac binary. New releases support macOS arm64 only.
-The binaries are unsigned and not notarized. On macOS, browser downloads
-may carry a quarantine flag. After verifying the checksum, remove that flag if needed:
-`xattr -d com.apple.quarantine "adlc-next-$V-$T"`.
+The targets are `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
+The binaries are not signed or notarized by Apple.
+[Getting started](../../docs/getting-started.md#1-install-the-binary) shows how to download and check one.
