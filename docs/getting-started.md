@@ -22,8 +22,35 @@ Install everything on the server, not in the client.
 
 ## 1. Install the binary
 
-Download the latest pre-release from the [releases page](https://github.com/mentimeter/adlc-next/releases).
-Pick the file for your computer:
+Download a pre-release from the [releases page](https://github.com/mentimeter/adlc-next/releases).
+For releases that provide archives for all supported computers, pick the archive for your computer:
+
+| Computer | Archive name ends with |
+|---|---|
+| macOS, Apple silicon | `aarch64-apple-darwin.tar.gz` |
+| Linux, arm64 | `aarch64-unknown-linux-musl.tar.gz` |
+| Linux, x64 | `x86_64-unknown-linux-musl.tar.gz` |
+
+Download `SHA256SUMS` from the same release. In the download folder, replace `VERSION` and the target below
+with the exact archive name you downloaded:
+
+```sh
+ASSET=adlc-next-VERSION-aarch64-apple-darwin.tar.gz
+grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
+```
+
+Continue only if the check prints `OK`. Extract into a new folder and install the executable:
+
+```sh
+work=$(mktemp -d) && (
+  trap 'rm -rf -- "$work"' EXIT
+  tar -xzf "$ASSET" -C "$work" &&
+    mkdir -p ~/.local/bin &&
+    install -m 755 "$work/adlc-next" ~/.local/bin/adlc-next
+) && export PATH="$HOME/.local/bin:$PATH"
+```
+
+The published `v0.1.0-alpha.6` release instead provides raw files for all three computers. Pick the raw file for your computer:
 
 | Computer | File name ends with |
 |---|---|
@@ -31,18 +58,32 @@ Pick the file for your computer:
 | Linux, arm64 | `aarch64-unknown-linux-musl` |
 | Linux, x64 | `x86_64-unknown-linux-musl` |
 
-Download `SHA256SUMS` from the same release. Then, in the download folder, check the file and install it:
+For that release, download `SHA256SUMS` from the same release. Then, in the download folder, check the raw file and install it:
 
 ```sh
 ASSET=adlc-next-0.1.0-alpha.6-aarch64-apple-darwin   # replace with the exact file name you downloaded
 grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
+```
+
+Only if the check prints `OK`, install the raw file:
+
+```sh
 mkdir -p ~/.local/bin
 install -m 755 "$ASSET" ~/.local/bin/adlc-next
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Go on only if the check prints `OK`. On Linux, you can use `sha256sum --check` instead of `shasum -a 256 --check`.
-Add the `export` line to your shell profile, so that new shells find the binary.
+Alternatively, for the macOS archive in `v0.1.0-alpha.6`, download it and `SHA256SUMS.archives` from that release.
+Check the archive in the download folder:
+
+```sh
+ASSET=adlc-next-0.1.0-alpha.6-aarch64-apple-darwin.tar.gz
+grep -F "  $ASSET" SHA256SUMS.archives | shasum -a 256 --check
+```
+
+Only if the check prints `OK`, use the archive extraction and installation block above. On Linux, you can use
+`sha256sum --check` instead of `shasum -a 256 --check`. Add the `export` line to your shell profile, so that new
+shells find the binary.
 
 > **macOS may block the binary.** The binary is not signed by Apple. After you verify the download, remove the
 > quarantine flag: `xattr -d com.apple.quarantine ~/.local/bin/adlc-next`.

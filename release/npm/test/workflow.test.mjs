@@ -17,7 +17,7 @@ function job(name) {
   return lines.slice(start, next === -1 ? undefined : next).join('\n');
 }
 
-function runScript(t, step, env) {
+function runScript(t, step, env, transform = (script) => script) {
   const lines = workflow.split('\n');
   const start = lines.findIndex((line) => line === `  ${step}:`);
   assert.notEqual(start, -1, `missing workflow step ${step}`);
@@ -36,16 +36,24 @@ function runScript(t, step, env) {
   copyFileSync(join(root, 'release/npm/pack.mjs'), join(temp, 'release/npm/pack.mjs'));
   const log = join(temp, 'calls.jsonl');
   writeFileSync(log, '');
-  for (const command of ['gh', 'git', 'python3', 'sha256sum']) {
+  for (const command of ['gh', 'git', 'python3', 'sha256sum', 'cmp']) {
     writeFileSync(join(bin, command), `#!/usr/bin/env node
 const fs = require('node:fs');
 const command = require('node:path').basename(process.argv[1]);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.WORKFLOW_LOG, JSON.stringify([command, ...args]) + '\\n');
 if (command === 'sha256sum' && args.at(-1) === process.env.FAIL_SUMS) process.exit(1);
-if (command === 'python3') console.log(process.env.V);
+if (command === 'cmp' && process.env.FAIL_CMP === 'true') process.exit(1);
+if (command === 'python3') {
+  if (args[0] === 'release/verify-archives.py' && process.env.FAIL_VERIFY === 'true') process.exit(1);
+  if (args[0] === '-c') console.log(process.env.V);
+}
 if (command === 'git') process.exit(process.env.ANCESTOR === 'true' ? 0 : 1);
 if (command === 'gh' && args[1] === 'view') {
+  if (args.includes('assets')) {
+    console.log(['SHA256SUMS', ...['aarch64-apple-darwin', 'aarch64-unknown-linux-musl', 'x86_64-unknown-linux-musl'].map((target) => 'adlc-next-' + process.env.V + '-' + target + '.tar.gz'), ...(process.env.EXTRA_ASSET ? [process.env.EXTRA_ASSET] : [])].join('\\n'));
+    process.exit(0);
+  }
   if (process.env.EXISTING_DRAFT === 'missing') { console.error('release not found'); process.exit(1); }
   if (process.env.EXISTING_DRAFT === 'error') { console.error('HTTP 403: access denied'); process.exit(1); }
   console.log(process.env.EXISTING_DRAFT);
@@ -57,7 +65,7 @@ if (command === 'gh' && args[1] === 'view') {
   for (const target of (env.SETUP_FILES ?? '').split(' ').filter(Boolean)) {
     writeFileSync(join(temp, `adlc-next-${env.V}-${target}.sha256`), '');
   }
-  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script.join('\n')], {
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', transform(script.join('\n'))], {
     cwd: temp,
     encoding: 'utf8',
     env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output'), RUNNER_TEMP: temp },
@@ -143,19 +151,22 @@ test('archive job runs independently after checksums on full runs and checks the
   assert.doesNotMatch(job('npm-pack'), /name: archives|SHA256SUMS\.archives/);
 });
 
-test('release downloads and checks both manifests before staging assets', () => {
+test('release stages only verified archives after the raw checksum gate', () => {
   const text = job('release');
-  assert.match(text, /name: binaries/);
+  assert.doesNotMatch(text, /name: binaries|SHA256SUMS\.archives/);
   assert.match(text, /name: archives/);
-  const rawCheck = text.indexOf('sha256sum -c --strict SHA256SUMS)');
-  const archiveCheck = text.indexOf('sha256sum -c --strict SHA256SUMS.archives)');
+  const verifier = text.indexOf('python3 release/verify-archives.py');
+  const archiveCheck = text.indexOf('sha256sum -c --strict SHA256SUMS)');
   const staging = text.indexOf('gh release upload');
-  assert.ok(rawCheck !== -1 && archiveCheck !== -1 && staging > rawCheck && staging > archiveCheck);
-  assert.match(text, /gh release upload "v\$V" dist\/\* --clobber/);
-  assert.match(text, /gh release create "v\$V" "\$\{args\[@\]\}" dist\/\*/);
+  assert.ok(verifier !== -1 && archiveCheck !== -1 && staging > verifier && staging > archiveCheck);
+  assert.match(text, /gh release upload "v\$V" "\$\{assets\[@\]\}" --clobber/);
+  assert.match(text, /gh release create "v\$V" "\$\{args\[@\]\}" "\$\{assets\[@\]\}"/);
   const sums = job('checksums');
   assert.match(sums, /cat \.\/\*\.sha256 > SHA256SUMS/);
+  assert.match(sums, /sha256sum -c --strict SHA256SUMS/);
   assert.doesNotMatch(sums, /SHA256SUMS\.archives|\.tar\.gz/);
+  assert.match(job('archives'), /needs: \[plan, checksums\]/);
+  assert.match(readFileSync(join(root, 'release/archive.sh'), 'utf8'), /shasum -a 256 --check --strict SHA256SUMS/);
 });
 
 test('pull requests run the release dry run only for release files', () => {
@@ -179,13 +190,34 @@ for (const version of ['1.2.3', '1.2.3-rc.1']) {
   });
 }
 
-for (const manifest of ['SHA256SUMS', 'SHA256SUMS.archives']) {
-  test(`a failing ${manifest} prevents all release operations`, (t) => {
-    const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'missing', FAIL_SUMS: manifest });
+for (const [label, failure] of [['checksum', { FAIL_SUMS: 'SHA256SUMS' }], ['archive verifier', { FAIL_VERIFY: 'true' }]]) {
+  test(`a failing ${label} prevents all release operations`, (t) => {
+    const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'missing', ...failure });
     assert.notEqual(result.status, 0);
     assert.ok(!result.calls.some((call) => call[0] === 'gh'));
   });
 }
+
+test('an existing draft with a raw or extra asset is not staged', (t) => {
+  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'true', EXTRA_ASSET: 'adlc-next-1.2.3-aarch64-apple-darwin' });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Unexpected asset/);
+  assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
+});
+
+test('a newly created draft with an extra asset fails the post-upload asset check', (t) => {
+  const env = { V: '1.2.3', EXISTING_DRAFT: 'missing', EXTRA_ASSET: 'raw-binary' };
+  const result = runScript(t, 'release', env);
+  assert.notEqual(result.status, 0);
+  assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'create'));
+  assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'view' && call.includes('assets')));
+  const control = runScript(t, 'release', env, (script) => {
+    const guard = 'test "$actual" = "$expected"';
+    assert.equal(script.split(guard).length, 2);
+    return script.replace(guard, ':');
+  });
+  assert.equal(control.status, 0, control.stderr);
+});
 
 test('an existing draft gets its assets replaced on rerun', (t) => {
   const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'true' });
@@ -237,6 +269,31 @@ test('release approval and final publication surround npm trusted publishing', (
   assert.match(job('npm-publish'), /ref: \$\{\{ github.sha \}\}/);
   assert.match(job('npm-publish'), /persist-credentials: false/);
   assert.doesNotMatch(workflow, /npm-publish-script/);
+});
+
+for (const [label, failure] of [
+  ['checksum', { FAIL_SUMS: 'SHA256SUMS' }],
+  ['archive verifier', { FAIL_VERIFY: 'true' }],
+  ['changed staged artifact', { FAIL_CMP: 'true' }],
+  ['unexpected asset', { EXTRA_ASSET: 'raw-binary' }],
+]) {
+  test(`final publication refuses a failing ${label}`, (t) => {
+    const result = runScript(t, 'publish-release', { V: '1.2.3', ...failure });
+    assert.notEqual(result.status, 0);
+    assert.ok(!result.calls.some((call) => call[0] === 'gh' && call[2] === 'edit'));
+  });
+}
+
+test('final publication verifies the exact downloaded release before publishing', (t) => {
+  const result = runScript(t, 'publish-release', { V: '1.2.3' });
+  assert.equal(result.status, 0, result.stderr);
+  const edit = result.calls.findIndex((call) => call[0] === 'gh' && call[2] === 'edit');
+  const download = result.calls.findIndex((call) => call[0] === 'gh' && call[2] === 'download');
+  const verify = result.calls.findIndex((call) => call[0] === 'python3' && call[1] === 'release/verify-archives.py');
+  const checksum = result.calls.findIndex((call) => call[0] === 'sha256sum');
+  const comparison = result.calls.findIndex((call) => call[0] === 'cmp');
+  assert.ok(download >= 0 && verify > download && checksum > verify && comparison > checksum && edit > comparison);
+  assert.match(job('publish-release'), /name: archives/);
 });
 
 test('final publication requires successful staging and npm success or a prerelease skip', () => {
