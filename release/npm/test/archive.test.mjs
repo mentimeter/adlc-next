@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 const script = fileURLToPath(new URL('../../archive.sh', import.meta.url));
 const version = '0.1.0-alpha.5';
 const target = 'aarch64-apple-darwin';
+const targets = [target, 'aarch64-unknown-linux-musl', 'x86_64-unknown-linux-musl'];
 const raw = `adlc-next-${version}-${target}`;
 const archive = `${raw}.tar.gz`;
 
@@ -20,8 +21,8 @@ function fixture(t) {
   const output = join(root, 'archive assets');
   mkdirSync(dist);
   const bytes = Buffer.from(`#!/bin/sh\necho 'adlc-next ${version}'\n`);
-  writeFileSync(join(dist, raw), bytes, { mode: 0o644 });
-  const manifest = `${createHash('sha256').update(bytes).digest('hex')}  ${raw}\n`;
+  for (const entry of targets) writeFileSync(join(dist, `adlc-next-${version}-${entry}`), bytes, { mode: 0o644 });
+  const manifest = targets.map((entry) => `${createHash('sha256').update(bytes).digest('hex')}  adlc-next-${version}-${entry}\n`).join('');
   writeFileSync(join(dist, 'SHA256SUMS'), manifest);
   return { root, dist, output, bytes, manifest };
 }
@@ -34,12 +35,13 @@ test('archive preserves raw inputs and extracts one executable with the expected
   const f = fixture(t);
   const result = run(f);
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', raw].sort());
+  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', ...targets.map((entry) => `adlc-next-${version}-${entry}`)].sort());
   assert.equal(readFileSync(join(f.dist, 'SHA256SUMS'), 'utf8'), f.manifest);
   assert.deepEqual(readFileSync(join(f.dist, raw)), f.bytes);
-  assert.deepEqual(readdirSync(f.output).sort(), ['SHA256SUMS.archives', archive].sort());
-  const manifest = readFileSync(join(f.output, 'SHA256SUMS.archives'), 'utf8');
-  assert.equal(manifest, `${createHash('sha256').update(readFileSync(join(f.output, archive))).digest('hex')}  ${archive}\n`);
+  const archives = targets.map((entry) => `adlc-next-${version}-${entry}.tar.gz`);
+  assert.deepEqual(readdirSync(f.output).sort(), ['SHA256SUMS', ...archives].sort());
+  const manifest = readFileSync(join(f.output, 'SHA256SUMS'), 'utf8');
+  assert.equal(manifest, archives.map((entry) => `${createHash('sha256').update(readFileSync(join(f.output, entry))).digest('hex')}  ${entry}\n`).join(''));
   const grep = spawnSync('bash', ['-o', 'pipefail', '-c', 'grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check'], {
     cwd: f.dist, encoding: 'utf8', env: { ...process.env, ASSET: raw },
   });
@@ -75,7 +77,7 @@ test('archive refuses to overwrite existing output or write into raw inputs', (t
   assert.equal(readFileSync(join(f.output, archive), 'utf8'), 'existing');
   const same = spawnSync('bash', [script, version, f.dist, f.dist], { encoding: 'utf8' });
   assert.notEqual(same.status, 0);
-  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', raw].sort());
+  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', ...targets.map((entry) => `adlc-next-${version}-${entry}`)].sort());
 });
 
 test('archive cleans temporary files when tar fails', (t) => {

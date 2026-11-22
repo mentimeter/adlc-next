@@ -55,7 +55,8 @@ The registry binds only to loopback and has no outside dependencies.
 
 The owner pushes `v<version>` after the version change reaches `main`.
 
-- A version with a `-`, such as `0.1.0-alpha.6`, makes a GitHub pre-release with three binaries and `SHA256SUMS`.
+- A version with a `-` makes a GitHub pre-release with three archives and `SHA256SUMS`. The raw binaries stay in the workflow artifacts for npm packaging.
+- The published `v0.1.0-alpha.6` release has raw binaries and a macOS archive; its archive uses `SHA256SUMS.archives`.
 - npm publishing is skipped. The offline packaging and install checks still run.
 
 The targets are `aarch64-apple-darwin`, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
