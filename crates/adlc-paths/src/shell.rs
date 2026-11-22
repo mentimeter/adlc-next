@@ -1300,7 +1300,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         let commands = match tokenise(command).and_then(split_commands) {
             Ok(commands) => commands,
-            Err(_) if signing_markers(command) => {
+            Err(_) if signing_markers(command) || dashboard_markers(command) => {
                 state.parse_error = true;
                 return true;
             }
@@ -1311,7 +1311,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         };
         let mut facts = SigningFacts {
             names: assigned_names(&commands),
-            markers: signing_markers(command),
+            markers: signing_markers(command) || dashboard_markers(command),
             writes: signing_writes(&commands),
             values: literal_program_values(&commands),
         };

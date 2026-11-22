@@ -7,8 +7,9 @@ use serde_json::Value;
 
 pub use crate::dashboard::render::Style;
 
-/// Format a status, stop or why reply, or a refusal from any command.
-/// The returned text ends in a newline. Never use this for the JSON protocol.
+/// Format a status, stop or why reply. The CLI uses refusal formatting only
+/// for those verbs; agent verbs keep JSON. Never use this for the JSON protocol.
+/// The returned text ends in a newline.
 pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
     let object = reply.as_object()?;
     if !reply.get("ok")?.as_bool()? {

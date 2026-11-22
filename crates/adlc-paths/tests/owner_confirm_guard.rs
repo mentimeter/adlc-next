@@ -46,6 +46,8 @@ fn interactive_dashboard_is_reserved_but_snapshots_are_allowed() {
         "adlc-next --run T dashboard",
         "sh -c 'adlc-next dash'",
         r#"python3 -c 'import subprocess; subprocess.run(["adlc-next", "dashboard"])'"#,
+        "$(printf adlc-next) dashboard",
+        "\"$(command -v adlc-next)\" dash",
     ] {
         assert!(reserved_signing(command), "{command}");
     }

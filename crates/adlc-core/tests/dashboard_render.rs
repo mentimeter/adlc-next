@@ -346,22 +346,26 @@ fn ascii_one_symbol() {
         assert_eq!(render::state_symbol(state, false), symbol);
         assert_eq!(width::display_width(symbol), 1);
     }
+    // Use ASCII source text so any emoji in the output came from the renderer.
+    let mut view = snapshot();
+    for row in &mut view.runs {
+        row.repo = "repository".into();
+        row.branch = Some("topic".into());
+        row.request = "Synthetic request".into();
+    }
     let text = render::table(
-        &snapshot(),
+        &view,
         80,
         Style {
             emoji: false,
             ..PLAIN
         },
     );
-    // Request text may hold emoji; the renderer's own symbols must be ASCII.
-    assert!(!text.contains(['█', '░']));
-    for line in text.lines() {
+    assert!(!text.contains(['█', '░', '🙋', '⚙', '✅', '❌', '🧊', '⏸']));
+    for symbol in ["?", "~", "!", "*", "-", "+"] {
         assert!(
-            !["🙋", "⚙", "✅", "❌", "🧊", "⏸", "💤"]
-                .iter()
-                .any(|symbol| line.starts_with(symbol)),
-            "{line}"
+            text.lines().any(|line| line.starts_with(symbol)),
+            "{symbol}: {text}"
         );
     }
 }
@@ -846,6 +850,18 @@ fn narrow_header_clock_and_status_stay_aligned() {
             );
             assert_eq!(header_moves.last(), moves.last(), "{cols}: {text:?}");
         }
+    }
+    for cols in [20, 30] {
+        let text = render::table(&view, cols, PLAIN);
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("Stalled and failed")),
+            "{cols}: {text}"
+        );
+        assert!(
+            text.lines().any(|line| line.starts_with("Done (")),
+            "{cols}: {text}"
+        );
     }
     for cols in [40, 50] {
         let text = render::table(&view, cols, PLAIN);
