@@ -122,7 +122,8 @@ fn snapshot() -> Dashboard {
     }
 }
 
-// Strip SGR; expand absolute horizontal moves into spaces as a terminal would.
+// Strip SGR and OSC 8 links; expand absolute horizontal moves into spaces as a
+// terminal would.
 fn visible(line: &str) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut moves = vec![];
@@ -130,6 +131,15 @@ fn visible(line: &str) -> (String, Vec<usize>) {
     while let Some(c) = chars.next() {
         if c != '\x1b' {
             out.push(c);
+            continue;
+        }
+        if chars.clone().next() == Some(']') {
+            let rest: String = chars.clone().collect();
+            let end = rest.find("\x1b\\").expect("OSC ends with ESC \\");
+            assert!(rest.starts_with("]8;;"), "only OSC 8 links: {line:?}");
+            for _ in 0..rest[..end + 2].chars().count() {
+                chars.next();
+            }
             continue;
         }
         assert_eq!(chars.next(), Some('['));
@@ -1434,18 +1444,240 @@ fn full_branch_and_request_space() {
             );
         }
     }
+    // A request longer than its lines wraps, then is cut at the end.
     let mut view = snapshot();
-    view.runs[0].request = "x".repeat(100);
+    view.runs[0].request = "x".repeat(400);
     let text = render::table(&view, 130, PLAIN);
-    let row = text.lines().find(|line| line.starts_with('🙋')).unwrap();
-    let request = row
-        .split_whitespace()
-        .find(|part| part.starts_with('x'))
+    let lines: Vec<_> = text.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with('🙋'))
         .unwrap();
+    let request: Vec<_> = lines[first..first + render::REQUEST_LINES]
+        .iter()
+        .map(|line| {
+            line.split_whitespace()
+                .find(|part| part.starts_with('x'))
+                .unwrap()
+        })
+        .collect();
+    assert!(width::display_width(request[0]) >= 44, "{text}");
+    assert!(request.last().unwrap().ends_with('…'), "{text}");
     assert!(
-        width::display_width(request) >= 44 && request.ends_with('…'),
-        "{row}"
+        !lines[first + render::REQUEST_LINES].contains('x'),
+        "{text}"
     );
+}
+
+#[test]
+fn wrap_breaks_after_spaces_then_inside_words_and_cuts_the_last_line() {
+    for (text, cols, lines, expected) in [
+        ("Add note", 20, 3, vec!["Add note"]),
+        (
+            "Build the plan in a file",
+            10,
+            3,
+            vec!["Build the", "plan in a", "file"],
+        ),
+        (
+            "one two three four five six",
+            9,
+            2,
+            vec!["one two", "three…"],
+        ),
+        ("abcdefghijkl", 5, 3, vec!["abcde", "fghij", "kl"]),
+        ("abcdefghijklmnopq", 5, 3, vec!["abcde", "fghij", "klmn…"]),
+        (
+            "Path /very/long/path/name",
+            12,
+            3,
+            vec!["Path", "/very/long/p", "ath/name"],
+        ),
+        ("工具工具工具", 5, 2, vec!["工具", "工具…"]),
+        ("anything long here", 6, 1, vec!["anyth…"]),
+        ("  padded  words  ", 7, 3, vec!["padded", "words"]),
+    ] {
+        assert_eq!(width::wrap(text, cols, lines, '…'), expected, "{text:?}");
+    }
+    assert_eq!(width::wrap("abc", 0, 3, '…'), [""]);
+    // A two-cell character that cannot fit in one cell does not loop.
+    assert_eq!(width::wrap("工具", 1, 3, '…'), ["…"]);
+}
+
+#[test]
+fn wrap_breaks_urls_across_lines_but_never_cuts_them_short() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    for (text, cols, lines, expected) in [
+        // A URL needs a fourth line, so the request takes it.
+        (
+            format!("See {url} now"),
+            20,
+            3,
+            vec![
+                "See",
+                "https://example.test",
+                "/acme/widgets/issues",
+                "/123 now",
+            ],
+        ),
+        // Text after the last URL can still go, with the mark.
+        (
+            format!("{url} and then a lot more words here"),
+            20,
+            3,
+            vec![
+                "https://example.test",
+                "/acme/widgets/issues",
+                "/123 and then a lot…",
+            ],
+        ),
+        // Text before a URL stays, because the URL needs the lines after it.
+        (
+            format!("one two three four five six {url}"),
+            10,
+            2,
+            vec![
+                "one two",
+                "three four",
+                "five six",
+                "https://ex",
+                "ample.test",
+                "/acme/widg",
+                "ets/issues",
+                "/123",
+            ],
+        ),
+        // The mark never shortens a URL: with no room after it, it takes a line.
+        (
+            format!("{url} x"),
+            22,
+            2,
+            vec!["https://example.test/a", "cme/widgets/issues/123", "…"],
+        ),
+        (
+            "HTTPS://A.TEST/X".to_string(),
+            4,
+            1,
+            vec!["HTTP", "S://", "A.TE", "ST/X"],
+        ),
+        // A bare scheme or another scheme is a plain word.
+        (
+            "https:// ftp://a.test/x".to_string(),
+            5,
+            3,
+            vec!["https", "://", "ftp:…"],
+        ),
+    ] {
+        assert_eq!(width::wrap(&text, cols, lines, '…'), expected, "{text:?}");
+    }
+    // A URL that fits shares its line with the words around it.
+    let text = format!("{url} x y");
+    assert_eq!(width::wrap(&text, 50, 1, '…'), [text.as_str()]);
+}
+
+#[test]
+fn every_part_of_a_wrapped_url_links_to_the_whole_url() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    let lines = width::wrap_pieces(&format!("{url}, done"), 20, 3, '…');
+    let parts: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|piece| (piece.text.as_str(), piece.url, piece.link.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let link = |inside| Some((url.to_string(), inside));
+    assert_eq!(
+        parts,
+        [
+            vec![("https://example.test", true, link(20))],
+            vec![("/acme/widgets/issues", true, link(20))],
+            vec![("/123,", true, link(4)), ("done", false, None)],
+        ]
+    );
+    // A target with characters other than printable ASCII is not linked.
+    let lines = width::wrap_pieces("https://example.test/café", 40, 3, '…');
+    assert!(lines[0][0].url && lines[0][0].link.is_none());
+}
+
+#[test]
+fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    let mut view = snapshot();
+    view.runs.truncate(1);
+    view.runs[0].request = format!("Fix the bug in {url}, then close it");
+    for cols in [60, 80, 100] {
+        for (style, linked) in [(PLAIN, false), (STYLED, true)] {
+            let text = render::table(&view, cols, style);
+            let lines: Vec<_> = text.lines().collect();
+            let first = lines
+                .iter()
+                .position(|line| visible(line).0.starts_with('🙋'))
+                .unwrap();
+            let shown = visible(lines[first]).0;
+            let at = shown.find("Fix").unwrap_or_else(|| panic!("{text}"));
+            let column = width::display_width(&shown[..at]);
+            let mut request = vec![];
+            for line in &lines[first..] {
+                let shown = visible(line).0;
+                if line != &lines[first] && !shown.starts_with(' ') {
+                    break;
+                }
+                // Only spaces precede the Request column on further lines.
+                let cells: String = if line == &lines[first] {
+                    shown[at..].to_string()
+                } else {
+                    shown.chars().skip(column).collect()
+                };
+                request.push(cells.split("  ").next().unwrap().trim().to_string());
+                assert!(width::display_width(&shown) <= cols, "{cols}: {shown}");
+            }
+            let joined = request.join("");
+            assert!(joined.contains(&format!("{url},")), "{cols}: {request:?}");
+            // A mark for dropped text follows the URL; it never replaces part of it.
+            assert!(!joined.contains(&format!("{url}…")), "{request:?}");
+            let links = text.matches(&format!("\x1b]8;;{url}\x1b\\")).count();
+            assert_eq!(links > 0, linked, "{text:?}");
+            assert_eq!(text.matches("\x1b]8;;\x1b\\").count(), links, "{text:?}");
+        }
+    }
+    view.runs[0].request = "See https://example.test/café".into();
+    let text = render::table(&view, 80, STYLED);
+    assert!(!text.contains("\x1b]8;;"), "{text:?}");
+}
+
+#[test]
+fn long_requests_wrap_in_the_request_column() {
+    let mut view = snapshot();
+    view.runs.truncate(1);
+    view.runs[0].request =
+        "Build the plan in /synthetic/plans/a-very-long-synthetic-plan-name.md and keep every step small"
+            .into();
+    for style in [PLAIN, STYLED] {
+        let text = render::table(&view, 100, style);
+        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with('🙋'))
+            .unwrap();
+        let at = lines[first].find("Build the plan").unwrap();
+        let column = width::display_width(&lines[first][..at]);
+        let more: Vec<_> = lines[first + 1..first + render::REQUEST_LINES].to_vec();
+        for line in &more {
+            assert_eq!(line.len() - line.trim_start().len(), column, "{text}");
+            assert!(width::display_width(line) <= 100, "{line}");
+        }
+        let joined = std::iter::once(lines[first][at..].split("  ").next().unwrap())
+            .chain(more.iter().map(|line| line.trim()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.starts_with("Build the plan in /synthetic/plans/"),
+            "{joined}"
+        );
+        assert!(joined.contains("keep"), "{text}");
+    }
 }
 
 #[test]

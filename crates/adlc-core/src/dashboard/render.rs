@@ -110,6 +110,8 @@ pub struct Widths {
 }
 
 const REQUEST_MIN: usize = "Request".len();
+/// A long request wraps onto at most this many lines of its row.
+pub const REQUEST_LINES: usize = 3;
 
 /// Costs at or above this are not plausible for one session and would widen the column.
 pub const MAX_COST: f64 = 1e9;
@@ -161,6 +163,21 @@ fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
     cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
     cells[4] = cols.saturating_sub(occupied(&cells) + 1);
     cells
+}
+
+/// The text of one wrapped request line. On a capable terminal, each URL part
+/// is an OSC 8 hyperlink to the whole URL.
+fn request_text(line: &[width::Piece], style: Style) -> String {
+    line.iter()
+        .map(|piece| match &piece.link {
+            Some((target, inside)) if style.cursor_moves => {
+                let (linked, rest) = piece.text.split_at(*inside);
+                format!("\x1b]8;;{target}\x1b\\{linked}\x1b]8;;\x1b\\{rest}")
+            }
+            _ => piece.text.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
@@ -341,6 +358,8 @@ pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> 
 
 pub(crate) struct SelectedRow {
     pub offset: usize,
+    /// How many lines the row takes; a long request wraps onto more lines.
+    pub lines: usize,
     pub digits: Option<usize>,
     pub waiting: bool,
 }
@@ -544,12 +563,27 @@ fn table_inner(
             let done = row.state == State::Done;
             let (clock, age) = clock_cell(row, view.now);
             let gone = row.session.gone == Some(true);
+            let mut request = width::wrap_pieces(
+                &width::clean(&row.request),
+                widths[4],
+                REQUEST_LINES,
+                style.ellipsis(),
+            )
+            .into_iter();
+            let request_first = request.next().unwrap_or_default();
+            let request_plain = request_text(
+                &request_first,
+                Style {
+                    cursor_moves: false,
+                    ..style
+                },
+            );
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
-                width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
+                request_plain.clone(),
                 phase_cell(row, style, display_digits),
                 step_cell(row),
                 clock,
@@ -573,28 +607,60 @@ fn table_inner(
             if let Some(options) = &mut live_options {
                 options.rows.push(SelectedRow {
                     offset: output.len(),
+                    lines: 0,
                     digits: percentage(row).map(|percent| percent.to_string().len()),
                     waiting: row.state == State::Waiting,
                 });
             }
+            // Link the URL parts of the first line after fields() has measured it.
+            let line = match line.find(&request_plain) {
+                Some(at) if !request_plain.is_empty() => format!(
+                    "{}{}{}",
+                    &line[..at],
+                    request_text(&request_first, style),
+                    &line[at + request_plain.len()..]
+                ),
+                _ => line,
+            };
+            // Further request lines sit in the Request column, under the first.
+            let column = 1 + widths[..4]
+                .iter()
+                .map(|w| w + usize::from(*w > 0))
+                .sum::<usize>();
+            let more = request
+                .filter(|pieces| widths[4] > 0 && !pieces.is_empty())
+                .map(|pieces| {
+                    let text = request_text(&pieces, style);
+                    if style.cursor_moves {
+                        format!("\x1b[{column}G{text}")
+                    } else {
+                        format!("{}{text}", " ".repeat(column - 1))
+                    }
+                })
+                .collect::<Vec<_>>();
+            if let Some(row) = live_options.as_mut().and_then(|o| o.rows.last_mut()) {
+                row.lines = 1 + more.len();
+            }
             let highlighted = selected
                 .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
-            if highlighted {
-                output.push_str("\x1b[7m");
+            for line in std::iter::once(line).chain(more) {
+                if highlighted {
+                    output.push_str("\x1b[7m");
+                }
+                if dim {
+                    output.push_str("\x1b[2m");
+                }
+                if highlighted {
+                    // Cell colours reset styling; restore the row highlight after each reset.
+                    output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
+                } else {
+                    output.push_str(&line);
+                }
+                if dim || highlighted {
+                    output.push_str("\x1b[0m");
+                }
+                output.push('\n');
             }
-            if dim {
-                output.push_str("\x1b[2m");
-            }
-            if highlighted {
-                // Cell colours reset styling; restore the row highlight after each reset.
-                output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
-            } else {
-                output.push_str(&line);
-            }
-            if dim || highlighted {
-                output.push_str("\x1b[0m");
-            }
-            output.push('\n');
             if open_commands && let Some(command) = super::live::open_command(row) {
                 output.push_str(&format!("  #{} Open: {command}\n", row.n));
             }

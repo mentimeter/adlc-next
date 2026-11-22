@@ -2191,7 +2191,18 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
-- Repo and Request are cut at the end with `…`. In ASCII mode the mark is `~`.
+- Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
+- A long Request wraps onto at most three lines of its row. Words move to the next line, and a word wider than the
+  column breaks inside. Text past the third line is dropped, and the last text line ends with the same mark. The
+  other columns stay on the first line.
+- An `http://` or `https://` URL in Request is never cut short:
+  - It wraps like any other word, so it can break across lines.
+  - Request takes more than three lines when a URL needs them. Only text after the last URL can be dropped.
+  - The mark for dropped text never replaces part of a URL. It follows the URL, or takes a line of its own.
+  - On a capable Unix terminal, each part of a URL is an OSC 8 hyperlink to the whole URL. Trailing punctuation stays
+    outside the link. A URL with characters other than printable ASCII stays plain text.
+- In the live view, the selected row shows all its lines, or none. When the view scrolls, it never shows only part of
+  a wrapped row.
 - The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
   together, the row can exceed the terminal width and wrap.
 - Cuts keep zero-width marks with their base.

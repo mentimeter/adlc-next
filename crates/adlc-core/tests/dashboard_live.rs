@@ -277,6 +277,106 @@ fn scrolling_pins_waiting_rows_and_shows_the_selection() {
 }
 
 #[test]
+fn realigned_percentages_keep_each_wrapped_request_line() {
+    let mut view = sample();
+    for run in &mut view.dashboard.runs {
+        run.request = format!("Request {} with words that wrap over lines ", run.n).repeat(3);
+        run.steps = vec!["build".into(); 10];
+        run.step = Some(Step {
+            index: 1,
+            label: "P1".into(),
+            id: "build".into(),
+        });
+        run.progress = Progress {
+            done: if run.n == 3 { 10 } else { 1 },
+            total: 10,
+        };
+    }
+    for _ in 0..11 {
+        view.handle(Key::Char('j'));
+    }
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    let drawn = view.draw(100, 20, style);
+    let shown: Vec<_> = drawn.lines().map(|line| visible(line).0).collect();
+    // Run 3 is in the candidate rows but does not fit, so its 100% does not
+    // widen the visible percentages. The second render realigns them.
+    assert!(!shown.iter().any(|line| line.contains("100%")), "{drawn}");
+    let first = drawn
+        .lines()
+        .position(|line| line.starts_with("\x1b[7m"))
+        .unwrap();
+    let selected: Vec<_> = drawn
+        .lines()
+        .skip(first)
+        .take_while(|l| l.starts_with("\x1b[7m"))
+        .map(|l| visible(l).0)
+        .collect();
+    assert_eq!(selected.len(), 3, "{drawn}");
+    assert!(
+        selected[0].contains("topic/12") && selected[0].contains("10%"),
+        "{drawn}"
+    );
+    for line in &selected[1..] {
+        assert!(!line.contains("topic/12") && !line.contains('%'), "{drawn}");
+        assert!(
+            line.trim_start().starts_with(|c: char| c.is_alphanumeric()),
+            "{drawn}"
+        );
+    }
+    assert!(
+        selected[1].contains("wrap") || selected[1].contains("words"),
+        "{drawn}"
+    );
+    // Every visible row is whole: its first line, then its two request lines.
+    for (i, line) in shown.iter().enumerate() {
+        let part = !line.contains("topic/") && line.contains("with words");
+        if line.contains("topic/") {
+            assert!(
+                shown[i + 1..i + 3]
+                    .iter()
+                    .all(|l| !l.contains("topic/") && l.contains("with words")),
+                "{drawn}"
+            );
+        } else if part {
+            let row = shown[..i]
+                .iter()
+                .rposition(|l| l.contains("topic/"))
+                .expect("row line");
+            assert!(i - row <= 2, "orphan request line: {drawn}");
+        }
+    }
+}
+
+#[test]
+fn a_selected_wrapped_request_keeps_all_its_lines_on_screen() {
+    let mut view = sample();
+    for row in &mut view.dashboard.runs {
+        row.request = "Synthetic words for a long request ".repeat(8);
+    }
+    for _ in 0..11 {
+        view.handle(Key::Char('j'));
+    }
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    for height in [8, 12, 20] {
+        let drawn = view.draw(100, height, style);
+        let lines: Vec<_> = drawn.lines().collect();
+        assert!(lines.len() <= height, "{height}: {drawn}");
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with("\x1b[7m"))
+            .unwrap();
+        let selected: Vec<_> = lines[first..]
+            .iter()
+            .take_while(|line| line.starts_with("\x1b[7m"))
+            .collect();
+        assert_eq!(selected.len(), 3, "{height}: {drawn}");
+        assert!(visible(selected[0]).0.contains("topic/12"), "{drawn}");
+        assert!(visible(selected[2]).0.trim_end().ends_with('~'), "{drawn}");
+        assert!(drawn.contains("12 runs"), "{drawn}");
+    }
+}
+
+#[test]
 fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen() {
     let mut waiting = row(1, State::Waiting);
     waiting.branch = Some("feature/waiting".into());

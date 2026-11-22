@@ -418,20 +418,31 @@ impl View {
         struct Line {
             text: String,
             row: Option<usize>,
+            /// Which line of its row this is; further lines hold a wrapped request.
+            part: usize,
         }
         let mut row_offsets = table.rows.iter().enumerate().peekable();
         let mut offset = 0;
+        let mut current: Option<(usize, usize)> = None;
         let mut lines: Vec<Line> = table
             .text
             .split_inclusive('\n')
             .map(|segment| {
-                let row = if row_offsets
+                let (row, part) = if row_offsets
                     .peek()
                     .is_some_and(|(_, row)| row.offset == offset)
                 {
-                    row_offsets.next().map(|(index, _)| index)
+                    let index = row_offsets.next().map(|(index, _)| index);
+                    current = index.map(|index| (index, 0));
+                    (index, 0)
+                } else if let Some((index, part)) =
+                    current.filter(|(index, part)| part + 1 < table.rows[*index].lines)
+                {
+                    current = Some((index, part + 1));
+                    (Some(index), part + 1)
                 } else {
-                    None
+                    current = None;
+                    (None, 0)
                 };
                 offset += segment.len();
                 let text = segment
@@ -441,6 +452,7 @@ impl View {
                 Line {
                     text: text.into(),
                     row,
+                    part,
                 }
             })
             .collect();
@@ -483,14 +495,28 @@ impl View {
         }
         let budget = budget.saturating_sub(if heading { 2 } else { 0 });
         if let Some(index) = selected_line {
-            if line_height(&lines[index].text, cols) > budget {
+            // A wrapped request gives the selected row more highlighted lines.
+            let end = index
+                + lines[index + 1..]
+                    .iter()
+                    .take_while(|line| line.text.starts_with("\x1b[7m"))
+                    .count();
+            let row_height: usize = lines[index..=end]
+                .iter()
+                .map(|line| line_height(&line.text, cols))
+                .sum();
+            if row_height > budget {
                 lines.clear();
             } else {
                 let mut start = index;
-                let mut used = line_height(&lines[index].text, cols);
+                let mut used = row_height;
                 while start > 0 && used + line_height(&lines[start - 1].text, cols) <= budget {
                     start -= 1;
                     used += line_height(&lines[start].text, cols);
+                }
+                // Never start inside a row: drop the rest of a cut wrapped row.
+                while start < index && lines[start].part > 0 {
+                    start += 1;
                 }
                 // When the cut hides the selected row's group title, show the
                 // title and its column header above the first visible row.
@@ -500,11 +526,11 @@ impl View {
                         let sticky = line_height(&lines[at - 1].text, cols)
                             + line_height(&lines[at].text, cols);
                         let mut from = start.max(at + 1);
-                        let mut used: usize = lines[from..=index]
+                        let mut used: usize = lines[from..=end]
                             .iter()
                             .map(|line| line_height(&line.text, cols))
                             .sum();
-                        while used + sticky > budget && from < index {
+                        while from < index && (used + sticky > budget || lines[from].part > 0) {
                             used -= line_height(&lines[from].text, cols);
                             from += 1;
                         }
@@ -538,6 +564,7 @@ impl View {
                     width::cut_end_with(&width::clean(&summary), cols, mark)
                 ),
                 row: None,
+                part: 0,
             });
         }
         let mut used = 0;
@@ -552,6 +579,16 @@ impl View {
             // Never end on a group title or column header without a row below it.
             let next_is_header = is_header(&lines[fitting]);
             lines.truncate(fitting);
+            // Never end inside a row: drop a wrapped row that lost its last lines.
+            if lines.last().is_some_and(|line| {
+                line.row
+                    .is_some_and(|row| line.part + 1 < table.rows[row].lines)
+            }) {
+                while lines.last().is_some_and(|line| line.part > 0) {
+                    lines.pop();
+                }
+                lines.pop();
+            }
             if lines.last().is_some_and(is_header) {
                 lines.pop();
                 lines.pop();
@@ -592,12 +629,12 @@ impl View {
             self.dashboard.groups = old_groups;
             self.dashboard.warnings = warnings;
             for line in &mut lines {
-                if let Some(index) = line.row {
-                    line.text = adjusted.text[adjusted.rows[index].offset..]
+                if let Some(index) = line.row
+                    && let Some(text) = adjusted.text[adjusted.rows[index].offset..]
                         .split('\n')
-                        .next()
-                        .unwrap()
-                        .to_owned();
+                        .nth(line.part)
+                {
+                    line.text = text.to_owned();
                 }
             }
         }
@@ -696,7 +733,17 @@ pub(super) fn line_height(line: &str, cols: usize) -> usize {
         column += width::display_width(&text);
         max_column = max_column.max(column);
         text.clear();
-        if chars.next() == Some('[') {
+        let introducer = chars.next();
+        if introducer == Some(']') {
+            // An OSC sequence, such as a hyperlink, ends with BEL or ESC \.
+            while let Some(c) = chars.next() {
+                if c == '\x07' || (c == '\x1b' && chars.next() == Some('\\')) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if introducer == Some('[') {
             let mut parameter = String::new();
             for c in chars.by_ref() {
                 if ('@'..='~').contains(&c) {
