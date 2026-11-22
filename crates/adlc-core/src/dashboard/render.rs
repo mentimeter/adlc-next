@@ -115,34 +115,24 @@ const REQUEST_MIN: usize = "Request".len();
 pub const MAX_COST: f64 = 1e9;
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 9, 4, if cols >= 60 { 3 } else { 2 }, 6, 2, 4)
+    layout_with(
+        cols,
+        [2, if cols >= 60 { 3 } else { 2 }, 0, 6, 0, 9, 4, 12, 4],
+    )
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(
-    cols: usize,
-    phase: usize,
-    step: usize,
-    number: usize,
-    branch: usize,
-    state: usize,
-    cost: usize,
-) -> Widths {
+fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let base = [
-        state,
-        number.max(3),
-        0,
-        branch.max(6),
-        0,
-        phase.max(5),
-        step.max(4),
-        12,
-        cost.max(4),
-    ];
+    base[1] = base[1].max(3);
+    base[3] = base[3].max(6);
+    base[5] = base[5].max(5);
+    base[6] = base[6].max(4);
+    base[7] = base[7].max(7);
+    base[8] = base[8].max(4);
     let mut cells = fit(base, cols);
     // Cost is optional, so it gives way before Request drops below its header width.
     if cells[4] < REQUEST_MIN {
@@ -203,6 +193,24 @@ fn elapsed(age: u64) -> String {
     } else {
         format!("{}d {}h", secs / 86400, secs % 86400 / 3600)
     }
+}
+
+fn clock_cell(row: &Row, now: u64) -> (String, u64) {
+    let done = row.state == State::Done;
+    let age = row
+        .times
+        .finished
+        .filter(|_| done)
+        .unwrap_or(now)
+        .saturating_sub(row.times.step_since);
+    let clock = if row.session.gone == Some(true) {
+        "session gone".into()
+    } else if row.times.step_since == 0 || (done && row.times.finished.is_none()) {
+        "--".into()
+    } else {
+        elapsed(age)
+    };
+    (clock, age)
 }
 
 /// US dollars with thousands separators and cents, such as `$1,200.43`.
@@ -419,6 +427,17 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
+    let clock = view
+        .runs
+        .iter()
+        .filter(|row| {
+            view.groups
+                .iter()
+                .any(|group| group.count > 0 && group.id == row.group)
+        })
+        .map(|row| width::display_width(&clock_cell(row, view.now).0))
+        .max()
+        .unwrap_or(0);
     let cost = view
         .runs
         .iter()
@@ -427,7 +446,11 @@ fn table_inner(
         .unwrap_or(4)
         .max(4);
     let state = if style.emoji { 2 } else { 1 };
-    let widths = layout_with(cols, phase, step, number, branch, state, cost).cells;
+    let widths = layout_with(
+        cols,
+        [state, number, 0, branch, 0, phase, step, clock, cost],
+    )
+    .cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -519,20 +542,8 @@ fn table_inner(
         }
         for row in view.runs.iter().filter(|r| r.group == group.id) {
             let done = row.state == State::Done;
-            let age = row
-                .times
-                .finished
-                .filter(|_| done)
-                .unwrap_or(view.now)
-                .saturating_sub(row.times.step_since);
+            let (clock, age) = clock_cell(row, view.now);
             let gone = row.session.gone == Some(true);
-            let clock = if gone {
-                "session gone".into()
-            } else if row.times.step_since == 0 || (done && row.times.finished.is_none()) {
-                "--".into()
-            } else {
-                elapsed(age)
-            };
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),

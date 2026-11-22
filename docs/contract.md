@@ -2206,6 +2206,8 @@ Phase cell is blank. The widest visible id sets the column width. The header tak
 **The In step column.**
 
 - It shows the elapsed time since `stepSince`, or `--` when that is unknown.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least seven cells.
 - Finished rows use their finish time, or `--` without one.
 - Open-run time turns yellow at 20 minutes and red at 60 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.

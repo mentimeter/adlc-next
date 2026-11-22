@@ -1709,3 +1709,198 @@ fn dropped_columns_give_their_space_back_to_repo_and_request() {
     );
     assert!(width::display_width(row) <= 60, "{row}");
 }
+
+#[test]
+fn in_step_width_matches_the_displayed_clock() {
+    let cases = [
+        (State::Waiting, NOW, NOW - 60_000, None, false, "1m"),
+        (State::Waiting, NOW, NOW + 60_000, None, false, "0s"),
+        (State::Waiting, NOW, 0, None, false, "--"),
+        (State::Done, NOW, NOW - 65 * 60_000, None, false, "--"),
+        (
+            State::Done,
+            NOW,
+            NOW - 65 * 60_000,
+            Some(NOW),
+            false,
+            "1h 5m",
+        ),
+        (
+            State::Done,
+            NOW,
+            NOW - 60_000,
+            Some(NOW - 120_000),
+            false,
+            "0s",
+        ),
+        (State::Waiting, NOW, 0, None, true, "session gone"),
+        (State::Done, NOW, 0, None, true, "session gone"),
+        (
+            State::Waiting,
+            u64::MAX,
+            1,
+            None,
+            false,
+            "213503982334d 14h",
+        ),
+        (
+            State::Done,
+            u64::MAX,
+            1,
+            Some(u64::MAX),
+            false,
+            "213503982334d 14h",
+        ),
+        (
+            State::Waiting,
+            u64::MAX,
+            u64::MAX - 60_000,
+            None,
+            false,
+            "1m",
+        ),
+    ];
+    for (state, now, since, finished, gone, expected) in cases {
+        let mut view = snapshot();
+        view.now = now;
+        view.runs.truncate(1);
+        let row = &mut view.runs[0];
+        row.state = state;
+        row.group = state.group();
+        row.branch = Some("feature/full-branch".into());
+        row.times.step_since = since;
+        row.times.finished = finished;
+        row.session.gone = Some(gone);
+        for group in &mut view.groups {
+            group.count = usize::from(group.id == state.group());
+        }
+        // Neither a missing group nor a zero-count group renders its rows.
+        let mut hidden = view.runs[0].clone();
+        hidden.group = "unlisted";
+        hidden.session.gone = Some(true);
+        view.runs.push(hidden.clone());
+        hidden.group = if state == State::Done {
+            "waiting"
+        } else {
+            "done"
+        };
+        hidden.session.gone = Some(false);
+        hidden.times.step_since = 1;
+        view.runs.push(hidden);
+
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, 160, style);
+            let lines: Vec<_> = text.lines().map(visible).collect();
+            let header = &lines[0].0;
+            let clock_col = width::display_width(&header[..header.find("In step").unwrap()]);
+            let cost_col = width::display_width(&header[..header.find("Cost").unwrap()]);
+            assert_eq!(cost_col - clock_col - 1, expected.len().max(7), "{text}");
+            let rows: Vec<_> = lines
+                .iter()
+                .filter(|(line, _)| line.starts_with(render::state_symbol(state, style.emoji)))
+                .collect();
+            assert_eq!(rows.len(), 1, "{text}");
+            let line = &rows[0].0;
+            let start = line.find(expected).unwrap();
+            assert_eq!(width::display_width(&line[..start]), clock_col, "{text}");
+            assert!(line[start..].starts_with(&format!("{expected} ")), "{text}");
+            assert!(line.contains("feature/full-branch"), "{text}");
+            assert!(lines.iter().all(|(line, moves)| {
+                width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
+            }));
+        }
+    }
+}
+
+#[test]
+fn in_step_header_reserves_width_without_rows() {
+    let mut view = snapshot();
+    view.runs.clear();
+    for group in &mut view.groups {
+        group.count = 0;
+    }
+    let text = render::table(&view, 120, PLAIN);
+    let header = text.lines().next().unwrap();
+    let clock = header.find("In step").unwrap();
+    let cost = header.find("Cost").unwrap();
+    assert_eq!(width::display_width(&header[clock..cost]) - 1, 7);
+}
+
+#[test]
+fn in_step_uses_the_widest_row_and_stays_bounded_at_narrow_widths() {
+    let mut view = snapshot();
+    view.now = u64::MAX;
+    for row in &mut view.runs {
+        row.repo = "repo".into();
+        row.branch = Some("feature/full-branch".into());
+        row.times.step_since = u64::MAX - 60_000;
+    }
+    view.runs[1].session.gone = Some(true);
+    view.runs[2].times.step_since = 1;
+    view.runs[3].times.step_since = u64::MAX;
+    view.runs[4].times.step_since = 0;
+    view.runs[5].times.finished = Some(u64::MAX);
+    let clocks = ["1m", "session gone", "213503982334d 14h", "0s", "--", "1m"];
+
+    for cols in [25, 27, 40, 60, 80, 120, 160, usize::MAX] {
+        for style in [
+            PLAIN,
+            STYLED,
+            Style {
+                emoji: false,
+                ..STYLED
+            },
+        ] {
+            let text = render::table(&view, cols, style);
+            let lines: Vec<_> = text.lines().map(visible).collect();
+            let header = &lines[0].0;
+            if cols >= 27 {
+                assert!(header.contains("Repo"), "{cols}: {text}");
+            }
+            if let (Some(clock), Some(cost)) = (header.find("In step"), header.find("Cost")) {
+                assert_eq!(
+                    width::display_width(&header[clock..cost]) - 1,
+                    "213503982334d 14h".len(),
+                    "{cols}: {text}"
+                );
+            }
+            for (row, clock) in view.runs.iter().zip(clocks) {
+                let line = &lines
+                    .iter()
+                    .find(|(line, _)| {
+                        line.starts_with(render::state_symbol(row.state, style.emoji))
+                    })
+                    .unwrap()
+                    .0;
+                assert!(line.contains("feature/full-branch"), "{cols}: {line}");
+                if let Some(header_clock) = header.find("In step") {
+                    let clock_col = width::display_width(&header[..header_clock]);
+                    let start = line.find(clock).unwrap();
+                    assert_eq!(
+                        width::display_width(&line[..start]),
+                        clock_col,
+                        "{cols}: {line}"
+                    );
+                }
+            }
+            let limit = cols.min(render::MAX_COLUMNS);
+            assert!(
+                lines.iter().all(|(line, moves)| {
+                    width::display_width(line) <= limit && moves.iter().all(|col| *col <= limit)
+                }),
+                "{cols}: {text}"
+            );
+        }
+    }
+}
