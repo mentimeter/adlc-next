@@ -1,6 +1,6 @@
 ## 🧩 Summary
 
-<!-- Top layer: one-or-two line TL;DR and what this PR is for (e.g. audience or parent work). Optionally, include bullet list of referenced or closed tickets. ASD-STE100 -->
+<!-- Top layer: one-or-two line TL;DR and what this PR is for (e.g. audience or parent work). Optionally, include a bullet list of referenced or closed tickets. ASD-STE100 -->
 
 ### ✅ What it solves
 
