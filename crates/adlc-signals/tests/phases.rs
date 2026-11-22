@@ -1,4 +1,4 @@
-use adlc_signals::steps::{ORDER, TAIL, phase};
+use adlc_signals::steps::{ORDER, TAIL, phase, phase_label, phase_name};
 
 #[test]
 fn every_scheduled_step_has_a_phase() {
@@ -34,4 +34,26 @@ fn phase_numbers_are_stable() {
     }
     assert_eq!(phase("certificate"), None);
     assert_eq!(phase("unknown-step"), None);
+}
+
+#[test]
+fn every_step_phase_has_a_short_name() {
+    for step in ORDER.iter().chain(TAIL).chain(&["minimal"]) {
+        assert!(phase(step).and_then(phase_name).is_some(), "{step}");
+    }
+    assert_eq!(phase_label("premortem").as_deref(), Some("P3 (Guardrails)"));
+    assert_eq!(
+        phase_label("plan-approval").as_deref(),
+        Some("P2 (Approval)")
+    );
+    assert_eq!(phase_label("questions").as_deref(), Some("P1 (Plan)"));
+    assert_eq!(phase_label("build").as_deref(), Some("P4 (Build)"));
+    assert_eq!(
+        phase_label("second-opinion").as_deref(),
+        Some("P5 (Review)")
+    );
+    assert_eq!(phase_label("pull-request").as_deref(), Some("P7 (PR)"));
+    assert_eq!(phase_name(0), None);
+    assert_eq!(phase_name(6), None);
+    assert_eq!(phase_label("unknown-step"), None);
 }

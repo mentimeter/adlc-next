@@ -14,6 +14,7 @@ pub enum Key {
 pub struct Decoder {
     pending: Vec<u8>,
     discard_csi: bool,
+    queued: Option<Key>,
 }
 
 impl Decoder {
@@ -34,10 +35,12 @@ impl Decoder {
             if self.pending.len() == 1 {
                 if matches!(byte, b'[' | b'O') {
                     self.pending.push(byte);
-                } else {
-                    self.pending.clear();
+                    return None;
                 }
-                return None;
+                // Escape followed quickly by an ordinary key is two keys.
+                self.pending.clear();
+                self.queued = self.push(byte);
+                return Some(Key::Escape);
             }
             if self.pending[1] == b'[' {
                 // Retain at most 16 bytes and discard an overlong CSI through
@@ -87,6 +90,11 @@ impl Decoder {
                 None
             }
         }
+    }
+
+    /// The second key of a pair that `push` decoded from one byte.
+    pub fn queued(&mut self) -> Option<Key> {
+        self.queued.take()
     }
 
     /// An isolated Escape is emitted when the terminal read times out.
