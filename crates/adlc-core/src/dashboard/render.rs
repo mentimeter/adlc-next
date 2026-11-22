@@ -169,29 +169,19 @@ fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
     cells
 }
 
-/// On a terminal that takes cursor moves, make each URL of `text` in `line` an
-/// OSC 8 hyperlink. Trailing punctuation stays outside the link. A target with
-/// characters other than printable ASCII stays plain text.
-fn link_urls(line: &str, text: &str, style: Style) -> String {
-    if !style.cursor_moves {
-        return line.into();
-    }
-    let mut output = line.to_string();
-    let mut from = 0;
-    for word in text.split_whitespace().filter(|word| width::is_url(word)) {
-        let target =
-            word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']);
-        if !target.bytes().all(|b| b.is_ascii_graphic()) {
-            continue;
-        }
-        let Some(at) = output[from..].find(target).map(|at| at + from) else {
-            continue;
-        };
-        let linked = format!("\x1b]8;;{target}\x1b\\{target}\x1b]8;;\x1b\\");
-        output.replace_range(at..at + target.len(), &linked);
-        from = at + linked.len();
-    }
-    output
+/// The text of one wrapped request line. On a capable terminal, each URL part
+/// is an OSC 8 hyperlink to the whole URL.
+fn request_text(line: &[width::Piece], style: Style) -> String {
+    line.iter()
+        .map(|piece| match &piece.link {
+            Some((target, inside)) if style.cursor_moves => {
+                let (linked, rest) = piece.text.split_at(*inside);
+                format!("\x1b]8;;{target}\x1b\\{linked}\x1b]8;;\x1b\\{rest}")
+            }
+            _ => piece.text.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
@@ -494,7 +484,7 @@ fn table_inner(
             } else {
                 elapsed(age)
             };
-            let mut request = width::wrap(
+            let mut request = width::wrap_pieces(
                 &width::clean(&row.request),
                 widths[4],
                 REQUEST_LINES,
@@ -502,12 +492,19 @@ fn table_inner(
             )
             .into_iter();
             let request_first = request.next().unwrap_or_default();
+            let request_plain = request_text(
+                &request_first,
+                Style {
+                    cursor_moves: false,
+                    ..style
+                },
+            );
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
-                request_first.clone(),
+                request_plain.clone(),
                 phase_cell(row, style),
                 step_cell(row),
                 clock,
@@ -528,22 +525,30 @@ fn table_inner(
             if line.is_empty() {
                 continue;
             }
-            let line = link_urls(&line, &request_first, style);
+            // Link the URL parts of the first line after fields() has measured it.
+            let line = match line.find(&request_plain) {
+                Some(at) if !request_plain.is_empty() => format!(
+                    "{}{}{}",
+                    &line[..at],
+                    request_text(&request_first, style),
+                    &line[at + request_plain.len()..]
+                ),
+                _ => line,
+            };
             // Further request lines sit in the Request column, under the first.
-            // A URL line is not cut, so it can run past the terminal width.
             let column = 1 + widths[..4]
                 .iter()
                 .map(|w| w + usize::from(*w > 0))
                 .sum::<usize>();
             let more = request
-                .filter(|text| widths[4] > 0 && !text.is_empty())
-                .map(|text| {
-                    let line = if style.cursor_moves {
+                .filter(|pieces| widths[4] > 0 && !pieces.is_empty())
+                .map(|pieces| {
+                    let text = request_text(&pieces, style);
+                    if style.cursor_moves {
                         format!("\x1b[{column}G{text}")
                     } else {
                         format!("{}{text}", " ".repeat(column - 1))
-                    };
-                    link_urls(&line, &text, style)
+                    }
                 });
             let highlighted = selected
                 .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);

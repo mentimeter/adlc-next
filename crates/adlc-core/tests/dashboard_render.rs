@@ -1438,31 +1438,60 @@ fn wrap_breaks_after_spaces_then_inside_words_and_cuts_the_last_line() {
 }
 
 #[test]
-fn wrap_keeps_every_url_whole_on_its_own_line() {
+fn wrap_breaks_urls_across_lines_but_never_cuts_them_short() {
     let url = "https://example.test/acme/widgets/issues/123";
     for (text, cols, lines, expected) in [
-        (format!("See {url} now"), 10, 3, vec!["See", url, "now"]),
-        // A URL wider than the column never takes the shared first line.
-        (format!("{url} fix it"), 10, 3, vec!["", url, "fix it"]),
+        // A URL needs a fourth line, so the request takes it.
         (
-            "https://a.test/1 fix".to_string(),
+            format!("See {url} now"),
             20,
             3,
-            vec!["https://a.test/1", "fix"],
+            vec![
+                "See",
+                "https://example.test",
+                "/acme/widgets/issues",
+                "/123 now",
+            ],
         ),
-        // Text past the last line goes, but every URL stays.
+        // Text after the last URL can still go, with the mark.
         (
-            format!("one two three four {url}"),
-            5,
-            2,
-            vec!["one", "two…", url],
+            format!("{url} and then a lot more words here"),
+            20,
+            3,
+            vec![
+                "https://example.test",
+                "/acme/widgets/issues",
+                "/123 and then a lot…",
+            ],
         ),
-        (format!("{url} {url}"), 10, 1, vec!["", url, url]),
+        // Text before a URL stays, because the URL needs the lines after it.
+        (
+            format!("one two three four five six {url}"),
+            10,
+            2,
+            vec![
+                "one two",
+                "three four",
+                "five six",
+                "https://ex",
+                "ample.test",
+                "/acme/widg",
+                "ets/issues",
+                "/123",
+            ],
+        ),
+        // The mark never shortens a URL: with no room after it, it takes a line.
+        (
+            format!("{url} x"),
+            22,
+            2,
+            vec!["https://example.test/a", "cme/widgets/issues/123", "…"],
+        ),
         (
             "HTTPS://A.TEST/X".to_string(),
             4,
-            3,
-            vec!["", "HTTPS://A.TEST/X"],
+            1,
+            vec!["HTTP", "S://", "A.TE", "ST/X"],
         ),
         // A bare scheme or another scheme is a plain word.
         (
@@ -1474,41 +1503,78 @@ fn wrap_keeps_every_url_whole_on_its_own_line() {
     ] {
         assert_eq!(width::wrap(&text, cols, lines, '…'), expected, "{text:?}");
     }
+    // A URL that fits shares its line with the words around it.
+    let text = format!("{url} x y");
+    assert_eq!(width::wrap(&text, 50, 1, '…'), [text.as_str()]);
 }
 
 #[test]
-fn request_urls_are_whole_and_linked_on_a_capable_terminal() {
+fn every_part_of_a_wrapped_url_links_to_the_whole_url() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    let lines = width::wrap_pieces(&format!("{url}, done"), 20, 3, '…');
+    let parts: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            line.iter()
+                .map(|piece| (piece.text.as_str(), piece.url, piece.link.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let link = |inside| Some((url.to_string(), inside));
+    assert_eq!(
+        parts,
+        [
+            vec![("https://example.test", true, link(20))],
+            vec![("/acme/widgets/issues", true, link(20))],
+            vec![("/123,", true, link(4)), ("done", false, None)],
+        ]
+    );
+    // A target with characters other than printable ASCII is not linked.
+    let lines = width::wrap_pieces("https://example.test/café", 40, 3, '…');
+    assert!(lines[0][0].url && lines[0][0].link.is_none());
+}
+
+#[test]
+fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
     let url = "https://example.test/acme/widgets/issues/123";
     let mut view = snapshot();
     view.runs.truncate(1);
     view.runs[0].request = format!("Fix the bug in {url}, then close it");
-    for (style, linked) in [(PLAIN, false), (STYLED, true)] {
-        let text = render::table(&view, 80, style);
-        let lines: Vec<_> = text.lines().collect();
-        let first = lines
-            .iter()
-            .position(|line| visible(line).0.starts_with('🙋'))
-            .unwrap();
-        let url_line = lines[first..first + 3]
-            .iter()
-            .find(|line| visible(line).0.contains(url))
-            .unwrap_or_else(|| panic!("{text}"));
-        let shown = visible(url_line).0;
-        assert!(shown.trim_end().ends_with(&format!("{url},")), "{shown}");
-        assert_eq!(
-            url_line.contains(&format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\,")),
-            linked,
-            "{url_line:?}"
-        );
-        assert_eq!(text.contains("\x1b]8;;"), linked, "{text:?}");
+    for cols in [60, 80, 100] {
+        for (style, linked) in [(PLAIN, false), (STYLED, true)] {
+            let text = render::table(&view, cols, style);
+            let lines: Vec<_> = text.lines().collect();
+            let first = lines
+                .iter()
+                .position(|line| visible(line).0.starts_with('🙋'))
+                .unwrap();
+            let shown = visible(lines[first]).0;
+            let at = shown.find("Fix").unwrap_or_else(|| panic!("{text}"));
+            let column = width::display_width(&shown[..at]);
+            let mut request = vec![];
+            for line in &lines[first..] {
+                let shown = visible(line).0;
+                if line != &lines[first] && !shown.starts_with(' ') {
+                    break;
+                }
+                // Only spaces precede the Request column on further lines.
+                let cells: String = if line == &lines[first] {
+                    shown[at..].to_string()
+                } else {
+                    shown.chars().skip(column).collect()
+                };
+                request.push(cells.split("  ").next().unwrap().trim().to_string());
+                assert!(width::display_width(&shown) <= cols, "{cols}: {shown}");
+            }
+            let joined = request.join("");
+            assert!(joined.contains(&format!("{url},")), "{cols}: {request:?}");
+            // A mark for dropped text follows the URL; it never replaces part of it.
+            assert!(!joined.contains(&format!("{url}…")), "{request:?}");
+            let links = text.matches(&format!("\x1b]8;;{url}\x1b\\")).count();
+            assert_eq!(links > 0, linked, "{text:?}");
+            assert_eq!(text.matches("\x1b]8;;\x1b\\").count(), links, "{text:?}");
+        }
     }
-    // A URL wider than the column runs past the terminal width, uncut.
-    let text = render::table(&view, 60, PLAIN);
-    assert!(
-        text.lines().any(|line| line.trim_start().starts_with(url)),
-        "{text}"
-    );
-    // A target with other characters stays plain text.
     view.runs[0].request = "See https://example.test/café".into();
     let text = render::table(&view, 80, STYLED);
     assert!(!text.contains("\x1b]8;;"), "{text:?}");

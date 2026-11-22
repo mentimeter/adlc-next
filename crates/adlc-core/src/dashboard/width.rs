@@ -203,7 +203,7 @@ fn cut(text: &str, cols: usize, middle: bool, ellipsis: char) -> String {
     output
 }
 
-/// Whether a word is an `http` or `https` URL. URLs are never cut or broken.
+/// Whether a word is an `http` or `https` URL. URLs are never cut short.
 pub fn is_url(word: &str) -> bool {
     let lower = word.to_ascii_lowercase();
     ["http://", "https://"]
@@ -211,81 +211,149 @@ pub fn is_url(word: &str) -> bool {
         .any(|scheme| lower.len() > scheme.len() && lower.starts_with(scheme))
 }
 
-/// Wrap text into at most `max_lines` lines of `cols` cells. Words break onto
-/// the next line, and a word wider than a line breaks inside. Text past the
-/// last line is dropped, and the last kept text line ends with `ellipsis`.
-///
-/// A URL takes a line of its own and is never cut, so it can be wider than
-/// `cols`. Such a URL never sits on the first line, which other columns share.
-/// Every URL is kept, even past `max_lines`.
-pub fn wrap(text: &str, cols: usize, max_lines: usize, ellipsis: char) -> Vec<String> {
-    if cols == 0 {
-        return vec![String::new()];
+/// One word, or one part of a word that wraps, on a wrapped line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    /// Whether this is a URL or a part of one. It is never cut short.
+    pub url: bool,
+    /// For a URL part: the link target, and how many leading bytes of `text`
+    /// belong to it. Trailing punctuation stays outside the link.
+    pub link: Option<(String, usize)>,
+}
+
+/// The link target of a URL word: printable ASCII, without trailing punctuation.
+fn link_target(word: &str) -> Option<&str> {
+    if !is_url(word) {
+        return None;
     }
-    let mut lines: Vec<(String, bool)> = Vec::new();
-    let mut current = String::new();
+    let target =
+        word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']);
+    (is_url(target) && target.bytes().all(|b| b.is_ascii_graphic())).then_some(target)
+}
+
+/// Wrap text into lines of `cols` cells, as `wrap` does, and keep each URL part
+/// with its link target.
+pub fn wrap_pieces(text: &str, cols: usize, max_lines: usize, ellipsis: char) -> Vec<Vec<Piece>> {
+    if cols == 0 {
+        return vec![vec![]];
+    }
+    let mut lines: Vec<Vec<Piece>> = Vec::new();
+    let mut current: Vec<Piece> = Vec::new();
+    let mut used = 0;
     let mut dropped = false;
     for word in text.split_whitespace() {
-        if is_url(word) {
-            if !current.is_empty() {
-                lines.push((std::mem::take(&mut current), false));
-            }
-            lines.push((word.to_string(), true));
-            continue;
-        }
-        let used = display_width(&current);
+        let target = link_target(word);
+        let url = is_url(word);
         if !current.is_empty() && used + 1 + display_width(word) > cols {
-            lines.push((std::mem::take(&mut current), false));
+            lines.push(std::mem::take(&mut current));
+            used = 0;
         }
         if !current.is_empty() {
-            current.push(' ');
+            used += 1;
         }
+        let mut part = String::new();
+        let mut offset = 0;
+        let push = |part: &mut String, offset: &mut usize, line: &mut Vec<Piece>| {
+            if part.is_empty() {
+                return;
+            }
+            let link = target.map(|t| {
+                (
+                    t.to_string(),
+                    t.len().saturating_sub(*offset).min(part.len()),
+                )
+            });
+            *offset += part.len();
+            line.push(Piece {
+                text: std::mem::take(part),
+                url,
+                link: link.filter(|(_, inside)| *inside > 0),
+            });
+        };
         for (unit, w) in units(word) {
             // A character wider than the whole column cannot show.
-            if w > cols {
+            if w > cols && !url {
                 dropped = true;
+                offset += unit.len();
                 continue;
             }
-            if !current.is_empty() && display_width(&current) + w > cols {
-                lines.push((std::mem::take(&mut current), false));
+            if used + w > cols && (!current.is_empty() || !part.is_empty()) {
+                push(&mut part, &mut offset, &mut current);
+                lines.push(std::mem::take(&mut current));
+                used = 0;
             }
-            current.push_str(unit);
+            part.push_str(unit);
+            used += w;
         }
+        push(&mut part, &mut offset, &mut current);
     }
     if !current.is_empty() {
-        lines.push((current, false));
+        lines.push(current);
     }
-    if lines
-        .first()
-        .is_some_and(|(line, url)| *url && display_width(line) > cols)
-    {
-        lines.insert(0, (String::new(), false));
+    // Lines past `max_lines` stay while a URL still has parts to show.
+    let keep = lines
+        .iter()
+        .rposition(|line| line.iter().any(|piece| piece.url))
+        .map_or(0, |last| last + 1)
+        .max(max_lines.max(1));
+    if lines.len() > keep {
+        lines.truncate(keep);
+        dropped = true;
     }
-    let mut kept: Vec<(String, bool)> = Vec::new();
-    for (line, url) in lines {
-        if url || kept.len() < max_lines.max(1) {
-            kept.push((line, url));
-        } else {
-            dropped = true;
+    if lines.is_empty() {
+        lines.push(vec![]);
+    }
+    if dropped {
+        let line = lines.last_mut().expect("one line");
+        let width: usize = line.iter().map(|p| display_width(&p.text)).sum::<usize>()
+            + line.len().saturating_sub(1);
+        match line.last_mut() {
+            // Never shorten a URL: the mark goes after it, or on a line of its own.
+            Some(last) if last.url => {
+                if width + 2 <= cols {
+                    line.push(Piece {
+                        text: ellipsis.to_string(),
+                        url: false,
+                        link: None,
+                    });
+                } else {
+                    lines.push(vec![Piece {
+                        text: ellipsis.to_string(),
+                        url: false,
+                        link: None,
+                    }]);
+                }
+            }
+            Some(last) if width >= cols => {
+                let w = display_width(&last.text);
+                last.text = cut_end_with(&format!("{} ", last.text), w, ellipsis);
+            }
+            Some(last) => last.text.push(ellipsis),
+            None => line.push(Piece {
+                text: ellipsis.to_string(),
+                url: false,
+                link: None,
+            }),
         }
     }
-    if kept.is_empty() {
-        kept.push((String::new(), false));
-    }
-    if dropped && let Some((line, _)) = kept.iter_mut().rev().find(|(_, url)| !url) {
-        *line = if display_width(line) < cols {
-            format!("{line}{ellipsis}")
-        } else {
-            cut_end_with(&format!("{line} "), cols, ellipsis)
-        };
-    }
-    kept.into_iter()
-        .map(|(line, url)| {
-            if url {
-                line
-            } else {
-                cut_end_with(&line, cols, ellipsis)
-            }
+    lines
+}
+
+/// Wrap text into lines of `cols` cells. Words move to the next line, and a
+/// word wider than a line breaks inside. Text past `max_lines` lines is dropped,
+/// and the last line ends with `ellipsis`.
+///
+/// An `http` or `https` URL can break across lines but is never cut short.
+/// Lines past `max_lines` stay until every URL shows in full.
+pub fn wrap(text: &str, cols: usize, max_lines: usize, ellipsis: char) -> Vec<String> {
+    wrap_pieces(text, cols, max_lines, ellipsis)
+        .into_iter()
+        .map(|line| {
+            line.into_iter()
+                .map(|piece| piece.text)
+                .collect::<Vec<_>>()
+                .join(" ")
         })
         .collect()
 }
