@@ -1074,7 +1074,10 @@ mod opencode_data {
         time::{Duration, Instant},
     };
 
-    const PID: u64 = 4242;
+    /// The registered process must exist, so the fakes register this test process.
+    fn pid() -> u64 {
+        u64::from(std::process::id())
+    }
 
     /// A loopback server with fixed replies per path. It records each request head.
     struct Fake {
@@ -1090,6 +1093,16 @@ mod opencode_data {
     }
 
     fn fake(route: impl Fn(&str) -> Option<String> + Send + 'static) -> Fake {
+        fake_with(move |path, stream| match route(path) {
+            Some(text) => {
+                let _ = stream.write_all(text.as_bytes());
+            }
+            // Hold the connection open without replying.
+            None => std::thread::sleep(Duration::from_secs(3)),
+        })
+    }
+
+    fn fake_with(handle: impl Fn(&str, &mut std::net::TcpStream) + Send + 'static) -> Fake {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads = Arc::new(Mutex::new(Vec::new()));
@@ -1108,13 +1121,7 @@ mod opencode_data {
                 }
                 let path = head.split(' ').nth(1).unwrap_or("").to_owned();
                 seen.lock().unwrap().push(head);
-                match route(&path) {
-                    Some(text) => {
-                        let _ = stream.write_all(text.as_bytes());
-                    }
-                    // Hold the connection open without replying.
-                    None => std::thread::sleep(Duration::from_secs(3)),
-                }
+                handle(&path, &mut stream);
             }
         });
         Fake { port, heads }
@@ -1132,14 +1139,14 @@ mod opencode_data {
     }
 
     fn secret() -> String {
-        format!("pw-{}-{}", std::process::id(), PID)
+        format!("pw-{}-synthetic", std::process::id())
     }
 
     fn register(dir: &Path, port: u16, password: Option<&str>) -> PathBuf {
         let file = dir.join("opencode/service.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let mut value =
-            json!({"url":format!("http://127.0.0.1:{port}"),"pid":PID,"version":"2.0.0"});
+            json!({"url":format!("http://127.0.0.1:{port}"),"pid":pid(),"version":"2.0.0"});
         if let Some(password) = password {
             value["password"] = json!(password);
         }
@@ -1167,6 +1174,10 @@ mod opencode_data {
             "http://127.0.0.1:4096/base",
             "http://user@127.0.0.1:4096",
             "http://127.0.0.1.example.test:4096",
+            "http://127.0.0.1:+80",
+            "http://127.0.0.1:080000",
+            "http://::1:4096",
+            "http://[127.0.0.1]:4096",
         ] {
             let text = json!({"url":url,"pid":1}).to_string();
             assert!(opencode::parse_registration(&text).is_none(), "{url}");
@@ -1323,7 +1334,7 @@ mod opencode_data {
     fn discovery_needs_a_matching_server_and_sends_the_password_only_there() {
         let password = secret();
         let server = fake(|path| match path {
-            "/api/info" => Some(info(PID)),
+            "/api/info" => Some(info(pid())),
             "/api/session/child" => Some(session(json!(1200.43), json!({"busy":5}))),
             _ => Some(reply("404 Not Found", r#"{"_tag":"SessionNotFoundError"}"#)),
         });
@@ -1352,7 +1363,7 @@ mod opencode_data {
             );
         }
 
-        let wrong_pid = fake(|_| Some(info(PID + 1)));
+        let wrong_pid = fake(|_| Some(info(pid() + 1)));
         let file = register(&dir, wrong_pid.port, None);
         assert!(opencode::Server::discover_at(&file).is_none());
         let not_opencode = fake(|_| Some(reply("200 OK", r#"{"ok":true}"#)));
@@ -1371,7 +1382,7 @@ mod opencode_data {
 
     #[test]
     fn a_silent_server_costs_a_bounded_wait_and_leaves_data_unknown() {
-        let server = fake(|path| (path == "/api/info").then(|| info(PID)));
+        let server = fake(|path| (path == "/api/info").then(|| info(pid())));
         let dir = support::scratch_repo("dashboard-opencode-silent");
         let file = register(&dir, server.port, None);
         let started = Instant::now();
@@ -1413,7 +1424,7 @@ mod opencode_data {
         );
         let server = fake(move |path| {
             Some(if path == "/api/info" {
-                info(PID)
+                info(pid())
             } else {
                 big.clone()
             })
@@ -1432,7 +1443,7 @@ mod opencode_data {
         let password = secret();
         let server = fake(move |p| {
             Some(match p {
-                "/api/info" => info(PID),
+                "/api/info" => info(pid()),
                 p if p == wanted => session(json!(1200.43), json!({"busy":1,"idle":2})),
                 _ => reply("500 Internal Server Error", "{}"),
             })
@@ -1468,11 +1479,187 @@ mod opencode_data {
     }
 
     #[test]
+    fn a_slow_drip_reply_stops_at_the_request_limit() {
+        let server = fake_with(|path, stream| {
+            if path == "/api/info" {
+                let _ = stream.write_all(info(pid()).as_bytes());
+                return;
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n");
+            for _ in 0..40 {
+                if stream.write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let dir = support::scratch_repo("dashboard-opencode-drip");
+        let file = register(&dir, server.port, None);
+        let mut found = opencode::Server::discover_at(&file).unwrap();
+        let started = Instant::now();
+        assert_eq!(found.session("s"), SessionData::default());
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            started.elapsed()
+        );
+        let started = Instant::now();
+        for i in 0..5 {
+            found.session(&format!("s{i}"));
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(1700),
+            "the snapshot budget holds: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn keep_alive_and_interim_replies_still_count() {
+        let server = fake_with(|path, stream| {
+            let body = if path == "/api/info" {
+                json!({"version":"2.0.0","pid":pid()})
+            } else {
+                json!({"data":{"cost":2.5,"time":{}}})
+            }
+            .to_string();
+            let _ = write!(
+                stream,
+                "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            // Ignore `Connection: close` and keep the socket open.
+            if let Ok(open) = stream.try_clone() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    drop(open);
+                });
+            }
+        });
+        let dir = support::scratch_repo("dashboard-opencode-keepalive");
+        let file = register(&dir, server.port, None);
+        let started = Instant::now();
+        let mut found = opencode::Server::discover_at(&file).expect("keep-alive server found");
+        assert_eq!(found.session("s").cost, Some(2.5));
+        assert!(
+            started.elapsed() < Duration::from_millis(400),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn hostile_framing_stays_unknown() {
+        for raw in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\n{}x"[..],
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\n{}\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Length: +2\r\n\r\n{}",
+            b"HTTP/1.1 2000 OK\r\n\r\n{}",
+        ] {
+            assert_eq!(opencode::parse_response(raw), None, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn a_stale_registration_gets_no_request() {
+        if !Path::new("/proc/self").exists() {
+            return;
+        }
+        let server = fake(|_| Some(info(u64::from(u32::MAX))));
+        let dir = support::scratch_repo("dashboard-opencode-stale");
+        let file = dir.join("opencode/service.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let text = json!({"url":format!("http://127.0.0.1:{}", server.port),"pid":u32::MAX,"password":secret()});
+        std::fs::write(&file, text.to_string()).unwrap();
+        assert!(opencode::Server::discover_at(&file).is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(server.heads.lock().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_or_link_registration_does_not_block() {
+        let dir = support::scratch_repo("dashboard-opencode-fifo");
+        let fifo = dir.join("service.json");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let started = Instant::now();
+        assert!(opencode::Server::discover_at(&fifo).is_none());
+        let link = dir.join("link.json");
+        let target = register(&dir, 1, None);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(opencode::Server::discover_at(&link).is_none());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn not_found_marks_gone_only_when_another_session_answers() {
+        struct Replies(Vec<(&'static str, SessionData)>);
+        impl Source for Replies {
+            fn session(&mut self, id: &str) -> SessionData {
+                self.0
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map(|(_, data)| data.clone())
+                    .unwrap_or_default()
+            }
+        }
+        let gone = SessionData {
+            gone: Some(true),
+            ..Default::default()
+        };
+        let live = SessionData {
+            gone: Some(false),
+            busy: None,
+            cost: Some(1.0),
+        };
+        let ids = vec!["a".to_owned(), "b".to_owned()];
+        let all_missing = opencode::fetch(
+            &ids,
+            &mut Replies(vec![("a", gone.clone()), ("b", gone.clone())]),
+        );
+        assert!(
+            all_missing.values().all(|d| d.gone.is_none()),
+            "{all_missing:?}"
+        );
+        let one_live = opencode::fetch(&ids, &mut Replies(vec![("a", gone), ("b", live)]));
+        assert_eq!(one_live["a"].gone, Some(true));
+        assert_eq!(one_live["b"].gone, Some(false));
+    }
+
+    #[test]
+    fn known_values_survive_an_empty_reply_and_clear_without_a_server() {
+        let (path, _, _) = fixture("dashboard-opencode-known");
+        let mut rows = snapshot(&path, false).runs;
+        let id = rows[0].session.open.clone();
+        let live = SessionData {
+            gone: Some(false),
+            busy: Some(true),
+            cost: Some(4.0),
+        };
+        let mut known = opencode::Known::default();
+        known.update(Some([(id.clone(), live)].into()));
+        known.update(Some([(id.clone(), SessionData::default())].into()));
+        known.apply(&mut rows);
+        assert_eq!(rows[0].session.cost, Some(4.0));
+        known.update(None);
+        let mut fresh = snapshot(&path, false).runs;
+        known.apply(&mut fresh);
+        assert_eq!(fresh[0].session.cost, None);
+    }
+
+    #[test]
     fn cli_shows_na_when_the_server_fails() {
         let (path, _, _) = fixture("dashboard-opencode-cli-fail");
         let server = fake(|p| {
             Some(if p == "/api/info" {
-                info(PID)
+                info(pid())
             } else {
                 reply("500 Internal Server Error", "{}")
             })

@@ -2045,8 +2045,8 @@ The live view ends with these lines, from top to bottom:
 3. `Last updated: <age>`. The age is the time since the last successful refresh, in whole units: `1 second`,
    `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
 
-A screen of three rows drops the last line. A screen of one or two rows keeps only the keys, or the prompt when one
-row is all there is.
+A screen of three rows drops the last line. A screen of two rows keeps only the keys. A screen of one row shows only
+the table.
 
 | Key | Effect |
 |---|---|
@@ -2177,7 +2177,7 @@ phase shows `P?`.
 - It shows `session.cost` in US dollars, rounded to cents, with a comma between thousands. An example is
   `$1,200.43`.
 - It shows `N/A` when the cost is unknown. This includes a run without a session and a dashboard without an OpenCode
-  server.
+  server. A cost of $1,000,000,000 or more also shows `N/A`.
 - The cells and the header are right-aligned. The widest cell sets the column width. The header takes at least four
   cells.
 - It is the lifetime cost of the session that `--open` opens, as OpenCode reports it. It is not the run's cost.
@@ -2240,8 +2240,11 @@ without a server.
 - The dashboard reads only the default registration file: `$XDG_STATE_HOME/opencode/service.json`, or
   `$HOME/.local/state/opencode/service.json` when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME`
   gives no file.
-- The file must be a regular file of at most 64 KiB. Its `url` must be `http://` with a loopback address and a port,
-  and no path, query or user. `localhost` means `127.0.0.1`. `pid` must be a positive integer.
+- The file must be a regular file of at most 64 KiB, not a link. Its `url` must be `http://`, a loopback address
+  and a decimal port, with no path, query or user. An IPv6 address is in brackets. `localhost` means `127.0.0.1`.
+  The dashboard does no name lookup. `pid` must be a positive integer.
+- Where the system has `/proc`, the process `pid` must exist. So the dashboard sends nothing for a file that a
+  stopped server left behind.
 - The dashboard never starts a server and never reads the OpenCode database.
 - It sends the registered password only to that loopback address, with HTTP basic auth and the user `opencode`. It
   never prints the password.
@@ -2259,8 +2262,16 @@ The reply sets the fields:
     is the same or later. It is null without `data.time.busy`.
 - A 404 reply with `_tag: "SessionNotFoundError"` sets `gone: true`. The other fields stay null.
 - Any other reply, or no reply, leaves all three fields null.
+- When no session of the snapshot gets a 200 reply, no session is `gone`. The server can then serve another
+  OpenCode profile.
 
-The live view reads the server again on each refresh. `--open` does not read it.
+When to read:
+
+- `--once` and `--json` read the server before they print. `--open` does not read it.
+- The live view shows the core's data first and reads the server in the background, once per refresh at most. Keys
+  and redraws do not wait for it.
+- The live view keeps the last known values of a session when a later reply tells nothing. It clears all values when
+  it finds no server.
 
 Paths follow these rules:
 

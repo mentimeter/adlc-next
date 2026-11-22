@@ -190,10 +190,13 @@ fn elapsed(age: u64) -> String {
     }
 }
 
+/// Costs at or above this are not plausible for one session and would widen the column.
+pub const MAX_COST: f64 = 1e9;
+
 /// US dollars with thousands separators and cents, such as `$1,200.43`.
-/// Unknown, negative or non-finite amounts show `N/A`.
+/// Unknown, negative, non-finite or implausibly large amounts show `N/A`.
 pub fn cost_cell(cost: Option<f64>) -> String {
-    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < 1e15) else {
+    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < MAX_COST) else {
         return "N/A".into();
     };
     let cents = (cost * 100.0).round() as u64;

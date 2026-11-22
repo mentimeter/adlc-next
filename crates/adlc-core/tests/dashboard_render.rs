@@ -1449,6 +1449,8 @@ fn cost_cell_formats_dollars_or_not_available() {
         (Some(-1.0), "N/A"),
         (Some(f64::NAN), "N/A"),
         (Some(f64::INFINITY), "N/A"),
+        (Some(999_999_999.99), "$999,999,999.99"),
+        (Some(1e9), "N/A"),
         (Some(1e16), "N/A"),
     ] {
         assert_eq!(render::cost_cell(cost), text, "{cost:?}");

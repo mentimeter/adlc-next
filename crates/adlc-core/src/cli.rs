@@ -167,9 +167,6 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 now,
             ) {
                 Ok(mut view) => {
-                    if open_number.is_none() {
-                        crate::dashboard::enrich_from_opencode(&mut view);
-                    }
                     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
                     if let Some(number) = open_number {
                         let Some(row) = view.runs.iter().find(|row| row.n == number) else {
@@ -230,6 +227,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             },
                         );
                     }
+                    crate::dashboard::enrich_from_opencode(&mut view);
                     if cfg!(windows) && !rest.iter().any(|arg| arg == "--once" || arg == "--json") {
                         eprintln!(
                             "The live dashboard needs a Unix terminal; showing --once instead."
