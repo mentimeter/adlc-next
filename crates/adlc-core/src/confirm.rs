@@ -229,8 +229,16 @@ pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
             let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
                 return true;
             };
-            !pending_fields(&record)
-                .is_some_and(|(_, _, time)| expired(time, crate::engine::now_millis()))
+            let Some((_, generation, time)) = pending_fields(&record) else {
+                return true;
+            };
+            if expired(time, crate::engine::now_millis()) {
+                return false;
+            }
+            // A newer request advanced the counter but failed to save its record. The
+            // record left behind is superseded and can never act. A missing or unreadable
+            // counter keeps the record pending.
+            !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation)
         }
         Err(_) => true,
     }

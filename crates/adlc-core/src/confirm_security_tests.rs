@@ -617,7 +617,10 @@ fn superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable() 
     let (repo, _, _settings) = fixture();
     let before = crate::settings::list(&repo.top).unwrap();
     let prompt = ask(&repo, setting(&repo));
-    assert!(pending(&repo, "owner"), "a fresh request must count as pending");
+    assert!(
+        pending(&repo, "owner"),
+        "a fresh request must count as pending"
+    );
     let dir = folder(&repo).unwrap();
     let record = std::fs::read(dir.join(name("owner"))).unwrap();
     // The counter write succeeds; the record write that follows it fails.
