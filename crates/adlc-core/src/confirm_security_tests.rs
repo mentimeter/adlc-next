@@ -608,3 +608,45 @@ fn security_linked_adlc_parent_is_refused() {
     assert!(folder(&repo).is_err());
     assert!(!outside.join("confirmations").exists());
 }
+
+/// A newer request that advances the counter and then fails to save its record leaves the
+/// older record behind. That record is superseded: it must not count as pending, and it
+/// must still refuse to act.
+#[test]
+fn superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable() {
+    let (repo, _, _settings) = fixture();
+    let before = crate::settings::list(&repo.top).unwrap();
+    let prompt = ask(&repo, setting(&repo));
+    assert!(pending(&repo, "owner"), "a fresh request must count as pending");
+    let dir = folder(&repo).unwrap();
+    let record = std::fs::read(dir.join(name("owner"))).unwrap();
+    // The counter write succeeds; the record write that follows it fails.
+    install_after_temp_create_hook(Box::new(|_| {
+        install_after_temp_create_hook(Box::new(|_| {
+            Err(std::io::Error::other("synthetic record write failure"))
+        }));
+        Ok(())
+    }));
+    assert!(request(&repo, setting(&repo).as_object().unwrap(), "owner").is_err());
+    let counter: u64 =
+        serde_json::from_slice(&std::fs::read(dir.join(generation_name("owner"))).unwrap())
+            .unwrap();
+    let stale: Value = serde_json::from_slice(&record).unwrap();
+    assert_eq!(counter, stale["generation"].as_u64().unwrap() + 1);
+    assert_eq!(std::fs::read(dir.join(name("owner"))).unwrap(), record);
+    assert!(
+        !pending(&repo, "owner"),
+        "a superseded record must not keep the handover closed"
+    );
+    assert_superseded(&click(&repo, &prompt, CHANGE));
+    assert_eq!(crate::settings::list(&repo.top).unwrap(), before);
+}
+
+#[test]
+fn pending_record_without_its_counter_still_counts_as_pending() {
+    let (repo, _, _settings) = fixture();
+    ask(&repo, setting(&repo));
+    let dir = folder(&repo).unwrap();
+    std::fs::remove_file(dir.join(generation_name("owner"))).unwrap();
+    assert!(pending(&repo, "owner"));
+}
