@@ -7,7 +7,7 @@ To install it and make a first change, follow [getting started](../../docs/getti
 
 ## Install
 
-`adlc-next doctor` installs the plugin and two skills in your OpenCode config folder:
+`adlc-next doctor` installs the plugin and its skills in your OpenCode config folder:
 
 | File | Installed at |
 |---|---|

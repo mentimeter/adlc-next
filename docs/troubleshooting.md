@@ -10,13 +10,13 @@ This page covers the problems that people meet most often.
 | The agent stops in the chat. | Type `/adlc-next` on the same branch. The run continues from the open step. |
 | The run waits for you (`⏳` in the title). | Answer in the prompt that the chat shows. A plain chat message is not an answer. |
 | A step ran out of time. | Install dependencies and run the tests once before a run. Cold builds use up the time budget. Smaller requests fit best. |
-| A pack tool is missing (`pack-tools` or `setup`). | Follow the printed fix from the repository root. For TypeScript, run `npm ci` or your package manager's install. Then reply `retry`. |
+| A pack tool is missing (`pack-tools` or `setup`). | Follow the printed fix from the repository root. For TypeScript, run `npm ci` or your package manager's install. Then call `done` again, or reply `retry` if the run handed over to you. |
 | A fetch of refs is refused. | Update git and check HTTPS access to the remote. Follow the next action in the error. |
 | You want to stop the run. | Run `adlc-next stop` in a terminal, on the run's branch. Type `stop` to confirm. |
 
 ## Read doctor's output
 
-`adlc-next doctor` prints one line for each check. A missing prerequisite or pack tool still exits with zero, so read
+`adlc-next doctor` prints one line for each check. This table explains the common lines. A missing prerequisite or pack tool still exits with zero, so read
 every line.
 
 | Line | What it means | What to do |

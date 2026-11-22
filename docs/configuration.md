@@ -1,6 +1,7 @@
 # Configuration
 
-`adlc-next` reads settings from three levels. A lower level cannot change what a higher level locks.
+`adlc-next` reads settings from three levels. A policy can lock a personal setting, so that `adlc-next settings set`
+refuses to change it. Runs do not read locks.
 
 | Level | Where | Who sets it |
 |---|---|---|
@@ -62,7 +63,7 @@ when its text matches the run's base commit. An explicit `staticChecks` entry wi
 
 ### Signals
 
-You can add paths to two signals. You cannot remove built-in paths.
+You can add paths to the `sensitive-code` and `trust-root-change` signals. You cannot remove built-in paths.
 
 ```json
 {
@@ -74,7 +75,7 @@ You can add paths to two signals. You cannot remove built-in paths.
 }
 ```
 
-The `wide-change` limits can only be lower than the defaults: 500 lines, 20 files and 3 modules.
+The `wide-change` limits can only be lower than the built-in defaults in [contract §5](contract.md#wide-change).
 
 ### Other repository settings
 
@@ -102,6 +103,8 @@ Change one:
 adlc-next settings set owner.away 10m
 ```
 
+`adlc-next settings` lists every key. The table below shows the common ones.
+
 You can also ask the agent to use the `adlc-next-user-config` skill. It shows the settings and asks you to confirm
 each change.
 
@@ -117,11 +120,13 @@ each change.
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
 | `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository allows it. |
 
-Only you can turn on `owner.away`, in a terminal. An agent can only turn it off.
+Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
+off.
 
 ## Environment variables
 
 Set secrets in a safe way, for example from a password manager. Never commit them.
+This table lists the common variables.
 
 | Variable | What it does |
 |---|---|

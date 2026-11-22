@@ -12,10 +12,10 @@ Use a small repository and a small request for your first run.
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
 | Tools | git, curl 7.54 or newer, the [GitHub CLI](https://cli.github.com) (`gh`), and [OpenCode](https://opencode.ai) 2.x. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
-| For TypeScript | Node 24, with `typescript` as a development dependency. |
+| For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
 | For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
-| An AI key (optional) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as OpenCode subagents and `second-opinion` does not run. |
+| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as OpenCode subagents, runs ask more questions, and you must agree to skip `second-opinion`. |
 
 You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.
@@ -77,7 +77,7 @@ A key that needs a touch or a passphrase for each signature is safer. Then no ot
 gh auth login
 ```
 
-**AI key (optional).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode.
+**AI key (recommended).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode.
 Set it in a safe way, for example from your password manager. Do not commit it.
 
 > An app that you start from the Dock or a launcher may not see your shell profile.
@@ -91,7 +91,7 @@ In your repository, run:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin and two skills. Then it checks your machine.
+Doctor installs or updates the OpenCode plugin and its skills. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
@@ -115,8 +115,10 @@ It adds only the settings that are missing, and it never commits anything.
 
 Open `.adlc/config.json` and check it:
 
-- `test.command` must run your tests. If init found more than one, keep one.
-- If init skipped signing, set `signing.emailDomain` to the domain of your signing email, in lowercase.
+- `test.command` must run your tests. Init skips it when it finds no test command, or more than one. Then add it
+  yourself: `"test": {"command": "npm test"}`.
+- If init skipped signing, add `"signing": {"mode": "git", "emailDomain": "example.com"}` with the domain of your
+  signing email, in lowercase.
 
 Init can also add lines to `.gitignore`, so that git keeps the run files in `.adlc/changes/`.
 
@@ -145,7 +147,8 @@ While the run works:
 
 ## 6. Approve the plan
 
-Some changes need your approval: sensitive code, changes that are hard to undo, and unclear requests.
+Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
+requests.
 For these, OpenCode shows an approval prompt with the plan.
 
 1. Read the plan. You approve all of `spec.md` above the `---` line:
@@ -173,7 +176,9 @@ After the checks pass, the core signs a certificate and pushes the branch. The a
 
 ## Optional: verify pull requests in CI
 
-The pull request gate checks the certificate of a pull request. Run it in CI with the binary from your base branch:
+The pull request gate checks the certificate of a pull request. Run it in CI with the binary built from your base
+branch, in a workflow that a pull request cannot change. The job needs the full history (`fetch-depth: 0`).
+[This repository's gate workflow](../.github/workflows/gate.yml) is an example.
 
 ```sh
 adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce

@@ -6,7 +6,7 @@ Each term has one meaning in these docs.
 |---|---|
 | **ADLC** | The Agentic Development Lifecycle: a software process designed around the ways AI agents fail. See [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). |
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
-| **Agent** | The main AI session in the harness. It talks to the owner and the core. It never writes code. |
+| **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
@@ -19,7 +19,7 @@ Each term has one meaning in these docs.
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
 | **Owner** | The person who asks for a change. The owner answers questions, approves plans and merges. |
-| **Pack** | A folder of data that teaches the core a language or a set of rules. Packs cannot run code. |
+| **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |

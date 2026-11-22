@@ -95,31 +95,25 @@ A change gets exactly the steps that its signals need.
 - Rules come first: file paths, file types and the diff. A small AI judgment decides what rules cannot.
 - When the core is unsure, it adds the signal. Signals only add work. A run never drops a signal.
 
-The signals:
+Some examples:
 
 | Signal | Raised when | Adds |
 |---|---|---|
 | `behavior-change` | The change alters what the code does. | Failing tests first, mutation testing, correctness and test reviewers. |
-| `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. Not built yet: a pre-mortem. |
+| `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. |
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
-| `wide-change` | The diff is large or spans many modules. | A review that compares the diff with the spec. |
-| `dependency-change` | The change only bumps dependency versions. | A plan and a build, without failing tests first. |
 | `existing-work` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
-| `existing-test-change` | The change edits, removes or renames a test that already existed. Adding lines at the end does not count. | Plan approval, a test reviewer. |
-| `outside-dependency` | The request names something outside the code, such as a database, a session or an API. | A plan section on the outside states, and a test reviewer when review runs. |
 
-When a signal adds a step that is not built yet, the run records it as not run and asks the owner to continue.
-
-A change with no signal takes the `minimal` path: the agent makes the change and commits it.
+A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.
 The core still checks the diff, and new signals can add steps.
 
-### The steps
+### The main steps
 
 | Step | What the agent does | What the core checks |
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
-| `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. |
+| `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec or is marked as no change. |
 | `plan-approval` | Shows the plan to the owner. | The owner's signature covers the exact plan text. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
 | `base-proof` | Writes tests for existing work. | The tests fail on the base branch and pass on the work. Then the core freezes them. |
@@ -145,7 +139,7 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 - The **builder** writes tests and code.
 - A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer.
 - A **fixer** fixes the confirmed findings.
-- The **main agent** talks to the owner and to the core. It never writes code itself.
+- The **main agent** talks to the owner and to the core. It writes code only on the `minimal` path.
 
 **Roles that only judge** get a packet of text from the core and return a verdict:
 
@@ -206,7 +200,7 @@ That is why the core runs the checks, and why the gate checks the chain.
 
 No list of keys exists anywhere. The gate asks GitHub whether each statement commit has a verified signature.
 Then it checks that the verified email is in the domain that the policy allows.
-When someone leaves the organisation, removing their email from their GitHub account removes their access.
+Access ends when that email is no longer verified on the signer's GitHub account. Removing it is part of offboarding.
 
 `adlc-next` does not use a public transparency log. Such a log records the signer's email for every statement.
 That would show who worked on a private repository, and when.
@@ -219,11 +213,12 @@ The gate runs in CI on each pull request:
 adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce
 ```
 
-- It runs the binary from the trusted base branch, never a binary built from the change.
+- Run it with a binary built from the trusted base branch, in a workflow that the pull request cannot change.
+  The gate cannot check this itself.
 - It reads its settings from the base branch, never from the change under review.
 - It makes no AI calls and runs no command from the change. It only reads git objects.
 - It checks that every statement has a verified signature from an allowed email.
-- It checks that each statement still matches the code, even after a rebase.
+- It checks that each statement still matches the code. After a clean rebase, it matches the commits by patch id.
 - It checks that the frozen tests did not change after `test-first`.
 - It posts one status comment on the pull request.
 
@@ -232,7 +227,7 @@ An organisation policy or `gate.mode` in the base branch's `.adlc/config.json` t
 
 ## Packs
 
-A **pack** is a folder of data. It cannot run code.
+A **pack** is a folder of data. It holds no program code. It names the commands that the core runs.
 
 - A **language pack** maps file patterns to grammars and names the test, type-check and lint commands.
   It also holds the mutation rules for the language. Packs exist for [Rust](../packs/rust) and
@@ -241,7 +236,7 @@ A **pack** is a folder of data. It cannot run code.
 
 ## Settings
 
-Settings come from three levels. A lower level cannot change what a higher level locks.
+Settings come from three levels. The gate reads its own settings from the base branch only.
 
 | Level | Where | Who sets it |
 |---|---|---|

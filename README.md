@@ -1,7 +1,7 @@
 # adlc-next
 
 `adlc-next` takes a code change from a request to a reviewed pull request.
-An AI agent writes the plan, the tests and the code.
+AI agents write the plan, the tests and the code.
 A separate program, the **core**, decides each step and runs every check itself.
 You approve the plan when it matters, and you decide whether to merge.
 
@@ -11,7 +11,8 @@ You approve the plan when it matters, and you decide whether to merge.
 ## Why it exists
 
 Software processes were built to catch human mistakes: people forget, get tired and skip steps.
-AI agents make different mistakes:
+AI agents make different mistakes. This list is adapted from [ADLC](https://www.agenticlifecycle.ai/), by Chris
+Williams:
 
 - They declare a task done before it is done.
 - They agree with whatever the prompt suggests.
@@ -22,7 +23,8 @@ AI agents make different mistakes:
 The **Agentic Development Lifecycle** (ADLC) is a process designed around these failures.
 Each phase ends at a gate that a machine can check, and a person approves at the points that need judgment.
 `adlc-next` applies that idea.
-You can read about the original ADLC at [agenticlifecycle.ai](https://www.agenticlifecycle.ai/).
+Read about the original ADLC at [agenticlifecycle.ai](https://www.agenticlifecycle.ai/) and in its
+[source repository](https://github.com/voodootikigod/adlc).
 
 ### What is different here
 

@@ -3,6 +3,9 @@
 This document is the specification of `adlc-next`. The code and the conformance tests in `conformance/` are written
 against it. It is for engineers who want the exact rules. For a plain overview, read [how it works](how-it-works.md).
 
+The contract also describes designed behaviour that the binary does not have yet. Each such rule starts with
+"Not built yet". When the code and an unmarked rule disagree, report it as a bug.
+
 ## 1. Words
 
 | Word | Meaning |
@@ -506,9 +509,9 @@ General rules:
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
-- When the classifier is unsure, it adds the signal and writes the case as a lesson record.
-- A repository can add a path-based signal, add steps to a signal, or switch a signal off for a directory.
-- An organisation's policy can lock a signal.
+- When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
+- A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
+- Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   The `judge` row in §7.4 defines its model and fallback.
 
@@ -1757,7 +1760,7 @@ Other desktop launches can also have a shorter PATH. The pin covers them too. Th
 not change the separate check of the PATH that doctor inherited.
 
 **Report skill.** Doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a `skill:` line.
-It prints `OK` only when both are current.
+It prints `OK` only when the plugin and both skills are current.
 
 #### Report a problem: `adlc-next report`
 
@@ -3686,7 +3689,7 @@ When the core stops, the outage rule applies, as for any failed core.
 ### 7.4 Handoffs
 
 The core decides every handoff. The main agent never chooses a model. A run uses a mid-strength main agent, subagents
-for all planning and building, and an advisor that the core calls.
+for all planning and building. Not built yet: an advisor that the core calls.
 
 **The main agent** is the session that the owner talks to. Its job is small:
 
@@ -3702,7 +3705,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 |---|---|---|---|---|
 | Main agent | The owner's session | mid | The harness | Following steps and talking to the owner. It never plans or builds |
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
-| `investigator` | Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
+| `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
@@ -3710,17 +3713,16 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
-| `advisor` | Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
+| `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
-**The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
+Not built yet: the advisor. **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
 tools. The core calls it, not the main agent, at these points:
 
 - before `plan-approval`, to check the plan against the request, when an approval signal applies;
 - when the flail counter trips, before the run hands over to the owner;
 - when the owner is away and the personal `owner.away` setting allows a stand-in to answer a planning question.
 
-Not built yet: the advisor call for an away owner. It uses the same `owner.away` setting and may answer "wait for the
-owner".
+The advisor call for an away owner uses the same `owner.away` setting and may answer "wait for the owner".
 
 #### Rules for every handoff
 
@@ -5314,9 +5316,9 @@ The core keeps one set of refs per ticket.
 | Ref | Points to |
 |---|---|
 | `refs/adlc/cert/<ticket id>` | A chain of signed commits, one per statement. Each holds `statement.json` (§9.3). |
-| `refs/adlc/reviewed/<ticket id>` | The reviewed commit, so it stays fetchable after a squash merge |
+| `refs/adlc/reviewed/<ticket id>` | Not built yet. The reviewed commit, so it stays fetchable after a squash merge |
 | `refs/adlc/evidence/<shard>/<ticket id>` | Raw evidence as content-addressed files |
-| `refs/adlc/runs/<ticket id>` | The state of a run in progress, for resuming on another machine |
+| `refs/adlc/runs/<ticket id>` | Not built yet. The state of a run in progress, for resuming on another machine |
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
 
@@ -5982,7 +5984,7 @@ steps:
 
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
-- The gate accepts statements written by any tool version that the release channel has published.
+- Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
 
@@ -6693,7 +6695,8 @@ an integer from 1 to 100000. The lowest of the base, working and built-in values
 
 #### Three levels
 
-Settings have three levels. A lower level cannot change what a higher level locks.
+Settings have three levels. A higher level can lock a personal setting. Locks limit `adlc-next settings` only; runs do
+not read them.
 
 | Level | File |
 |---|---|
@@ -6703,10 +6706,10 @@ Settings have three levels. A lower level cannot change what a higher level lock
 
 Examples for each level:
 
-- Organisation: release channel, models per role, allowed models, consent guard, spend limit, locked signals, gate
-  mode.
-- Repository: language packs and test commands, signals added or relaxed per directory, review rounds, rule packs,
-  gate mode, `signing: { mode: "git" | "unsigned", emailDomain }`.
+- Organisation: gate mode, signing, signal paths. Not built yet: release channel, models per role, allowed models,
+  consent guard, spend limit, locked signals.
+- Repository: test commands, signal paths, review rounds, gate mode,
+  `signing: { mode: "git" | "unsigned", emailDomain }`.
 - Personal: the personal keys below.
 
 #### Personal settings
@@ -6993,7 +6996,7 @@ config (§7.5). No repository strength or effort override applies to it.
 - The core keeps run state under the git directory that all worktrees share:
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
 - The log holds every request and its answer.
-- A push copies the run state to `refs/adlc/runs/<ticket id>`.
+- Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are builds, test suites and mutation. A waiting run says what it
   waits for.
@@ -7327,7 +7330,7 @@ A run that started before signal digests existed must be restarted.
 
 ## 14. Lesson records
 
-The core writes lesson records at the end of a run. It makes no extra model call.
+Not built yet: lesson records. The core will write them at the end of a run, with no extra model call.
 
 ```json
 { "schema": "adlc.lesson/1", "ticket": "T-…", "kind": "finding-confirmed", "category": "state-and-races",
@@ -7370,8 +7373,7 @@ These items are not verified yet:
 - The CI-only mirror, and the protection of refs.
 - Pull requests from a fork.
 - Signing a build in the real repository.
-- Each of the four harnesses other than OpenCode, with a real run.
+- Each harness other than OpenCode, with a real run.
 - A reviewer that works from a packet, compared with a reviewer that has read access, on the review evals.
-- The cost of always dispatching a planner and a builder. An early test of the agent doing the work alone took
-  8 turns and 9 cents per run.
+- The cost of always dispatching a planner and a builder.
 - Whether an advisor check before approval catches wrong plans often enough to pay for itself.

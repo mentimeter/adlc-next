@@ -120,7 +120,10 @@ later, then retry verify.
 - GitHub can deny `/user` with HTTP 403. Then the gate picks a comment in this order:
   1. The last marker comment from exactly `github-actions[bot]`, with type `Bot`.
   2. The last marker comment whose author has type `Bot` and a login that ends in `[bot]`.
-- The gate creates a comment when none matches or the edit fails.
+- With a known author, the gate edits the newest matching comment, or creates one when none matches. A failed edit
+  is an error.
+- In the fallback, the gate skips only HTTP 403 and 404 edit errors. It creates a comment only when it cannot edit
+  any match.
 - The fallback never edits a human's comment, even when the login looks like a bot's.
 - Every output and comment passes through `Secret::scrub`.
 
