@@ -47,7 +47,7 @@ You type `/adlc-next <request>` in OpenCode. The core then leads the agent throu
 flowchart LR
     A["P0 · Request"] --> B["P1 · Plan"]
     B --> C{Needs approval?}
-    C -- yes --> D["P2 · You approve"]
+    C -- yes --> D["P2 · Approval"]
     C -- no --> E
     D --> E["P3 · Failing tests"]
     E --> F["P4 · Build"]
@@ -57,7 +57,7 @@ flowchart LR
 ```
 
 1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
-2. **P2 · Approve.** For risky or unclear changes, you read the plan and sign it with your git key.
+2. **P2 · Approval.** For risky or unclear changes, you read the plan and sign it with your git key.
 3. **P3 · Failing tests.** The agent writes tests that fail. The core runs them and freezes them.
 4. **P4 · Build.** The agent changes the code until the frozen tests and every check pass.
 5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
