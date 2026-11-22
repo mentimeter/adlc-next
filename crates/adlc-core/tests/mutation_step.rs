@@ -296,8 +296,10 @@ fn mutation_reports_status_totals_and_carries_only_kills() {
     assert_eq!(before["relatedBaselines"], json!({}));
     before["ms"] = json!(100_000);
     std::fs::write(&path, before.to_string()).unwrap();
-    std::fs::write(s.top.join("tests/free_exact.rs"), "use shipping::shipping_fee;\n#[test]\nfn exact() { assert_eq!(shipping_fee(0, false), 0); }\n").unwrap();
-    assert!(s.done()["step"].is_null());
+    std::fs::write(s.top.join("tests/free_exact.rs"), "use shipping::shipping_fee;\n\n#[test]\nfn exact() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n").unwrap();
+    let done = s.done();
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
     let after: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let status = s.ask("status", json!({}));
     let totals = &status["mutation"];

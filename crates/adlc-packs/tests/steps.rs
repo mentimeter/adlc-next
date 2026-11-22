@@ -487,6 +487,43 @@ fn user_path(p: &std::path::Path) -> String {
 }
 
 #[test]
+fn skipped_mutation_without_a_build_snapshot_claims_no_static_coverage() {
+    let s = Scenario::new("skipped-mutation-no-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+    assert!(totals.get("staticCheckBase").is_none(), "{totals}");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn skipped_mutation_with_an_invalid_build_snapshot_refuses() {
+    let s = Scenario::new("skipped-mutation-invalid-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.state.join("built.json"), "invalid").unwrap();
+    refusal(steps::mutation(&s.ctx()), "built.json");
+}
+
+#[test]
+fn required_mutation_without_a_build_snapshot_refuses() {
+    let s = Scenario::new("required-mutation-missing-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    assert!(!s.state.join("built.json").exists());
+    refusal(steps::mutation(&ctx), "built.json");
+}
+
+#[test]
+fn mutation_skip_with_a_checked_build_still_requires_its_snapshot() {
+    let s = Scenario::new("skipped-mutation-missing-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.built_tree = Some(support::git(&s.top, &["rev-parse", "HEAD^{tree}"]));
+    assert!(!s.state.join("built.json").exists());
+    refusal(steps::mutation(&ctx), "built.json");
+}
+
+#[test]
 fn verified_requirement_runs_mutation_despite_frozen_planning_skip() {
     let s = Scenario::new("trusted-mutation-requirement", false, "git --version");
     assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);

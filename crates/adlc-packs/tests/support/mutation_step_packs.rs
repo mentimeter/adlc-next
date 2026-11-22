@@ -230,6 +230,27 @@ fn run_data_reference() -> String {
 }
 
 #[test]
+fn mutation_baseline_syntax_refuses_a_broken_test_when_static_checks_are_replaced() {
+    let scenario = Scenario::with_overrides(
+        true,
+        None,
+        None,
+        Some(json!({"rust/format":"git --version","rust/clippy":"git --version"})),
+    );
+    new_test(&scenario, "broken.rs", "fn broken( {\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+    let Verdict::NotReady { message, .. } = verdict else {
+        panic!("baseline syntax must refuse: {verdict:?}")
+    };
+    assert!(message.contains("baseline syntaxCheck"), "{message}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+}
+
+#[test]
 fn mutation_new_test_lint_error_refuses_without_freezing() {
     let scenario = Scenario::new(false);
     let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
@@ -298,7 +319,7 @@ fn mutation_replaced_pack_lint_uses_only_common_rules() {
     new_test(
         &scenario,
         "added.rs",
-        "fn check(client: Client) { client.danger_accept_invalid_certs(true); }\n",
+        "struct Client;\n\nimpl Client {\n    fn danger_accept_invalid_certs(&self, _: bool) {}\n}\n\n#[test]\nfn check() {\n    let client = Client;\n    client.danger_accept_invalid_certs(true);\n}\n",
     );
     assert_eq!(
         rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
@@ -365,7 +386,8 @@ fn mutation_prepares_one_linter_for_many_new_tests_with_the_same_docs() {
         rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
         Verdict::Pass
     );
-    assert_eq!(crate::lint::preparation_count(), 1);
+    assert_eq!(crate::lint::new_test_preparation_count(), 1);
+    assert_eq!(crate::lint::preparation_count(), 2);
     let frozen = freeze::frozen_paths(&scenario.state).unwrap();
     assert!((0..12).all(|index| frozen.contains(&format!("tests/added{index}.rs"))));
     let cache: Value =
@@ -376,7 +398,12 @@ fn mutation_prepares_one_linter_for_many_new_tests_with_the_same_docs() {
 
 #[test]
 fn mutation_prepares_once_per_matching_pack_group() {
-    let scenario = Scenario::new(false);
+    let scenario = Scenario::with_overrides(
+        false,
+        None,
+        None,
+        Some(json!({"typescript/typecheck":"git --version"})),
+    );
     for index in 0..2 {
         new_test(
             &scenario,
@@ -399,7 +426,8 @@ fn mutation_prepares_once_per_matching_pack_group() {
         Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
     });
     assert_eq!(verdict, Verdict::Pass);
-    assert_eq!(crate::lint::preparation_count(), 2);
+    assert_eq!(crate::lint::new_test_preparation_count(), 2);
+    assert_eq!(crate::lint::preparation_count(), 3);
     let cache: Value =
         serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
             .unwrap();
@@ -557,7 +585,8 @@ fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
     let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
     crate::mutation::set_lint_clock_after_clean(None);
     assert_eq!(verdict, Verdict::Pass);
-    assert_eq!(crate::lint::preparation_count(), 0);
+    assert_eq!(crate::lint::new_test_preparation_count(), 0);
+    assert_eq!(crate::lint::preparation_count(), 1);
     assert!(
         freeze::frozen_paths(&scenario.state)
             .unwrap()

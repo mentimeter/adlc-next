@@ -1444,19 +1444,26 @@ fn review_rebuild_needed(
     let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
         return Ok(false);
     };
-    if review.phase != adlc_review::state::Phase::Passed
-        || (!build_after_review(steps, st.open)
-            && !review_trees_differ(repo, st, &review.documents_from, &review.to)?)
-    {
+    if review.phase != adlc_review::state::Phase::Passed {
         return Ok(false);
     }
-    match checked_build_tree(repo, st)? {
-        Some(tree) => review_trees_differ(repo, st, &tree, &review.to),
-        None => Ok(false),
+    match (checked_tree(repo, st, true)?, head(&repo.top)?) {
+        (Some(tree), Some(current)) => review_trees_differ(repo, st, &tree, &current),
+        _ => Ok(false),
     }
 }
 
 fn checked_build_tree(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
+    checked_tree(repo, st, false)
+}
+
+fn checked_tree(
+    repo: &Repo,
+    st: &RunState,
+    include_mutation: bool,
+) -> Result<Option<String>, Refusal> {
+    let mut mutation = None;
+    let mut saw_mutation = false;
     for (_, bytes) in adlc_evidence::read_chain(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?
         .into_iter()
@@ -1464,17 +1471,67 @@ fn checked_build_tree(repo: &Repo, st: &RunState) -> Result<Option<String>, Refu
     {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
-        if statement.predicate.step == "build"
-            && statement.predicate.result == adlc_evidence::StepResult::Pass
-        {
-            return Ok(statement
-                .subject
-                .into_iter()
-                .next()
-                .map(|subject| subject.digest.git_tree));
+        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+            continue;
+        }
+        let tree = statement
+            .subject
+            .first()
+            .map(|subject| subject.digest.git_tree.clone());
+        if include_mutation && statement.predicate.step == "mutation" && !saw_mutation {
+            saw_mutation = true;
+            mutation = tree.zip(mutation_static_base(repo, st, &statement));
+        } else if statement.predicate.step == "build" {
+            return Ok(match (tree, mutation) {
+                (Some(build), Some((tree, base))) if build == base => Some(tree),
+                (build, _) => build,
+            });
         }
     }
     Ok(None)
+}
+
+/// A legacy mutation statement does not prove its late files passed static checks.
+fn mutation_static_base(
+    repo: &Repo,
+    st: &RunState,
+    statement: &adlc_evidence::Statement,
+) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == "mutation")?;
+    let hex = entry.digest.strip_prefix("sha256:")?;
+    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let path = format!(
+        "refs/adlc/evidence/{}/{}:sha256/{hex}",
+        adlc_evidence::shard(&st.run),
+        st.run
+    );
+    let mut child = adlc_evidence::git_read_command(&repo.top)
+        .ok()?
+        .args(["show", &path])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut bytes = Vec::new();
+    let read = child.stdout.take()?.take(65_537).read_to_end(&mut bytes);
+    let status = child.wait().ok()?;
+    if read.is_err()
+        || !status.success()
+        || bytes.len() > 65_536
+        || adlc_evidence::sha256(&bytes) != entry.digest
+    {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value["staticCheckBase"].as_str().map(str::to_owned)
 }
 
 fn review_trees_differ(
@@ -1519,9 +1576,9 @@ fn skip_current_reviews(
             break;
         }
         if !checked_build {
-            // A recheck can restore an already-reviewed tree without restoring its build statement.
-            if let Some(built) = checked_build_tree(repo, st)?
-                && review_trees_differ(repo, st, &built, current)?
+            // A recheck can restore an already-reviewed tree without checking it.
+            if let Some(checked) = checked_tree(repo, st, true)?
+                && review_trees_differ(repo, st, &checked, current)?
             {
                 return Ok(true);
             }

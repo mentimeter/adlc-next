@@ -529,7 +529,7 @@ Every step has the same shape: an instruction of at most 300 words, what the age
 | `base-proof` (**Proposed #324**) | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs (**Proposed #324**) |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -916,6 +916,19 @@ A fix after the review passed stays on the same pull request and is reviewed on 
 code-changing review fix passes review, build reopens with the full `test.command`, followed by the scheduled
 static checks and mutation before certification. Review reopens only for code that changes again, and checks only
 that new diff. A reopened round at the limit also needs an owner decision.
+
+**Proposed (#309).** Before mutation passes, it runs the packs' static checks and lint on files changed since the
+checked build. It keeps the new-test lint and freeze checks. No changed files means no extra static checks. Mutation's
+passing evidence names the build tree used to select those checks. When review or second-opinion passes, a tree that
+differs from the latest passing build or mutation tree reopens build and its scheduled checks before certification.
+An older mutation statement without the checked-build evidence falls back to the build tree. A mutation-added test alone
+does not reopen build. The check commands use the same frozen config, overrides and scripts as static-checks, within
+mutation's own step deadline. Pack checks such as `tsc --noEmit` or clippy check the whole project, and they run on
+each mutation `done` with changed files. A failure keeps mutation open for the builder. `verify` may still warn about
+stale build and static-checks patch IDs after mutation adds tests; #622 tracks that gate change.
+The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
+`mutation_static_failure_keeps_mutation_open_contract` and `review_pass_rechecks_a_tree_changed_since_build_contract` in
+[`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 ## 7. The core's interface
 

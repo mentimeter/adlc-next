@@ -727,6 +727,27 @@ pub fn totals(run_dir: &Path) -> Option<Value> {
     .then_some(totals)
 }
 
+fn checked_totals(mut totals: Value, ctx: &Ctx) -> Value {
+    if let Some(tree) = &ctx.built_tree {
+        totals["staticCheckBase"] = json!(tree);
+    }
+    totals
+}
+
+fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
+    let mut totals = report(&Value::Null, 0);
+    totals["ms"] = json!(started.elapsed().as_millis());
+    save_totals(&ctx.run_dir.join("mutation"), &totals)?;
+    summary(
+        ctx,
+        &format!(
+            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, {} ms. Skipped files by reason: {{}}.",
+            totals["ms"]
+        ),
+    )?;
+    Ok(checked_totals(totals, ctx))
+}
+
 fn report(result: &Value, run: usize) -> Value {
     let mutants = result["mutants"]
         .as_array()
@@ -1021,18 +1042,16 @@ fn check_inner(
     let ticket = adlc_ticket::ticket::load(&ticket_path, ctx.run).map_err(|_| {
         error("Cannot read the sealed ticket. Restore ticket.json before mutation.")
     })?;
-    if !ctx.tests_required && ticket["tests"]["required"] == false {
-        let mut totals = report(&Value::Null, 0);
-        totals["ms"] = json!(started.elapsed().as_millis());
-        save_totals(&state, &totals)?;
-        summary(
-            ctx,
-            &format!(
-                "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, {} ms. Skipped files by reason: {{}}.",
-                totals["ms"]
-            ),
-        )?;
-        return Ok(totals);
+    let skip = !ctx.tests_required && ticket["tests"]["required"] == false;
+    // A pre-build skip has no static-check scope or checked tree to record.
+    if skip && ctx.built_tree.is_none() {
+        match fs::symlink_metadata(ctx.run_dir.join("built.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return skipped(ctx, started);
+            }
+            Err(e) => return Err(error(format!("Cannot inspect built.json: {e}."))),
+            Ok(_) => {}
+        }
     }
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
@@ -1057,10 +1076,35 @@ fn check_inner(
     }
     let frozen_paths = freeze::frozen_paths(ctx.run_dir)?;
     let new_tests = differences
-        .into_iter()
-        .filter(|file| file != &notes && is_test(packs, file) && !frozen_paths.contains(file))
+        .iter()
+        .filter(|file| *file != &notes && is_test(packs, file) && !frozen_paths.contains(file))
+        .cloned()
         .collect::<Vec<_>>();
     lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
+    // A signed build tree, not built.json, determines which files need checks.
+    let mut changed =
+        changes::ChangeSnapshot::read(ctx.top, ctx.built_tree.as_deref().unwrap_or(&base))?;
+    let static_paths = if ctx.built_tree.is_some() {
+        changed
+            .paths
+            .iter()
+            .filter(|path| *path != &notes)
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        new_tests.clone()
+    };
+    if !static_paths.is_empty() {
+        let checked = crate::steps::mutation_static_checks(ctx, &base, &mut changed, &static_paths);
+        frozen.verify(ctx.top, ctx.run_dir)?;
+        if changes::snapshot(ctx.top, ctx.run_dir)? != before {
+            return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
+        }
+        checked?;
+    }
+    if skip {
+        return skipped(ctx, started);
+    }
     let files = before["files"]
         .as_array()
         .expect("snapshot files")
@@ -1394,7 +1438,7 @@ fn check_inner(
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
-    Ok(totals)
+    Ok(checked_totals(totals, ctx))
 }
 
 #[cfg(test)]
