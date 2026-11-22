@@ -2057,7 +2057,7 @@ it scrolls, waiting runs stay at the top when space permits.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
 - The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
-  columns or seven rows, or when the selected row and preceding waiting rows, with their group title, header and
+  columns or seven rows, or when the selected row and candidate waiting rows, with their group title, header and
   intervening lines, do not fit.
 - Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
   column headers are dimmed. Table output keeps one header at the top.

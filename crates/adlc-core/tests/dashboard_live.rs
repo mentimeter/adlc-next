@@ -676,6 +676,21 @@ fn heading_yields_when_waiting_rows_need_their_group_header() {
 }
 
 #[test]
+fn heading_remains_when_the_waiting_rows_and_header_fit() {
+    let mut rows: Vec<_> = (1..=5).map(|n| row(n, State::Waiting)).collect();
+    rows.push(row(6, State::Working));
+    let mut view = View::new(snapshot(rows), false);
+    let screen = view.draw(120, 11, plain_style());
+    assert!(screen.starts_with("ADLC\r\n\r\n"), "{screen:?}");
+    assert!(screen.contains("Waiting for you (5)"), "{screen:?}");
+    assert!(screen.contains("Branch"), "{screen:?}");
+    for n in 1..=3 {
+        assert!(screen.contains(&format!("topic/{n} ")), "{screen:?}");
+    }
+    assert!(screen.contains("6 runs |"), "{screen:?}");
+}
+
+#[test]
 fn heading_yields_when_a_wrapped_selection_needs_its_group_header() {
     let mut selected = row(1, State::Working);
     selected.branch = Some("feature/longname".into());

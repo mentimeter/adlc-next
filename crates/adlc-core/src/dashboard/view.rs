@@ -382,9 +382,10 @@ impl View {
                     .filter(|row| row.state == State::Waiting)
                     .count()
             {
-                return self.draw_inner(cols, height, style, false);
+                without_heading
+            } else {
+                rows
             }
-            rows
         } else {
             without_heading
         };
@@ -464,15 +465,14 @@ impl View {
             .position(|line| line.text.starts_with("\x1b[7m"));
         let heading = try_heading
             && selected_line.is_none_or(|index| {
-                let first_waiting = lines[..index]
-                    .iter()
-                    .position(|line| line.row.is_some_and(|row| table.rows[row].waiting));
-                let first = first_waiting.unwrap_or(index);
+                let waiting = |line: &Line| line.row.is_some_and(|row| table.rows[row].waiting);
+                let first = lines.iter().position(waiting).unwrap_or(index).min(index);
+                let last = lines.iter().rposition(waiting).unwrap_or(index).max(index);
                 let start = (1..first)
                     .rev()
                     .find(|&line| is_header(&lines[line]))
                     .map_or(first, |header| header - 1);
-                lines[start..=index]
+                lines[start..=last]
                     .iter()
                     .map(|line| line_height(&line.text, cols))
                     .sum::<usize>()
