@@ -212,15 +212,31 @@ fn fields(values: &[String], widths: &[usize], codes: &[Option<&str>], style: St
 }
 
 pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, false)
+    table_inner(view, cols, style, false, None)
 }
 
 /// Piped rows include a copyable command when the session and worktree are known.
 pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, true)
+    table_inner(view, cols, style, true, None)
 }
 
-fn table_inner(view: &Dashboard, cols: usize, style: Style, open_commands: bool) -> String {
+/// Mark a live row by identity, independently of which columns fit.
+pub(crate) fn table_selected(
+    view: &Dashboard,
+    cols: usize,
+    style: Style,
+    selected: Option<(&std::path::Path, &str)>,
+) -> String {
+    table_inner(view, cols, style, false, selected)
+}
+
+fn table_inner(
+    view: &Dashboard,
+    cols: usize,
+    style: Style,
+    open_commands: bool,
+    selected: Option<(&std::path::Path, &str)>,
+) -> String {
     let cols = cols.min(MAX_COLUMNS);
     let label = view
         .runs
@@ -347,11 +363,21 @@ fn table_inner(view: &Dashboard, cols: usize, style: Style, open_commands: bool)
             if line.is_empty() {
                 continue;
             }
+            let highlighted = selected
+                .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
+            if highlighted {
+                output.push_str("\x1b[7m");
+            }
             if dim {
                 output.push_str("\x1b[2m");
             }
-            output.push_str(&line);
-            if dim {
+            if highlighted {
+                // Cell colours reset styling; restore the row highlight after each reset.
+                output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
+            } else {
+                output.push_str(&line);
+            }
+            if dim || highlighted {
                 output.push_str("\x1b[0m");
             }
             output.push('\n');

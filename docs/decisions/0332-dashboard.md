@@ -58,7 +58,7 @@ else query `tput cols` only on a terminal, else use 80; no unsafe ioctl is neede
 The query keeps a read-only terminal descriptor on stderr so captured stdout does not force tput's default width.
 
 Show the full branch rather than shortening an identifier a person needs to find or check out. Give the request the
-space freed by removing the bar and step name. Size the P column from the widest label, at least three cells, and the
+space freed by removing the bar and step name. Size the P column from the widest label, at least four cells for its header, and the
 number column from the row count and row numbers. A branch that cannot fit makes the row wrap instead of being cut.
 State symbols and group headings distinguish done and failed runs without repeating those words in the step column.
 

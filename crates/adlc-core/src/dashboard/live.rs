@@ -250,13 +250,24 @@ mod unix {
         }
     }
 
-    fn height() -> usize {
-        stty(&["size"])
+    fn dimensions_with(
+        size: Option<&str>,
+        fallback_columns: impl FnOnce() -> usize,
+    ) -> (usize, usize) {
+        let parsed = size.and_then(|text| {
+            let mut fields = text.split_whitespace();
+            let rows = fields.next()?.parse::<usize>().ok()?;
+            let cols = fields.next()?.parse::<usize>().ok()?;
+            (rows > 0 && cols > 0 && fields.next().is_none()).then_some((rows, cols))
+        });
+        parsed.unwrap_or_else(|| (24, fallback_columns()))
+    }
+
+    fn dimensions() -> (usize, usize) {
+        let size = stty(&["size"])
             .ok()
-            .and_then(|out| String::from_utf8(out.stdout).ok())
-            .and_then(|s| s.split_whitespace().next()?.parse::<usize>().ok())
-            .filter(|n| *n > 0)
-            .unwrap_or(24)
+            .and_then(|out| String::from_utf8(out.stdout).ok());
+        dimensions_with(size.as_deref(), || render::terminal_columns(true))
     }
     fn now() -> u64 {
         SystemTime::now()
@@ -330,8 +341,8 @@ mod unix {
         let mut redraw = true;
         loop {
             if redraw {
-                let cols = render::terminal_columns(true);
-                let screen = view.draw(cols, height(), render::Style::from_env(true, ascii));
+                let (rows, cols) = dimensions();
+                let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
                 write!(out, "\x1b[H\x1b[2J{screen}")?;
@@ -407,6 +418,28 @@ mod unix {
                 Ok(())
             }
         }
+        #[test]
+        fn dimensions_use_current_stty_size_and_only_fallback_on_failure() {
+            assert_eq!(
+                dimensions_with(Some("30 91\n"), || panic!("fallback used")),
+                (30, 91)
+            );
+            assert_eq!(
+                dimensions_with(Some("8 17"), || panic!("fallback used")),
+                (8, 17)
+            );
+            for invalid in [
+                None,
+                Some("0 80"),
+                Some("24 0"),
+                Some("24"),
+                Some("24 80 extra"),
+                Some("bad 80"),
+            ] {
+                assert_eq!(dimensions_with(invalid, || 123), (24, 123));
+            }
+        }
+
         #[test]
         fn confirmation_uses_the_core_summary_and_requires_exact_stop() {
             for (answer, expected) in [

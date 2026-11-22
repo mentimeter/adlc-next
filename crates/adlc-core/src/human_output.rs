@@ -338,7 +338,8 @@ mod tests {
         let output = format("why", &reply, dumb).unwrap();
         assert!(output.starts_with("x "));
         assert!(!output.contains('\u{1b}'));
-        let ascii = Style::detect(true, false, false, Some("xterm"), Some("C"));
+        // NO_COLOR keeps the ASCII symbol unpainted so the text match is exact.
+        let ascii = Style::detect(true, true, false, Some("xterm"), Some("C"));
         assert!(format("why", &reply, ascii).unwrap().contains("x No."));
         let no_color = Style::detect(true, true, false, Some("xterm"), Some("en_US.UTF-8"));
         assert!(!no_color.color);

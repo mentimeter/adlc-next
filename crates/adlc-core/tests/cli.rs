@@ -346,14 +346,20 @@ fn status_and_why_are_readable_on_a_terminal() {
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        if args == "done" {
+            // Agent verbs take no --json, so their refusals stay JSON on a terminal.
+            let reply: Value = serde_json::from_str(text.trim()).expect("done stays JSON");
+            assert_eq!(reply["ok"], false, "{text}");
+            continue;
+        }
         assert!(
             serde_json::from_str::<Value>(text.trim()).is_err(),
             "{text}"
         );
-        assert!(!text.contains('\u{1b}'), "{text:?}");
         if args == "status" {
             assert!(text.contains(run_id), "{text}");
-        } else if args.contains("no-such-step") || args == "done" {
+        } else if args.contains("no-such-step") {
             assert!(text.contains("Next:"), "{text}");
         } else {
             assert!(text.contains("stub-one"), "{text}");

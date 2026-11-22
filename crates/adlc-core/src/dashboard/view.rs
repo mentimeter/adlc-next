@@ -22,6 +22,7 @@ pub struct View {
     query: String,
     input: String,
     number: String,
+    numbered_rows: Vec<(usize, (std::path::PathBuf, String))>,
     selected: Option<(std::path::PathBuf, String)>,
     mode: Mode,
     pub message: String,
@@ -41,6 +42,7 @@ impl View {
             query: String::new(),
             input: String::new(),
             number: String::new(),
+            numbered_rows: Vec::new(),
             selected,
             mode: Mode::Normal,
             message: String::new(),
@@ -87,6 +89,11 @@ impl View {
             .find(|row| Some(identity(row)) == self.selected)
     }
 
+    fn clear_number(&mut self) {
+        self.number.clear();
+        self.numbered_rows.clear();
+    }
+
     pub fn handle(&mut self, key: Key) -> Action {
         if key == Key::Interrupt {
             return Action::Quit;
@@ -129,23 +136,43 @@ impl View {
                     };
                     self.selected = Some(identity(rows[next]));
                 }
-                self.number.clear();
+                self.clear_number();
             }
             Key::Char(ch) if ch.is_ascii_digit() && self.number.len() < 20 => {
+                if self.number.is_empty() {
+                    self.numbered_rows = self
+                        .visible()
+                        .iter()
+                        .map(|row| (row.n, identity(row)))
+                        .collect();
+                }
                 self.number.push(ch);
             }
             Key::Backspace => {
                 self.number.pop();
+                if self.number.is_empty() {
+                    self.numbered_rows.clear();
+                }
             }
             Key::Enter => {
                 let number = std::mem::take(&mut self.number);
+                let numbered_rows = std::mem::take(&mut self.numbered_rows);
                 let row = if number.is_empty() {
                     self.selected()
                 } else {
                     number
                         .parse::<usize>()
                         .ok()
-                        .and_then(|n| self.visible().into_iter().find(|row| row.n == n))
+                        .and_then(|n| {
+                            numbered_rows
+                                .iter()
+                                .find(|(row_number, _)| *row_number == n)
+                        })
+                        .and_then(|(_, selected)| {
+                            self.visible()
+                                .into_iter()
+                                .find(|row| identity(row) == *selected)
+                        })
                 };
                 if let Some(row) = row {
                     return Action::Open(Box::new(row.clone()));
@@ -154,20 +181,20 @@ impl View {
             }
             Key::Char('w') => {
                 self.waiting_only = !self.waiting_only;
-                self.number.clear();
+                self.clear_number();
                 self.ensure_selection();
             }
             Key::Char('a') => {
                 self.all = true;
                 self.waiting_only = false;
                 self.query.clear();
-                self.number.clear();
+                self.clear_number();
                 self.ensure_selection();
             }
             Key::Char('/') => {
                 self.mode = Mode::Search;
                 self.input = self.query.clone();
-                self.number.clear();
+                self.clear_number();
             }
             Key::Char('x') => {
                 if let Some(row) = self.selected() {
@@ -175,7 +202,7 @@ impl View {
                 }
             }
             Key::Escape => {
-                self.number.clear();
+                self.clear_number();
             }
             _ => {}
         }
@@ -236,7 +263,6 @@ impl View {
     pub fn draw(&mut self, cols: usize, height: usize, style: render::Style) -> String {
         let visible_count = self.visible().len();
         let rows = self.viewport(height);
-        let selected_number = self.selected().map(|r| r.n);
         let groups = self
             .dashboard
             .groups
@@ -253,20 +279,15 @@ impl View {
         let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
         let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
         let warnings = std::mem::take(&mut self.dashboard.warnings);
-        let table = render::table(&self.dashboard, cols, style);
+        let selected = self
+            .selected
+            .as_ref()
+            .map(|(path, run)| (path.as_path(), run.as_str()));
+        let table = render::table_selected(&self.dashboard, cols, style, selected);
         self.dashboard.runs = old_rows;
         self.dashboard.groups = old_groups;
         self.dashboard.warnings = warnings;
-        let mut lines: Vec<String> = table
-            .lines()
-            .map(|line| {
-                if selected_number.is_some_and(|n| row_number(line) == Some(n)) {
-                    format!("\x1b[7m{line}\x1b[0m")
-                } else {
-                    line.to_owned()
-                }
-            })
-            .collect();
+        let mut lines: Vec<String> = table.lines().map(str::to_owned).collect();
         // The table's own footer is replaced with the live controls. Account for
         // group headings and wrapped rows, not just the number of runs.
         lines.pop();
@@ -371,39 +392,4 @@ fn line_height(line: &str, cols: usize) -> usize {
     }
     max_column = max_column.max(column + width::display_width(&text));
     max_column.max(1).div_ceil(cols.max(1))
-}
-
-// Strip terminal styling and absolute column moves before identifying a row.
-fn row_number(line: &str) -> Option<usize> {
-    let mut plain = String::new();
-    let mut chars = line.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            if chars.next() == Some('[') {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        if c == 'G' {
-                            plain.push(' ');
-                        }
-                        break;
-                    }
-                }
-            }
-        } else {
-            plain.push(ch);
-        }
-    }
-    for symbol in [
-        "🙋", "🧊", "❌", "⚙️", "⏸️", "✅", "💤", "?", "~", "!", "*", "-", "+", "z",
-    ] {
-        if let Some(rest) = plain.strip_prefix(symbol) {
-            let digits: String = rest
-                .trim_start()
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
-            return digits.parse().ok();
-        }
-    }
-    None
 }

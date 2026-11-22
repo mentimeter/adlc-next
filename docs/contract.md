@@ -1112,8 +1112,8 @@ omit the field. While it waits, the table adds a footer line `#<row> Team review
 for away answers, or names the failure. Neither `status` nor the dashboard calls the host.
 
 The columns are a state symbol, `#`, Repo, Branch, Request, Step and In step. Headers are capitalised and bold
-only on a capable terminal. All rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
-on a terminal, else 80 cells. Width is capped at 1000 cells, including direct renderer calls. Repo and Request cut
+only on a capable terminal. Table rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
+on a terminal, else 80 cells. The live view reads the terminal size on each redraw, so it follows resizes. Width is capped at 1000 cells, including direct renderer calls. Repo and Request cut
 at the end with `…` (`~` in ASCII mode); Branch is never cut. When a branch cannot fit even after other columns
 are dropped, the row can exceed the terminal width and wrap. Cuts keep zero-width marks with their base.
 Saved control characters become spaces. Widths count East Asian wide/fullwidth characters and emoji as two cells,
@@ -1125,7 +1125,7 @@ after the state cell starts with an absolute horizontal cursor move, so a termin
 Piped output uses computed cell widths. Narrow terminals shorten Request first, then Repo, before dropping columns.
 
 Step shows the zero-based `P<n>` label in the run's own schedule, or is blank for an unknown schedule. The widest
-visible label determines its width, at least three cells, so P100 and larger labels stay intact. The number column fits
+visible label determines its width, at least four cells (the header's width), so P100 and larger labels stay intact. The number column fits
 the visible run count and every row number. Parts with no width add no separators, and rows without cells are omitted.
 Lines have no trailing padding or empty styling spans.
 
@@ -1172,7 +1172,7 @@ On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before
 step and completed-step count. Questions contain only `id` and `text`; `handover` is the open handover question's text
 or null. `session.open` follows the holder's recorded parents, stopping at 32 links or a repeated session.
 `folder` is the worktree whose branch matches the run; `open` is null without that folder or a holder session.
-Server-only `gone`, `busy` and `cost` are null when server data is unavailable.
+Server-only `gone`, `busy` and `cost` are always null: the dashboard does not read an OpenCode server yet.
 
 **Proposed (#240). A person stops a run.** `adlc-next stop` selects this branch's run; `--run ID` selects a run
 from any branch or worktree in the clone. It takes no `--session`; use `--run ID` to select a run.
@@ -1216,7 +1216,8 @@ Agent actions (**decided**), on the command line or over the adapter: (the `conf
 
 Also `status` (where the run is and who is waiting) and `why` (why a signal or a step applies).
 
-On a terminal, CLI `status`, `stop` and `why` show a readable view; core refusals show their message and next action.
+On a terminal, CLI `status`, `stop` and `why` show a readable view; their refusals show the message and next action.
+Other verbs keep JSON output on a terminal.
 With stdout piped, these commands keep their JSON output. `--json` after any of these verbs forces JSON even on a
 terminal. It does not change exit codes or bypass the person's stop confirmation. The `serve` protocol is unchanged.
 
@@ -2199,7 +2200,8 @@ pull and send-pack refspecs that write `refs/adlc/` (including glob destinations
 **Proposed (#240).** Agent tool calls cannot run `adlc-next stop`, including through the shell and environment
 wrappers listed above. The denial says "Stopping a run is reserved for the person." Its next action names the `confirm`
 action. Only the verb position is reserved: `answer handover-<step> stop` stays allowed. Since the live dashboard
-can stop a run, agent tool calls cannot launch it interactively; literal `--once` and `--json` snapshots remain available.
+can stop a run, agent tool calls cannot launch it interactively; literal `--once` and `--json` snapshots remain available
+in shell commands. Inline code in another language that names the dashboard is denied, even with those flags.
 **Proposed (#532).** A dynamic verb, substitution or ambiguous global option value is denied. For a verb not on the read-only list, any non-literal
 argument is denied, including an inherited variable or one with a known value. Only the early-exit `help`, `--help`, `-h`,
 `--version` and `-V` options allow simple variable arguments with no recorded value or an unknown value. Known values

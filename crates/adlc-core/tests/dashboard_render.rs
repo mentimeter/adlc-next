@@ -354,7 +354,16 @@ fn ascii_one_symbol() {
             ..PLAIN
         },
     );
-    assert!(!text.contains(['█', '░', '🙋', '⚙', '✅', '❌', '🧊', '⏸']));
+    // Request text may hold emoji; the renderer's own symbols must be ASCII.
+    assert!(!text.contains(['█', '░']));
+    for line in text.lines() {
+        assert!(
+            !["🙋", "⚙", "✅", "❌", "🧊", "⏸", "💤"]
+                .iter()
+                .any(|symbol| line.starts_with(symbol)),
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -544,10 +553,14 @@ fn narrow_width_never_overflows() {
         for style in [PLAIN, STYLED] {
             for line in render::table(&view, cols, style).lines() {
                 let (plain, moves) = visible(line);
+                // Only a full branch wider than the terminal may make a line wrap.
                 if width::display_width(&plain) > cols {
                     assert!(
-                        plain.contains("feat/324-support-existing")
-                            && width::display_width("feat/324-support-existing") > cols,
+                        view.runs
+                            .iter()
+                            .filter_map(|r| r.branch.as_deref())
+                            .any(|branch| plain.contains(branch)
+                                && width::display_width(branch) > cols),
                         "{cols}: {line:?}"
                     );
                 }

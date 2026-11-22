@@ -268,8 +268,9 @@ fn stop_markers(text: &str) -> bool {
     program && stop
 }
 
-// An interactive dashboard can stop a run. In opaque code, treat any mention
-// of the dashboard as reserved; parsed CLI commands can prove snapshot flags.
+// An interactive dashboard can stop a run. Inline code in another language is
+// opaque, so a dashboard mention there is reserved even with snapshot flags.
+// Parsed shell commands can prove `--once` or `--json`.
 fn dashboard_markers(text: &str) -> bool {
     let joined: String = text
         .chars()
@@ -311,7 +312,6 @@ pub(crate) fn signing_markers(text: &str) -> bool {
     }
     let lower = text.to_ascii_lowercase();
     stop_markers(text)
-        || dashboard_markers(text)
         || contains(&lower)
         || contains(
             &lower

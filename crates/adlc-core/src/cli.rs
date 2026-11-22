@@ -492,8 +492,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     })
 }
 
+/// Only verbs that accept `--json` get a readable view, so every caller can opt out.
 fn print_reply(verb: &str, reply: &Value, force_json: bool) {
     if !force_json
+        && matches!(verb, "status" | "stop" | "why")
         && io::stdout().is_terminal()
         && let Some(text) = crate::human_output::format(
             verb,

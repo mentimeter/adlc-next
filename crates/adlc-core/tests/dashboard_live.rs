@@ -115,6 +115,29 @@ fn decoder_handles_split_arrows_utf8_and_escape() {
 }
 
 #[test]
+fn decoder_consumes_complete_modified_and_unknown_sequences() {
+    let mut decoder = Decoder::default();
+    let keys: Vec<_> = b"\x1b[1;5A\x1b[5~j\x1bOB"
+        .iter()
+        .filter_map(|byte| decoder.push(*byte))
+        .collect();
+    assert_eq!(keys, [Key::Up, Key::Char('j'), Key::Down]);
+
+    let keys: Vec<_> = b"\x1b[1\x015~k"
+        .iter()
+        .filter_map(|byte| decoder.push(*byte))
+        .collect();
+    assert_eq!(keys, [Key::Char('k')]);
+
+    // An overlong CSI is discarded through its final byte, not leaked as keys.
+    let keys: Vec<_> = b"\x1b[111111111111111111111;5Aq"
+        .iter()
+        .filter_map(|byte| decoder.push(*byte))
+        .collect();
+    assert_eq!(keys, [Key::Char('q')]);
+}
+
+#[test]
 fn selection_enter_and_multiple_digits_open_the_visible_row() {
     let mut view = sample();
     view.handle(Key::Down);
@@ -125,6 +148,81 @@ fn selection_enter_and_multiple_digits_open_the_visible_row() {
     view.handle(Key::Char('9'));
     view.handle(Key::Char('9'));
     assert!(matches!(view.handle(Key::Enter), Action::None));
+}
+
+#[test]
+fn typed_number_keeps_its_original_identity_across_refreshes() {
+    let original = row(1, State::Working);
+    let other = row(2, State::Working);
+    let original_run = original.run.clone();
+    let mut view = View::new(snapshot(vec![original.clone(), other.clone()]), false);
+    view.handle(Key::Char('1'));
+    let inserted = row(3, State::Waiting);
+    view.refresh(snapshot(vec![inserted, original.clone(), other.clone()]));
+    assert_ne!(
+        view.dashboard
+            .runs
+            .iter()
+            .find(|r| r.run == original_run)
+            .unwrap()
+            .n,
+        1
+    );
+    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.run == original_run));
+
+    // A removed run must not be replaced by the new occupant of its number.
+    let mut view = View::new(snapshot(vec![original.clone(), other.clone()]), false);
+    view.handle(Key::Char('1'));
+    view.refresh(snapshot(vec![other]));
+    assert!(matches!(view.handle(Key::Enter), Action::None));
+    assert!(view.message.contains("No matching row"));
+
+    let mut view = sample();
+    let original_run = view.dashboard.runs[11].run.clone();
+    view.handle(Key::Char('1'));
+    let mut refreshed = view.dashboard.runs.clone();
+    refreshed.push(row(13, State::Waiting));
+    view.refresh(snapshot(refreshed));
+    view.handle(Key::Char('2'));
+    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.run == original_run));
+}
+
+#[test]
+fn typed_number_distinguishes_the_same_run_id_in_different_repositories() {
+    let original = row(1, State::Working);
+    let mut other_repo = original.clone();
+    other_repo.common_dir = PathBuf::from("/other/.git");
+    other_repo.state = State::Waiting;
+    other_repo.group = State::Waiting.group();
+    let mut view = View::new(snapshot(vec![original.clone()]), false);
+    view.handle(Key::Char('1'));
+    view.refresh(snapshot(vec![other_repo, original]));
+    assert!(
+        matches!(view.handle(Key::Enter), Action::Open(r) if r.common_dir == PathBuf::from("/example/.git"))
+    );
+}
+
+#[test]
+fn typed_number_mapping_resets_after_backspace_or_cancellation() {
+    let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
+    view.handle(Key::Char('1'));
+    view.handle(Key::Backspace);
+    view.refresh(snapshot(vec![
+        row(2, State::Waiting),
+        row(1, State::Working),
+    ]));
+    view.handle(Key::Char('1'));
+    assert!(
+        matches!(view.handle(Key::Enter), Action::Open(r) if r.run == row(2, State::Waiting).run)
+    );
+
+    view.handle(Key::Char('1'));
+    view.handle(Key::Escape);
+    view.refresh(snapshot(vec![row(1, State::Working)]));
+    view.handle(Key::Char('1'));
+    assert!(
+        matches!(view.handle(Key::Enter), Action::Open(r) if r.run == row(1, State::Working).run)
+    );
 }
 
 #[test]
@@ -169,6 +267,45 @@ fn selected_row_is_drawn_on_small_screens_across_groups() {
             assert!(screen.lines().count() <= height);
             view.handle(Key::Down);
         }
+    }
+}
+
+#[test]
+fn selection_is_highlighted_when_number_or_state_columns_are_dropped() {
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    for cols in [7, 10] {
+        let mut view = View::new(
+            snapshot(vec![row(1, State::Working), row(2, State::Working)]),
+            false,
+        );
+        view.handle(Key::Down);
+        let screen = view.draw(cols, 20, style);
+        assert!(screen.contains("topic/1"), "{screen:?}");
+        let selected = screen
+            .lines()
+            .find(|line| line.starts_with("\x1b[7m"))
+            .unwrap();
+        assert!(selected.contains("topic/2"), "{screen:?}");
+        assert!(!screen.contains("row too wide"), "{screen:?}");
+    }
+}
+
+#[test]
+fn selected_row_stays_highlighted_after_a_coloured_cell() {
+    let mut selected = row(1, State::Working);
+    selected.session.gone = Some(true);
+    let mut view = View::new(snapshot(vec![selected]), false);
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    if style.color {
+        let screen = view.draw(100, 20, style);
+        let line = screen
+            .lines()
+            .find(|line| line.starts_with("\x1b[7m"))
+            .unwrap();
+        assert!(
+            line.contains("\x1b[31msession gone\x1b[0m\x1b[7m"),
+            "{line:?}"
+        );
     }
 }
 

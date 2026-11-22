@@ -53,6 +53,9 @@ fn interactive_dashboard_is_reserved_but_snapshots_are_allowed() {
         "adlc-next dashboard --once",
         "adlc-next dash --json",
         "adlc-next dash --all --once --ascii",
+        // Mentions that run nothing stay allowed.
+        r#"git commit -m "docs: explain the adlc-next dashboard" -- docs/a.md"#,
+        r#"echo "adlc-next dash shows runs""#,
     ] {
         assert!(!reserved_signing(command), "{command}");
     }
