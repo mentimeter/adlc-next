@@ -670,6 +670,8 @@ fn superseded_looking_record_counts_as_pending_while_a_request_holds_the_lock() 
         pending(&repo, "owner"),
         "a request in progress must keep the handover closed"
     );
+    // After the lock is released, the record is superseded again. That case is checked by
+    // superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable; checking
+    // it here would race with parallel tests whose child processes briefly hold the lock.
     drop(lock);
-    assert!(!pending(&repo, "owner"));
 }

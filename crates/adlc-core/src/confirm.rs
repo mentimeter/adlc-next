@@ -238,7 +238,18 @@ pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
             // A newer request advanced the counter but failed to save its record. The
             // record left behind is superseded and can never act. A missing or unreadable
             // counter keeps the record pending.
-            !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation)
+            let superseded = |dir: &Path| matches!(read_generation(dir, session), Ok(Some(current)) if current > generation);
+            if !superseded(&dir) {
+                return true;
+            }
+            // A request saves its counter before its record, under the lock. Confirm under
+            // the lock without waiting for it: a busy lock may be that request, so the
+            // record stays pending.
+            let Ok(_lock) = state::try_lock(&dir) else {
+                return true;
+            };
+            !(read_regular(&dir.join(name(session))).is_ok_and(|now| now.as_ref() == Some(&bytes))
+                && superseded(&dir))
         }
         Err(_) => true,
     }
