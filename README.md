@@ -45,24 +45,24 @@ You type `/adlc-next <request>` in OpenCode. The core then leads the agent throu
 
 ```mermaid
 flowchart LR
-    A[Request] --> B[Plan]
+    A["P0 · Request"] --> B["P1 · Plan"]
     B --> C{Needs approval?}
-    C -- yes --> D[You approve]
+    C -- yes --> D["P2 · You approve"]
     C -- no --> E
-    D --> E[Failing tests]
-    E --> F[Build]
-    F --> G[Checks and review]
-    G --> H[Signed certificate]
-    H --> I[Pull request]
+    D --> E["P3 · Failing tests"]
+    E --> F["P4 · Build"]
+    F --> G["P5 · Checks and review"]
+    G --> H["P6 · Signed certificate"]
+    H --> I["P7 · Pull request"]
 ```
 
-1. **Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
-2. **Approve.** For risky or unclear changes, you read the plan and sign it with your git key.
-3. **Failing tests.** The agent writes tests that fail. The core runs them and freezes them.
-4. **Build.** The agent changes the code until the frozen tests and every check pass.
-5. **Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
-6. **Certificate.** The core signs a record of every step and pushes it with the branch.
-7. **Pull request.** The agent opens the pull request. A person reviews and merges it.
+1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
+2. **P2 · Approve.** For risky or unclear changes, you read the plan and sign it with your git key.
+3. **P3 · Failing tests.** The agent writes tests that fail. The core runs them and freezes them.
+4. **P4 · Build.** The agent changes the code until the frozen tests and every check pass.
+5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
+6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
+7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.
 
 Not every change needs every step. Facts about the change, called **signals**, add steps.
 For example, a change to sensitive code adds a security review and your approval.
