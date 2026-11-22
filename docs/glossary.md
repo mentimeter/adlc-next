@@ -10,6 +10,7 @@ Each term has one meaning in these docs.
 | **Builder** | An AI subagent that writes tests and code. |
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
+| **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
 | **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them. |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |

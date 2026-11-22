@@ -677,6 +677,15 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             "judge-endpoint: missing: ADLC_JUDGE_URL is not set. Fix: set ADLC_JUDGE_URL, or unset ADLC_JUDGE_API_KEY."
         )?;
     }
+    for prefix in config.unused_virtual_families() {
+        writeln!(
+            out,
+            "{}",
+            scrub(&format!(
+                "models: note: models.virtualFamilies lists {prefix}, but no strength or pinned role uses a {prefix}/ model. Fix: remove it, or add a model under it."
+            ))
+        )?;
+    }
     let mut roles = vec![
         ("planner".into(), Role::Planner),
         ("builder".into(), Role::Builder),
@@ -767,8 +776,13 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
                 ))
             };
         }
+        let virtual_family = if config.is_virtual(model.as_str()) {
+            "; virtual family: counts as its own family, independence assumed"
+        } else {
+            ""
+        };
         let line = format!(
-            "model {name}: {} ({strength}, effort: {}){}{}",
+            "model {name}: {} ({strength}, effort: {}){virtual_family}{}{}",
             model.as_str(),
             effort.unwrap_or("default"),
             note.map(|n| format!("; {n}")).unwrap_or_default(),

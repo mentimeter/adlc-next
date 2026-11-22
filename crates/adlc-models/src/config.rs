@@ -38,6 +38,8 @@ pub struct ModelsConfig {
     pub(crate) strengths: BTreeMap<Strength, Vec<ModelId>>,
     pub(crate) roles: BTreeMap<String, RoleSetting>,
     pub(crate) effort: BTreeMap<Strength, String>,
+    /// Id prefixes of gateway aliases. Each model under one is its own family.
+    pub(crate) virtual_families: BTreeSet<String>,
 }
 
 impl ModelsConfig {
@@ -48,6 +50,7 @@ impl ModelsConfig {
             strengths: strengths(&defaults["strengths"]).expect("valid built-in strengths"),
             roles: BTreeMap::new(),
             effort: BTreeMap::new(),
+            virtual_families: BTreeSet::new(),
         }
     }
 
@@ -62,7 +65,14 @@ impl ModelsConfig {
             return Ok(config);
         };
         let models = object(models, "models")?;
-        keys(models, "models", &["strengths", "roles", "effort"])?;
+        keys(
+            models,
+            "models",
+            &["strengths", "roles", "effort", "virtualFamilies"],
+        )?;
+        if let Some(prefixes) = models.get("virtualFamilies") {
+            config.virtual_families = virtual_families(prefixes)?;
+        }
         if let Some(strengths) = models.get("strengths") {
             config.strengths.extend(self::strengths(strengths)?);
         }
@@ -134,7 +144,40 @@ impl ModelsConfig {
         Ok(config)
     }
 
-    pub fn families(&self) -> BTreeSet<String> {
+    /// The family of a model. A model under a virtual prefix is its own
+    /// family, named by its full id; any other model's family is its prefix.
+    pub fn family(&self, model: &ModelId) -> String {
+        self.family_of(model.as_str())
+    }
+
+    /// The family of a model id as text, such as a harness-mapped model.
+    pub fn family_of(&self, model: &str) -> String {
+        let prefix = model.split_once('/').map_or(model, |(prefix, _)| prefix);
+        if self.virtual_families.contains(prefix) {
+            model.into()
+        } else {
+            prefix.into()
+        }
+    }
+
+    /// Whether a model id, or the family of one, sits under a virtual prefix.
+    /// A virtual family is the full model id, so the same check applies.
+    pub fn is_virtual(&self, model: &str) -> bool {
+        model
+            .split_once('/')
+            .is_some_and(|(prefix, _)| self.virtual_families.contains(prefix))
+    }
+
+    /// Virtual prefixes that no strength or pinned role uses.
+    pub fn unused_virtual_families(&self) -> Vec<&str> {
+        self.virtual_families
+            .iter()
+            .filter(|prefix| !self.models().any(|m| m.family() == prefix.as_str()))
+            .map(String::as_str)
+            .collect()
+    }
+
+    fn models(&self) -> impl Iterator<Item = &ModelId> {
         self.strengths
             .values()
             .flatten()
@@ -142,8 +185,10 @@ impl ModelsConfig {
                 Choice::Model(m) => Some(m),
                 _ => None,
             }))
-            .map(|m| m.family().into())
-            .collect()
+    }
+
+    pub fn families(&self) -> BTreeSet<String> {
+        self.models().map(|m| self.family(m)).collect()
     }
 
     pub fn reviewer_ids(&self) -> impl Iterator<Item = &str> {
@@ -175,6 +220,26 @@ fn strengths(value: &Value) -> Result<BTreeMap<Strength, Vec<ModelId>>, ConfigEr
                 }
             };
             Ok((strength, models))
+        })
+        .collect()
+}
+
+fn virtual_families(value: &Value) -> Result<BTreeSet<String>, ConfigError> {
+    let path = "models.virtualFamilies";
+    let fix = "give a list of model id prefixes, such as [\"virt\"], without a slash.";
+    let list = value.as_array().ok_or_else(|| error(path, fix))?;
+    list.iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let path = format!("{path}[{i}]");
+            let prefix = string(value, &path)?;
+            if prefix
+                .chars()
+                .any(|c| c == '/' || c.is_whitespace() || c.is_control())
+            {
+                return Err(error(&path, fix));
+            }
+            Ok(prefix.to_string())
         })
         .collect()
 }

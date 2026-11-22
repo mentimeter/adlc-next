@@ -45,3 +45,27 @@ fn second_opinion_chooses_third_family_then_falls_back_or_refuses() {
         }
     }
 }
+
+#[test]
+fn second_opinion_runs_on_another_virtual_alias() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"]}}"#,
+    ))
+    .unwrap();
+    let builder = resolve(&cfg, &Role::Builder);
+    let second = resolve_second_opinion(&cfg, &builder, &["virt/frontier".into()]).unwrap();
+    assert_eq!(second.model.as_str(), "virt/frontier");
+    assert_eq!(second.family, "virt/frontier");
+    assert!(second.note.unwrap().contains("No third family"));
+    let without = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"}}}"#,
+    ))
+    .unwrap();
+    let error = resolve_second_opinion(
+        &without,
+        &resolve(&without, &Role::Builder),
+        &["virt".into()],
+    )
+    .unwrap_err();
+    assert!(error.contains("Add another family"), "{error}");
+}

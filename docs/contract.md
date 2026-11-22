@@ -1717,6 +1717,11 @@ When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after th
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
 pin, the effort, and any family advice.
 
+- A line whose model is under a `models.virtualFamilies` prefix says that the model counts as its own family, with
+  independence assumed.
+- For each listed prefix that no strength or pinned role uses, doctor prints a `models: note:` line before the role
+  lines.
+
 - For a packet-only role, discovery can say that the first strength model is not listed. When another candidate is
   available, the role line names that fallback.
 - Harness role lines do not show this fallback. Dispatch can still fall back (§7.4).
@@ -3832,6 +3837,9 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
   so.
+- The family of a model is the text before the first `/` of its id. A model under a `models.virtualFamilies` prefix
+  is its own family, named by its full id (§12). Every family comparison uses this rule, also for a model that the
+  harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
 #### Model fallback for packet-only roles
@@ -5446,6 +5454,17 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
+- `missingCapabilities` of a `review` or `second-opinion` statement holds at most one family value:
+
+| Value | When |
+|---|---|
+| `reviewer-other-family` | A reviewer shares the builder's family, or its model is unknown |
+| `reviewer-family-proof` | Every reviewer has another family than the builder's, but a family difference rests on a model under a `models.virtualFamilies` prefix |
+| `second-opinion-third-family` | `second-opinion` shares a reviewer's family |
+| `second-opinion-family-proof` | `second-opinion` shares no reviewer's family, but the builder, a reviewer or `second-opinion` uses a model under a `models.virtualFamilies` prefix |
+
+A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
+behind a virtual alias.
 
 #### Stored bytes and the chain
 
@@ -7074,6 +7093,10 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - The policy maps each strength to a model per provider. It may set an effort level.
+- `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
+  white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
+  two aliases are two families, and one alias is one family. A prefix that no model uses is allowed.
+- `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
 
@@ -7258,6 +7281,7 @@ Reviewer models:
   dispatch. It holds `null` when the model was unmapped.
 - A missing record also means an unknown model and no family independence. It must not silently become the
   configured other-family model.
+- A mapped model is compared by the family rule of §7.4.
 
 #### Team plan review
 

@@ -77,11 +77,35 @@ You can add paths to the `sensitive-code` and `trust-root-change` signals. You c
 
 The `wide-change` limits can only be lower than the built-in defaults in [contract §5](contract.md#wide-change).
 
+### Model families
+
+Reviewers and `second-opinion` use a model from another **family** than the builder's. The family of a model is the
+text before the first `/` of its id, so `acme/large` and `acme/small` are one family.
+
+A gateway can serve aliases, such as `virt/frontier` and `virt/mid`, that point to models of different vendors. List
+the alias prefix in `models.virtualFamilies`. Each alias under it is then its own family:
+
+```json
+{
+  "models": {
+    "strengths": { "mid": ["virt/mid"], "frontier": ["virt/frontier"] },
+    "virtualFamilies": ["virt"]
+  }
+}
+```
+
+- `virt/mid` and `virt/frontier` are two families. The same alias is always one family.
+- The core cannot see the vendor behind an alias. So the statement lists the independence as assumed, not proven.
+- Point each alias of one prefix at a different vendor. Otherwise the family rule claims an independence that is not
+  real.
+- `init` writes an empty list. `adlc-next doctor` marks each role whose model is under a listed prefix. It also names
+  a prefix that no model uses.
+
 ### Other repository settings
 
 | Key | What it does |
 |---|---|
-| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role. `init` writes defaults. |
+| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
 | `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |

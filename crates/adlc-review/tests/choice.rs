@@ -245,6 +245,36 @@ fn every_reviewer_obeys_the_family_rule() {
     );
 }
 #[test]
+fn provider_review_on_virtual_aliases_records_assumed_family() {
+    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"]}}"#)).unwrap();
+    let repo = Repo::default();
+    repo.write("src/view.tsx", "<button>Save</button>\n");
+    let provider = StandIn::default();
+    assert_eq!(
+        step::advance(&Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec![],
+            may_write: vec![],
+            frozen: vec![],
+            signals: vec![],
+            config: &config,
+            provider: Some(&provider),
+        })
+        .unwrap(),
+        Action::Pass
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(state.results.len(), 1);
+    assert_eq!(state.results[0].model, "virt/frontier");
+    assert!(!state.results[0].same_family);
+    assert!(state.results[0].assumed_family);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.missing_capabilities, ["reviewer-family-proof"]);
+}
+#[test]
 fn old_review_state_without_chosen_still_loads() {
     let repo = Repo::default();
     advance(&repo, &StandIn::default(), &[]);

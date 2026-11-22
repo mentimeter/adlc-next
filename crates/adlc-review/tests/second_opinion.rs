@@ -331,3 +331,43 @@ fn single_family_is_not_run_with_saved_reason_and_no_provider_call() {
     assert!(provider.requests.lock().unwrap().is_empty());
     assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
 }
+
+#[test]
+fn second_opinion_on_a_third_virtual_alias_records_assumed_family() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "change\n");
+    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"virt/cheap","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"]}}"#)).unwrap();
+    let provider = StandIn::default();
+    let context = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec!["sensitive-code".into()],
+        config: &config,
+        provider: Some(&provider),
+    };
+    assert_eq!(step::advance(&context).unwrap(), Action::Pass);
+    let review = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(review.missing_capabilities, ["reviewer-family-proof"]);
+    assert_eq!(
+        step::advance_kind(&context, Kind::SecondOpinion).unwrap(),
+        Action::Pass
+    );
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(repo.dir.join("second-opinion.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["results"][0]["model"], "virt/cheap");
+    assert_eq!(saved["results"][0]["same_family"], false);
+    assert_eq!(saved["results"][0]["assumed_family"], true);
+    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        terminal.missing_capabilities,
+        ["second-opinion-family-proof"]
+    );
+}
