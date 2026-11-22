@@ -236,5 +236,7 @@ fn contract_names_the_endpoint_and_fallback_evidence() {
     ] {
         assert!(contract.contains(term), "contract must name {term}");
     }
-    assert!(root.join("docs/decisions/0363-model-fallback.md").is_file());
+    for rule in ["HTTP 400, 404, 408, 429 or 5xx", "A pinned resolution never falls back."] {
+        assert!(contract.contains(rule), "contract must state the fallback rule {rule:?}");
+    }
 }

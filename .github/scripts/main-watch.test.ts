@@ -54,7 +54,7 @@ for (const name of ["rust (ubuntu-latest)", "rust (ubuntu-latest, checks)", "rus
     assert.ok(action.body.includes(`[${name}](${root}/actions/runs/10/job/20)`));
     assert.ok(action.body.includes(`${root}/actions/runs/10`));
     assert.ok(action.body.includes(`[aaaaaaa](${root}/commit/${sha})`));
-    assert.ok(action.body.includes("docs/decisions/red-main.md"));
+    assert.ok(action.body.includes("CONTRIBUTING.md#a-red-main"));
     assert.ok(action.body.includes(marker()));
     assert.ok(!action.body.includes("untrusted.invalid"));
   });
