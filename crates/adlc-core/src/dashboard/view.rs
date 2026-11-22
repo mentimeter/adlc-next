@@ -26,6 +26,21 @@ pub struct View {
     selected: Option<(std::path::PathBuf, String)>,
     mode: Mode,
     pub message: String,
+    /// The clock for "Last updated", in Unix milliseconds. Without it, the
+    /// snapshot's own time is used, so the age reads zero.
+    pub now: Option<u64>,
+}
+
+/// A whole-unit age such as `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
+pub fn age_text(ms: u64) -> String {
+    let secs = ms / 1000;
+    let (n, unit) = match secs {
+        0..60 => (secs, "second"),
+        60..3600 => (secs / 60, "minute"),
+        3600..86400 => (secs / 3600, "hour"),
+        _ => (secs / 86400, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
 fn identity(row: &Row) -> (std::path::PathBuf, String) {
@@ -46,6 +61,7 @@ impl View {
             selected,
             mode: Mode::Normal,
             message: String::new(),
+            now: None,
         }
     }
 
@@ -294,7 +310,9 @@ impl View {
         // The table's own footer is replaced with the live controls. Account for
         // group headings and wrapped rows, not just the number of runs.
         lines.pop();
-        let controls = if height >= 3 {
+        let controls = if height >= 4 {
+            3
+        } else if height == 3 {
             2
         } else {
             height.saturating_sub(1)
@@ -349,7 +367,7 @@ impl View {
             Mode::Normal => self.message.clone(),
         };
         let ellipsis = if style.emoji { '…' } else { '~' };
-        if controls == 2 {
+        if controls >= 2 {
             lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
         }
         if controls > 0 {
@@ -357,10 +375,18 @@ impl View {
                 prompt
             } else {
                 format!(
-                    "{visible_count} runs | up/down j/k | Enter open | w wait | / find | a all | x stop | q quit"
+                    "{visible_count} runs | Enter to open | w wait | / find | a all | x stop | q quit"
                 )
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
+        }
+        if controls == 3 {
+            let age = self
+                .now
+                .unwrap_or(self.dashboard.now)
+                .saturating_sub(self.dashboard.now);
+            let updated = format!("Last updated: {}", age_text(age));
+            lines.push(width::cut_end_with(&updated, cols, ellipsis));
         }
         lines.join("\r\n")
     }
