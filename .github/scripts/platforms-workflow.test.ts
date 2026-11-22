@@ -131,6 +131,14 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
 });
 
+// The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
+// conformance and doc tests take about 5 more, so 30 minutes cut it off before them (#634).
+test("the macOS job has time for conformance and doc tests after nextest", () => {
+  const limit = job(platforms, "macos").match(/^ {4}timeout-minutes: (\d+)$/m);
+  assert.ok(limit, "the macos job has no timeout-minutes");
+  assert.ok(Number(limit[1]) >= 45, `macOS timeout is ${limit[1]} minutes; it needs at least 45`);
+});
+
 // A skipped job still reports its check, and GitHub counts a skipped required check as
 // passed, so an on-request job must never share a name with a CI check.
 test("no on-request check can stand in for a CI check", () => {
