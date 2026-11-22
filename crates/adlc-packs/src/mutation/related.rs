@@ -86,7 +86,9 @@ fn form<'a, 'b>(
 }
 
 fn scoped_file<'a>(top: &Path, dir: &str, file: &'a str) -> Option<&'a str> {
-    if dir.is_empty()
+    // Do not rely on Windows canonical paths to verify the no-symlink rule.
+    if cfg!(windows)
+        || dir.is_empty()
         || dir.starts_with('-')
         || dir.contains(['\\', '\0', '\r', '\n'])
         || Path::new(dir).is_absolute()

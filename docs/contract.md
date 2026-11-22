@@ -1362,15 +1362,17 @@ The TypeScript pack names related tests when the selected test command's words e
 - `jest`. The pack appends `--findRelatedTests <file> --bail`.
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
-`pnpm exec`. The TypeScript pack also accepts `pnpm --dir <dir> exec`, `pnpm -C <dir> exec` and `yarn --cwd <dir> exec`,
-with or without `--` after `exec`. It keeps those words and passes the file path relative to `<dir>`.
+`pnpm exec`. The TypeScript pack also accepts `pnpm --dir <dir> exec` and `pnpm -C <dir> exec`, with or without `--`
+after `exec`. It keeps those words and passes the file path relative to `<dir>`.
 
 The folder must be a nonempty relative path without backslashes, NUL, line breaks, or `.` or `..` path components,
 except for a leading `./`. It must not start with `-`. The core strips a leading `./` and trailing `/` before it checks
 that the file is inside the folder.
 
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
-mutant runs the selected command. Other packs, including Rust, run the selected command.
+mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
+
+Other packs, including Rust, run the selected command.
 
 Before any mutant uses a related command, that command runs once on the unmutated tree, under the same deadline. It must
 pass. For TypeScript, it must also find a test. Otherwise the mutant runs the selected test command. Every other command

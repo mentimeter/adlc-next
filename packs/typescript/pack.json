@@ -12,8 +12,7 @@
       ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
       ["pnpm", "--dir", "{dir}", "exec"], ["pnpm", "--dir", "{dir}", "exec", "--"],
       ["pnpm", "-C", "{dir}", "exec"], ["pnpm", "-C", "{dir}", "exec", "--"],
-      ["yarn", "exec"], ["yarn", "exec", "--"],
-      ["yarn", "--cwd", "{dir}", "exec"], ["yarn", "--cwd", "{dir}", "exec", "--"]
+      ["yarn", "exec"], ["yarn", "exec", "--"]
     ],
     "related": [
       { "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1"], "requireTest": true },
