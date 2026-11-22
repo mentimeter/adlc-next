@@ -17,26 +17,68 @@ mod scheduling_repo;
 /// Contract 6: mutation checks added tests without reopening build.
 #[test]
 fn mutation_added_test_does_not_reopen_build_contract() {
-    mutation_rebuild_contract(false, false);
+    mutation_rebuild_contract(false, false, false, false);
 }
 
 #[cfg(unix)]
 #[test]
 fn mutation_static_failure_keeps_mutation_open_contract() {
-    mutation_rebuild_contract(true, false);
+    mutation_rebuild_contract(true, false, false, false);
 }
 
 #[test]
 fn review_pass_rechecks_a_tree_changed_since_build_contract() {
-    mutation_rebuild_contract(false, true);
+    mutation_rebuild_contract(false, true, false, false);
 }
 
-fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
+/// Contract 6 (#626): mutation checks a file restored after static-checks.
+#[cfg(unix)]
+#[test]
+fn mutation_checks_a_file_restored_after_static_checks_contract() {
+    mutation_rebuild_contract(true, false, true, false);
+}
+
+/// Contract 6 (#626): an accepted not-run second opinion still rechecks changes.
+#[cfg(unix)]
+#[test]
+fn accepted_not_run_second_opinion_rechecks_changed_tree_contract() {
+    mutation_rebuild_contract(false, false, false, true);
+}
+
+fn mutation_rebuild_contract(
+    fail_static: bool,
+    test_review: bool,
+    restore: bool,
+    not_run_second_opinion: bool,
+) {
     use adlc_models::stub::{Response, Stub};
     let Some(bin) = core::bin_or_skip("mutation_rebuild_contract") else {
         return;
     };
     let repo = scheduling_repo::Repo::new();
+    if not_run_second_opinion {
+        let key = repo.0.join(".git/synthetic-signing-key");
+        let output = core::isolated_command("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-q", "-f"])
+            .arg(&key)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let allowed = repo.0.join(".git/synthetic-allowed-signers");
+        std::fs::write(&allowed, format!("fixture@example.org {public}")).unwrap();
+        for (name, value) in [
+            ("user.email", "fixture@example.org".to_owned()),
+            ("gpg.format", "ssh".to_owned()),
+            ("user.signingkey", key.to_string_lossy().into_owned()),
+            (
+                "gpg.ssh.allowedSignersFile",
+                allowed.to_string_lossy().into_owned(),
+            ),
+        ] {
+            scheduling_repo::git(&repo.0, &["config", name, &value]);
+        }
+    }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::create_dir_all(repo.0.join("src")).unwrap();
     std::fs::create_dir_all(repo.0.join("tests")).unwrap();
@@ -50,7 +92,7 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
     if fail_static {
         repo.commit("static-check.sh", "for file in \"$@\"; do if [ \"$file\" = tests/extra.rs ]; then echo synthetic-static-failure; exit 1; fi; done\n");
     }
-    repo.commit(".adlc/config.json", &json!({"signing":{"mode":"unsigned"},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/format":if fail_static {"sh static-check.sh {files}"} else {"git --version"},"rust/clippy":"git --version"}}).to_string());
+    repo.commit(".adlc/config.json", &json!({"signing":{"mode":if not_run_second_opinion {"git"} else {"unsigned"}},"test":{"command":"cargo test --offline"},"staticChecks":{"rust/format":if fail_static {"sh static-check.sh {files}"} else {"git --version"},"rust/clippy":"git --version"}}).to_string());
     let verdict = json!({"verdicts":[
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
@@ -59,7 +101,7 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
         200,
         json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
     )];
-    if test_review {
+    if test_review || not_run_second_opinion {
         responses.extend((0..2).map(|_| Response::json(
             200,
             json!({"model":"synthetic/reviewer","choices":[{"message":{"content":"{\"findings\":[]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
@@ -115,9 +157,67 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
     let packet = ask("done", json!({}));
     assert_eq!(packet["step"], "build", "{packet}");
     repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    for step in ["static-checks", "mutation"] {
+    if not_run_second_opinion {
+        std::fs::create_dir_all(repo.0.join(".github/workflows")).unwrap();
+        repo.commit(".github/workflows/README.md", "# Workflow\n");
+    }
+    let extra = "#[test]\nfn extra() { assert_eq!(synthetic::answer(), 42); }\n";
+    if restore {
+        repo.commit("tests/extra.rs", extra);
         let packet = ask("done", json!({}));
-        assert_eq!(packet["step"], step, "{packet}");
+        assert_eq!(packet["step"], "static-checks", "{packet}");
+        scheduling_repo::git(&repo.0, &["rm", "-q", "--", "tests/extra.rs"]);
+        scheduling_repo::git(&repo.0, &["commit", "-qm", "Remove extra test"]);
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "mutation", "{packet}");
+    } else {
+        for step in ["static-checks", "mutation"] {
+            let mut packet = ask("done", json!({}));
+            if not_run_second_opinion && packet["step"] == "plan-approval" {
+                use std::io::Write;
+                use std::process::Stdio;
+                let mut command = core::isolated_command("script");
+                command
+                    .current_dir(&repo.0)
+                    .env("ADLC_NEXT_STEP_TABLE", "builtin");
+                if cfg!(target_os = "macos") {
+                    command
+                        .arg("-q")
+                        .arg("/dev/null")
+                        .arg(&bin)
+                        .args(["approve", "--run", run]);
+                } else {
+                    command
+                        .args([
+                            "-q",
+                            "-e",
+                            "-c",
+                            "\"$ADLC_TEST_BIN\" approve --run \"$ADLC_TEST_RUN\"",
+                            "/dev/null",
+                        ])
+                        .env("ADLC_TEST_BIN", &bin)
+                        .env("ADLC_TEST_RUN", run);
+                }
+                let mut child = command
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut stdin = child.stdin.take().unwrap();
+                stdin.write_all(b"approve\n").unwrap();
+                stdin.flush().unwrap();
+                child.wait().unwrap();
+                drop(stdin);
+                let output = child.wait_with_output().unwrap();
+                assert!(output.status.success(), "{output:?}");
+                packet = ask("done", json!({}));
+                if packet["step"] == "build" {
+                    packet = ask("done", json!({}));
+                }
+            }
+            assert_eq!(packet["step"], step, "{packet}");
+        }
     }
     if test_review {
         let packet = ask("done", json!({}));
@@ -135,10 +235,50 @@ fn mutation_rebuild_contract(fail_static: bool, test_review: bool) {
         assert_eq!(packet["step"], "pull-request", "{packet}");
         return;
     }
-    repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic::answer(), 42); }\n",
-    );
+    if not_run_second_opinion {
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "review", "{packet}");
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "second-opinion", "{packet}");
+        repo.commit(
+            "src/lib.rs",
+            "// Changed after checks.\npub fn answer() -> u32 { 42 }\n",
+        );
+        drop(serve);
+        let mut without_key = core::Serve::start_with_env(
+            &bin,
+            &repo.0,
+            &[
+                ("ADLC_NEXT_STEP_TABLE", "builtin"),
+                (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+                (adlc_models::ApiKey::ENV, ""),
+            ],
+        )
+        .unwrap();
+        let mut ask = |op: &str, fields: Value| {
+            let mut request = fields;
+            request["id"] = json!(op);
+            request["session"] = json!("conformance");
+            request["op"] = json!(op);
+            without_key
+                .ask(&request.to_string(), Duration::from_secs(90))
+                .unwrap()
+        };
+        let question = ask("done", json!({}));
+        assert_eq!(
+            question["questions"][0]["id"], "not-run-second-opinion",
+            "{question}"
+        );
+        let answer = ask(
+            "answer",
+            json!({"question":"not-run-second-opinion","text":"continue"}),
+        );
+        assert_eq!(answer["ok"], true, "{answer}");
+        let packet = ask("done", json!({}));
+        assert_eq!(packet["step"], "build", "{packet}");
+        return;
+    }
+    repo.commit("tests/extra.rs", extra);
     let packet = ask("done", json!({}));
     if fail_static {
         assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");

@@ -1081,7 +1081,7 @@ fn check_inner(
         .cloned()
         .collect::<Vec<_>>();
     lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
-    // A signed build tree, not built.json, determines which files need checks.
+    // The signed static-checks tree, not built.json, determines which files need checks.
     let mut changed =
         changes::ChangeSnapshot::read(ctx.top, ctx.built_tree.as_deref().unwrap_or(&base))?;
     let static_paths = if ctx.built_tree.is_some() {

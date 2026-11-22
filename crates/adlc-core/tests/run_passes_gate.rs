@@ -2684,6 +2684,118 @@ fn scoped_mutation_open(checks: Value) -> Run {
 
 #[cfg(unix)]
 #[test]
+fn mutation_rechecks_a_test_restored_after_static_checks() {
+    if fixture::isolated("mutation_rechecks_a_test_restored_after_static_checks") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        |repo| {
+            repo.commit("static-check.sh", "if test -f tests/late.rs && grep -q STATIC_FAILURE tests/late.rs; then echo restored-test-static-failure; exit 1; fi\n");
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let text =
+        "// STATIC_FAILURE\n#[test]\nfn late() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+    run.repo.commit("tests/late.rs", text);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    git(&run.repo.0, &["rm", "--", "tests/late.rs"]);
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove late test",
+        ],
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    run.repo.commit("tests/late.rs", text);
+    let denied = run.call(&["done"]);
+    assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
+    assert!(
+        denied.to_string().contains("restored-test-static-failure"),
+        "{denied}"
+    );
+    assert_eq!(run.call(&["next"])["step"], "mutation");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
+    );
+
+    git(&run.repo.0, &["rm", "--", "tests/late.rs"]);
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove late test again",
+        ],
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "build")
+        .unwrap()
+        .1;
+    let checked = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    assert_eq!(checked.predicate.result, StepResult::Pass);
+    assert_ne!(
+        checked.subject[0].digest.git_tree,
+        build.subject[0].digest.git_tree
+    );
+    let mutation = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation.predicate.result, StepResult::Pass);
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{}",
+                adlc_evidence::shard(&run.id),
+                run.id,
+                entry.digest.strip_prefix("sha256:").unwrap()
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(
+        evidence["staticCheckBase"],
+        checked.subject[0].digest.git_tree
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn mutation_added_clean_test_finishes_without_rebuilding() {
     if fixture::isolated("mutation_added_clean_test_finishes_without_rebuilding") {
         return;
@@ -2827,6 +2939,125 @@ fn review_does_not_trust_a_legacy_mutation_without_static_check_evidence() {
         run.chain()
             .iter()
             .all(|(_, st)| st.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_rechecks_a_mutation_based_on_older_static_checks() {
+    if fixture::isolated("review_rechecks_a_mutation_based_on_older_static_checks") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let intermediate = run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    run.repo.commit(
+        "tests/another.rs",
+        "#[test]\nfn another() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let chain = run.chain();
+    let mut checked = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1
+        .clone();
+    let mut mutation = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(checked.predicate.result, StepResult::Pass);
+    assert_eq!(mutation.predicate.result, StepResult::Pass);
+    let old_tree = checked.subject[0].digest.git_tree.clone();
+    let new_tree = git(
+        &run.repo.0,
+        &["rev-parse", &format!("{intermediate}^{{tree}}")],
+    );
+    assert_ne!(old_tree, new_tree);
+    assert_ne!(mutation.subject[0].digest.git_tree, new_tree);
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{}",
+                adlc_evidence::shard(&run.id),
+                run.id,
+                entry.digest.strip_prefix("sha256:").unwrap()
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(evidence["staticCheckBase"], old_tree);
+    checked.subject[0].digest.git_commit = intermediate;
+    checked.subject[0].digest.git_tree = new_tree;
+    checked.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
+        .unwrap();
+    mutation.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+        .unwrap();
+    // checked_tree accepts mutation only when its base equals the latest static tree.
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, s)| s.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_rechecks_when_mutation_evidence_is_unreadable() {
+    if fixture::isolated("review_rechecks_when_mutation_evidence_is_unreadable") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let chain = run.chain();
+    let checked = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    let mut mutation = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        checked.subject[0].digest.git_tree,
+        mutation.subject[0].digest.git_tree
+    );
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter_mut()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    entry.digest = adlc_evidence::sha256(b"missing synthetic mutation evidence");
+    mutation.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+        .unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, s)| s.predicate.step != "certificate")
     );
 }
 
@@ -3119,6 +3350,52 @@ fn second_opinion_without_fix_rechecks_a_change_committed_before_review() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn accepted_not_run_second_opinion_rechecks_a_changed_tree() {
+    if fixture::isolated("accepted_not_run_second_opinion_rechecks_a_changed_tree") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline","scopes":[{"paths":["src/**", ".github/workflows/**"],"command":"cargo test --offline"}]}),
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+        |repo| {
+            repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
+        },
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo
+        .commit(".github/workflows/README.md", "# Workflow\n");
+    for step in ["static-checks", "mutation", "review", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    run.repo.commit(
+        "src/lib.rs",
+        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
+    );
+    let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
+    let question = run.call_with_env(&["done"], without_key);
+    assert_eq!(
+        question["questions"][0]["id"], "not-run-second-opinion",
+        "{question}"
+    );
+    let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
+    assert_eq!(answered["ok"], true, "{answered}");
+    let packet = run.call_with_env(&["done"], without_key);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_final_static_refusal(&run);
 }
 
 #[cfg(unix)]

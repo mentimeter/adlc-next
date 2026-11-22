@@ -1202,8 +1202,9 @@ The conformance checks are in [`mutation_step_packs.rs`](../crates/adlc-packs/te
 
 #### Mutation: static checks on changed files
 
-Before mutation passes, it runs the packs' static checks and lint on the files changed since the checked build. It
-keeps the new-test lint and freeze checks. When no files changed, it runs no extra static checks.
+Before mutation passes, it runs the packs' static checks and lint on the files changed since the tree of the latest
+passing static-checks statement, or the build tree if there is none. It keeps the new-test lint and freeze checks. When
+no files changed, it runs no extra static checks.
 
 - The check commands use the same frozen config, overrides and scripts as `static-checks`.
 - They run within mutation's own step deadline.
@@ -1211,18 +1212,22 @@ keeps the new-test lint and freeze checks. When no files changed, it runs no ext
   files.
 - A failure keeps mutation open for the builder.
 
-Mutation's passing evidence names the build tree used to select those checks. An older mutation statement without the
-checked-build evidence falls back to the build tree.
+Mutation's passing evidence names the tree used to select those checks. The checked tree is the latest passing
+mutation tree only when its evidence names the latest passing static-checks tree. Otherwise it is that static-checks
+tree, or the build tree if there is no passing static-checks statement. Missing or unreadable evidence counts as
+unchecked.
 
-When `review` or `second-opinion` passes, the core compares the tree with the latest passing build or mutation tree. A
-different tree reopens build and its scheduled checks before certification. A test that mutation added does not, alone,
+When `review` or `second-opinion` passes, or the owner accepts a second opinion that did not run, the core compares
+the tree with the checked tree. A different tree reopens build and its scheduled checks before certification. A test that mutation added does not, alone,
 reopen build.
 
 `verify` may still warn about stale build and static-checks patch IDs after mutation adds tests. Not built yet: the gate
 change that removes this warning.
 
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
-`mutation_static_failure_keeps_mutation_open_contract` and `review_pass_rechecks_a_tree_changed_since_build_contract` in
+`mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`,
+`review_pass_rechecks_a_tree_changed_since_build_contract` and
+`accepted_not_run_second_opinion_rechecks_changed_tree_contract` in
 [`core.rs`](../crates/adlc-conformance/tests/core.rs).
 
 #### Mutation: deadline

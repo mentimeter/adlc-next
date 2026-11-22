@@ -1455,15 +1455,20 @@ fn review_rebuild_needed(
     {
         return Ok(false);
     }
-    let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
-        return Ok(false);
-    };
-    if review.phase != adlc_review::state::Phase::Passed {
+    let accepted_not_run = step == "second-opinion"
+        && st.answers.iter().any(|answer| {
+            answer.question == "not-run-second-opinion"
+                && answer.text.trim().eq_ignore_ascii_case("continue")
+        });
+    let review = crate::second_opinion_step::load(dir, step).map_err(failure)?;
+    if !accepted_not_run
+        && !review.is_some_and(|review| review.phase == adlc_review::state::Phase::Passed)
+    {
         return Ok(false);
     }
     match (checked_tree(repo, st, true)?, head(&repo.top)?) {
         (Some(tree), Some(current)) => review_trees_differ(repo, st, &tree, &current),
-        _ => Ok(false),
+        _ => Ok(true),
     }
 }
 
@@ -1478,6 +1483,8 @@ fn checked_tree(
 ) -> Result<Option<String>, Refusal> {
     let mut mutation = None;
     let mut saw_mutation = false;
+    let mut static_tree = None;
+    let mut build = None;
     for (_, bytes) in adlc_evidence::read_chain(&repo.top, &st.run)
         .map_err(|e| Refusal::new("evidence", e.message, e.next))?
         .into_iter()
@@ -1488,21 +1495,40 @@ fn checked_tree(
         if statement.predicate.result != adlc_evidence::StepResult::Pass {
             continue;
         }
+        let step = statement.predicate.step.as_str();
+        if step != "build" && (!include_mutation || !matches!(step, "mutation" | "static-checks")) {
+            continue;
+        }
         let tree = statement
             .subject
             .first()
-            .map(|subject| subject.digest.git_tree.clone());
-        if include_mutation && statement.predicate.step == "mutation" && !saw_mutation {
+            .ok_or_else(|| {
+                Refusal::new(
+                    "evidence",
+                    format!("The passing {step} statement has no subject tree."),
+                    "Restore the original statement ref, then call done again.",
+                )
+            })?
+            .digest
+            .git_tree
+            .clone();
+        if include_mutation && step == "mutation" && !saw_mutation {
             saw_mutation = true;
-            mutation = tree.zip(mutation_static_base(repo, st, &statement));
-        } else if statement.predicate.step == "build" {
-            return Ok(match (tree, mutation) {
-                (Some(build), Some((tree, base))) if build == base => Some(tree),
-                (build, _) => build,
-            });
+            mutation = match mutation_static_base(repo, st, &statement) {
+                Ok(base) => base.map(|base| (tree, base)),
+                Err(()) => return Ok(None),
+            };
+        } else if include_mutation && step == "static-checks" && static_tree.is_none() {
+            static_tree = Some(tree);
+        } else if step == "build" && build.is_none() {
+            build = Some(tree);
         }
     }
-    Ok(None)
+    Ok(match (static_tree, mutation) {
+        (Some(checked), Some((tree, base))) if checked == base => Some(tree),
+        (Some(checked), _) => Some(checked),
+        (None, _) => build,
+    })
 }
 
 /// A legacy mutation statement does not prove its late files passed static checks.
@@ -1510,17 +1536,20 @@ fn mutation_static_base(
     repo: &Repo,
     st: &RunState,
     statement: &adlc_evidence::Statement,
-) -> Option<String> {
+) -> Result<Option<String>, ()> {
     use std::io::Read;
     use std::process::Stdio;
-    let entry = statement
+    let Some(entry) = statement
         .predicate
         .evidence
         .iter()
-        .find(|entry| entry.name == "mutation")?;
-    let hex = entry.digest.strip_prefix("sha256:")?;
+        .find(|entry| entry.name == "mutation")
+    else {
+        return Ok(None);
+    };
+    let hex = entry.digest.strip_prefix("sha256:").ok_or(())?;
     if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
+        return Err(());
     }
     let path = format!(
         "refs/adlc/evidence/{}/{}:sha256/{hex}",
@@ -1528,24 +1557,29 @@ fn mutation_static_base(
         st.run
     );
     let mut child = adlc_evidence::git_read_command(&repo.top)
-        .ok()?
+        .map_err(|_| ())?
         .args(["show", &path])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .map_err(|_| ())?;
     let mut bytes = Vec::new();
-    let read = child.stdout.take()?.take(65_537).read_to_end(&mut bytes);
-    let status = child.wait().ok()?;
+    let read = child
+        .stdout
+        .take()
+        .ok_or(())?
+        .take(65_537)
+        .read_to_end(&mut bytes);
+    let status = child.wait().map_err(|_| ())?;
     if read.is_err()
         || !status.success()
         || bytes.len() > 65_536
         || adlc_evidence::sha256(&bytes) != entry.digest
     {
-        return None;
+        return Err(());
     }
-    let value: Value = serde_json::from_slice(&bytes).ok()?;
-    value["staticCheckBase"].as_str().map(str::to_owned)
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    Ok(value["staticCheckBase"].as_str().map(str::to_owned))
 }
 
 fn review_trees_differ(
@@ -1585,15 +1619,18 @@ fn skip_current_reviews(
         if current.is_none() {
             current = head(&repo.top)?;
         }
-        let Some(current) = &current else { break };
+        let Some(current) = &current else {
+            return Ok(true);
+        };
         if review_trees_differ(repo, st, &review.to, current)? {
             break;
         }
         if !checked_build {
             // A recheck can restore an already-reviewed tree without checking it.
-            if let Some(checked) = checked_tree(repo, st, true)?
-                && review_trees_differ(repo, st, &checked, current)?
-            {
+            let Some(checked) = checked_tree(repo, st, true)? else {
+                return Ok(true);
+            };
+            if review_trees_differ(repo, st, &checked, current)? {
                 return Ok(true);
             }
             checked_build = true;
@@ -1757,7 +1794,7 @@ pub(crate) fn after_with_eval(
         // mutation starts, rather than relying on the earlier review to close.
         match (checked_build_tree(repo, st)?, head(&repo.top)?) {
             (Some(built), Some(current)) => review_trees_differ(repo, st, &built, &current)?,
-            _ => false,
+            _ => true,
         }
     } else {
         review_rebuild_needed(repo, st, &dir, step, &run.derived.steps)?
