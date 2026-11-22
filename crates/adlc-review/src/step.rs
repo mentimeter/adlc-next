@@ -508,11 +508,8 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             s.history
                 .iter()
                 .chain(&s.results)
-                .filter_map(|r| {
-                    r.model
-                        .split_once('/')
-                        .map(|(family, _)| family.to_string())
-                })
+                .filter(|r| r.model.contains('/'))
+                .map(|r| ctx.config.family_of(&r.model))
                 .collect::<Vec<_>>()
         });
         if families.is_empty() {
@@ -758,15 +755,19 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let findings = read_answer(ctx, state.round, &packet, &id)?;
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let same_family = model.as_ref().is_none_or(|model| {
-            model
-                .split_once('/')
-                .is_none_or(|(family, _)| family == builder.family)
+            !model.contains('/') || ctx.config.family_of(model) == builder.family
         });
+        // A family difference that rests on a virtual alias is assumed, not proven.
+        let assumed_family = !same_family
+            && model.as_ref().is_some_and(|model| {
+                ctx.config.is_virtual(model) || ctx.config.is_virtual(builder.model.as_str())
+            });
         state.results.retain(|r| r.id != id);
         state.results.push(run::ReviewResult {
             id,
             model: model.unwrap_or_else(|| "unknown".into()),
             same_family,
+            assumed_family,
             status: Status::Passed,
             findings,
             error: None,
@@ -1148,6 +1149,15 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                 "second-opinion-third-family"
             } else {
                 "reviewer-other-family"
+            }
+            .into(),
+        ]
+    } else if all.iter().any(|r| r.assumed_family) {
+        vec![
+            if kind == Kind::SecondOpinion {
+                "second-opinion-family-proof"
+            } else {
+                "reviewer-family-proof"
             }
             .into(),
         ]

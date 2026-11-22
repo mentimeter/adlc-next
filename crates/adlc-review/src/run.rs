@@ -24,6 +24,10 @@ pub struct ReviewResult {
     /// Same family as the builder for reviewers; same family as the reviewers
     /// for second-opinion.
     pub same_family: bool,
+    /// The family difference rests on a virtual alias (`models.virtualFamilies`),
+    /// so it is the owner's claim, not proof.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assumed_family: bool,
     pub status: Status,
     pub findings: Vec<Finding>,
     pub error: Option<String>,
@@ -236,11 +240,18 @@ pub fn run_second_opinion(
             Some(crate::scrub::evidence_text(&error)),
         ),
     };
+    // Second-opinion compares against reviewers, not the builder.
+    let same_family = reviewer_families.contains(&resolution.family);
+    let assumed_family = !same_family
+        && std::iter::once(&resolution.family)
+            .chain(reviewer_families)
+            .chain(std::iter::once(&builder.family))
+            .any(|family| config.is_virtual(family));
     Ok(ReviewResult {
         id: "second-opinion".into(),
         model: resolution.model.as_str().into(),
-        // Second-opinion compares against reviewers, not the builder.
-        same_family: reviewer_families.contains(&resolution.family),
+        same_family,
+        assumed_family,
         status,
         findings,
         error,
@@ -394,10 +405,13 @@ pub(crate) fn run_packet_variants(
                     Some(crate::scrub::evidence_text(&error)),
                 ),
             };
+            let assumed_family = !same_family
+                && (config.is_virtual(&model) || config.is_virtual(builder.model.as_str()));
             results.push(ReviewResult {
                 id: id.clone(),
                 model,
                 same_family,
+                assumed_family,
                 status,
                 findings,
                 error,

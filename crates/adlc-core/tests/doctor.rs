@@ -395,6 +395,42 @@ fn doctor_keeps_pins_and_shows_same_family_advice() {
 }
 
 #[test]
+fn doctor_marks_virtual_families_and_unused_prefixes() {
+    use adlc_models::stub::Stub;
+    let root = scratch_repo("doctor-virtual-families");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::write(root.join(".adlc/config.json"), r#"{"models":{"strengths":{"cheap":"acme/small","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt","spare"]}}"#).unwrap();
+    let stub = Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = |name: &str| {
+        text.lines()
+            .find(|line| line.starts_with(&format!("model {name}:")))
+            .unwrap()
+            .to_string()
+    };
+    let mark = "virtual family: counts as its own family, independence assumed";
+    let builder = line("builder");
+    assert!(
+        builder.starts_with("model builder: virt/mid (mid"),
+        "{builder}"
+    );
+    assert!(builder.contains(mark), "{builder}");
+    let reviewer = line("reviewer");
+    assert!(reviewer.contains("virt/frontier"), "{reviewer}");
+    assert!(reviewer.contains(mark), "{reviewer}");
+    assert!(!reviewer.contains("Only one family"), "{reviewer}");
+    let judge = line("judge");
+    assert!(!judge.contains(mark), "{judge}");
+    assert!(
+        text.contains("models: note: models.virtualFamilies lists spare, but no strength or pinned role uses a spare/ model."),
+        "{text}"
+    );
+    assert!(!text.contains("lists virt,"), "{text}");
+}
+
+#[test]
 fn doctor_names_fallback_when_catalogue_is_unavailable() {
     let root = scratch_repo("doctor-catalogue-failure");
     let stub = adlc_models::stub::Stub::start(vec![]);

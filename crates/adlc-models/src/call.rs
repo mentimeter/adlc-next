@@ -209,7 +209,7 @@ pub fn call_judge_with(
         fallback = candidate;
     }
     let mut from = fallback.clone();
-    from.family = first.model.family().into();
+    from.family = cfg.family(&first.model);
     from.model = first.model.clone();
     let log = spend.map(|path| path.with_file_name("log.jsonl"));
     if let Err(error) = record_fallback(provider, log.as_deref(), &from, &fallback, &switch_reason)
@@ -285,7 +285,7 @@ fn call_judge_once_with(
             source = JudgeSource::Fallback;
             note = None;
         } else {
-            resolution.family = model.family().into();
+            resolution.family = cfg.family(&model);
             resolution.model = model;
             resolution.strength = None;
             resolution.effort = None;
@@ -370,7 +370,7 @@ pub fn fallback_candidates(
         .map(|model| {
             let mut candidate = resolution.clone();
             candidate.model = model.clone();
-            candidate.family = model.family().into();
+            candidate.family = cfg.family(model);
             candidate
         })
         .collect();
