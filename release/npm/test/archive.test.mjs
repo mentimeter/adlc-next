@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +114,43 @@ test('archive refuses a manifest without exactly one named raw entry', (t) => {
   assert.notEqual(run(f).status, 0);
   assert.deepEqual(readdirSync(f.output), []);
 });
+
+test('archive rejects three valid checksum lines with a duplicated target and a missing target', (t) => {
+  const f = fixture(t);
+  const lines = f.manifest.trimEnd().split('\n');
+  lines[1] = lines[0];
+  writeFileSync(join(f.dist, 'SHA256SUMS'), `${lines.join('\n')}\n`);
+  const validHashes = spawnSync('shasum', ['-a', '256', '--check', '--strict', 'SHA256SUMS'], { cwd: f.dist, encoding: 'utf8' });
+  assert.equal(validHashes.status, 0, validHashes.stderr);
+  assert.notEqual(run(f).status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+  const source = readFileSync(script, 'utf8');
+  const guard = `awk -v name="$name" '$2 == name { n++ } END { exit n != 1 }' SHA256SUMS`;
+  assert.equal(source.split(guard).length, 2);
+  const mutant = join(f.root, 'without-name-check.sh');
+  writeFileSync(mutant, source.replace(guard, ':'));
+  const control = spawnSync('bash', [mutant, version, f.dist, join(f.root, 'mutant-output')], { encoding: 'utf8' });
+  assert.equal(control.status, 0, control.stderr);
+});
+
+for (const kind of ['missing-target', 'directory-target', 'symlink-target', 'symlink-manifest']) {
+  test(`archive explicitly rejects ${kind} before checksum validation`, (t) => {
+    const f = fixture(t);
+    const path = join(f.dist, kind === 'symlink-manifest' ? 'SHA256SUMS' : raw);
+    const original = readFileSync(path);
+    rmSync(path);
+    if (kind === 'directory-target') mkdirSync(path);
+    if (kind.startsWith('symlink-')) {
+      const external = join(f.root, 'external');
+      writeFileSync(external, original);
+      symlinkSync(external, path);
+    }
+    const result = run(f);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /must be a regular file and not a symlink/);
+    assert.deepEqual(readdirSync(f.output), []);
+  });
+}
 
 test('archive rejects a missing raw binary and an unsafe version', (t) => {
   const f = fixture(t);

@@ -112,6 +112,39 @@ for (const mutation of ['extra-file', 'missing-file', 'bad-checksum', 'duplicate
   });
 }
 
+for (const [kind, guard, replacement] of [
+  ['different-bytes', 'if a != b:', 'if False:'],
+  ['mode-0644', 'members[0].mode != 0o755', 'False'],
+  ['mode-4755', 'members[0].mode != 0o755', 'False'],
+  ['two-members', 'len(members) != 1 or ', ''],
+  ['non-regular', 'not members[0].isreg() or ', ''],
+]) {
+  test(`archive verifier rejects rehashed ${kind} and detects removal of its guard`, (t) => {
+    const f = fixture(t);
+    const built = run(f);
+    assert.equal(built.status, 0, built.stderr);
+    const verifier = join(root, 'release/verify-archives.py');
+    const valid = spawnSync('python3', [verifier, version, f.out, f.raw], { encoding: 'utf8' });
+    assert.equal(valid.status, 0, valid.stderr);
+    const path = join(f.out, `${name(targets[0])}.tar.gz`);
+    const make = spawnSync('python3', ['-c', `import io, sys, tarfile\nkind, path, raw = sys.argv[1:]\ndata = open(raw, 'rb').read()\nif kind == 'different-bytes': data = b'different'\nwith tarfile.open(path, 'w:gz') as tar:\n    info = tarfile.TarInfo('adlc-next')\n    info.mode = 0o644 if kind == 'mode-0644' else 0o4755 if kind == 'mode-4755' else 0o755\n    if kind == 'non-regular':\n        info.type = tarfile.SYMTYPE\n        info.linkname = 'elsewhere'\n        tar.addfile(info)\n    else:\n        info.size = len(data)\n        tar.addfile(info, io.BytesIO(data))\n    if kind == 'two-members':\n        extra = tarfile.TarInfo('extra')\n        extra.size = 1\n        tar.addfile(extra, io.BytesIO(b'x'))`, kind, path, join(f.raw, name(targets[0]))], { encoding: 'utf8' });
+    assert.equal(make.status, 0, make.stderr);
+    writeFileSync(join(f.out, 'SHA256SUMS'), targets.map((target) => {
+      const archive = `${name(target)}.tar.gz`;
+      return `${digest(readFileSync(join(f.out, archive)))}  ${archive}\n`;
+    }).join(''));
+    const raw = kind === 'non-regular' ? [] : [f.raw];
+    const rejected = spawnSync('python3', [verifier, version, f.out, ...raw], { encoding: 'utf8' });
+    assert.notEqual(rejected.status, 0, `accepted ${kind}`);
+    const source = readFileSync(verifier, 'utf8');
+    assert.equal(source.split(guard).length, 2, `guard changed: ${guard}`);
+    const mutant = join(f.temp, `mutant-${kind}.py`);
+    writeFileSync(mutant, source.replace(guard, replacement));
+    const control = spawnSync('python3', [mutant, version, f.out, ...raw], { encoding: 'utf8' });
+    assert.equal(control.status, 0, `guard-disabled ${kind}: ${control.stderr}`);
+  });
+}
+
 test('future release stages only the public archive artifact', () => {
   const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
   const release = workflow.split('\n  release:\n')[1].split('\n  npm-publish:\n')[0];

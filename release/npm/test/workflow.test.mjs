@@ -17,7 +17,7 @@ function job(name) {
   return lines.slice(start, next === -1 ? undefined : next).join('\n');
 }
 
-function runScript(t, step, env) {
+function runScript(t, step, env, transform = (script) => script) {
   const lines = workflow.split('\n');
   const start = lines.findIndex((line) => line === `  ${step}:`);
   assert.notEqual(start, -1, `missing workflow step ${step}`);
@@ -65,7 +65,7 @@ if (command === 'gh' && args[1] === 'view') {
   for (const target of (env.SETUP_FILES ?? '').split(' ').filter(Boolean)) {
     writeFileSync(join(temp, `adlc-next-${env.V}-${target}.sha256`), '');
   }
-  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script.join('\n')], {
+  const result = spawnSync('bash', ['-euo', 'pipefail', '-c', transform(script.join('\n'))], {
     cwd: temp,
     encoding: 'utf8',
     env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output'), RUNNER_TEMP: temp },
@@ -203,6 +203,20 @@ test('an existing draft with a raw or extra asset is not staged', (t) => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Unexpected asset/);
   assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
+});
+
+test('a newly created draft with an extra asset fails the post-upload asset check', (t) => {
+  const env = { V: '1.2.3', EXISTING_DRAFT: 'missing', EXTRA_ASSET: 'raw-binary' };
+  const result = runScript(t, 'release', env);
+  assert.notEqual(result.status, 0);
+  assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'create'));
+  assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'view' && call.includes('assets')));
+  const control = runScript(t, 'release', env, (script) => {
+    const guard = 'test "$actual" = "$expected"';
+    assert.equal(script.split(guard).length, 2);
+    return script.replace(guard, ':');
+  });
+  assert.equal(control.status, 0, control.stderr);
 });
 
 test('an existing draft gets its assets replaced on rerun', (t) => {

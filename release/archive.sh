@@ -27,11 +27,17 @@ cleanup() {
 trap cleanup EXIT
 (
   cd "$raw_dir"
-  test -f SHA256SUMS && test ! -L SHA256SUMS
+  if [[ ! -f SHA256SUMS || -L SHA256SUMS ]]; then
+    echo 'SHA256SUMS must be a regular file and not a symlink.' >&2
+    exit 1
+  fi
   test "$(wc -l < SHA256SUMS)" -eq "${#targets[@]}"
   for target in "${targets[@]}"; do
     name="adlc-next-$version-$target"
-    test -f "$name" && test ! -L "$name"
+    if [[ ! -f "$name" || -L "$name" ]]; then
+      echo "$name must be a regular file and not a symlink." >&2
+      exit 1
+    fi
     awk -v name="$name" '$2 == name { n++ } END { exit n != 1 }' SHA256SUMS
   done
   shasum -a 256 --check --strict SHA256SUMS
