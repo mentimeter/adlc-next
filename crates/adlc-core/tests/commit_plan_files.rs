@@ -466,9 +466,10 @@ fn draft_from_brief_shape_passes_plan_on_first_done() {
     assert_eq!(draft["signals"], signals["signals"]);
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        brief.contains("Record synthetic planning fields"),
+        !brief.contains("Record synthetic planning fields"),
         "{brief}"
     );
+    assert!(brief.contains("request.txt"), "{brief}");
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
     draft["title"] = json!("Synthetic plan");
     draft["request"]["text"] = json!("Record synthetic planning fields");

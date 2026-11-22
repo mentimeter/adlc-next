@@ -530,12 +530,15 @@ exec /bin/cat "$GH_RESPONSE"
             "the details ".repeat(300)
         ));
         assert!(brief.contains(issue.canonicalize().unwrap().to_str().unwrap()));
-        assert!(brief.contains("question per concern"), "{brief}");
+        assert!(brief.contains("Ask per concern"), "{brief}");
         assert!(
-            brief.contains("recommend existing behavior unless the request explicitly changes it, never an unsafe request as written"),
+            brief.contains(
+                "Recommend existing behavior unless explicitly changed, never unsafe work"
+            ),
             "{brief}"
         );
-        assert!(brief.contains("request cut at"), "{brief}");
+        assert!(!brief.contains("the details the details"), "{brief}");
+        assert!(brief.contains("request.txt"), "{brief}");
         assert!(adlc_core::steps::word_count(&brief) <= 300, "{brief}");
     }
 
@@ -594,7 +597,7 @@ fn planner_brief_asks_for_one_recommended_option() {
     let (mut model, _) = start("planning-recommended-brief");
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("exactly one recommended option"));
+    assert!(brief.contains("Recommend one option verbatim"));
     assert!(brief.contains("one-line reason"));
     assert!(brief.split_whitespace().count() <= 300);
 }
@@ -626,7 +629,7 @@ fn planner_brief_says_checks_may_quote() {
     let (mut model, _) = start("planning-quoted-checks-brief");
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(brief.contains("quotes allowed"), "{brief}");
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
 }
 
@@ -636,12 +639,12 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id, text, options, recommended, reason}",
-        "matching byte for byte",
-        "suggest a free-text answer",
-        "noChange true with specSection null",
-        "Done-when line N gets exactly one Check N: `<command>` line",
-        "checks must not repeat it or part of it",
+        "{id,text,options,recommended,reason}",
+        "Recommend one option verbatim",
+        "options:[]: suggest free-text answer",
+        "noChange:true, specSection:null",
+        "Done-when line N: one Check N runnable here",
+        "don't repeat any part in checks",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }
@@ -1441,11 +1444,12 @@ fn late_answer_at_approval_opens_the_change_path() {
     let reply = answer(&mut model, "D1", "TSV");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(!brief.contains("The owner answered"), "{brief}");
+    let change = std::fs::read_to_string(named_file(brief)).unwrap();
     assert!(
-        reply["dispatch"]["brief"]
-            .as_str()
-            .unwrap()
-            .contains("The owner answered `D1`: `TSV`")
+        change.contains("The owner answered `D1`: `TSV`"),
+        "{change}"
     );
     assert!(reply["questions"].is_null());
     let mut value = ticket(&model, &run);
@@ -1711,7 +1715,7 @@ fn planner_brief_says_the_core_runs_the_test_command() {
         reply["dispatch"]["brief"]
             .as_str()
             .unwrap()
-            .contains("The core runs the test command itself"),
+            .contains("Core runs the test command"),
         "{reply}"
     );
 }
@@ -2158,6 +2162,18 @@ fn invalid_models_config_refuses_start_with_the_fix() {
     );
 }
 
+/// The file a planner brief tells the planner to read in full.
+fn named_file(brief: &str) -> std::path::PathBuf {
+    let path = brief
+        .split_once("verbatim in `")
+        .unwrap_or_else(|| panic!("the brief names no file: {brief}"))
+        .1
+        .split_once('`')
+        .unwrap()
+        .0;
+    std::path::PathBuf::from(path)
+}
+
 fn start(label: &str) -> (Model, String) {
     let mut model = Model::builtin(label);
     let reply = model.one(Call::send_with(
@@ -2314,7 +2330,7 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
         .split_once("spec.md:")
         .expect("spec skeleton")
         .1
-        .split_once("End of spec.md.")
+        .split_once("End spec.")
         .expect("end of spec skeleton")
         .0
         .trim()
@@ -2366,7 +2382,11 @@ fn start_dispatches_the_planner() {
     assert!(reply["dispatch"]["model"].is_null());
     assert!(reply["dispatch"]["effort"].is_null());
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains(&run) && brief.contains("Export rows as text"));
+    assert!(brief.contains(&run) && !brief.contains("Export rows as text"));
+    assert_eq!(
+        std::fs::read_to_string(named_file(brief)).unwrap(),
+        "Export rows as text"
+    );
     assert!(brief.split_whitespace().count() <= 300);
 }
 
@@ -2436,19 +2456,9 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     let run = reply["run"].as_str().unwrap();
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
-    assert!(
-        brief.contains("request cut at") && brief.contains("full text in"),
-        "{brief}"
-    );
-    let path = std::path::PathBuf::from(
-        brief
-            .split("full text in `")
-            .nth(1)
-            .unwrap()
-            .split('`')
-            .next()
-            .unwrap(),
-    );
+    assert!(!brief.contains("cut at"), "{brief}");
+    assert!(!brief.contains("synthetic word"), "{brief}");
+    let path = named_file(brief);
     assert!(path.is_absolute(), "{brief}");
     assert_eq!(
         path.parent().unwrap().canonicalize().unwrap(),
@@ -2479,16 +2489,28 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
 }
 
 #[test]
-fn short_request_keeps_line_breaks_in_the_brief() {
+fn planner_brief_names_the_request_file_and_does_not_copy_it() {
+    let mut model = Model::builtin("planning-typical-request");
+    let request = format!("Build {}now", "synthetic requirement ".repeat(32));
+    assert_eq!(adlc_core::steps::word_count(&request), 66);
+    let reply = model.one(Call::send_with("start", json!({"request":request})));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(!brief.contains("synthetic requirement"), "{brief}");
+    assert!(!brief.contains("cut at"), "{brief}");
+    assert_eq!(std::fs::read_to_string(named_file(brief)).unwrap(), request);
+    assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+}
+
+#[test]
+fn short_request_keeps_line_breaks_in_its_file() {
     let mut model = Model::builtin("planning-short-request");
     let request = "  Export rows.\n\nKeep  these\r\nline breaks.  ";
     let reply = model.one(Call::send_with("start", json!({"request":request})));
-    assert!(
-        reply["dispatch"]["brief"]
-            .as_str()
-            .unwrap()
-            .contains(request),
-        "{reply}"
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(!brief.contains("Keep  these"), "{brief}");
+    assert_eq!(
+        std::fs::read(named_file(brief)).unwrap(),
+        request.as_bytes()
     );
 }
 
@@ -2519,7 +2541,8 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     let reply = answer(&mut model, followup["id"].as_str().unwrap(), change);
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains(change), "{brief}");
+    assert!(!brief.contains("Keep the header."), "{brief}");
+    assert_eq!(std::fs::read(named_file(brief)).unwrap(), change.as_bytes());
     assert!(brief.split_whitespace().count() <= 300);
     write(
         &mut model,
@@ -2575,16 +2598,9 @@ fn long_approval_change_is_preserved_in_private_dispatch_source() {
     let reply = answer(&mut model, &id, &change);
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
-    assert!(brief.contains("change cut at"), "{brief}");
-    let path = std::path::PathBuf::from(
-        brief
-            .split("full text in `")
-            .nth(1)
-            .unwrap()
-            .split('`')
-            .next()
-            .unwrap(),
-    );
+    assert!(!brief.contains("cut at"), "{brief}");
+    assert!(!brief.contains("synthetic change"), "{brief}");
+    let path = named_file(brief);
     assert!(path.is_absolute());
     assert_eq!(
         path.parent().unwrap().canonicalize().unwrap(),

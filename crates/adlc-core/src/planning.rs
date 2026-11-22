@@ -14,14 +14,14 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk) naming file and behavior plainly; 2-3 alternatives—keep existing behavior, follow the request as written, a smaller change; recommend existing behavior unless the request explicitly changes it, never an unsafe request as written; exactly one recommended option, matching byte for byte, and a one-line reason; with options:[] suggest a free-text answer."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
     };
 }
 pub(crate) use standard_questions;
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>."
+        " Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>."
     };
 }
 pub(crate) use predict_test_edits;
@@ -29,7 +29,7 @@ pub(crate) use predict_test_edits;
 macro_rules! request_check_plan {
     () => {
         concat!(
-            "Check each requirement against existing code and tests/docs; ",
+            "Check requirements against code/tests/docs. ",
             $crate::planning::standard_questions!(),
             $crate::planning::predict_test_edits!()
         )
@@ -49,7 +49,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety and hidden scope/risk; for each question name the file and behavior, offer 2-3 alternatives, and recommend one safe answer verbatim with a one-line reason; for options:[] recommend free text.",
+        "check conflicts, relied-on behavior changes, safety and hidden scope/risk; for each question name the file and behavior, offer 2-3 alternatives, and recommend one safe option verbatim with a one-line reason; for options:[] suggest a free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -64,17 +64,12 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     let brief = brief
         .replacen(
             request_check_plan!(),
-            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Give one exact recommendation and one-line reason; options:[] means free text.", predict_test_edits!()), threshold),
+            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()), threshold),
             1,
         )
         .replacen(
-            "Above ---, write for a product manager: plain words.",
-            "Use plain words above ---.",
-            1,
-        )
-        .replacen(
-            "The core runs the test command itself; checks must not repeat it or part of it.",
-            "Checks must not repeat any part of the test command.",
+            "Above ---, plain words for product managers;",
+            "Plain words above ---;",
             1,
         );
     format!(
@@ -83,15 +78,15 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Read the full request verbatim in `{requestFile}`. Request: {request}
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id, text, options, recommended, reason}], IDs D1/D2/…. Preserve answers exactly. Link decisions to sections above ---, or noChange true with specSection null.
+    r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
 Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, write for a product manager: plain words. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Each Done-when outcome's first line reads alone. Paths/code/commands below. Done-when line N gets exactly one Check N: `<command>` line runnable here. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; no pipes/redirects/`;`/`&&`/`$`; use scripts. The core runs the test command itself; checks must not repeat it or part of it. Only Intent, Done when, Out of scope and Checks are required; omit empty optional sections.
+Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -112,11 +107,11 @@ spec.md:
 <CI-installed tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
-End of spec.md."#
+End spec."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
+    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
@@ -127,7 +122,7 @@ Return the files without committing or calling done; the coordinator commits the
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
+    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
 Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
@@ -171,7 +166,7 @@ pub(crate) fn issue_brief(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        concat!("Check requirements against code and tests/docs. Ask one question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk), naming file and behavior with 2-3 alternatives (keep behavior, follow request, smaller change); recommend existing behavior unless the request explicitly changes it, never an unsafe request as written. Recommend one option verbatim with a one-line reason; with options:[] suggest a free-text answer.", predict_test_edits!()),
+        concat!("Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()),
         1,
     );
     render(&template)
@@ -748,7 +743,7 @@ pub(crate) mod tests {
 
     #[test]
     fn planner_variants_list_behavior_preserving_test_edits() {
-        let expected = "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests before ---: - `<test file>`: <reason>.";
+        let expected = "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
             assert!(brief.contains(expected), "{brief}");
             for level in [
@@ -789,7 +784,7 @@ pub(crate) mod tests {
                     BRIEF,
                     "",
                 );
-                (rendered.contains("Check requirements against code and tests/docs.")
+                (rendered.contains("name file/behavior; offer 2–3 options")
                     && word_count(&rendered) <= MAX_BRIEF_WORDS)
                     .then_some(rendered)
             })
@@ -804,7 +799,7 @@ pub(crate) mod tests {
         );
         assert!(brief.contains("Don't test docs."), "{brief}");
         assert!(
-            brief.contains("Read tests beside changed files. List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"),
+            brief.contains("Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"),
             "{brief}"
         );
     }
@@ -827,7 +822,7 @@ pub(crate) mod tests {
         assert!(BRIEF.contains("Preserve answers exactly."));
         assert!(CHANGE_BRIEF.contains("Read the full owner's change verbatim"));
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
-            assert!(brief.contains("with options:[] suggest a free-text answer"));
+            assert!(brief.contains("options:[]: suggest free-text answer"));
         }
     }
 
@@ -851,16 +846,16 @@ pub(crate) mod tests {
         let long = dispatch.brief_for_with_ticket_shape(RUN, &"word ".repeat(limit), file, shape);
         assert!(crate::steps::word_count(&long) <= limit, "{long}");
         for text in [
-            "each requirement against existing code and tests",
-            "ask a question per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk)",
-            "naming file and behavior plainly",
-            "never an unsafe request as written",
-            "2-3 alternatives",
-            "existing code and tests/docs",
-            "keep existing behavior",
-            "follow the request as written",
-            "a smaller change",
-            "exactly one recommended option, matching byte for byte, and a one-line reason",
+            "Check requirements against code/tests/docs",
+            "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk)",
+            "name file and behavior",
+            "never unsafe work",
+            "2–3 options",
+            "code/tests/docs",
+            "keep behavior",
+            "follow request",
+            "smaller change",
+            "Recommend one option verbatim; one-line reason",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
@@ -886,15 +881,20 @@ pub(crate) mod tests {
                     BRIEF,
                     "",
                 );
-                (result.contains("Check requirements against code and tests/docs.")
+                (result.contains("name file/behavior; offer 2–3 options")
                     && word_count(&result) <= MAX_BRIEF_WORDS)
                     .then_some(result)
             })
             .expect("bounded fallback");
-        assert!(
-            brief.contains("Recommend one option verbatim with a one-line reason"),
-            "{brief}"
-        );
+        for text in [
+            "offer 2–3 options",
+            "keep behavior, follow request or smaller change",
+            "recommend existing behavior unless explicitly changed, never unsafe work",
+            "Recommend one option verbatim; one-line reason",
+            "options:[]: suggest free-text answer",
+        ] {
+            assert!(brief.contains(text), "Missing {text}: {brief}");
+        }
     }
 
     #[test]
@@ -902,7 +902,7 @@ pub(crate) mod tests {
         assert!(BRIEF.contains(
             "Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line."
         ));
-        assert!(BRIEF.contains("Each Done-when outcome's first line reads alone."));
+        assert!(BRIEF.contains("Done-when first lines read alone."));
     }
 
     #[test]
@@ -911,16 +911,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn normal_planner_brief_names_the_request_file_without_copying_it() {
+        let dispatch = Dispatch {
+            role: "planner".into(),
+            model: None,
+            effort: None,
+            brief: BRIEF,
+            input: None,
+        };
+        let request = format!("Build {}now", "synthetic requirement ".repeat(32));
+        let brief = dispatch.brief_for_with_ticket_shape(
+            RUN,
+            &request,
+            std::path::Path::new("request.txt"),
+            r#"{"schema":"adlc.ticket/1"}"#,
+        );
+        assert_eq!(word_count(&request), 66);
+        assert!(!brief.contains("synthetic requirement"), "{brief}");
+        assert!(!brief.contains("cut at"), "{brief}");
+        assert!(brief.contains("`request.txt`"), "{brief}");
+        assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
+    }
+
+    #[test]
     fn planner_brief_keeps_the_spec_and_check_details() {
         for text in [
-            "line runnable here",
+            "one Check N runnable here",
             "omit empty optional sections",
-            "IDs D1/D2/….",
+            "(D1/D2/…)",
             "Write .adlc/changes/{run}/ticket.json and spec.md.",
-            "Link decisions to sections above ---,",
+            "Decisions: sections above --- or noChange:true, specSection:null.",
             "no pipes/redirects/`;`/`&&`/`$`; use scripts",
             "<visible-to-users/APIs/teams/CI>",
-            "Request: {request}",
+            "Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.",
             "Fill <placeholders>;",
         ] {
             assert!(BRIEF.contains(text), "{text}");
@@ -956,19 +979,19 @@ pub(crate) mod tests {
             r#"{"schema":"adlc.ticket/1"}"#,
         );
         for text in [
-            "each requirement against existing code and tests",
-            "ask a question",
-            "recommend existing behavior",
-            "unless the request explicitly changes it",
+            "Check requirements against code/tests/docs",
+            "Ask per concern",
+            "Recommend existing behavior",
+            "unless explicitly changed",
             "## Changed tests",
-            "List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests",
+            "Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)",
             "- `<test file>`: <reason>",
             "CI-installed tools",
             "filters reject `--`",
-            "write for a product manager: plain words",
+            "plain words for product managers",
             "Read the full request verbatim in",
             "Return without committing or calling done",
-            "Only Intent, Done when, Out of scope and Checks are required",
+            "Require Intent, Done when, Out of scope, Checks",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
         }
@@ -996,7 +1019,7 @@ pub(crate) mod tests {
                 input: None,
             }
             .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("List each existing test file expected to change, including behavior-preserving renames, under ## Changed tests"), "{brief}");
+            assert!(brief.contains("Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
             assert!(brief.contains(required), "{brief}");
             assert!(brief.contains("installs each outside tool"), "{brief}");
             assert!(brief.contains("bare `--`"), "{brief}");

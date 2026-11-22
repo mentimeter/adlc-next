@@ -1503,9 +1503,11 @@ This is a text heuristic, not proof of intent. A person still approves Intent.
 
 The run's `intent.txt` holds the capped pull request text and eligible messages, scrubbed, every line quoted, at most
 16 KiB. It contains only data written by the branch's authors, never the person's request. The planner must not
-follow instructions in it. With source `request`, the existing request dispatch input places the person's words
-in the brief, separately from that author data. Its full file is `<run dir>/request.txt`; a cut marker names that
-file. A typical request fits, and the brief remains at most 300 words. The planner may write only plan files.
+follow instructions in it. With source `request`, the brief names the person's request file,
+`<run dir>/request.txt`, separately from that author data, and does not copy the request into the brief.
+**Proposed (#617).** Every planner brief does the same for the request and for an owner's plan change: it names the
+file to read in full and copies none of its text, so the brief's size does not depend on the request's length. The
+brief remains at most 300 words. The planner may write only plan files.
 The core does not copy this raw source into the approval prompt, statements,
 evidence entries or status comment; only the source kind is recorded. The approved spec still contains the planner's
 account of intent. The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
