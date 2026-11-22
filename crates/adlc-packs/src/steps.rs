@@ -190,7 +190,7 @@ fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
 pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackError> {
     let mut limits = Limits {
         id: id.into(),
-        kind: if step == "static-checks" {
+        kind: if matches!(step, "static-checks" | "mutation-static-checks") {
             Kind::Static
         } else if matches!(id, "test" | "run-a" | "run-b")
             || id.starts_with("test-")
@@ -834,13 +834,15 @@ fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), Pa
         match check.run(ctx, step) {
             Ok(ran) if ran.passed() => {}
             Ok(ran) => {
-                crate::trace::cause(if step == "static-checks" {
-                    "static-check-failed"
-                } else if matches!(&check.source, CheckSource::Test) {
-                    "test-failed"
-                } else {
-                    "check-failed"
-                });
+                crate::trace::cause(
+                    if matches!(step, "static-checks" | "mutation-static-checks") {
+                        "static-check-failed"
+                    } else if matches!(&check.source, CheckSource::Test) {
+                        "test-failed"
+                    } else {
+                        "check-failed"
+                    },
+                );
                 let exit = match ran.exit {
                     Exit::Code(code) => format!("exit code {code}"),
                     Exit::Signal => "a signal".into(),
@@ -1119,6 +1121,52 @@ fn static_check_plan(
         lint,
         lint_checks,
     })
+}
+
+/// Check only files changed since build without replacing static-checks evidence.
+pub(crate) fn mutation_static_checks(
+    ctx: &Ctx,
+    base: &str,
+    changed: &mut changes::ChangeSnapshot<'_>,
+    paths: &[String],
+) -> Result<(), PackError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let frozen = Record::load(ctx.run_dir)?;
+    frozen.verify_at(ctx)?;
+    verify_config_freeze(ctx.top, ctx.run_dir)?;
+    let plan = static_check_plan(ctx.top, base, paths)?;
+    let report = crate::lint::run_files(ctx.top, changed, plan.lint, paths, Some(ctx.deadline))?;
+    let mut result = run_checks(ctx, "mutation-static-checks", plan.checks);
+    if let Some(message) = crate::lint::failure(&report) {
+        crate::trace::cause("lint-failed");
+        let message = if plan.lint_checks.is_empty() {
+            message
+        } else {
+            format!("{message}\nStatic checks: {}", plan.lint_checks.join(", "))
+        };
+        match &mut result {
+            Err(error) => {
+                error.message.push_str(&format!("\n{message}"));
+                if error.kind == crate::ErrorKind::Setup {
+                    error.kind = crate::ErrorKind::Other;
+                    error.cause = None;
+                    error
+                        .next
+                        .push_str("\nFix the lint findings as well, then call done.");
+                }
+            }
+            Ok(()) => {
+                result = Err(PackError::new(
+                    message,
+                    "Dispatch the mutation builder to fix the new tests, then call done.",
+                ));
+            }
+        }
+    }
+    frozen.verify_at(ctx)?;
+    result
 }
 
 fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {

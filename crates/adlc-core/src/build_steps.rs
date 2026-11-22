@@ -401,7 +401,7 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
     };
     if matches!(
         step,
-        "test-first" | "base-proof" | "build" | "static-checks"
+        "test-first" | "base-proof" | "build" | "static-checks" | "mutation"
     ) {
         if let Err(outcome) = statement_state(ctx, &mut pack) {
             return outcome;
@@ -435,6 +435,18 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         };
         // Fixed lifecycle fixtures do not emit statements. Real runs always
         // have checked signals, including their scheduled proof step.
+        if step == "mutation" && pack.built_tree.is_none() {
+            match crate::state::load_from_dir(ctx.state_dir, ctx.run) {
+                Ok(state) if state.signal_base.is_some() => {
+                    return Outcome::NotReady {
+                        message: "This run has no passing build statement for mutation.".into(),
+                        next: "Restore the passing build statement ref, or ask the owner to restart the run.".into(),
+                    };
+                }
+                Err(refusal) => return Outcome::Refused(refusal),
+                _ => {}
+            }
+        }
         if !matches!(step, "test-first" | "base-proof")
             && scheduled.is_some_and(|proof| pack.tests_required || proof.is_some())
             && pack.frozen_at.is_none()

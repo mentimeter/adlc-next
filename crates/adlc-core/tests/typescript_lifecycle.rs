@@ -457,45 +457,26 @@ fn mutation_added_type_error_is_refused_by_final_static_checks() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains(path));
     commit(&model.repo, path);
-    let refused = model.one(Call::send("done"));
-    assert_refusal(&refused, "not-ready");
-    let result_path = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/mutation/result.json"));
-    let result: Value = serde_json::from_slice(&std::fs::read(result_path).unwrap()).unwrap();
-    let survivors: Vec<_> = result["mutants"].as_array().unwrap().iter()
-        .filter(|m| m["outcome"] == "survived")
-        .map(|m| json!({"mutant":m["id"],"reason":"This synthetic test covers the selected boundary."}))
-        .collect();
-    assert!(!survivors.is_empty());
-    let notes = format!(".adlc/changes/{run}/mutation.json");
-    model.replay(vec![Call::write(
-        &notes,
-        json!({"schema":"adlc.mutation-notes/1","explanations":survivors}).to_string(),
-    )]);
-    commit(&model.repo, &notes);
-    let packet = model.one(Call::send("done"));
-    assert_eq!(packet["step"], "build", "{packet}");
-    let packet = model.one(Call::send("done"));
-    assert_eq!(packet["step"], "static-checks", "{packet}");
     let denied = model.one(Call::send("done"));
     assert_refusal(&denied, "not-ready");
     let message = denied["refusal"]["message"].as_str().unwrap();
     assert!(
-        message.contains("TS2322") && message.contains(path),
+        message.contains("typescript/typecheck")
+            && message.contains("TS2322")
+            && message.contains(path),
         "{denied}"
     );
-    assert_eq!(model.one(Call::send("next"))["step"], "static-checks");
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["step"], "mutation", "{next}");
+    assert_eq!(next["dispatch"]["role"], "builder", "{next}");
+    assert_eq!(model.one(Call::send("status"))["flail"]["count"], 1);
     assert!(
         adlc_evidence::read_chain(&model.repo, &run)
             .unwrap()
             .iter()
             .all(|(_, bytes)| {
-                serde_json::from_slice::<adlc_evidence::Statement>(bytes)
-                    .unwrap()
-                    .predicate
-                    .step
-                    != "certificate"
+                let statement: adlc_evidence::Statement = serde_json::from_slice(bytes).unwrap();
+                statement.predicate.step != "certificate" && statement.predicate.step != "mutation"
             })
     );
 }

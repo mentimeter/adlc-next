@@ -348,13 +348,10 @@ fn scenario_with_usage(
         commit(&repo.0);
         let failed = ask(&mut serve, "done");
         assert_eq!(failed["refusal"]["code"], "not-ready", "{failed}");
-        assert!(
-            failed["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("baseline syntaxCheck"),
-            "{failed}"
-        );
+        let message = failed["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains("Static check `rust/format`"), "{failed}");
+        assert!(message.contains("Static check `rust/clippy`"), "{failed}");
+        assert!(message.contains("tests/broken.rs"), "{failed}");
         assert!(
             adlc_evidence::read_chain(&repo.0, run)
                 .unwrap()
@@ -537,7 +534,15 @@ fn scenario_with_usage(
         ],
     ))
     .unwrap();
-    assert_eq!(evidence, ask(&mut serve, "status")["mutation"]);
+    let mut totals = evidence.clone();
+    let static_base = totals
+        .as_object_mut()
+        .unwrap()
+        .remove("staticCheckBase")
+        .unwrap();
+    let build = chain.iter().rfind(|s| s.predicate.step == "build").unwrap();
+    assert_eq!(static_base, build.subject[0].digest.git_tree);
+    assert_eq!(totals, ask(&mut serve, "status")["mutation"]);
     assert!(evidence["selected"].as_u64().unwrap() > 0);
     assert_eq!(evidence["run"], evidence["selected"]);
     assert_eq!(evidence["carriedOver"], 0);

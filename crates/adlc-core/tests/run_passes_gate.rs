@@ -2643,6 +2643,7 @@ fn scoped_review_open_with_checks(checks: Value) -> Run {
 
 fn scoped_mutation_open(checks: Value) -> Run {
     let scripted_check = checks["rust/format"] == "sh static-check.sh";
+    let scoped_check = checks["rust/format"] == "sh scope-static.sh {files}";
     let run = Run::open_with(
         true,
         json!({
@@ -2658,6 +2659,12 @@ fn scoped_mutation_open(checks: Value) -> Run {
             );
             if scripted_check {
                 repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
+            }
+            if scoped_check {
+                repo.commit(
+                    "scope-static.sh",
+                    "printf '%s\\n' \"$@\" >> .git/static-scopes\n",
+                );
             }
         },
     );
@@ -2677,8 +2684,8 @@ fn scoped_mutation_open(checks: Value) -> Run {
 
 #[cfg(unix)]
 #[test]
-fn mutation_added_clean_test_reopens_build_and_verifies() {
-    if fixture::isolated("mutation_added_clean_test_reopens_build_and_verifies") {
+fn mutation_added_clean_test_finishes_without_rebuilding() {
+    if fixture::isolated("mutation_added_clean_test_finishes_without_rebuilding") {
         return;
     }
     let run = scoped_mutation_open(Run::default_static_checks());
@@ -2686,15 +2693,23 @@ fn mutation_added_clean_test_reopens_build_and_verifies() {
         "tests/extra.rs",
         "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
     );
-    for step in ["build", "static-checks", "mutation", "review"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
     let chain = run.chain();
     for step in ["build", "static-checks", "mutation"] {
+        assert_eq!(
+            chain
+                .iter()
+                .filter(|(_, st)| st.predicate.step == step)
+                .count(),
+            1,
+            "{step}"
+        );
+    }
+    for step in ["mutation", "review"] {
         let statement = &chain
             .iter()
             .rfind(|(_, st)| st.predicate.step == step)
@@ -2703,71 +2718,216 @@ fn mutation_added_clean_test_reopens_build_and_verifies() {
         assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
     }
     let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    for step in ["build", "static-checks"] {
+        assert!(
+            text.contains(&format!("Missing or different patch id for `{step}`")),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
+    if fixture::isolated("mutation_added_test_does_not_reopen_build_after_second_opinion") {
+        return;
+    }
+    let mut run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo
+        .commit(".github/workflows/README.md", "# Workflow\n");
+    for step in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    let final_head = run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    run.models = Stub::start((0..3).map(|_| review_reply(json!([]))).collect());
+    for step in ["review", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    for step in ["build", "static-checks", "mutation"] {
+        assert_eq!(
+            chain
+                .iter()
+                .filter(|(_, st)| st.predicate.step == step)
+                .count(),
+            1,
+            "{step}"
+        );
+    }
+    assert_eq!(
+        chain
+            .iter()
+            .rfind(|(_, st)| st.predicate.step == "second-opinion")
+            .unwrap()
+            .1
+            .subject[0]
+            .digest
+            .git_commit,
+        final_head
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn mutation_rebuild_rounds_ask_owner_before_continuing() {
-    if fixture::isolated("mutation_rebuild_rounds_ask_owner_before_continuing") {
+fn review_does_not_trust_a_legacy_mutation_without_static_check_evidence() {
+    if fixture::isolated("review_does_not_trust_a_legacy_mutation_without_static_check_evidence") {
         return;
     }
     let run = scoped_mutation_open(Run::default_static_checks());
-    let add_test = |round: usize| {
-        run.repo.commit(
-            &format!("tests/round_{round}.rs"),
-            &format!(
-                "#[test]\nfn round_{round}() {{ assert_eq!(synthetic_answer::answer(), 42); }}\n"
-            ),
-        );
-    };
-    add_test(1);
-    for step in ["build", "static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-        assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let mut legacy = run
+        .chain()
+        .iter()
+        .rfind(|(_, st)| st.predicate.step == "mutation")
+        .unwrap()
+        .1
+        .clone();
+    let totals = json!({"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":0}).to_string();
+    let mut entry = adlc_evidence::put_evidence(
+        &run.repo.0,
+        &run.id,
+        adlc_evidence::EvidenceKind::TestOutput,
+        totals.as_bytes(),
+    )
+    .unwrap();
+    entry.name = "mutation".into();
+    legacy.predicate.evidence = vec![entry];
+    legacy.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, legacy, &adlc_evidence::Signer::Git).unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_static_checks_use_only_the_new_test_paths() {
+    if fixture::isolated("mutation_static_checks_use_only_the_new_test_paths") {
+        return;
     }
-    add_test(2);
-    let handover = run.call(&["done"]);
-    assert_eq!(handover["step"], "build", "{handover}");
-    assert_eq!(handover["waitingFor"], "owner", "{handover}");
-    let question = handover["questions"][0]["id"].as_str().unwrap();
-    assert!(question.starts_with("handover-"), "{handover}");
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
+    );
+    let log = run.repo.0.join(".git/static-scopes");
+    let before = std::fs::read_to_string(&log).unwrap();
+    run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let packet = run.call(&["done"]);
+    let after = std::fs::read_to_string(log).unwrap();
+    assert_eq!(after, format!("{before}tests/extra.rs\n"));
+    assert_eq!(packet["step"], "review", "{packet}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_static_scope_does_not_trust_the_built_cache() {
+    use sha2::{Digest, Sha256};
+    if fixture::isolated("mutation_static_scope_does_not_trust_the_built_cache") {
+        return;
+    }
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
+    );
+    let log = run.repo.0.join(".git/static-scopes");
+    let before = std::fs::read_to_string(&log).unwrap();
+    let text = "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+    run.repo.commit("tests/extra.rs", text);
+    let cache = run.dir().join("built.json");
+    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    built["files"].as_array_mut().unwrap().push(
+        json!({"path":"tests/extra.rs","sha256":format!("{:x}", Sha256::digest(text.as_bytes()))}),
+    );
+    std::fs::write(cache, built.to_string()).unwrap();
+    let packet = run.call(&["done"]);
     assert_eq!(
-        handover["questions"][0]["options"],
-        json!(["another round", "stop"])
+        std::fs::read_to_string(log).unwrap(),
+        format!("{before}tests/extra.rs\n")
     );
-    assert_eq!(run.call(&["done"])["refusal"]["code"], "waiting-for-owner");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| st.predicate.step != "certificate")
-    );
-    let resumed = run.call(&["answer", question, "another round"]);
-    assert_eq!(resumed["step"], "build", "{resumed}");
-    assert_eq!(resumed["waitingFor"], "agent", "{resumed}");
-    for step in ["static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
+    assert_eq!(packet["step"], "review", "{packet}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_static_checks_cannot_be_skipped_by_a_changed_built_cache() {
+    use sha2::{Digest, Sha256};
+    if fixture::isolated("mutation_static_checks_cannot_be_skipped_by_a_changed_built_cache") {
+        return;
     }
-    add_test(3);
-    let handover = run.call(&["done"]);
-    assert_eq!(handover["step"], "build", "{handover}");
-    assert_eq!(handover["waitingFor"], "owner", "{handover}");
-    assert_eq!(handover["questions"][0]["id"], question);
-    let stopped = run.call(&["answer", question, "stop"]);
-    assert_eq!(stopped["ok"], true, "{stopped}");
-    assert_eq!(run.call(&["status"])["status"], "stopped");
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+    );
+    let text = "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n";
+    run.repo.commit("src/lib.rs", text);
+    let cache = run.dir().join("built.json");
+    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    built["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["path"] == "src/lib.rs")
+        .unwrap()["sha256"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
+    std::fs::write(cache, built.to_string()).unwrap();
+    let denied = run.call(&["done"]);
+    assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
+    assert!(
+        denied.to_string().contains("synthetic-static-failure"),
+        "{denied}"
+    );
+    assert_eq!(run.call(&["next"])["step"], "mutation");
     assert!(
         run.chain()
             .iter()
-            .all(|(_, st)| st.predicate.step != "certificate")
+            .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_without_tree_change_runs_no_extra_static_checks() {
+    if fixture::isolated("mutation_without_tree_change_runs_no_extra_static_checks") {
+        return;
+    }
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
+    );
+    let log = run.repo.0.join(".git/static-scopes");
+    let before = std::fs::read_to_string(&log).unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(std::fs::read_to_string(log).unwrap(), before);
+    assert_eq!(packet["step"], "review", "{packet}");
 }
 
 #[test]
@@ -2785,6 +2945,26 @@ fn mutation_without_tree_change_does_not_reopen_build() {
             .count(),
         1
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_run_data_only_runs_no_extra_static_checks() {
+    if fixture::isolated("mutation_run_data_only_runs_no_extra_static_checks") {
+        return;
+    }
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
+    );
+    let log = run.repo.0.join(".git/static-scopes");
+    let before = std::fs::read_to_string(&log).unwrap();
+    run.repo.commit(
+        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(std::fs::read_to_string(log).unwrap(), before);
+    assert_eq!(packet["step"], "review", "{packet}");
 }
 
 #[test]
@@ -2897,6 +3077,50 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
     assert_eq!(recorded().lines().count(), before + 1);
 }
 
+#[test]
+fn second_opinion_without_fix_rechecks_a_change_committed_before_review() {
+    if fixture::isolated("second_opinion_without_fix_rechecks_a_change_committed_before_review") {
+        return;
+    }
+    let run = Run::open_with(
+        false,
+        json!({"command":"git --version"}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    let path = ".github/workflows/README.md";
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(path, "# Workflow\n");
+    for step in ["static-checks", "second-opinion"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    let final_head = run.repo.commit(path, "# Workflow\n\nCheck the change.\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    for step in ["build", "static-checks", "second-opinion"] {
+        let statement = &chain
+            .iter()
+            .rfind(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+    }
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn second_opinion_fix_breaking_static_check_is_refused() {
@@ -2962,6 +3186,133 @@ fn assert_final_static_refusal(run: &Run) {
         run.chain()
             .iter()
             .all(|(_, st)| st.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_without_fix_rebuilds_respect_the_review_round_limit() {
+    if fixture::isolated("review_without_fix_rebuilds_respect_the_review_round_limit") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    run.models = Stub::start((0..4).map(|_| review_reply(json!([]))).collect());
+    let change = |round: usize| {
+        run.repo.commit(
+            "src/lib.rs",
+            &format!("// Change {round}.\npub fn answer() -> u32 {{ 42 }}\n"),
+        );
+    };
+    change(1);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    change(2);
+    for step in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    change(3);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    change(4);
+    for step in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    assert_eq!(
+        handover["questions"][0]["id"], "handover-review",
+        "{handover}"
+    );
+    assert_eq!(
+        handover["questions"][0]["options"],
+        json!(["another round", "stop"])
+    );
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_rechecks_a_source_change_after_mutation_checked_its_test() {
+    if fixture::isolated("review_rechecks_a_source_change_after_mutation_checked_its_test") {
+        return;
+    }
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+    );
+    run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    run.repo.commit(
+        "src/lib.rs",
+        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_final_static_refusal(&run);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_without_fix_rechecks_a_static_failure_committed_before_review() {
+    if fixture::isolated("review_without_fix_rechecks_a_static_failure_committed_before_review") {
+        return;
+    }
+    let run = scoped_review_open_with_checks(
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+    );
+    run.repo.commit(
+        "src/lib.rs",
+        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert_final_static_refusal(&run);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_without_fix_rechecks_a_clean_change_committed_before_review() {
+    if fixture::isolated("review_without_fix_rechecks_a_clean_change_committed_before_review") {
+        return;
+    }
+    let run = scoped_review_open();
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "// Document the answer.\npub fn answer() -> u32 { 42 }\n",
+    );
+    for step in ["build", "static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "{packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    for step in ["build", "static-checks", "mutation", "review"] {
+        let statement = &chain
+            .iter()
+            .rfind(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+    }
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

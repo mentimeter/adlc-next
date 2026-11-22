@@ -12,6 +12,7 @@ use std::{collections::BTreeSet, io::Read, path::Path, process::Stdio, time::Ins
 #[cfg(test)]
 thread_local! {
     static PREPARATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NEW_TEST_PREPARATION_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LINT_DEADLINE_AFTER_READ: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
 }
 
@@ -23,11 +24,17 @@ pub(crate) fn set_lint_deadline_after_read(offset: Option<std::time::Duration>) 
 #[cfg(test)]
 pub(crate) fn reset_preparation_count() {
     PREPARATION_COUNT.with(|count| count.set(0));
+    NEW_TEST_PREPARATION_COUNT.with(|count| count.set(0));
 }
 
 #[cfg(test)]
 pub(crate) fn preparation_count() -> usize {
     PREPARATION_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn new_test_preparation_count() -> usize {
+    NEW_TEST_PREPARATION_COUNT.with(std::cell::Cell::get)
 }
 
 fn error(message: impl Into<String>) -> PackError {
@@ -144,8 +151,13 @@ pub(crate) fn prepare_new_tests(
         .iter()
         .map(|path| input(path.clone(), Vec::new(), None, packs))
         .collect::<Vec<_>>();
-    Ok(load(docs, &selectors, Some(deadline))?
-        .map(|(linter, known)| PreparedNewTests { linter, known }))
+    let prepared = load(docs, &selectors, Some(deadline))?
+        .map(|(linter, known)| PreparedNewTests { linter, known });
+    #[cfg(test)]
+    if prepared.is_some() {
+        NEW_TEST_PREPARATION_COUNT.with(|count| count.set(count.get() + 1));
+    }
+    Ok(prepared)
 }
 
 // Mutation refuses oversized tests even when a particular text rule would not apply.
