@@ -211,6 +211,41 @@ jobs:
             !dist/*.sha256
           if-no-files-found: error
 
+  archives:
+    needs: [plan, checksums]
+    if: needs.plan.outputs.full == 'true'
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: dist
+      - name: Build and verify the macOS arm64 archive
+        env:
+          V: ${{ needs.plan.outputs.version }}
+        run: |
+          bash release/archive.sh "$V" dist archives
+          (cd archives && shasum -a 256 --check SHA256SUMS.archives)
+          archive="archives/adlc-next-$V-aarch64-apple-darwin.tar.gz"
+          test "$(tar -tzf "$archive")" = adlc-next
+          unpack=$(mktemp -d "$RUNNER_TEMP/adlc-archive.XXXXXXXX")
+          trap 'rm -rf "$unpack"' EXIT
+          tar -xzf "$archive" -C "$unpack"
+          test "$(stat -f '%Lp' "$unpack/adlc-next")" = 755
+          cmp "$unpack/adlc-next" "dist/adlc-next-$V-aarch64-apple-darwin"
+          test "$("$unpack/adlc-next" --version)" = "adlc-next $V"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          path: archives/*
+          if-no-files-found: error
+
   # npm packages need all three binaries, so a pull request's Linux-only run stops at
   # checksums. npm-install and every publishing job depend on this job.
   npm-pack:
@@ -284,7 +319,7 @@ jobs:
           test "$(npx --no-install adlc-next --version)" = "adlc-next $V"
 
   release:
-    needs: [plan, npm-install, checksums]
+    needs: [plan, npm-install, checksums, archives]
     if: needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     environment: release
@@ -296,6 +331,10 @@ jobs:
         with:
           name: binaries
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: dist
       - name: Stage the verified binaries
         env:
           V: ${{ needs.plan.outputs.version }}
@@ -303,6 +342,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum -c --strict SHA256SUMS)
+          (cd dist && sha256sum -c --strict SHA256SUMS.archives)
           lookup_error="$RUNNER_TEMP/release-view-error"
           if draft=$(gh release view "v$V" --json isDraft --jq '.isDraft' 2> "$lookup_error"); then
             if [[ "$draft" != true ]]; then
