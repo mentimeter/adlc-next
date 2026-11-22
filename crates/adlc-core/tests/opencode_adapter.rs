@@ -1804,15 +1804,23 @@ fn slow_preflight_git(label: &str, delay: &str) -> (std::path::PathBuf, std::pat
         .output()
         .unwrap();
     let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
-    let dir = std::env::temp_dir().join(format!(
-        "adlc-slow-git-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = loop {
+        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "adlc-slow-git-{label}-{}-{}-{serial}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => break dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("cannot create slow git fixture {}: {error}", dir.display()),
+        }
+    };
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let marker = dir.join("delay-once");
     std::fs::write(&marker, []).unwrap();
@@ -1821,8 +1829,7 @@ fn slow_preflight_git(label: &str, delay: &str) -> (std::path::PathBuf, std::pat
         marker.display()
     );
     let git = dir.join("git");
-    std::fs::write(&git, script).unwrap();
-    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(&git, &script, 0o755);
     (dir, marker)
 }
 
@@ -1900,7 +1907,6 @@ struct StuckGit {
 #[cfg(unix)]
 impl StuckGit {
     fn new(discovery: bool) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, marker) = slow_preflight_git("stuck", "1");
         let real = std::process::Command::new("sh")
             .args(["-c", "command -v git"])
@@ -1926,12 +1932,10 @@ impl StuckGit {
         };
         let script =
             format!("#!/bin/sh\ncase \" $* \" in {trigger}\nesac\nexec \"{real}\" \"$@\"\n");
-        std::fs::write(dir.join("git"), script).unwrap();
-        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        support::write_executable(&dir.join("git"), &script, 0o755);
         Self { dir }
     }
     fn after_run_dir() -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, marker) = slow_preflight_git("stuck-after-run", "1");
         let real = std::process::Command::new("sh")
             .args(["-c", "command -v git"])
@@ -1961,12 +1965,10 @@ exec "{real}" "$@"
             dir.join("created-ref").display(),
             dir.join("pid").display()
         );
-        std::fs::write(dir.join("git"), script).unwrap();
-        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        support::write_executable(&dir.join("git"), &script, 0o755);
         Self { dir }
     }
     fn after_repair(late: bool) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, marker) = slow_preflight_git("stuck-after-repair", "1");
         let real = std::process::Command::new("sh")
             .args(["-c", "command -v git"])
@@ -1999,12 +2001,10 @@ exec "{real}" "$@"
             marker.display(),
             dir.join("pid").display()
         );
-        std::fs::write(dir.join("git"), script).unwrap();
-        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        support::write_executable(&dir.join("git"), &script, 0o755);
         Self { dir }
     }
     fn abort_read(trigger: &str, signal: bool) -> Self {
-        use std::os::unix::fs::PermissionsExt;
         let (dir, marker) = slow_preflight_git("abort-read", "1");
         let real = std::process::Command::new("sh")
             .args(["-c", "command -v git"])
@@ -2017,12 +2017,12 @@ exec "{real}" "$@"
             "exec /bin/sleep 20"
         };
         let script = format!(
-            "#!/bin/sh\ncase \" $* \" in\n *\" {trigger} \"*)\n  if /bin/rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; {abort}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+            "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*|*\" config --includes \"*) printf '%s\\n' \"$*\" >> \"{}\" ;; esac\ncase \" $* \" in\n *\" {trigger} \"*)\n  if /bin/rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; {abort}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+            dir.join("calls").display(),
             marker.display(),
             dir.join("pid").display()
         );
-        std::fs::write(dir.join("git"), script).unwrap();
-        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        support::write_executable(&dir.join("git"), &script, 0o755);
         Self { dir }
     }
     fn alive(&self) -> bool {
@@ -2121,12 +2121,24 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
 #[cfg(unix)]
 fn committed_start_repo(label: &str) -> std::path::PathBuf {
     let repo = scratch_repo(label);
-    let out = std::process::Command::new("git")
-        .current_dir(&repo)
-        .args(["commit", "--quiet", "--allow-empty", "-m", "Synthetic base"])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    // A successful start records evidence; keep it independent of any signing key.
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"}}"#,
+    )
+    .unwrap();
+    for args in [
+        &["add", ".adlc/config.json"][..],
+        &["commit", "--quiet", "-m", "Synthetic base"],
+    ] {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
     repo
 }
 
@@ -2152,7 +2164,9 @@ fn opencode_start_refuses_a_signaled_head_read() {
     };
     assert!(
         wrapper.dir.join("pid").exists(),
-        "HEAD read was not reached: {replies:?}"
+        "HEAD read was not reached: {replies:?}; wrapper {} calls: {}",
+        wrapper.dir.display(),
+        std::fs::read_to_string(wrapper.dir.join("calls")).unwrap_or_default()
     );
     assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
     assert_eq!(
