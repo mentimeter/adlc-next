@@ -2107,9 +2107,9 @@ The phase label is fixed for each step. It does not depend on which steps the ru
 
 | Label | Phase | Steps |
 |---|---|---|
-| `P1` | Plan | `plan`, `questions`, `premortem` |
+| `P1` | Plan | `plan`, `questions` |
 | `P2` | Approval | `plan-approval` |
-| `P3` | Failing tests | `test-first`, `base-proof` |
+| `P3` | Guardrails | `premortem`, `test-first`, `base-proof` |
 | `P4` | Build | `minimal`, `build` |
 | `P5` | Checks and review | `static-checks`, `mutation`, `review`, `second-opinion` |
 | `P7` | Pull request | `pull-request` |
