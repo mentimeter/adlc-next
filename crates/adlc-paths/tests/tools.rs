@@ -75,6 +75,49 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
 }
 
 #[test]
+fn branch_updates_are_reserved_for_the_person_and_release_updates_are_not() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    let mut failures = Vec::new();
+    for command in [
+        "adlc-next update main",
+        "adlc-next update vnext",
+        "adlc-next update v1.0 main",
+        "adlc-next --run T update some-branch",
+        "sh -c 'adlc-next update main'",
+        "env -i adlc-next update main",
+        "perl -e 'system(\"adlc-next\",\"update\",\"main\")'",
+        "node -e 'require(\"child_process\").execFileSync(\"adlc-next\",[\"update\",\"main\"])'",
+    ] {
+        match decide(&ctx, "bash", &json!({"command": command})) {
+            Decision::Deny { reason, next }
+                if reason
+                    == "Installing a branch build of adlc-next is reserved for the person."
+                    && next
+                        == "Ask the owner to run `adlc-next update <branch>` in their terminal." => {
+            }
+            other => failures.push(format!("{command}: {other:?}")),
+        }
+    }
+    for command in [
+        "adlc-next update",
+        "adlc-next update v0.1.0-alpha.6",
+        "adlc-next answer handover-build update",
+    ] {
+        if let Decision::Deny { reason, .. } = decide(&ctx, "bash", &json!({"command": command})) {
+            failures.push(format!("{command}: denied: {reason}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn planning_shell_requires_read_only_programs_in_every_command() {
     for step in ["questions", "plan-approval"] {
         let ctx = StepContext {

@@ -648,3 +648,474 @@ fn scrub_conformance_vectors_run_through_binary() {
         assert_eq!(reply["again"], expected, "{}", vector["id"]);
     }
 }
+
+/// `adlc-next update` against stub `gh` and `cargo` programs. The binary under test runs from a copy, so the
+/// copy is what update replaces.
+#[cfg(unix)]
+mod update {
+    use super::support::{BIN, write_executable};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::{Command, Output, Stdio};
+
+    const NEW_VERSION: &str = "9.9.9";
+    const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    const GH: &str = r#"#!/bin/sh
+printf '%s\n' "gh $*" >> "$UPDATE_LOG"
+F="$UPDATE_FIXTURES"
+case "$1" in
+api)
+  case "$2" in
+    *"/releases?per_page="*) cat "$F/releases.json" ;;
+    */releases/tags/*)
+      t="${2##*/}"
+      if [ -f "$F/tag-$t.json" ]; then cat "$F/tag-$t.json"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+    */commits/*) cat "$F/commit.json" ;;
+    *) echo "unexpected api $2" >&2; exit 1 ;;
+  esac ;;
+release)
+  dir=""; prev=""
+  for a in "$@"; do [ "$prev" = "--dir" ] && dir="$a"; prev="$a"; done
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = "--pattern" ]; then cp "$F/assets/$a" "$dir/" || exit 1; fi
+    prev="$a"
+  done ;;
+*) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+"#;
+
+    const CARGO: &str = r#"#!/bin/sh
+printf '%s\n' "cargo $*" >> "$UPDATE_LOG"
+if [ "$1" = "--version" ]; then echo "cargo 1.0.0"; exit 0; fi
+root=""; prev=""
+for a in "$@"; do [ "$prev" = "--root" ] && root="$a"; prev="$a"; done
+printf 'build env %s %s %s\n' "$ADLC_BUILD_BRANCH" "$ADLC_BUILD_COMMIT" "$ADLC_BUILD_COMMIT_TIME" >> "$UPDATE_LOG"
+mkdir -p "$root/bin" && cp "$UPDATE_FIXTURES/new-adlc-next" "$root/bin/adlc-next"
+"#;
+
+    const NEW_BINARY: &str = r#"#!/bin/sh
+case "$1" in
+  --version) echo "adlc-next 9.9.9" ;;
+  doctor) echo "new doctor ran" >> "$UPDATE_LOG"; echo OK ;;
+esac
+"#;
+
+    fn platform() -> &'static str {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "aarch64-apple-darwin"
+        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+            "x86_64-apple-darwin"
+        } else if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-musl"
+        } else {
+            "x86_64-unknown-linux-musl"
+        }
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    struct Bed {
+        root: PathBuf,
+        installed: PathBuf,
+        fixtures: PathBuf,
+        log: PathBuf,
+        original: Vec<u8>,
+    }
+
+    impl Bed {
+        fn new(name: &str) -> Self {
+            Self::at(name, "install")
+        }
+
+        fn at(name: &str, install: &str) -> Self {
+            let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+                .join(format!("update-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            let fixtures = root.join("fixtures");
+            for folder in [
+                root.join(install),
+                root.join("stubs"),
+                root.join("tmp"),
+                fixtures.join("assets"),
+            ] {
+                fs::create_dir_all(folder).unwrap();
+            }
+            let installed = root.join(install).join("adlc-next");
+            let original = fs::read(BIN).unwrap();
+            fs::copy(BIN, &installed).unwrap();
+            write_executable(&root.join("stubs/gh"), GH, 0o755);
+            write_executable(&root.join("stubs/cargo"), CARGO, 0o755);
+            write_executable(&fixtures.join("new-adlc-next"), NEW_BINARY, 0o755);
+            fs::write(
+                fixtures.join("commit.json"),
+                format!(r#"{{"sha":"{COMMIT}","commit":{{"committer":{{"date":"2026-11-22T19:33:02Z"}}}}}}"#),
+            )
+            .unwrap();
+            let bed = Self {
+                log: root.join("log"),
+                root,
+                installed,
+                fixtures,
+                original,
+            };
+            fs::write(&bed.log, "").unwrap();
+            bed
+        }
+
+        /// Publish `version` with the given assets, newest first in the release list.
+        fn releases(&self, releases: &[(&str, &[String])]) {
+            let json: Vec<String> = releases
+                .iter()
+                .map(|(version, assets)| {
+                    let assets: Vec<String> =
+                        assets.iter().map(|name| format!(r#"{{"name":"{name}"}}"#)).collect();
+                    let release = format!(
+                        r#"{{"tag_name":"v{version}","draft":false,"prerelease":true,"published_at":"2026-11-22T04:07:50Z","assets":[{}]}}"#,
+                        assets.join(",")
+                    );
+                    fs::write(self.fixtures.join(format!("tag-v{version}.json")), &release).unwrap();
+                    release
+                })
+                .collect();
+            fs::write(
+                self.fixtures.join("releases.json"),
+                format!("[{}]", json.join(",")),
+            )
+            .unwrap();
+        }
+
+        /// The archive layout: one `.tar.gz` holding `adlc-next`, listed in `SHA256SUMS`.
+        fn archive_release(&self, version: &str) -> Vec<String> {
+            let pack = self.root.join(format!("pack-{version}"));
+            fs::create_dir_all(&pack).unwrap();
+            write_executable(&pack.join("adlc-next"), NEW_BINARY, 0o755);
+            let name = format!("adlc-next-{version}-{}.tar.gz", platform());
+            let archive = self.fixtures.join("assets").join(&name);
+            let status = Command::new("tar")
+                .arg("-czf")
+                .arg(&archive)
+                .arg("-C")
+                .arg(&pack)
+                .arg("adlc-next")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let sum = sha256(&fs::read(&archive).unwrap());
+            fs::write(
+                self.fixtures.join("assets/SHA256SUMS"),
+                format!("{sum}  {name}\n"),
+            )
+            .unwrap();
+            vec![name, "SHA256SUMS".into()]
+        }
+
+        /// The older layout: a raw executable listed in `SHA256SUMS`.
+        fn raw_release(&self, version: &str) -> Vec<String> {
+            let name = format!("adlc-next-{version}-{}", platform());
+            fs::write(self.fixtures.join("assets").join(&name), NEW_BINARY).unwrap();
+            let sum = sha256(NEW_BINARY.as_bytes());
+            fs::write(
+                self.fixtures.join("assets/SHA256SUMS"),
+                format!("{sum}  {name}\n"),
+            )
+            .unwrap();
+            vec![name, "SHA256SUMS".into()]
+        }
+
+        fn command(&self, args: &[&str]) -> Command {
+            let mut command = Command::new(&self.installed);
+            command
+                .args(args)
+                .env_clear()
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.root.join("stubs").display()),
+                )
+                .env("HOME", &self.root)
+                .env("TMPDIR", self.root.join("tmp"))
+                .env("TZ", "UTC")
+                .env("LC_ALL", "C")
+                .env("UPDATE_LOG", &self.log)
+                .env("UPDATE_FIXTURES", &self.fixtures)
+                .current_dir(&self.root);
+            command
+        }
+
+        fn run(&self, args: &[&str]) -> Output {
+            self.command(args).stdin(Stdio::null()).output().unwrap()
+        }
+
+        /// Run on a terminal through `script`, typing `input`. `None` when `script` is missing.
+        fn run_on_terminal(&self, args: &[&str], input: &str) -> Option<Output> {
+            use std::io::Write;
+            if Command::new("script").arg("--version").output().is_err() {
+                eprintln!("skipped: terminal check needs script installed");
+                return None;
+            }
+            let mut command = Command::new("script");
+            if cfg!(target_os = "macos") {
+                command
+                    .args(["-q", "/dev/null"])
+                    .arg(&self.installed)
+                    .args(args);
+            } else {
+                let quoted = format!("'{}' {}", self.installed.display(), args.join(" "));
+                command.args(["-q", "-e", "-c", &quoted, "/dev/null"]);
+            }
+            let template = self.command(&[]);
+            command.env_clear().current_dir(&self.root);
+            for (key, value) in template.get_envs() {
+                if let Some(value) = value {
+                    command.env(key, value);
+                }
+            }
+            command.env("TERM", "dumb");
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            let output = child.wait_with_output().unwrap();
+            drop(stdin);
+            Some(output)
+        }
+
+        fn log(&self) -> String {
+            fs::read_to_string(&self.log).unwrap()
+        }
+
+        fn replaced(&self) -> bool {
+            fs::read(&self.installed).unwrap() == NEW_BINARY.as_bytes()
+        }
+
+        fn unchanged(&self) -> bool {
+            fs::read(&self.installed).unwrap() == self.original
+        }
+
+        fn temp_left(&self) -> Vec<String> {
+            fs::read_dir(self.root.join("tmp"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        }
+    }
+
+    fn stderr(output: &Output) -> String {
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    }
+
+    #[test]
+    fn without_a_terminal_update_installs_the_newest_release_and_runs_its_doctor() {
+        let bed = Bed::new("newest");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
+        let output = bed.run(&["update"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(bed.replaced());
+        let log = bed.log();
+        assert!(
+            log.contains(&format!("gh release download v{NEW_VERSION}")),
+            "{log}"
+        );
+        assert!(log.contains("new doctor ran"), "{log}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Installed adlc-next 9.9.9"));
+        assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
+    }
+
+    #[test]
+    fn a_named_release_installs_and_an_unknown_one_refuses() {
+        let bed = Bed::new("named");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let unknown = bed.run(&["update", "v8.0.0"]);
+        assert_eq!(unknown.status.code(), Some(1));
+        assert!(
+            stderr(&unknown).contains("No release v8.0.0"),
+            "{}",
+            stderr(&unknown)
+        );
+        assert!(bed.unchanged());
+        let named = bed.run(&["update", "v9.9.9"]);
+        assert_eq!(named.status.code(), Some(0), "{}", stderr(&named));
+        assert!(bed.replaced());
+    }
+
+    #[test]
+    fn the_older_raw_binary_layout_still_installs() {
+        let bed = Bed::new("raw");
+        let assets = bed.raw_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let output = bed.run(&["update", "v9.9.9"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(bed.replaced());
+    }
+
+    #[test]
+    fn a_checksum_mismatch_refuses_and_keeps_the_current_binary() {
+        let bed = Bed::new("checksum");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let name = &assets[0];
+        fs::write(
+            bed.fixtures.join("assets/SHA256SUMS"),
+            format!("{}  {name}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let output = bed.run(&["update", "v9.9.9"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("does not match its checksum"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(!bed.log().contains("new doctor ran"));
+        assert!(bed.temp_left().is_empty());
+    }
+
+    #[test]
+    fn a_release_without_a_download_for_this_computer_refuses() {
+        let bed = Bed::new("platform");
+        bed.releases(&[(
+            NEW_VERSION,
+            &[
+                "adlc-next-9.9.9-sparc-unknown-netbsd.tar.gz".into(),
+                "SHA256SUMS".into(),
+            ],
+        )]);
+        let output = bed.run(&["update", "v9.9.9"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("has no download for this computer"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn without_a_terminal_an_older_release_refuses() {
+        let bed = Bed::new("downgrade");
+        let assets = bed.archive_release("0.0.1");
+        bed.releases(&[("0.0.1", &assets)]);
+        let output = bed.run(&["update", "v0.0.1"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("is older than the installed adlc-next"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(!bed.log().contains("release download"));
+    }
+
+    #[test]
+    fn the_installed_release_is_not_installed_again() {
+        let bed = Bed::new("same");
+        let version = env!("CARGO_PKG_VERSION");
+        bed.releases(&[(version, &[])]);
+        let output = bed.run(&["update"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("is already installed"));
+        assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn an_npm_install_refuses_and_names_the_npm_command() {
+        let bed = Bed::at("npm", "node_modules/@mentimeter/adlc-next-darwin-arm64/bin");
+        let output = bed.run(&["update", "v9.9.9"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("came from npm"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(
+            stderr(&output).contains("npm install -g @mentimeter/adlc-next@9.9.9"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(bed.log().is_empty(), "{}", bed.log());
+    }
+
+    #[test]
+    fn without_a_terminal_a_branch_build_refuses_and_builds_nothing() {
+        let bed = Bed::new("branch-no-terminal");
+        let output = bed.run(&["update", "main"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr(&output).contains("needs a person at a terminal"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(!bed.log().contains("cargo"), "{}", bed.log());
+        assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn update_usage_errors_exit_two() {
+        let bed = Bed::new("usage");
+        for args in [
+            vec!["update", "a", "b"],
+            vec!["update", "--help"],
+            vec!["update", ""],
+            vec!["--session", "s", "update"],
+            vec!["--run", "T", "update", "main"],
+        ] {
+            assert_eq!(bed.run(&args).status.code(), Some(2), "{args:?}");
+        }
+        assert!(bed.log().is_empty());
+    }
+
+    #[test]
+    fn on_a_terminal_a_branch_build_asks_then_builds_the_commit_it_showed() {
+        let bed = Bed::new("branch-yes");
+        let Some(output) = bed.run_on_terminal(&["update", "main"], "maybe\nYES\n") else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)? This builds code that may not be reviewed. [y/N]"),
+            "{text}"
+        );
+        assert!(text.contains("Answer y or n."), "{text}");
+        let log = bed.log();
+        assert!(log.contains(&format!("--rev {COMMIT}")), "{log}");
+        assert!(
+            log.contains("--locked --git https://github.com/mentimeter/adlc-next"),
+            "{log}"
+        );
+        assert!(
+            log.contains(&format!("build env main {COMMIT} 1795375982")),
+            "{log}"
+        );
+        assert!(log.contains("new doctor ran"), "{log}");
+        assert!(bed.replaced(), "{text}");
+    }
+
+    #[test]
+    fn on_a_terminal_no_or_enter_builds_nothing() {
+        for (name, input) in [("branch-no", "No\n"), ("branch-enter", "\n")] {
+            let bed = Bed::new(name);
+            let Some(output) = bed.run_on_terminal(&["update", "main"], input) else {
+                return;
+            };
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("Nothing changed."), "{text}");
+            assert!(!bed.log().contains("cargo install"), "{}", bed.log());
+            assert!(bed.unchanged());
+        }
+    }
+}

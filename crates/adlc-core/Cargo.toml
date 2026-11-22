@@ -36,6 +36,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Authenticate exact signal-state bytes with the same SHA-256 used for evidence.
 sha2 = "0.10"
+# The local time zone for a branch build's `--version` line. Zone files keep current summer-time
+# rules in a POSIX TZ footer, which a small hand parser would get wrong.
+jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 [target.'cfg(unix)'.dependencies]
 # Open core-owned title records without following links or blocking on a replaced FIFO.

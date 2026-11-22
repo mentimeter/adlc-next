@@ -200,6 +200,7 @@ pub(crate) enum SigningDenial {
     Eval,
     Command,
     Stop,
+    BranchUpdate,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -294,6 +295,43 @@ fn dashboard_markers(text: &str) -> bool {
         dashboard |= matches!(word, "dashboard" | "dash");
     }
     program && dashboard
+}
+
+// `adlc-next update <branch>` replaces the core with an unreviewed build. Text that names the program and
+// `update` is reserved where the arguments cannot be read, even for a release tag.
+fn update_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut update = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        update |= word == "update";
+    }
+    program && update
+}
+
+/// `v` and a digit start a release tag, as in `adlc-next update`; any other argument names a branch.
+fn release_tag(text: &str) -> bool {
+    text.strip_prefix('v').is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    })
 }
 
 pub(crate) fn signing_markers(text: &str) -> bool {
@@ -1276,6 +1314,7 @@ fn signing_prefix_len(words: &[Word]) -> usize {
 #[derive(Default)]
 struct SigningRead {
     stop: bool,
+    branch_update: bool,
     variable_verb: bool,
     parse_error: bool,
     hidden_code: bool,
@@ -1300,7 +1339,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         let commands = match tokenise(command).and_then(split_commands) {
             Ok(commands) => commands,
-            Err(_) if signing_markers(command) || dashboard_markers(command) => {
+            Err(_)
+                if signing_markers(command)
+                    || dashboard_markers(command)
+                    || update_markers(command) =>
+            {
                 state.parse_error = true;
                 return true;
             }
@@ -1311,7 +1354,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         };
         let mut facts = SigningFacts {
             names: assigned_names(&commands),
-            markers: signing_markers(command) || dashboard_markers(command),
+            markers: signing_markers(command)
+                || dashboard_markers(command)
+                || update_markers(command),
             writes: signing_writes(&commands),
             values: literal_program_values(&commands),
         };
@@ -1510,7 +1555,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     let code = word.text.replace(['/', '\\'], " ");
                     let stop = stop_markers(&code) || dashboard_markers(&code);
                     state.stop |= stop;
-                    stop || signing_markers(&word.text)
+                    let update = update_markers(&code);
+                    state.branch_update |= update;
+                    stop || update || signing_markers(&word.text)
                 }
             }) {
                 return true;
@@ -1597,6 +1644,13 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         })
                 {
                     state.stop = true;
+                    return true;
+                }
+                // A release update is allowed; a branch build is reserved for the person.
+                if verb.first().is_some_and(|word| word.text == "update")
+                    && verb[1..].iter().any(|word| !release_tag(&word.text))
+                {
+                    state.branch_update = true;
                     return true;
                 }
                 args.iter().any(|word| word.text == "approve")
@@ -1712,6 +1766,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::VariableVerb
         } else if state.stop {
             SigningDenial::Stop
+        } else if state.branch_update {
+            SigningDenial::BranchUpdate
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {

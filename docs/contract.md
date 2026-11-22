@@ -1778,6 +1778,69 @@ not change the separate check of the PATH that doctor inherited.
 **Report skill.** Doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a `skill:` line.
 It prints `OK` only when the plugin and both skills are current.
 
+#### Update the core: `adlc-next update`
+
+`adlc-next update` replaces the running binary with a release or with a build of a branch. It works on macOS and
+Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-in that doctor checks.
+
+| Command | What it installs | Asks first |
+|---|---|---|
+| `adlc-next update` on a terminal | A release that the person picks from the three newest | Picker |
+| `adlc-next update` without a terminal | The newest release | No |
+| `adlc-next update v<version>` | That release | No |
+| `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
+
+- An argument that starts with `v` and a digit is a release tag. Any other argument names a branch.
+- "Newest" counts pre-releases. Drafts do not count.
+- Two arguments, an empty argument, `--session` or `--run` are usage errors. They exit two.
+
+**Releases.**
+
+- The picker shows the tag, `stable` or `pre-release`, the publish date and an `(installed)` mark. Up and down move.
+  Enter installs. Escape or `q` cancels, and nothing changes.
+- Update prefers the archive `adlc-next-<version>-<target>.tar.gz`, and accepts the raw `adlc-next-<version>-<target>`
+  when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
+- A `SHA256SUMS` file of the release must list the download, and the download must match it.
+- The new binary must report `adlc-next <version>` before it replaces anything.
+- When the chosen release is the installed release build, update says so and changes nothing.
+- Without a terminal, update refuses a release older than the installed one. A person on a terminal may pick it.
+
+**Branches.**
+
+- Update reads the branch's commit, then asks:
+  `Install adlc-next from branch <branch> at <short commit> (<time>)? This builds code that may not be reviewed. [y/N]`
+- `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
+- On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
+  after the answer changes nothing.
+- Without a terminal, update refuses and builds nothing. The agent's shell guard denies this form too (§8).
+
+**Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
+atomic, and doctor's pin stays valid. Then update runs the new binary's `doctor`. When doctor fails, update exits one
+and says that the new binary is installed.
+
+**Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
+
+| Situation | Next action |
+|---|---|
+| The binary is in an npm platform package, `@mentimeter/adlc-next-<platform>/bin/` | The `npm install -g` command, or for a branch, how to leave npm |
+| `gh` is missing, signed out or fails | Install `gh` or run `gh auth login` |
+| The release or the branch does not exist | Check the name |
+| No download for this computer | Pick another release, or build from source |
+| A checksum is missing or does not match | Retry or pick another release |
+| `cargo` is missing or the build fails | Install Rust with `rustup`, or fix the branch |
+| The installed folder is not writable | Make it writable, or install in a folder you own |
+| Windows | Build from source |
+
+**Version line.** A release build prints `adlc-next <version>`, as before. A branch build prints:
+
+`adlc-next <version> (<branch> <short commit>, <YYYY-MM-DD HH:MM> <zone>)`
+
+- The build stores the commit time. `--version` shows it in the local time zone of the person who runs it.
+- The zone label is the zone's name when it has letters, such as `CET`. Otherwise it is the offset, such as `GMT+1`.
+  When the time zone cannot be read, the time is in UTC and says `UTC`.
+- On a terminal, the short commit links to the commit page. When stdout is not a terminal, the commit URL follows on
+  the same line.
+
 #### Report a problem: `adlc-next report`
 
 `adlc-next report [--run ID]` shows the run of this branch, or the named run. It shows:
@@ -4609,6 +4672,14 @@ The live dashboard can stop a run. So agent tool calls cannot launch it interact
 
 - Literal `--once` and `--json` snapshots stay available in shell commands.
 - Inline code in another language that names the dashboard is denied, even with those flags.
+
+A branch build replaces the core with code that may not be reviewed. So agent tool calls cannot run
+`adlc-next update <branch>`.
+
+- The denial says "Installing a branch build of adlc-next is reserved for the person." Its next action asks the owner
+  to run the command in their terminal.
+- `adlc-next update` and `adlc-next update v<version>` stay allowed.
+- Inline code in another language that names `adlc-next` and `update` is denied, even with a release tag.
 
 #### Arguments to `adlc-next`
 

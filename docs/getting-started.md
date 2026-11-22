@@ -100,6 +100,12 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 
 </details>
 
+**Update later.** Run `adlc-next update` in a terminal and pick one of the newest releases. It checks the download,
+replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` installs a named release.
+
+To try a branch before it is released, run `adlc-next update main`, or give another branch name. It asks before it
+builds, and it needs Rust. The version line of a branch build names the branch, the commit and the commit time.
+
 ## 2. Set up signing and keys
 
 **Signing.** You sign each plan that you approve with your normal git signing key.
