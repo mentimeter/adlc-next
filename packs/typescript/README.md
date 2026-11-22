@@ -1,50 +1,57 @@
 # TypeScript pack
 
-The synthetic [test repository](../../conformance/packs/typescript/test-repo) has failing, passing, hollow and strong
-tests. Node 24 runs them with built-in type stripping; no test-runner package is needed. Results use exit codes only.
-This pack owns `.ts` and `.tsx`, not JavaScript. Both get mutants; the test repository runs only `.ts`.
-Node's type stripping does not run `.tsx`, so TSX has grammar-selection and generation checks only.
+The TypeScript pack lets the core check, lint and mutate TypeScript code. It owns `.ts` and `.tsx` files, not
+JavaScript. [`pack.json`](pack.json) lists its commands and file globs. The contract rules for every pack are in
+[contract 11.1](../../docs/contract.md#111-language-pack).
 
-## Tools
+## Install the tools
 
-Install Node 24. In the test repository, run:
+Install Node 24. In your repository, add TypeScript and `@types/node` as development dependencies:
 
 ```sh
-npm ci --ignore-scripts --no-audit --no-fund
-node --test test/passing.test.ts test/strong.test.ts
-node node_modules/typescript/bin/tsc --noEmit
+npm install --save-dev typescript @types/node
 ```
 
-Install TypeScript and `@types/node` as development dependencies in your repository and commit the lock file and a
-`tsconfig.json`. The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2.
-The default type check covers the project, so it can check relationships across files. The syntax command adds `--noCheck`.
+- Commit the lock file and a `tsconfig.json`.
+- If `adlc-next doctor` reports `pack-tools typescript: missing`, install the development dependencies from the
+  repository root. For example, run `npm ci`.
+- If a step refuses with `setup`, do the same, then call done. A `setup` refusal does not spend a try.
+- If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
-If doctor reports `pack-tools typescript: missing` or a step refuses with `setup`, install the repository's
-development dependencies from its root (for example, `npm ci`). Missing tools do not spend a try. Tell the owner
-if you cannot install them. The owner can reply `retry` after fixing setup if the run has handed over.
+The security lint needs no Node and no lint tool. It runs inside the core.
 
-The built-in security lint runs [lint.json](lint.json) in process, using the embedded grammars; it needs no Node or
-installed lint tool. It checks changed lines, not every pre-existing issue, and advice never fails the check.
-Shared text rules also check every changed file, including files this pack does not own. They cannot be replaced.
-adlc-lint ignores inline `oxlint-disable`/`eslint-disable` comments, which used to turn lint off for their lines or file, and lists them for reviewers.
-Blanket disable comments are refused. To suppress a specific rule, use a reasoned `adlc-lint-ignore` as described in
-the [lint guide](../../crates/adlc-lint/README.md#ignores). Every ignore goes to review. This is not a security audit;
-the guide names the rules' syntactic limits.
+## What the pack checks
 
-The core starts commands without a shell; the package manager can use a shell to run a script.
-`{files}` expands after splitting the command, with one argument per path,
-including paths with spaces. Commands without `{files}` run once for the whole project.
+| Step | Checks |
+|---|---|
+| `test-first` | The type check and the security lint on changed tests |
+| `static-checks` | The type check and the security lint |
+| `mutation` | The syntax check on the unmutated code, and on each mutant that fails the tests |
+
+- The default type check is `tsc --noEmit` on the whole project. So it can check relations across files.
+- The syntax check adds `--noCheck`. So a type-only failure in a mutant still counts as killed.
+- The core starts commands without a shell. The package manager can still use a shell to run a script.
+- `{files}` expands to one argument per changed file. The rules are in
+  [contract 11.1](../../docs/contract.md#static-checks).
 
 ## Repository settings
 
-In a monorepo, define a root `package.json` script named `typecheck:affected` to check affected packages. The pack
-prefers it at `test-first` and `static-checks` when its text and root package manager settings match the run's
-base commit. Otherwise it uses the default type check. A `pnpm-lock.yaml` at the run's base selects
-`pnpm run typecheck:affected`. Step instructions name a script, override or fallback when one applies.
-Doctor lists every check and compares against `HEAD`.
-Checking the script's text does not pin the files it reads. Security lint does not pick up a package script.
+### A package script for the type check
 
-Set your test command and, if needed, replace either static check in `.adlc/config.json`:
+In a monorepo, define a root `package.json` script named `typecheck:affected` that checks the affected packages.
+
+- The pack prefers it at `test-first` and `static-checks`.
+- It uses the script only when the script's text and the package manager settings match the run's base commit.
+  Otherwise it uses the default type check.
+- A `pnpm-lock.yaml` at the run's base selects `pnpm run typecheck:affected`.
+- Step instructions name the script, override or fallback when one applies.
+- `adlc-next doctor` lists every check and compares against `HEAD`.
+
+The exact rules are in [contract 11.1](../../docs/contract.md#package-scripts).
+
+### Overrides in `.adlc/config.json`
+
+Set your test command and, if needed, replace either static check:
 
 ```json
 {
@@ -55,30 +62,79 @@ Set your test command and, if needed, replace either static check in `.adlc/conf
 }
 ```
 
-An explicit override takes precedence over a package script preference. Unknown override keys are refused.
-The settings are frozen after `test-first`; choose the commands before that step.
+- An override takes precedence over a package script.
+- The core refuses unknown override keys.
+- The settings freeze after `test-first`. Choose the commands before that step.
+
+## Security lint
+
+The `security-lint` check runs the rules in [`lint.json`](lint.json) with the embedded grammars.
+
+- It checks changed lines, not every issue that was there before. Advice never fails the check.
+- Shared text rules check every changed file, including files that this pack does not own. They cannot be replaced.
+- Inline `oxlint-disable` and `eslint-disable` comments do not turn lint off for their lines or file. adlc-lint
+  ignores them and lists them for reviewers.
+- Blanket disable comments are refused.
+- To allow one finding, add a reasoned `adlc-lint-ignore`. The
+  [lint guide](../../crates/adlc-lint/README.md#ignores) gives the syntax. Every ignore goes to review.
+
+This lint is not a security audit. The lint guide names the syntactic limits of the rules. The exact rules are in
+[contract 11.3](../../docs/contract.md#113-lint-rules).
+
+## Write tests during mutation
+
+- Add stronger tests in new test files.
+- Or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
 ## Mutation data
 
-`typescript.wasm` and `tsx.wasm` are the unchanged `tree-sitter-typescript.wasm` and `tree-sitter-tsx.wasm`
-assets from [tree-sitter-typescript v0.23.2](https://github.com/tree-sitter/tree-sitter-typescript/releases/tag/v0.23.2),
-tag commit `f975a621f4e7f532fe322e13c4f79495e0a7b2e7`. Both grammars' MIT notice is in [LICENSE](LICENSE).
-The manifest lists TSX first; the first matching grammar wins.
+### The rules
 
-As with the [Rust pack](../rust/README.md), keep the upstream release bytes. This release has no published digest.
-The recorded SHA-256 values are in [grammars.sha256](grammars.sha256); verify them from this folder:
+[`rules.json`](rules.json) is data only. It holds these mutations:
+
+- comparison and equality swaps, `&&` and `||` swaps, and `??` to `||`
+- arithmetic, and decimal integer ±1
+- booleans and return values
+- removed `!`, and early returns replaced by `;`
+
+Rule facts that the data cannot show:
+
+- The integer queries use a text predicate. It skips floats, exponents, hex, binary, octal and bigint literals.
+- Integer and boolean rules match value expressions. They do not match type literals such as `type Port = 8080`.
+- A changed `.d.ts` file can still get mutants on runtime-looking declarations, such as an initializer.
+- The `??` rule replaces a whole binary expression with a parenthesized `||`.
+- The `??` rule skips a target that holds more than one `??`, also across lines.
+- A subexpression with one `??` inside a chain can still mutate. The parentheses keep the other `??` valid.
+- Every shipped query compiles on both grammars. A grammar-specific query must list `grammars`.
+
+### The grammars
+
+`typescript.wasm` and `tsx.wasm` are the unchanged `tree-sitter-typescript.wasm` and `tree-sitter-tsx.wasm` assets
+from [tree-sitter-typescript v0.23.2](https://github.com/tree-sitter/tree-sitter-typescript/releases/tag/v0.23.2).
+
+- The tag commit is `f975a621f4e7f532fe322e13c4f79495e0a7b2e7`.
+- The MIT notice of both grammars is in [LICENSE](LICENSE).
+- The manifest lists TSX first. The first matching grammar wins.
+- The pack tests check the checksums and the sandbox imports. The grammars get no filesystem or network access.
+
+Keep the upstream release bytes, as the [Rust pack](../rust/README.md) does. This release has no published digest.
+The recorded SHA-256 values are in [`grammars.sha256`](grammars.sha256). Verify them from this folder:
 
 ```sh
 shasum -a 256 -c grammars.sha256
 ```
 
-Both assets were rebuilt byte-for-byte from the release's complete source archive using
-[tree-sitter CLI v0.24.3](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.24.3)
-(`bdfe32402e85673bbc693216f0a6ef72c98bb665`) and Emscripten 3.1.64
-(SDK build `fd61bacaf40131f74987e649a135f1dd559aff60`). The upstream release workflow used this Emscripten
-version by default. The complete source archive's recorded SHA-256 is
-`2d324af0616a692cc6fcaea35442a816decb2ef0d05242953cb1feb15a5dc72d`.
-To repeat in an empty scratch folder with those tools installed:
+### Rebuild the grammars
+
+Both assets rebuild byte for byte from the release's complete source archive. The build uses:
+
+- [tree-sitter CLI v0.24.3](https://github.com/tree-sitter/tree-sitter/releases/tag/v0.24.3)
+  (`bdfe32402e85673bbc693216f0a6ef72c98bb665`)
+- Emscripten 3.1.64 (SDK build `fd61bacaf40131f74987e649a135f1dd559aff60`), the default of the upstream release
+  workflow.
+
+The source archive's SHA-256 is `2d324af0616a692cc6fcaea35442a816decb2ef0d05242953cb1feb15a5dc72d`.
+To repeat the comparison, install those tools and run this in an empty scratch folder:
 
 ```sh
 curl -fLO https://github.com/tree-sitter/tree-sitter-typescript/releases/download/v0.23.2/tree-sitter-typescript.tar.xz
@@ -92,19 +148,33 @@ cmp tree-sitter-typescript.wasm release-typescript.wasm
 cmp tree-sitter-tsx.wasm release-tsx.wasm
 ```
 
-Both comparisons passed. The pack tests check checksums and sandbox imports: no filesystem or network access.
-To update, repeat this comparison, preserve the licence, record provenance and digests, then run the workspace tests.
+To update the grammars:
 
-[rules.json](rules.json) is data only: comparison and equality swaps, `&&`/`||`, `??` to `||`, arithmetic,
-decimal integer ±1, booleans, return values, removed `!`, and early returns replaced by `;`.
-The integer queries use a text predicate to skip floats, exponents, hex, binary, octal and bigint literals.
-Integer and boolean rules match value expressions, not type literals such as `type Port = 8080`.
-A changed `.d.ts` can still get mutants on runtime-looking declarations, such as an initializer;
-declaration files are not excluded by their file name.
-Every shipped query compiles on both grammars; grammar-specific queries must list `grammars`.
+1. Repeat this comparison for the new release.
+2. Keep the licence.
+3. Record the provenance and the digests.
+4. Run the workspace tests.
 
-The engine reparses each mutant. The `??` rule replaces a whole binary expression with parenthesized `||`.
-It skips targets containing more than one `??`, including across lines. A single-operator subexpression
-inside a chain can still mutate, with parentheses keeping the remaining `??` valid at runtime.
-The hollow fixture leaves survivors; the strong fixture must kill every mutant. During mutation, add stronger
-tests in new test files, or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
+## Test it
+
+The synthetic [test repository](../../conformance/packs/typescript/test-repo) has a failing, a passing, a hollow and a
+strong test. The hollow test leaves survivors. The strong test must kill every mutant.
+
+- Node 24 runs the tests with built-in type stripping. No test-runner package is needed.
+- The test repository runs only `.ts` tests. Node's type stripping does not run `.tsx`.
+- So TSX has grammar-selection and mutant-generation checks only.
+- The fixture pins TypeScript 5.9.3 and `@types/node` 24.19.2.
+
+In the test repository, run:
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+node --test test/passing.test.ts test/strong.test.ts
+node node_modules/typescript/bin/tsc --noEmit
+```
+
+Then run the pack scenarios from the repository root:
+
+```sh
+cargo test -p adlc-packs
+```

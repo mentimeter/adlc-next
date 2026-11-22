@@ -15,6 +15,6 @@ The Linux binaries are static musl builds and do not require a particular libc.
 
 ## OpenCode adapter
 
-Reserved for the OpenCode shim in issue #13. This package currently supplies only the binary launcher.
+This package supplies only the binary launcher. Run `adlc-next doctor` to install the OpenCode plugin.
 
 Source and license: <https://github.com/mentimeter/adlc-next> (MIT).

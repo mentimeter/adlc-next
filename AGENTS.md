@@ -1,8 +1,8 @@
 # Instructions for agents
 
-This repository holds `@mentimeter/adlc`, a tool that takes a code change from request to reviewed pull request. It is
-being built as `adlc-next` until it replaces the existing tool. The design is in [`docs/contract.md`](docs/contract.md).
-Read the sections that your change touches before you write code.
+This repository holds `adlc-next`, a tool that takes a code change from request to reviewed pull request.
+[How it works](docs/how-it-works.md) explains the design. [The contract](docs/contract.md) holds the exact rules.
+Read the contract sections that your change touches before you write code.
 
 ## This repository will be public
 
@@ -24,7 +24,7 @@ Write every file, commit message, issue and pull request as if it were public to
 
 ## A red main
 
-- The CI session or whoever is free fixes open issues labelled `main-red`. See [the red-main rule](docs/decisions/red-main.md).
+- Whoever is free fixes open issues labelled `main-red`. See [a red main](CONTRIBUTING.md#a-red-main).
 - Stop merging unrelated changes while `main` is red. Fix or revert first.
 - If no fix merges within two hours, open a revert pull request for the commit that broke `main`. The owner merges with bypass.
 - Windows-only failures (`main-windows`) are a signal, not a block.
@@ -38,7 +38,13 @@ Write every file, commit message, issue and pull request as if it were public to
 - Errors name the next action for the reader.
 - The core holds all logic. Harness adapters only forward.
 
-## Writing
+## Writing docs
 
-Plain words, short sentences, active voice. Link a file or symbol when you name it. Do not restate in prose what a
-script or a test already enforces.
+- Follow [ASD-STE100](https://www.asd-ste100.org) as a guide: plain words, short sentences, one idea per sentence,
+  active voice. Use the same word for the same thing.
+- Keep paragraphs to three sentences. Prefer lists and tables. Put the main point first.
+- Write for a reader who has never seen this project. Define a term before you use it, or link the
+  [glossary](docs/glossary.md).
+- Describe the system as it is. No issue numbers, no history and no status markers in the docs. Git history and
+  issues keep the reasons.
+- Link a file or symbol when you name it. Do not restate in prose what a script or a test already enforces.
