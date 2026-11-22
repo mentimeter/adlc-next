@@ -365,6 +365,7 @@ mod unix {
         loop {
             if redraw {
                 let (rows, cols) = dimensions();
+                view.now = Some(now());
                 let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
@@ -409,7 +410,10 @@ mod unix {
             }
             if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
                 match super::super::collect(cwd, list, view.all, now()) {
-                    Ok(snapshot) => view.refresh(snapshot),
+                    Ok(mut snapshot) => {
+                        super::super::enrich_from_opencode(&mut snapshot);
+                        view.refresh(snapshot);
+                    }
                     Err(error) => view.message = format!("{} {}", error.message, error.next),
                 }
                 last_refresh = Instant::now();

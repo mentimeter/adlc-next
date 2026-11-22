@@ -2038,6 +2038,16 @@ current repository.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
+The live view ends with these lines, from top to bottom:
+
+1. A prompt line for search, a typed row number, a message or the first warning. It can be empty.
+2. The keys: `<N> runs | Enter to open | w wait | / find | a all | x stop | q quit`.
+3. `Last updated: <age>`. The age is the time since the last successful refresh, in whole units: `1 second`,
+   `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
+
+A screen of three rows drops the last line. A screen of one or two rows keeps only the keys, or the prompt when one
+row is all there is.
+
 | Key | Effect |
 |---|---|
 | Up and down, or `j` and `k` | Select a row. |
@@ -2060,8 +2070,8 @@ it scrolls, waiting runs stay at the top when space permits.
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Step and In step. Headers are capitalised.
-They are bold only on a capable terminal.
+**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Step, In step and Cost. Headers are
+capitalised. They are bold only on a capable terminal.
 
 **Width.**
 
@@ -2069,6 +2079,7 @@ They are bold only on a capable terminal.
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
+- Cost appears only when Request keeps at least seven cells, the width of its header.
 - Narrow terminals shorten Request first, then Repo. Then they drop In step, Step and `#`, in that order.
 - Repo and Request are cut at the end with `…`. In ASCII mode the mark is `~`.
 - The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
@@ -2161,6 +2172,17 @@ phase shows `P?`.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
 - Done rows never use the urgent yellow or red.
 
+**The Cost column.**
+
+- It shows `session.cost` in US dollars, rounded to cents, with a comma between thousands. An example is
+  `$1,200.43`.
+- It shows `N/A` when the cost is unknown. This includes a run without a session and a dashboard without an OpenCode
+  server.
+- The cells and the header are right-aligned. The widest cell sets the column width. The header takes at least four
+  cells.
+- It is the lifetime cost of the session that `--open` opens, as OpenCode reports it. It is not the run's cost.
+  `status` gives the run's usage.
+
 **Groups.**
 
 - Nonempty groups have dimmed titles with their counts. A blank line comes before each heading.
@@ -2210,8 +2232,35 @@ The fields follow these rules:
 - `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session.
 - `folder` is the worktree whose branch matches the run.
 - `open` is null without that folder or without a holder session.
-- Not built yet: the dashboard does not read an OpenCode server. So the server-only `gone`, `busy` and `cost` are
-  always null.
+- `gone`, `busy` and `cost` come from an OpenCode server. Without one, they are null. The rules follow.
+
+**OpenCode session data.** Session data is optional. Every failure leaves the fields null and the dashboard works as
+without a server.
+
+- The dashboard reads only the default registration file: `$XDG_STATE_HOME/opencode/service.json`, or
+  `$HOME/.local/state/opencode/service.json` when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME`
+  gives no file.
+- The file must be a regular file of at most 64 KiB. Its `url` must be `http://` with a loopback address and a port,
+  and no path, query or user. `localhost` means `127.0.0.1`. `pid` must be a positive integer.
+- The dashboard never starts a server and never reads the OpenCode database.
+- It sends the registered password only to that loopback address, with HTTP basic auth and the user `opencode`. It
+  never prints the password.
+- `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
+- For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
+  `_` and `-`, must not start with `-`, and must be at most 512 bytes.
+- It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot,
+  discovery included, share a 1.5 s limit. A reply over 1 MiB counts as no reply.
+
+The reply sets the fields:
+
+- A 200 reply with a `data` object sets `gone: false`.
+  - `cost` is `data.cost` when that is a finite number of zero or more.
+  - `busy` is true when `data.time.busy` is set and `data.time.idle` is absent or earlier. It is false when `idle`
+    is the same or later. It is null without `data.time.busy`.
+- A 404 reply with `_tag: "SessionNotFoundError"` sets `gone: true`. The other fields stay null.
+- Any other reply, or no reply, leaves all three fields null.
+
+The live view reads the server again on each refresh. `--open` does not read it.
 
 Paths follow these rules:
 

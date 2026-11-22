@@ -8,6 +8,7 @@ use std::{
 pub const TIME_YELLOW_AFTER: u64 = 20 * 60 * 1000;
 pub const TIME_RED_AFTER: u64 = 60 * 60 * 1000;
 pub const MAX_COLUMNS: usize = 1000;
+const REQUEST_MIN: usize = "Request".len();
 
 #[derive(Debug, Clone, Copy)]
 pub struct Style {
@@ -105,29 +106,51 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, progress and P label, elapsed.
-    pub cells: [usize; 7],
+    /// State, number, repo, branch, request, progress and P label, elapsed, cost.
+    pub cells: [usize; 8],
 }
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2)
+    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2, 4)
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, label: usize, number: usize, branch: usize, state: usize) -> Widths {
+fn layout_with(
+    cols: usize,
+    label: usize,
+    number: usize,
+    branch: usize,
+    state: usize,
+    cost: usize,
+) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = [state, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
-    // Reserve one separator for Request when there is room for it.
+    let mut cells = [
+        state,
+        number.max(3),
+        12,
+        branch.max(6),
+        0,
+        label.max(4),
+        12,
+        cost.max(4),
+    ];
+    // Reserve one separator for Request when there is room for it. Cost is
+    // optional, so it gives way before Request drops below its header width.
     cells[4] = cols.saturating_sub(occupied(&cells) + 1);
+    if cells[4] < REQUEST_MIN {
+        cells[7] = 0;
+        cells[4] = 0;
+        cells[4] = cols.saturating_sub(occupied(&cells) + 1);
+    }
     // Request gets the remaining space. Shorten Repo before dropping the
     // remaining columns; state and Branch are never shortened or dropped.
     while occupied(&cells) > cols && cells[2] > 0 {
         cells[2] -= 1;
     }
-    for index in [6, 5, 1] {
+    for index in [7, 6, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
         }
@@ -165,6 +188,24 @@ fn elapsed(age: u64) -> String {
     } else {
         format!("{}d {}h", secs / 86400, secs % 86400 / 3600)
     }
+}
+
+/// US dollars with thousands separators and cents, such as `$1,200.43`.
+/// Unknown, negative or non-finite amounts show `N/A`.
+pub fn cost_cell(cost: Option<f64>) -> String {
+    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < 1e15) else {
+        return "N/A".into();
+    };
+    let cents = (cost * 100.0).round() as u64;
+    let dollars = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (i, digit) in dollars.chars().enumerate() {
+        if i > 0 && (dollars.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("${grouped}.{:02}", cents % 100)
 }
 
 fn known_step(row: &Row) -> bool {
@@ -287,7 +328,22 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
-    let widths = layout_with(cols, label, number, branch, if style.emoji { 2 } else { 1 }).cells;
+    let cost = view
+        .runs
+        .iter()
+        .map(|row| width::display_width(&cost_cell(row.session.cost)))
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let widths = layout_with(
+        cols,
+        label,
+        number,
+        branch,
+        if style.emoji { 2 } else { 1 },
+        cost,
+    )
+    .cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -315,6 +371,7 @@ fn table_inner(
     let titles: Vec<String> = ["", "#", "Repo", "Branch", "Request", "Step", "In step"]
         .iter()
         .map(|s| (*s).into())
+        .chain([format!("{:>cost$}", "Cost")])
         .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
@@ -372,8 +429,9 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
                 step_cell(row, style),
                 clock,
+                format!("{:>cost$}", cost_cell(row.session.cost)),
             ];
-            let mut codes = [None; 7];
+            let mut codes = [None; 8];
             if style.color && !done {
                 codes[6] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")

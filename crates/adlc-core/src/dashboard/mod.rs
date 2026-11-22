@@ -2,6 +2,7 @@
 pub mod derive;
 pub mod keys;
 pub mod live;
+pub mod opencode;
 pub mod render;
 pub mod repos;
 pub mod view;
@@ -580,6 +581,14 @@ fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
         }
     }
     result
+}
+
+/// Add optional OpenCode session data when a compatible local server runs.
+/// Without one, the server-only session fields stay null.
+pub fn enrich_from_opencode(view: &mut Dashboard) {
+    if let Some(mut server) = opencode::Server::discover() {
+        opencode::enrich(&mut view.runs, &mut server);
+    }
 }
 
 /// A deterministic, unstyled 80-column table for embedded callers.

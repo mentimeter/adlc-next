@@ -166,7 +166,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 rest.iter().any(|arg| arg == "--all"),
                 now,
             ) {
-                Ok(view) => {
+                Ok(mut view) => {
+                    if open_number.is_none() {
+                        crate::dashboard::enrich_from_opencode(&mut view);
+                    }
                     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
                     if let Some(number) = open_number {
                         let Some(row) = view.runs.iter().find(|row| row.n == number) else {
