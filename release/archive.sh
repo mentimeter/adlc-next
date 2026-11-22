@@ -26,7 +26,7 @@ trap cleanup EXIT
 (
   cd "$raw_dir"
   awk -v name="$name" '$2 == name { n++ } END { exit n != 1 }' SHA256SUMS
-  shasum -a 256 --check SHA256SUMS
+  shasum -a 256 --check --strict SHA256SUMS
 )
 mkdir "$tmp/input"
 install -m 755 "$raw_dir/$name" "$tmp/input/adlc-next"

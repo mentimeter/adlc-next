@@ -90,6 +90,17 @@ test('archive cleans temporary files when tar fails', (t) => {
   assert.deepEqual(readdirSync(f.output), []);
 });
 
+test('archive rejects a malformed target checksum even when another checksum is valid', (t) => {
+  const f = fixture(t);
+  const other = Buffer.from('other release binary');
+  writeFileSync(join(f.dist, 'other-binary'), other);
+  const valid = `${createHash('sha256').update(other).digest('hex')}  other-binary\n`;
+  writeFileSync(join(f.dist, 'SHA256SUMS'), `${valid}not-a-hash  ${raw}\n`);
+  const result = run(f);
+  assert.notEqual(result.status, 0, `archive accepted malformed checksum:\n${result.stdout}\n${result.stderr}`);
+  assert.deepEqual(readdirSync(f.output), []);
+});
+
 test('archive refuses a manifest without exactly one named raw entry', (t) => {
   const f = fixture(t);
   writeFileSync(join(f.dist, 'SHA256SUMS'), f.manifest + f.manifest);
