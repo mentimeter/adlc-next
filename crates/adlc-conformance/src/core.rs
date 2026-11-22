@@ -20,12 +20,19 @@ use std::time::{Duration, Instant};
 pub const BIN_ENV: &str = "ADLC_NEXT_BIN";
 
 /// Starts test children without inherited provider settings or run overrides,
-/// with personal settings and repository registration disabled by default.
+/// with personal settings, repository registration and OpenCode discovery
+/// disabled by default.
 /// Set loopback provider fixtures explicitly on the returned command.
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env("ADLC_NEXT_SETTINGS", "");
     command.env("ADLC_NEXT_REPOS", "");
+    // A state folder that does not exist keeps a developer's running OpenCode
+    // server, found through its registration file there, out of test runs.
+    command.env(
+        "XDG_STATE_HOME",
+        std::env::temp_dir().join(format!("adlc-isolated-state-{}", std::process::id())),
+    );
     for name in [
         "AI_GATEWAY_API_KEY",
         "ADLC_JUDGE_URL",

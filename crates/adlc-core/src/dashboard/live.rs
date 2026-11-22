@@ -84,14 +84,14 @@ pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
 mod unix {
     use super::super::{
         keys::{Decoder, Key},
-        render,
+        opencode, render,
         view::{Action, View},
     };
     use super::*;
     use std::{
         io::{Read, Write},
         process::{Command, Stdio},
-        sync::{Arc, Mutex, MutexGuard},
+        sync::{Arc, Mutex, MutexGuard, mpsc},
         thread::{self, JoinHandle},
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
@@ -364,8 +364,39 @@ mod unix {
         let mut last_refresh = Instant::now();
         let mut input = io::stdin();
         let mut redraw = true;
+        // OpenCode data loads on a worker so a slow server cannot delay keys or redraws.
+        let mut known = std::collections::BTreeMap::new();
+        let start_loading = |rows: &[super::super::Row]| {
+            let ids = opencode::session_ids(rows);
+            let (sender, receiver) = mpsc::channel();
+            thread::Builder::new()
+                .name("dashboard-opencode".into())
+                .spawn(move || {
+                    let _ = sender.send(opencode::load(&ids));
+                })
+                .ok()
+                .map(|_| receiver)
+        };
+        let mut loading = start_loading(&view.dashboard.runs);
         'main: loop {
+            if let Some(receiver) = &loading {
+                match receiver.try_recv() {
+                    Ok(result) => {
+                        // No server clears the costs; a missed reply keeps the last known one.
+                        match result {
+                            Some(costs) => known.extend(costs),
+                            None => known.clear(),
+                        }
+                        opencode::apply(&mut view.dashboard.runs, &known);
+                        loading = None;
+                        redraw = true;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => loading = None,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
             if redraw {
+                view.now = Some(now());
                 let (rows, cols) = dimensions();
                 let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);
@@ -401,7 +432,11 @@ mod unix {
             }
             if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
                 match super::super::collect(cwd, list, view.all, now()) {
-                    Ok(snapshot) => view.refresh(snapshot),
+                    Ok(mut snapshot) => {
+                        opencode::apply(&mut snapshot.runs, &known);
+                        view.refresh(snapshot);
+                        loading = loading.or_else(|| start_loading(&view.dashboard.runs));
+                    }
                     Err(error) => view.message = format!("{} {}", error.message, error.next),
                 }
                 last_refresh = Instant::now();

@@ -1066,3 +1066,265 @@ fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
         assert_eq!(value, invalid.to_string_lossy().as_ref());
     }
 }
+
+mod opencode_data {
+    use super::*;
+    use adlc_core::dashboard::opencode;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    /// The registered process must exist, so the fakes register this test process.
+    fn pid() -> u64 {
+        u64::from(std::process::id())
+    }
+
+    fn secret() -> String {
+        format!("pw-{}-synthetic", std::process::id())
+    }
+
+    fn reply(status: &str, body: &Value) -> String {
+        let body = body.to_string();
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// A loopback server. `route` maps a path to a reply, or `None` to stay silent.
+    /// It returns the port and the request heads it saw.
+    fn fake(
+        route: impl Fn(&str) -> Option<String> + Send + 'static,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let seen = heads.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    head.push_str(&line);
+                    line.clear();
+                }
+                let path = head.split(' ').nth(1).unwrap_or("").to_owned();
+                seen.lock().unwrap().push(head);
+                match route(&path) {
+                    Some(text) => {
+                        let _ = stream.write_all(text.as_bytes());
+                    }
+                    None => std::thread::sleep(Duration::from_secs(3)),
+                }
+            }
+        });
+        (port, heads)
+    }
+
+    fn register(dir: &Path, port: u16, pid: u64, password: Option<&str>) -> PathBuf {
+        let file = dir.join("opencode/service.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut value = json!({"url":format!("http://127.0.0.1:{port}"),"pid":pid});
+        if let Some(password) = password {
+            value["password"] = json!(password);
+        }
+        std::fs::write(&file, value.to_string()).unwrap();
+        file
+    }
+
+    fn healthy(cost: f64) -> impl Fn(&str) -> Option<String> {
+        move |path| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":cost}})),
+                _ => reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"})),
+            })
+        }
+    }
+
+    #[test]
+    fn registration_accepts_only_loopback_http() {
+        let parse =
+            |url: &str| opencode::parse_registration(&json!({"url":url,"pid":1}).to_string());
+        for url in [
+            "http://127.0.0.1:4096",
+            "http://127.0.0.1:4096/",
+            "http://localhost:1",
+            "http://[::1]:4096",
+        ] {
+            assert!(parse(url).is_some(), "{url}");
+        }
+        for url in [
+            "https://127.0.0.1:4096",
+            "http://192.0.2.1:4096",
+            "http://example.test:4096",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:4096/base",
+            "http://user@127.0.0.1:4096",
+            "http://127.0.0.1:+80",
+            "http://::1:4096",
+        ] {
+            assert!(parse(url).is_none(), "{url}");
+        }
+        for text in [
+            r#"{"url":"http://127.0.0.1:4096"}"#,
+            r#"{"url":"http://127.0.0.1:4096","pid":0}"#,
+            r#"{"url":"http://127.0.0.1:4096","pid":1,"password":7}"#,
+        ] {
+            assert!(opencode::parse_registration(text).is_none(), "{text}");
+        }
+        let text = json!({"url":"http://127.0.0.1:4096","pid":1,"password":secret()}).to_string();
+        let shown = format!("{:?}", opencode::parse_registration(&text).unwrap());
+        assert!(!shown.contains(&secret()), "{shown}");
+    }
+
+    #[test]
+    fn registration_path_follows_xdg_state_home() {
+        let home = Path::new("/home/example");
+        let default = home.join(".local/state/opencode/service.json");
+        assert_eq!(
+            opencode::registration_path(None, Some(home)),
+            Some(default.clone())
+        );
+        assert_eq!(
+            opencode::registration_path(Some(""), Some(home)),
+            Some(default)
+        );
+        assert_eq!(
+            opencode::registration_path(Some("/state"), Some(home)),
+            Some(PathBuf::from("/state/opencode/service.json"))
+        );
+        assert_eq!(
+            opencode::registration_path(Some("relative"), Some(home)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_matching_server_gives_costs_and_gets_the_password() {
+        let (port, heads) = fake(healthy(1200.43));
+        let dir = support::scratch_repo("dashboard-opencode-load");
+        let file = register(&dir, port, pid(), Some(&secret()));
+        let ids = vec!["s1".to_owned(), "s2".to_owned()];
+        let costs = opencode::load_at(&file, &ids).unwrap();
+        assert_eq!(costs, [("s1".to_owned(), 1200.43)].into());
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 3);
+        assert!(
+            heads
+                .iter()
+                .all(|h| h.to_lowercase().contains("authorization: basic"))
+        );
+    }
+
+    #[test]
+    fn a_wrong_stopped_or_unlinked_server_gets_no_costs() {
+        let dir = support::scratch_repo("dashboard-opencode-refuse");
+        let (port, heads) = fake(healthy(1.0));
+        let ids = vec!["s1".to_owned()];
+        let other = register(&dir, port, pid() + 1, None);
+        assert_eq!(opencode::load_at(&other, &ids), None);
+        if Path::new("/proc/self").exists() {
+            let stale = register(&dir, port, u64::from(u32::MAX), Some(&secret()));
+            let before = heads.lock().unwrap().len();
+            assert_eq!(opencode::load_at(&stale, &ids), None);
+            assert_eq!(
+                heads.lock().unwrap().len(),
+                before,
+                "no request for a dead pid"
+            );
+        }
+        let target = register(&dir, port, pid(), None);
+        let link = dir.join("link.json");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert_eq!(opencode::load_at(&link, &ids), None);
+            let fifo = dir.join("fifo.json");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            assert_eq!(opencode::load_at(&fifo, &ids), None);
+        }
+        assert!(opencode::load_at(&target, &ids).is_some());
+    }
+
+    #[test]
+    fn a_failing_or_silent_server_leaves_costs_unknown_within_the_budget() {
+        let dir = support::scratch_repo("dashboard-opencode-fail");
+        let (port, _) = fake(|path| {
+            (path == "/api/info").then(|| reply("200 OK", &json!({"version":"2.0.0","pid":pid()})))
+        });
+        let file = register(&dir, port, pid(), None);
+        let ids: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+        let started = Instant::now();
+        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
+        assert!(
+            started.elapsed() < Duration::from_millis(2500),
+            "{:?}",
+            started.elapsed()
+        );
+
+        let (port, _) = fake(|path| {
+            Some(if path == "/api/info" {
+                reply("200 OK", &json!({"version":"2.0.0","pid":pid()}))
+            } else {
+                reply("500 Internal Server Error", &json!({"data":{"cost":9}}))
+            })
+        });
+        let file = register(&dir, port, pid(), None);
+        assert_eq!(opencode::load_at(&file, &ids), Some(Default::default()));
+    }
+
+    #[test]
+    fn cli_shows_cost_from_a_running_server_and_na_without_one() {
+        let (path, _, _) = fixture("dashboard-opencode-cli");
+        let open = snapshot(&path, false).runs[0].session.open.clone();
+        let wanted = format!("/api/session/{open}");
+        let (port, _) = fake(move |p| {
+            Some(match p {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p == wanted => reply("200 OK", &json!({"data":{"cost":1200.43}})),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let dashboard = |args: &[&str]| {
+            support::command()
+                .current_dir(&path)
+                .args(args)
+                .env("ADLC_NEXT_REPOS", "")
+                .env("HOME", &path)
+                .env("XDG_STATE_HOME", path.join("state"))
+                .env("COLUMNS", "160")
+                .output()
+                .unwrap()
+        };
+        let none = dashboard(&["dashboard", "--once"]);
+        assert!(
+            String::from_utf8_lossy(&none.stdout)
+                .lines()
+                .any(|l| l.ends_with(" N/A"))
+        );
+
+        register(&path.join("state"), port, pid(), Some(&secret()));
+        let table = dashboard(&["dashboard", "--once"]);
+        let text = String::from_utf8_lossy(&table.stdout);
+        assert!(table.status.success(), "{table:?}");
+        assert!(text.lines().next().unwrap().ends_with("Cost"), "{text}");
+        assert!(text.contains(" $1,200.43"), "{text}");
+        let json = dashboard(&["dashboard", "--json"]);
+        let value: Value = serde_json::from_slice(&json.stdout).unwrap();
+        assert_eq!(value["runs"][0]["session"]["cost"], json!(1200.43));
+        for output in [&table.stdout, &json.stdout, &table.stderr, &json.stderr] {
+            assert!(!String::from_utf8_lossy(output).contains(&secret()));
+        }
+    }
+}

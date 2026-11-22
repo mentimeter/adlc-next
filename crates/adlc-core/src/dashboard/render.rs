@@ -105,12 +105,17 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, phase, step, elapsed.
-    pub cells: [usize; 8],
+    /// State, number, repo, branch, request, phase, step, elapsed, cost.
+    pub cells: [usize; 9],
 }
 
+const REQUEST_MIN: usize = "Request".len();
+
+/// Costs at or above this are not plausible for one session and would widen the column.
+pub const MAX_COST: f64 = 1e9;
+
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 9, 4, if cols >= 60 { 3 } else { 2 }, 6, 2)
+    layout_with(cols, 9, 4, if cols >= 60 { 3 } else { 2 }, 6, 2, 4)
 }
 
 fn occupied(cells: &[usize]) -> usize {
@@ -124,9 +129,10 @@ fn layout_with(
     number: usize,
     branch: usize,
     state: usize,
+    cost: usize,
 ) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = [
+    let base = [
         state,
         number.max(3),
         0,
@@ -135,9 +141,21 @@ fn layout_with(
         phase.max(5),
         step.max(4),
         12,
+        cost.max(4),
     ];
-    // Drop columns only when they cannot fit even without Repo and Request;
-    // state and Branch are never shortened or dropped.
+    let mut cells = fit(base, cols);
+    // Cost is optional, so it gives way before Request drops below its header width.
+    if cells[4] < REQUEST_MIN {
+        let mut without_cost = base;
+        without_cost[8] = 0;
+        cells = fit(without_cost, cols);
+    }
+    Widths { cells }
+}
+
+/// Drop columns only when they cannot fit even without Repo and Request;
+/// state and Branch are never shortened or dropped.
+fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
     for index in [6, 7, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
@@ -146,7 +164,7 @@ fn layout_with(
     // Each of Repo and Request needs one separator when it has width.
     cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
     cells[4] = cols.saturating_sub(occupied(&cells) + 1);
-    Widths { cells }
+    cells
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
@@ -179,6 +197,24 @@ fn elapsed(age: u64) -> String {
     } else {
         format!("{}d {}h", secs / 86400, secs % 86400 / 3600)
     }
+}
+
+/// US dollars with thousands separators and cents, such as `$1,200.43`.
+/// Unknown, negative, non-finite or implausibly large amounts show `N/A`.
+pub fn cost_cell(cost: Option<f64>) -> String {
+    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < MAX_COST) else {
+        return "N/A".into();
+    };
+    let cents = (cost * 100.0).round() as u64;
+    let dollars = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (i, digit) in dollars.chars().enumerate() {
+        if i > 0 && (dollars.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("${grouped}.{:02}", cents % 100)
 }
 
 fn known_step(row: &Row) -> bool {
@@ -317,8 +353,15 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
+    let cost = view
+        .runs
+        .iter()
+        .map(|row| width::display_width(&cost_cell(row.session.cost)))
+        .max()
+        .unwrap_or(4)
+        .max(4);
     let state = if style.emoji { 2 } else { 1 };
-    let widths = layout_with(cols, phase, step, number, branch, state).cells;
+    let widths = layout_with(cols, phase, step, number, branch, state, cost).cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -348,6 +391,7 @@ fn table_inner(
     ]
     .iter()
     .map(|s| (*s).into())
+    .chain([format!("{:>cost$}", "Cost")])
     .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
@@ -432,8 +476,9 @@ fn table_inner(
                 phase_cell(row, style),
                 step_cell(row),
                 clock,
+                format!("{:>cost$}", cost_cell(row.session.cost)),
             ];
-            let mut codes = [None; 8];
+            let mut codes = [None; 9];
             if style.color && !done {
                 codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")

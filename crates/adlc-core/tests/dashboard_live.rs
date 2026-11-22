@@ -304,10 +304,9 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
         .unwrap();
     assert!(selected.starts_with("\x1b[7m*"), "{screen:?}");
     assert!(selected.contains("feature/selected"), "{screen:?}");
-    assert!(
-        screen.lines().last().unwrap().starts_with("9 runs"),
-        "{screen:?}"
-    );
+    let footer: Vec<_> = screen.lines().rev().take(2).collect();
+    assert!(footer[1].starts_with("9 runs"), "{screen:?}");
+    assert!(footer[0].starts_with("Last"), "{screen:?}");
     assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 9));
 
     // Count terminal rows, not just newlines: both branches wrap at 10 cells.
@@ -368,7 +367,11 @@ fn styled_wrapping_rows_keep_selection_waiting_footer_and_screen_height() {
                 "{screen:?}"
             );
             assert!(
-                visible(lines.last().unwrap()).0.starts_with("9 runs"),
+                visible(lines[lines.len() - 2]).0.starts_with("9 runs"),
+                "{screen:?}"
+            );
+            assert!(
+                visible(lines.last().unwrap()).0.starts_with("Last"),
                 "{screen:?}"
             );
             assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 9));
@@ -487,6 +490,46 @@ fn an_oversized_branch_does_not_scroll_the_selection_off_screen() {
 }
 
 #[test]
+fn footer_lists_keys_then_last_updated() {
+    let mut view = sample();
+    let style = Style::detect(false, true, true, None, None);
+    view.now = Some(view.dashboard.now + 5 * 60 * 1000 + 59_000);
+    let screen = view.draw(120, 30, style);
+    let lines: Vec<_> = screen.split("\r\n").collect();
+    assert_eq!(
+        lines[lines.len() - 2],
+        "12 runs | Enter to open | w wait | / find | a all | x stop | q quit"
+    );
+    assert_eq!(lines[lines.len() - 1], "Last updated: 5 minutes");
+    assert!(!screen.contains("up/down"), "{screen:?}");
+    view.now = None;
+    assert!(
+        view.draw(120, 30, style)
+            .ends_with("Last updated: 0 seconds")
+    );
+    assert!(view.draw(120, 3, style).lines().count() <= 3);
+    assert!(!view.draw(120, 3, style).contains("Last updated"));
+}
+
+#[test]
+fn age_text_uses_whole_units() {
+    use adlc_core::dashboard::view::age_text;
+    for (ms, text) in [
+        (0, "0 seconds"),
+        (1_000, "1 second"),
+        (30_999, "30 seconds"),
+        (60_000, "1 minute"),
+        (5 * 60_000, "5 minutes"),
+        (3_600_000, "1 hour"),
+        (2 * 3_600_000 + 59 * 60_000, "2 hours"),
+        (86_400_000, "1 day"),
+        (3 * 86_400_000, "3 days"),
+    ] {
+        assert_eq!(age_text(ms), text);
+    }
+}
+
+#[test]
 fn filters_search_all_and_quit() {
     let mut view = sample();
     view.handle(Key::Char('w'));
@@ -526,7 +569,7 @@ fn stop_asks_below_the_table_and_names_the_selected_run() {
     let screen = view.draw(100, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     assert!(
-        lines[lines.len() - 2].starts_with("Stop #2 in example on topic/2? y/n:"),
+        lines[lines.len() - 3].starts_with("Stop #2 in example on topic/2? y/n:"),
         "{screen:?}"
     );
     type_text(&mut view, "y");
@@ -604,7 +647,7 @@ fn stop_question_keeps_the_typed_answer_visible_on_narrow_screens() {
     type_text(&mut view, "ye");
     let screen = view.draw(60, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
-    let prompt = lines[lines.len() - 2];
+    let prompt = lines[lines.len() - 3];
     assert!(prompt.ends_with("? y/n: ye"), "{prompt:?}");
     assert!(
         prompt.starts_with("Type y or n, then press Enter. Stop #1"),
@@ -782,11 +825,11 @@ fn search_filters_as_you_type_and_escape_clears_every_filter() {
 }
 
 #[test]
-fn footer_lists_arrows_and_j_k_still_move() {
+fn footer_hides_arrows_and_j_k_still_move() {
     let mut view = sample();
     let screen = view.draw(200, 30, plain_style());
     let footer = screen.split("\r\n").last().unwrap();
-    assert!(footer.contains("| up/down |"), "{footer:?}");
+    assert!(!footer.contains("up/down"), "{footer:?}");
     assert!(!footer.contains("j/k"), "{footer:?}");
     view.handle(Key::Char('j'));
     assert_eq!(view.selected().unwrap().n, 2);
