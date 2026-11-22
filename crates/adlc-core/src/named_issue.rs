@@ -219,11 +219,13 @@ impl Reference<'_> {
 }
 
 fn origin(top: &std::path::Path) -> Option<String> {
-    let output = adlc_evidence::git_read_command(top)
-        .ok()?
-        .args(["remote", "get-url", "origin"])
-        .output()
-        .ok()?;
+    let output = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .ok()?
+            .args(["remote", "get-url", "origin"]),
+        &[],
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }

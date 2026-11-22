@@ -1250,9 +1250,28 @@ The eval owner counts toward that budget only if its 120 s deadline exceeds the 
 A `done` that only settles a pending eval-owner question gets 130 s.
 The pull-request step and the first existing-work host read get 600 s.
 **Proposed (#362).** A `start` that reads a named issue allows up to 20 s for `gh` before the judge window.
-A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. Git's network calls
-have no separate timeout. This does not change the step's check budget.
-Other operations keep their 10 s limit.
+**Proposed (#455).** A phased `start` (§7.3) first sends 20 s for discovery and preflight. Only when it fetches a named
+issue, it sends 25 s before `gh`, then 20 s for the following Git reads. Only when a judge runs, it sends the judge
+window plus 10 s. Each frame restarts the adapter timer. The core stops and reaps an in-scope read-only Git child at
+five seconds before the latest frame expires, leaving time for refusal and cleanup: 15 s in each Git frame, 20 s in
+the issue frame, and the judge window plus 5 s in the judge frame. Reads disable optional Git locks. A timeout refuses
+`start-git-timeout`, names the step and limit, and asks for `git status` and another `start`. It removes the new run
+folder, state and new local evidence refs under the failed-start cleanup rules below. A completed `.gitignore` repair
+stays committed, and its pending marker stays until a later `start` checks the tree and clears it; the retry does not
+commit the repair twice.
+
+The deadline does not cover `.gitignore` repair `add` and commit (killing them can leave an index lock), signing,
+or object and ref writes (they must not be interrupted). Failed-start cleanup is unbounded because it must run to the
+end. The temporary attribute-index write and its following reads are unbounded because they share a write operation.
+The long-lived `cat-file --batch` reader is disabled while a Git deadline is active; after publication or during
+cleanup it has no such deadline. Only the direct Git child is killed: Git-started processes, including fsmonitor and
+credential helpers, may continue. Eval settlement and custom step callbacks are outside the Git deadline because they
+can write or sign. File-system operations and process creation are not bounded by this deadline. The named issue's `gh`
+retains its separate enforced 20 s deadline.
+
+A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. A phased `start`
+clears its Git deadline there; Git's network calls have no separate timeout. Cleanup or other unbounded work may exceed
+the adapter's window. This does not change the step's check budget. Other operations keep their 10 s limit.
 
 If the final judge attempt times out, the core refuses with `judge-timeout`, names the limit, and points to
 `models.roles.judge`. A timeout on the preferred attempt can still fall back if there is time left. A `start`
@@ -1839,10 +1858,15 @@ Every request carries an `id` and the harness session id. Every final reply carr
 
 **Proposed (#418).** The adapter sends `"replyBudget": true` on each request. After preflight, an operation
 that reaches a model call or long check may send one line with the same `id` and `replyTimeoutMs` before its
-final reply. Before publication to `origin`, `start` or `done` may send one line with the same fields and
-`"phase": "publication"`. No other operation may send this phase, and a phase without `replyTimeoutMs` is invalid.
-The adapter starts a new timer when it receives a limit. A check limit cannot follow a publication limit. Only the oldest
-pending request runs a timer. Short operations and requests without opt-in send only the final reply.
+final reply. **Proposed (#455).** The adapter also sends `"replyPhases": true`; only `start` with both flags sends
+the phased limits above, with `"stage": "git"`, `"issue"` or `"judge"` on every work frame. A staged work frame
+may follow another work frame. An unmarked work frame may appear only once and cannot follow another work frame.
+Old adapters omit `replyPhases` and keep the original single work frame and timing; old cores ignore the flag and
+send unmarked frames as before. Before publication to `origin`, `start` or `done` may send one line with the same
+fields and `"phase": "publication"`, without `stage`. No other operation may send this phase. A stage and phase on
+the same line, an unknown stage, or either field without `replyTimeoutMs` is invalid. No work or second publication
+frame may follow a publication frame. The adapter starts a new timer for each valid limit; only the oldest pending
+request runs a timer. Short operations and requests without `replyBudget` send only the final reply.
 
 **Proposed (#510).** When the oldest request misses its limit, the adapter keeps the core. It rejects a `tool-before`
 and applies the outage rule of §8. Its rejection says the core is still running and names the operation, a retry,

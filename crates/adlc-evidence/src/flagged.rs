@@ -32,10 +32,11 @@ fn read_autocrlf(command: impl Fn() -> Result<Command, Error>) -> Result<bool, E
                 command.env(key, value);
             }
         }
-        let output = command
-            .args(["config", scope, "--includes", "--get", "core.autocrlf"])
-            .output()
-            .map_err(failure)?;
+        let output = crate::git_output(
+            command.args(["config", scope, "--includes", "--get", "core.autocrlf"]),
+            &[],
+        )
+        .map_err(failure)?;
         if output.status.success() {
             value = matches!(
                 output.stdout.to_ascii_lowercase().as_slice(),
@@ -91,11 +92,13 @@ fn compare_index(
         if !metadata.is_dir() || !disk.join(".git").exists() {
             return Ok(metadata.is_dir());
         }
-        let output = command
-            .current_dir(&disk)
-            .args(["rev-parse", "--verify", "--end-of-options", "HEAD"])
-            .output()
-            .map_err(failure)?;
+        let output = crate::git_output(
+            command
+                .current_dir(&disk)
+                .args(["rev-parse", "--verify", "--end-of-options", "HEAD"]),
+            &[],
+        )
+        .map_err(failure)?;
         return Ok(output.status.success() && output.stdout.trim_ascii_end() == oid.as_bytes());
     }
     let content = match mode {
@@ -117,10 +120,8 @@ fn compare_index(
         "120000" if cfg!(windows) && metadata.is_file() => std::fs::read(disk).map_err(failure)?,
         _ => return Ok(false),
     };
-    let output = command
-        .args(["cat-file", "blob", oid])
-        .output()
-        .map_err(failure)?;
+    let output =
+        crate::git_output(command.args(["cat-file", "blob", oid]), &[]).map_err(failure)?;
     if !output.status.success() {
         return Err(failure(String::from_utf8_lossy(&output.stderr).trim()));
     }

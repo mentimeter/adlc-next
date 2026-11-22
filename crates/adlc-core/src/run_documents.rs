@@ -316,8 +316,8 @@ pub(crate) fn repair_for_start(
         adlc_evidence::git_publish_command(&repo.top)
             .map_err(|e| Refusal::new("run-documents-write", e.message, e.next))
     };
-    let attributes = git()?
-        .args([
+    let attributes = adlc_evidence::git_output(
+        git()?.args([
             "-c",
             "core.fsmonitor=false",
             "check-attr",
@@ -325,9 +325,10 @@ pub(crate) fn repair_for_start(
             "filter",
             "--",
             ".gitignore",
-        ])
-        .output()
-        .map_err(|e| refused(format!("Cannot inspect .gitignore attributes: {e}.")))?;
+        ]),
+        &[],
+    )
+    .map_err(|e| refused(format!("Cannot inspect .gitignore attributes: {e}.")))?;
     let fields: Vec<_> = attributes.stdout.split(|b| *b == 0).collect();
     if !attributes.status.success()
         || fields.len() != 4
