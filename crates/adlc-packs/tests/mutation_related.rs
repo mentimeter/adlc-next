@@ -149,6 +149,13 @@ fn scoped_mutation_run(empty_baseline: bool) {
         .as_array()
         .unwrap_or_else(|| panic!("{result}"));
     assert!(!mutants.is_empty(), "{result}");
+    let baseline = &result["relatedBaselines"][related];
+    assert_eq!(baseline["passed"], !empty_baseline, "{result}");
+    assert!(baseline["baselineMs"].is_u64(), "{result}");
+    if !empty_baseline {
+        assert_eq!(baseline["command"], related, "{result}");
+        assert_eq!(baseline["key"], "", "{result}");
+    }
     for mutant in mutants {
         assert_eq!(
             mutant["command"],

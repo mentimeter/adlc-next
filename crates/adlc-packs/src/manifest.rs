@@ -167,7 +167,18 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     let mut related_prefixes = Vec::new();
     if let Some(prefixes) = mutation["relatedPrefixes"].as_array() {
         for (index, prefix) in prefixes.iter().enumerate() {
-            related_prefixes.push(word_list(&format!("relatedPrefixes/{index}"), prefix)?);
+            let prefix = word_list(&format!("relatedPrefixes/{index}"), prefix)?;
+            if prefix.first().is_some_and(|word| word == "{dir}")
+                || prefix.iter().filter(|word| *word == "{dir}").count() > 1
+                || prefix
+                    .iter()
+                    .any(|word| word != "{dir}" && word.contains("{dir}"))
+            {
+                return Err(error(format!(
+                    "/mutation/relatedPrefixes/{index} may contain {{dir}} once as a noninitial word."
+                )));
+            }
+            related_prefixes.push(prefix);
         }
     }
     let mut related = Vec::new();

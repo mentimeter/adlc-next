@@ -162,6 +162,7 @@ fn scoped_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
     let scratch = adlc_conformance::fixture::Scratch::new(&root, name).unwrap();
     fs::create_dir_all(scratch.path.join("packages/web/src")).unwrap();
+    fs::create_dir_all(scratch.path.join("packages/web app/src")).unwrap();
     for name in ["pnpm", "yarn", "vitest"] {
         let path = scratch.path.join(name);
         fs::write(&path, "#!/bin/sh\nprintf 'Tests  1 passed (1)\\n'\n").unwrap();
@@ -191,6 +192,33 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
             "{command}"
         );
     }
+    let (commands, _) = scoped_candidates(
+        &scratch.path,
+        "./pnpm --dir 'packages/web app' exec vitest run",
+        "packages/web app/src/rows.ts",
+    );
+    assert_eq!(
+        commands["packages/web app/src/rows.ts"],
+        "./pnpm --dir 'packages/web app' exec vitest related src/rows.ts --run --bail=1"
+    );
+    let (commands, _) = scoped_candidates(
+        &scratch.path,
+        "./pnpm --dir packages/web exec vitest run",
+        "packages/web/-entry.ts",
+    );
+    assert_eq!(
+        commands["packages/web/-entry.ts"],
+        "./pnpm --dir packages/web exec vitest related ./-entry.ts --run --bail=1"
+    );
+    let (commands, _) = scoped_candidates(
+        &scratch.path,
+        "./pnpm --dir 'packages/web' exec vitest run",
+        "packages/web/src/file name.ts",
+    );
+    assert_eq!(
+        commands["packages/web/src/file name.ts"],
+        "./pnpm --dir packages/web exec vitest related 'src/file name.ts' --run --bail=1"
+    );
     let (commands, _) =
         scoped_candidates(&scratch.path, "./vitest run", "packages/web/src/rows.ts");
     assert_eq!(
@@ -226,6 +254,27 @@ fn scoped_related_rejects_unsafe_folders_and_unmatched_prefixes() {
         ),
         ("./pnpm --dir -x exec vitest run", "-x/src/rows.ts"),
         ("./pnpm --dir linked exec vitest run", "linked/src/rows.ts"),
+        (
+            "./pnpm --dir packages/web exec vitest run",
+            "packages/web-other/src/rows.ts",
+        ),
+        ("./pnpm --dir missing exec vitest run", "missing/rows.ts"),
+        (
+            "./pnpm --dir ././packages/web exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir 'packages/web\n' exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir 'packages/web\r' exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir 'packages/web\0' exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
         (
             "./pnpm exec --dir packages/web vitest run",
             "packages/web/src/rows.ts",
