@@ -31,6 +31,27 @@ fn git_deadline_kills_and_reaps_the_child() {
     assert!(!alive.success(), "timed-out child {pid} is still alive");
 }
 
+#[test]
+fn git_deadline_scopes_restore_on_unwind_and_are_thread_local() {
+    let outer = Instant::now() + Duration::from_secs(10);
+    crate::with_git_deadline(Some(outer), || {
+        assert_eq!(crate::git_deadline(), Some(outer));
+        assert_eq!(
+            std::thread::spawn(crate::git_deadline).join().unwrap(),
+            None
+        );
+        let result = std::panic::catch_unwind(|| {
+            crate::with_git_deadline(None, || {
+                assert_eq!(crate::git_deadline(), None);
+                panic!("synthetic unwind");
+            });
+        });
+        assert!(result.is_err());
+        assert_eq!(crate::git_deadline(), Some(outer));
+    });
+    assert_eq!(crate::git_deadline(), None);
+}
+
 #[cfg(unix)]
 #[test]
 fn git_output_disables_optional_locks_only_with_a_deadline() {

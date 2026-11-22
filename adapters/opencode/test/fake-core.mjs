@@ -39,8 +39,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (mode === "unknown-budget-phase") sendBudget(r.id, 600000, "other");
     if (mode === "staged-repeats") {
       for (const stage of ["git", "issue", "judge"]) {
-        console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 500, stage }));
-        await new Promise(resolve => setTimeout(resolve, 300));
+        console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 1500, stage }));
+        await new Promise(resolve => setTimeout(resolve, 900));
       }
     }
     if (mode === "stage-after-publication") {

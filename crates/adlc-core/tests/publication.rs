@@ -297,7 +297,10 @@ fn start_wire_with_origin(phased: bool) -> Vec<Value> {
     let repo = signal_start_repo();
     repo.bare();
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyBudget":true,"replyPhases":phased});
+    let mut request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyBudget":true});
+    if phased {
+        request["replyPhases"] = json!(true);
+    }
     let mut out = Vec::new();
     adlc_models::stub::without_provider_env(|| {
         adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
@@ -334,6 +337,25 @@ fn legacy_start_with_origin_only_announces_publication() {
         json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"})
     );
     assert_eq!(lines[1]["ok"], true, "{lines:?}");
+}
+
+#[test]
+fn phased_start_requires_reply_budget_opt_in() {
+    let repo = signal_start_repo();
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyPhases":true});
+    let mut out = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
+    })
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["ok"], true, "{lines:?}");
 }
 
 #[cfg(unix)]

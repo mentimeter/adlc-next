@@ -454,7 +454,10 @@ fn judged_start_frames(name: &str, phased: bool) {
     }
     let repo = support::scratch_repo("serve-start-judge");
     let engine = adlc_core::engine::Engine::new(repo, adlc_core::steps::signals_fixture());
-    let request = json!({"id":1,"session":"signals-test","op":"start","request":"Edit README.md","replyBudget":true,"replyPhases":phased});
+    let mut request = json!({"id":1,"session":"signals-test","op":"start","request":"Edit README.md","replyBudget":true});
+    if phased {
+        request["replyPhases"] = json!(true);
+    }
     let mut out = Vec::new();
     adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out).unwrap();
     let lines: Vec<Value> = String::from_utf8(out)
