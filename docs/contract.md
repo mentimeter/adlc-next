@@ -3660,6 +3660,7 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | `adlc-next hook <event>` | Not built yet. One shot, JSON on stdin, for harnesses that run hooks as shell commands |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of §8 |
+| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
 `verify --chain` and full `verify` both accept the valueless `--allow-eval` flag (§7.5, §10). Without it, eval

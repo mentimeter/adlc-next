@@ -104,7 +104,10 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` installs a named release.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
-`adlc-next update main` with another branch name. It asks before it builds, and it needs Rust. The version line of a branch build names the branch, the commit and the commit time.
+`adlc-next update main` with another branch name. It asks before it builds, and it needs Rust. The version line of a
+branch build names the branch, the commit and the commit time.
+
+An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
 
 ## 2. Set up signing and keys
 
