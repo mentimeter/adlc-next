@@ -1357,7 +1357,7 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
         assert_eq!(started["ok"], true, "{started}");
         assert_eq!(started["dispatch"]["role"], "planner", "{started}");
         let brief = started["dispatch"]["brief"].as_str().unwrap();
-        for text in ["ask a question", "2-3 alternatives"] {
+        for text in ["Ask per concern", "2–3 options"] {
             assert!(brief.contains(text), "Missing {text}: {brief}");
         }
 

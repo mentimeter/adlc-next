@@ -530,9 +530,11 @@ exec /bin/cat "$GH_RESPONSE"
             "the details ".repeat(300)
         ));
         assert!(brief.contains(issue.canonicalize().unwrap().to_str().unwrap()));
-        assert!(brief.contains("question per concern"), "{brief}");
+        assert!(brief.contains("Ask per concern"), "{brief}");
         assert!(
-            brief.contains("recommend existing behavior unless the request explicitly changes it, never an unsafe request as written"),
+            brief.contains(
+                "Recommend existing behavior unless explicitly changed, never unsafe work"
+            ),
             "{brief}"
         );
         assert!(brief.contains("request cut at"), "{brief}");
@@ -594,7 +596,7 @@ fn planner_brief_asks_for_one_recommended_option() {
     let (mut model, _) = start("planning-recommended-brief");
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("exactly one recommended option"));
+    assert!(brief.contains("Recommend one option verbatim"));
     assert!(brief.contains("one-line reason"));
     assert!(brief.split_whitespace().count() <= 300);
 }
@@ -626,7 +628,7 @@ fn planner_brief_says_checks_may_quote() {
     let (mut model, _) = start("planning-quoted-checks-brief");
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("may quote an argument"), "{brief}");
+    assert!(brief.contains("quotes allowed"), "{brief}");
     assert!(brief.split_whitespace().count() <= 300, "{brief}");
 }
 
@@ -636,12 +638,12 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id, text, options, recommended, reason}",
-        "matching byte for byte",
-        "suggest a free-text answer",
-        "noChange true with specSection null",
-        "Done-when line N gets exactly one Check N: `<command>` line",
-        "checks must not repeat it or part of it",
+        "{id,text,options,recommended,reason}",
+        "Recommend one option verbatim",
+        "options:[]: suggest free-text answer",
+        "noChange:true, specSection:null",
+        "Done-when line N: one Check N runnable here",
+        "don't repeat any part in checks",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }
@@ -1711,7 +1713,7 @@ fn planner_brief_says_the_core_runs_the_test_command() {
         reply["dispatch"]["brief"]
             .as_str()
             .unwrap()
-            .contains("The core runs the test command itself"),
+            .contains("Core runs the test command"),
         "{reply}"
     );
 }
@@ -2314,7 +2316,7 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
         .split_once("spec.md:")
         .expect("spec skeleton")
         .1
-        .split_once("End of spec.md.")
+        .split_once("End spec.")
         .expect("end of spec skeleton")
         .0
         .trim()
@@ -2440,6 +2442,14 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
         brief.contains("request cut at") && brief.contains("full text in"),
         "{brief}"
     );
+    let preview = brief
+        .split_once("Request: ")
+        .unwrap()
+        .1
+        .split_once("\n(request cut at ")
+        .unwrap()
+        .0;
+    assert!(request.starts_with(preview), "{brief}");
     let path = std::path::PathBuf::from(
         brief
             .split("full text in `")
@@ -2450,6 +2460,12 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
             .unwrap(),
     );
     assert!(path.is_absolute(), "{brief}");
+    // The path appears twice in a cut brief, and spaces in it count as words.
+    let extra_path_words = adlc_core::steps::word_count(&path.to_string_lossy()).saturating_sub(1);
+    assert!(
+        adlc_core::steps::word_count(preview) >= 50usize.saturating_sub(2 * extra_path_words),
+        "{brief}"
+    );
     assert_eq!(
         path.parent().unwrap().canonicalize().unwrap(),
         model
@@ -2476,6 +2492,36 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
             assert_eq!(model.one(Call::send("done"))["ok"], true);
         }
     }
+}
+
+#[test]
+fn typical_request_fits_in_the_planner_brief() {
+    let mut model = Model::builtin("planning-typical-request");
+    let request = format!("Build {}now", "synthetic requirement ".repeat(32));
+    assert_eq!(adlc_core::steps::word_count(&request), 66);
+    let reply = model.one(Call::send_with("start", json!({"request":request})));
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    if !brief.contains(&request) {
+        let path = brief
+            .split_once("Read full request verbatim: `")
+            .unwrap()
+            .1
+            .split_once('`')
+            .unwrap()
+            .0;
+        assert!(adlc_core::steps::word_count(path) > 1, "{brief}");
+        let preview = brief
+            .split_once("Request: ")
+            .unwrap()
+            .1
+            .split_once("\n(request cut at ")
+            .unwrap()
+            .0;
+        assert!(request.starts_with(preview), "{brief}");
+    } else {
+        assert!(!brief.contains("request cut at"), "{brief}");
+    }
+    assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
 }
 
 #[test]
