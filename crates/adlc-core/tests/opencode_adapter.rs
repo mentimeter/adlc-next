@@ -56,6 +56,32 @@ fn opencode_plugin_binary_selection() {
 }
 
 #[test]
+fn opencode_plugin_phased_budgets() {
+    let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../adapters/opencode/test/phased-budget.test.mjs");
+    let output = match std::process::Command::new("node")
+        .arg("--test")
+        .arg(test)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
+        {
+            eprintln!("skipped: node not found (opencode_plugin_phased_budgets)");
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn opencode_plugin_usage_reporting() {
     let test =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/usage.test.mjs");
@@ -1806,17 +1832,17 @@ fn slow_preflight_start(label: &str, repo: &Path, request: &str) -> Option<(Vec<
         ApiKey, GatewayProvider,
         stub::{Response, Stub},
     };
-    let (dir, marker) = slow_preflight_git(label, "3");
+    let (dir, marker) = slow_preflight_git(label, "1");
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let stub = Stub::start(vec![Response::stall(std::time::Duration::from_secs(1))]);
-    // Start's first timer scales to one second; the preflight alone takes three.
+    // Start's first timer scales to one second; the phased Git window scales to two.
     let replies = drive(
         label,
         Path::new(BIN),
         repo,
         &[
             json!({"args":{"action":"start","request":request},"harness":{
-                "clockScale":0.1,"realFirst":1,"coreEnv":{
+                "clockScale":0.1,"realFirst":1,"realTimeouts":[20000],"coreEnv":{
                     "PATH":path,
                     "ADLC_NEXT_STEP_TABLE":"signals-fixture",
                     (ApiKey::ENV):(["synthetic", "key"].join("-")),
@@ -1842,8 +1868,8 @@ fn opencode_start_with_a_slow_git_preflight_gets_its_budget_before_the_first_tim
     assert!(delayed, "the git preflight was not delayed: {replies:?}");
     assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
     let timers = replies[1].as_array().unwrap();
-    // 15 s preflight allowance, the default 145 s judge window and 10 s for the reply.
-    assert!(timers.contains(&json!(170_000)), "{timers:?}");
+    assert!(timers.contains(&json!(20_000)), "{timers:?}");
+    assert!(timers.contains(&json!(155_000)), "{timers:?}");
 }
 
 #[cfg(unix)]
@@ -1863,7 +1889,164 @@ fn opencode_start_refused_after_a_slow_git_preflight_returns_its_refusal() {
         "{replies:?}"
     );
     let timers = replies[1].as_array().unwrap();
-    assert!(timers.contains(&json!(170_000)), "{timers:?}");
+    assert!(timers.contains(&json!(20_000)), "{timers:?}");
+}
+
+#[cfg(unix)]
+struct StuckGit {
+    dir: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl StuckGit {
+    fn new(discovery: bool) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, marker) = slow_preflight_git("stuck", "1");
+        let real = std::process::Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+        let condition = if discovery {
+            "*\" rev-parse \"*)"
+        } else {
+            "*\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)"
+        };
+        let script = format!(
+            "#!/bin/sh\ncase \" $* \" in {condition}\n if rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; exec sleep 20; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+            marker.display(),
+            dir.join("pid").display()
+        );
+        std::fs::write(dir.join("git"), script).unwrap();
+        std::fs::set_permissions(dir.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Self { dir }
+    }
+    fn alive(&self) -> bool {
+        let pid =
+            std::fs::read_to_string(self.dir.join("pid")).expect("wrapper must write its pid");
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for StuckGit {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(self.dir.join("pid")) {
+            let process = std::process::Command::new("ps")
+                .args(["-p", pid.trim(), "-o", "args="])
+                .output();
+            if process.is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "sleep 20") {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", pid.trim()])
+                    .output();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(unix)]
+fn assert_stuck_git_is_stopped(discovery: bool) {
+    let repo = scratch_repo(if discovery {
+        "stuck-discovery"
+    } else {
+        "stuck-preflight"
+    });
+    let wrapper = StuckGit::new(discovery);
+    let path = format!(
+        "{}:{}",
+        wrapper.dir.display(),
+        std::env::var("PATH").unwrap()
+    );
+    let started = std::time::Instant::now();
+    let Some(replies) = drive(
+        "stuck-git",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path}}}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{replies:?}"
+    );
+    assert!(!wrapper.alive(), "the stuck git child is still running");
+    assert_eq!(
+        replies[0]["result"]["refusal"]["code"], "start-git-timeout",
+        "{replies:?}"
+    );
+    assert!(
+        replies[1].as_array().unwrap().contains(&json!(20_000)),
+        "{replies:?}"
+    );
+    let runs = repo.join(".git/adlc-next/runs");
+    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
+    let refs = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["for-each-ref", "refs/adlc"])
+        .output()
+        .unwrap();
+    assert!(refs.status.success());
+    assert!(refs.stdout.is_empty(), "new refs remain: {refs:?}");
+    drop(wrapper);
+    if !discovery {
+        let Some(retry) = drive(
+            "after-stuck-git",
+            Path::new(BIN),
+            &repo,
+            &[json!({"args":{"action":"start","request":"Edit README.md"}})],
+        ) else {
+            return;
+        };
+        assert_eq!(retry[0]["result"]["ok"], true, "{retry:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_kills_stuck_discovery_and_leaves_no_run() {
+    assert_stuck_git_is_stopped(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_start_kills_stuck_preflight_and_retries() {
+    assert_stuck_git_is_stopped(false);
+}
+
+#[test]
+fn opencode_fast_start_without_judge_gets_only_git_window() {
+    let repo = scratch_repo("fast-start-no-judge");
+    let Some(replies) = drive(
+        "fast-start-no-judge",
+        Path::new(BIN),
+        &repo,
+        &[
+            json!({"args":{"action":"start","request":"Edit README.md"}}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
+    let timers = replies[1].as_array().unwrap();
+    assert_eq!(
+        timers.iter().filter(|t| **t == json!(20_000)).count(),
+        1,
+        "{timers:?}"
+    );
+    assert!(!timers.contains(&json!(25_000)), "{timers:?}");
+    assert!(!timers.contains(&json!(155_000)), "{timers:?}");
+    assert!(!timers.contains(&json!(600_000)), "{timers:?}");
 }
 
 #[test]

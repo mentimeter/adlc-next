@@ -401,6 +401,14 @@ fn adapter_serve() {
 }
 
 #[test]
+fn adapter_phased_start() {
+    let Some(bin) = core::bin_or_skip("adapter_phased_start") else {
+        return;
+    };
+    core::run_serve_vector(&bin, &scratch_base(), "serve.reply-phases-opt-in");
+}
+
+#[test]
 fn adapter_binary_missing() {
     adlc_conformance::shim::binary_missing(&scratch_base(), "open-run");
 }

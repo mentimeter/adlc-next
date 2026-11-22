@@ -1336,6 +1336,7 @@ fn check_serve(v: &Value) -> Result<(), String> {
                 opt("nextIncludes", Ty::StrList),
                 opt("idNull", Ty::Bool),
                 opt("replyTimeoutMs", Ty::Count),
+                opt("replyStage", Ty::NonEmptyStr),
             ],
             &format!("{what}.expect"),
         )?;

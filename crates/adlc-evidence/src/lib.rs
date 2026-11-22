@@ -6,6 +6,8 @@ mod evidence;
 mod existing_work;
 mod flagged;
 mod git;
+#[cfg(test)]
+mod git_deadline_tests;
 mod github;
 mod identity;
 mod memo;

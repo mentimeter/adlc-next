@@ -1,0 +1,43 @@
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+#[test]
+fn git_deadline_kills_and_reaps_the_child() {
+    let marker = std::env::temp_dir().join(format!(
+        "adlc-git-deadline-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg("echo $$ > \"$1\"; exec sleep 30")
+        .arg("sh")
+        .arg(&marker);
+    let started = Instant::now();
+    let error = crate::with_git_deadline(Some(started + Duration::from_millis(300)), || {
+        crate::git_output(&mut command, &[])
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let pid = std::fs::read_to_string(&marker).unwrap();
+    let alive = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .status()
+        .unwrap();
+    std::fs::remove_file(marker).unwrap();
+    assert!(!alive.success(), "timed-out child {pid} is still alive");
+}
+
+#[cfg(unix)]
+#[test]
+fn git_output_without_deadline_preserves_output_and_status() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "printf out; printf err >&2; exit 7"]);
+    let output = crate::with_git_deadline(None, || crate::git_output(&mut command, &[])).unwrap();
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(output.stdout, b"out");
+    assert_eq!(output.stderr, b"err");
+}

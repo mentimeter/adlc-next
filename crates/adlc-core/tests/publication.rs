@@ -293,6 +293,120 @@ fn serve_before_slow_push(engine: &Engine, marker: std::path::PathBuf, op: &str)
     replies[1].clone()
 }
 
+fn start_wire_with_origin(phased: bool) -> Vec<Value> {
+    let repo = signal_start_repo();
+    repo.bare();
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let request = json!({"id":1,"session":"publication-test","op":"start","request":"Clarify documentation","replyBudget":true,"replyPhases":phased});
+    let mut out = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
+    })
+    .unwrap();
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn phased_start_announces_git_before_publication() {
+    let lines = start_wire_with_origin(true);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({"id":1,"replyTimeoutMs":20000,"stage":"git"})
+    );
+    assert_eq!(
+        lines[1],
+        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"})
+    );
+    assert_eq!(lines[2]["ok"], true, "{lines:?}");
+}
+
+#[test]
+fn legacy_start_with_origin_only_announces_publication() {
+    let lines = start_wire_with_origin(false);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"})
+    );
+    assert_eq!(lines[1]["ok"], true, "{lines:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn phased_named_issue_sends_issue_and_following_git_frames() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("ADLC_PHASED_ISSUE_CHILD").is_none() {
+        let dir = std::env::temp_dir().join(format!("adlc-gh-phase-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let gh = dir.join("gh");
+        std::fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' '{\"number\":123,\"title\":\"Synthetic\",\"url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\",\"comments\":[]}'\n").unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(dir.clone())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "phased_named_issue_sends_issue_and_following_git_frames",
+                "--nocapture",
+            ])
+            .env("ADLC_PHASED_ISSUE_CHILD", "1")
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let repo = signal_start_repo();
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let request = json!({"id":1,"session":"publication-test","op":"start","request":"Fix example/project#123","replyBudget":true,"replyPhases":true});
+    let mut out = Vec::new();
+    adlc_models::stub::without_provider_env(|| {
+        adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out)
+    })
+    .unwrap();
+    let lines: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        &lines[..3],
+        &[
+            json!({"id":1,"replyTimeoutMs":20000,"stage":"git"}),
+            json!({"id":1,"replyTimeoutMs":25000,"stage":"issue"}),
+            json!({"id":1,"replyTimeoutMs":20000,"stage":"git"})
+        ],
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines[3]["ok"], true, "{lines:?}");
+    let issue = repo
+        .0
+        .join(".git/adlc-next/runs")
+        .join(lines[3]["run"].as_str().unwrap())
+        .join("issue.md");
+    assert!(
+        std::fs::read_to_string(issue)
+            .unwrap()
+            .contains("Synthetic")
+    );
+}
+
 #[test]
 fn build_done_keeps_its_check_budget_and_announces_publication_separately() {
     let (repo, engine, run) = setup();
