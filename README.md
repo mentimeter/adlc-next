@@ -63,9 +63,6 @@ flowchart LR
 5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
 6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
 7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.
-
-The `adlc-next dashboard` command numbers only the steps a run takes, so its P labels can differ from these.
-
 Not every change needs every step. Facts about the change, called **signals**, add steps.
 For example, a change to sensitive code adds a security review and your approval.
 A change with no signals takes the shortest path.
