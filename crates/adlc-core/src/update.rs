@@ -1,0 +1,1311 @@
+//! `adlc-next update`: install a release, or build a branch in a person's terminal, in place of the running
+//! binary. Then run the new binary's `doctor`, so the OpenCode plugin matches it.
+//!
+//! - `update` picks one of the three newest releases on a terminal, or installs the newest one elsewhere.
+//! - `update v<version>` installs that release.
+//! - `update <branch>` asks first, then builds the commit it showed with `cargo install`.
+
+// Update refuses on Windows, so the picker and download steps go unused there; their unit tests still run.
+#![cfg_attr(not(unix), allow(dead_code))]
+
+use crate::build_info::{self, Build, REPOSITORY};
+use crate::dashboard::keys::Key;
+use serde_json::Value;
+use std::cmp::Ordering;
+use std::fs;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// How many releases the picker shows.
+const PICKER_RELEASES: usize = 3;
+
+const USAGE: &str =
+    "Use adlc-next update, adlc-next update v<version> or adlc-next update <branch>.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// No argument: pick on a terminal, else the newest release.
+    Newest,
+    Release(String),
+    Branch(String),
+}
+
+/// A refusal: what went wrong and the next action. Nothing was replaced.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    message: String,
+    next: String,
+}
+
+impl Failure {
+    fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            next: next.into(),
+        }
+    }
+}
+
+/// Runs `update` and returns the exit code, or a usage message.
+pub fn main(args: &[String]) -> Result<i32, &'static str> {
+    let target = parse(args)?;
+    Ok(match run(target) {
+        Ok(code) => code,
+        Err(failure) => {
+            eprintln!("adlc-next: {} {}", failure.message, failure.next);
+            1
+        }
+    })
+}
+
+pub(crate) fn parse(args: &[String]) -> Result<Target, &'static str> {
+    match args {
+        [] => Ok(Target::Newest),
+        [tag] if is_release_tag(tag) => Ok(Target::Release(tag.clone())),
+        [branch] if build_info::valid_branch(branch) => Ok(Target::Branch(branch.clone())),
+        _ => Err(USAGE),
+    }
+}
+
+/// `v` and a digit start a release tag; any other argument names a branch.
+pub(crate) fn is_release_tag(text: &str) -> bool {
+    text.strip_prefix('v').is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            && rest.len() <= 64
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    })
+}
+
+/// The Rust target of the release asset for this computer.
+fn platform() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("x86_64-apple-darwin")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("aarch64-unknown-linux-musl")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("x86_64-unknown-linux-musl")
+    } else {
+        None
+    }
+}
+
+struct Installed {
+    path: PathBuf,
+    version: &'static str,
+    /// A branch build is never "already installed", so update always replaces it.
+    release: bool,
+}
+
+impl Installed {
+    fn current() -> Result<Self, Failure> {
+        let path = std::env::current_exe()
+            .and_then(|path| path.canonicalize())
+            .map_err(|error| {
+                Failure::new(
+                    format!("Cannot find the running adlc-next: {error}."),
+                    "Run adlc-next update from an installed adlc-next, then retry.",
+                )
+            })?;
+        Ok(Self {
+            path,
+            version: crate::version(),
+            release: Build::current().is_none(),
+        })
+    }
+
+    /// The npm platform packages put the binary at `@mentimeter/adlc-next-<platform>/bin/adlc-next`.
+    fn installed_by_npm(&self) -> bool {
+        let name = |path: Option<&Path>| {
+            path.and_then(Path::file_name)
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        let bin = self.path.parent();
+        let package = bin.and_then(Path::parent);
+        name(bin).as_deref() == Some("bin")
+            && name(package).is_some_and(|name| name.starts_with("adlc-next-"))
+            && name(package.and_then(Path::parent)).as_deref() == Some("@mentimeter")
+    }
+}
+
+fn run(target: Target) -> Result<i32, Failure> {
+    if !cfg!(unix) {
+        return Err(Failure::new(
+            "adlc-next update works on macOS and Linux only.",
+            "Build from source on this computer: see docs/getting-started.md.",
+        ));
+    }
+    let installed = Installed::current()?;
+    if installed.installed_by_npm() {
+        let next = match &target {
+            Target::Newest => "Run npm install -g @mentimeter/adlc-next@next instead.".to_owned(),
+            Target::Release(tag) => format!(
+                "Run npm install -g @mentimeter/adlc-next@{} instead.",
+                tag.trim_start_matches('v')
+            ),
+            Target::Branch(_) => "Branch builds need a binary outside npm: run npm uninstall -g @mentimeter/adlc-next, install a release binary as docs/getting-started.md shows, then retry.".to_owned(),
+        };
+        return Err(Failure::new(
+            format!(
+                "This adlc-next came from npm: {}.",
+                installed.path.display()
+            ),
+            next,
+        ));
+    }
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    match target {
+        Target::Branch(branch) => install_branch(&installed, &branch, terminal),
+        Target::Release(tag) => {
+            let release = release_by_tag(&tag)?;
+            install_release(&installed, &release, terminal)
+        }
+        Target::Newest => {
+            let releases = list_releases()?;
+            let Some(newest) = releases.first() else {
+                return Err(Failure::new(
+                    format!("No releases found in {REPOSITORY}."),
+                    "Check gh auth status, then retry.",
+                ));
+            };
+            let interactive = terminal && std::env::var("TERM").map_or(true, |term| term != "dumb");
+            if !interactive {
+                return install_release(&installed, newest, terminal);
+            }
+            let shown = &releases[..releases.len().min(PICKER_RELEASES)];
+            match pick(shown, &installed)? {
+                Pick::Release(index) => install_release(&installed, &shown[index], terminal),
+                Pick::Branch(branch) => install_branch(&installed, &branch, terminal),
+                Pick::Cancel => {
+                    println!("Cancelled. Nothing changed.");
+                    Ok(0)
+                }
+            }
+        }
+    }
+}
+
+// --- Releases ---
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Release {
+    pub tag: String,
+    pub version: String,
+    pub prerelease: bool,
+    /// The publish time, in seconds since the Unix epoch.
+    pub published: Option<i64>,
+    pub assets: Vec<String>,
+}
+
+impl Release {
+    fn from_json(value: &Value) -> Option<Self> {
+        if value["draft"].as_bool() == Some(true) {
+            return None;
+        }
+        let tag = value["tag_name"].as_str()?;
+        if !is_release_tag(tag) {
+            return None;
+        }
+        Some(Self {
+            tag: tag.to_owned(),
+            version: tag[1..].to_owned(),
+            prerelease: value["prerelease"].as_bool().unwrap_or(false),
+            published: value["published_at"]
+                .as_str()
+                .and_then(|text| text.parse::<jiff::Timestamp>().ok())
+                .map(|time| time.as_second()),
+            assets: value["assets"]
+                .as_array()
+                .map(|assets| {
+                    assets
+                        .iter()
+                        .filter_map(|asset| asset["name"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// Releases newest first, pre-releases included, drafts left out.
+pub(crate) fn releases_from_json(bytes: &[u8]) -> Option<Vec<Release>> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    Some(
+        value
+            .as_array()?
+            .iter()
+            .filter_map(Release::from_json)
+            .collect(),
+    )
+}
+
+fn list_releases() -> Result<Vec<Release>, Failure> {
+    let path = format!("repos/{REPOSITORY}/releases?per_page=20");
+    let bytes = gh(&["api", &path]).map_err(GhError::into_failure)?;
+    releases_from_json(&bytes).ok_or_else(|| {
+        Failure::new(
+            "gh returned a release list that is not valid JSON.",
+            "Update gh, then retry.",
+        )
+    })
+}
+
+fn release_by_tag(tag: &str) -> Result<Release, Failure> {
+    let path = format!("repos/{REPOSITORY}/releases/tags/{tag}");
+    let bytes = gh(&["api", &path]).map_err(|error| {
+        if error.not_found() {
+            Failure::new(
+                format!("No release {tag} in {REPOSITORY}."),
+                "Run adlc-next update on a terminal to pick from the newest releases, or check the tag on the releases page.",
+            )
+        } else {
+            error.into_failure()
+        }
+    })?;
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .as_ref()
+        .and_then(Release::from_json)
+        .ok_or_else(|| {
+            Failure::new(
+                format!("gh returned release {tag} in a form update cannot read."),
+                "Update gh, then retry.",
+            )
+        })
+}
+
+/// `a` against `b` by semantic-version precedence: pre-releases sort before their release, and numeric
+/// identifiers compare as numbers, so `alpha.10` is newer than `alpha.9`.
+pub(crate) fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    fn parts(version: &str) -> Option<([u64; 3], Vec<&str>)> {
+        let version = version.split('+').next()?;
+        let (core, pre) = match version.split_once('-') {
+            Some((core, pre)) => (core, pre.split('.').collect()),
+            None => (version, Vec::new()),
+        };
+        let mut numbers = core.split('.').map(|n| n.parse::<u64>().ok());
+        let core = [numbers.next()??, numbers.next()??, numbers.next()??];
+        numbers.next().is_none().then_some((core, pre))
+    }
+    let (a_core, a_pre) = parts(a)?;
+    let (b_core, b_pre) = parts(b)?;
+    Some(
+        a_core
+            .cmp(&b_core)
+            .then_with(|| match (a_pre.is_empty(), b_pre.is_empty()) {
+                (true, true) => Ordering::Equal,
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    for (x, y) in a_pre.iter().zip(&b_pre) {
+                        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+                            (Ok(x), Ok(y)) => x.cmp(&y),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => x.cmp(y),
+                        };
+                        if order != Ordering::Equal {
+                            return order;
+                        }
+                    }
+                    a_pre.len().cmp(&b_pre.len())
+                }
+            }),
+    )
+}
+
+fn install_release(
+    installed: &Installed,
+    release: &Release,
+    terminal: bool,
+) -> Result<i32, Failure> {
+    let version = release.version.as_str();
+    // A build without build info looks like the release of its version, so a person may install it again.
+    if installed.release && version == installed.version {
+        if !terminal {
+            println!("adlc-next {version} is already installed. Nothing changed.");
+            return Ok(0);
+        }
+        let question =
+            format!("adlc-next {version} is already installed. Install it again? [y/N] ");
+        if !ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false) {
+            println!("Nothing changed.");
+            return Ok(0);
+        }
+    }
+    if !terminal && compare_versions(version, installed.version) == Some(Ordering::Less) {
+        return Err(Failure::new(
+            format!(
+                "{} is older than the installed adlc-next {}.",
+                release.tag, installed.version
+            ),
+            format!(
+                "Ask a person to run adlc-next update {} in a terminal to go back to an older release.",
+                release.tag
+            ),
+        ));
+    }
+    let page = format!(
+        "https://github.com/{REPOSITORY}/releases/tag/{}",
+        release.tag
+    );
+    let Some(platform) = platform() else {
+        return Err(Failure::new(
+            "No release download exists for this kind of computer.",
+            "Build from source: see docs/getting-started.md.",
+        ));
+    };
+    let archive = format!("adlc-next-{version}-{platform}.tar.gz");
+    let raw = format!("adlc-next-{version}-{platform}");
+    let asset = if release.assets.contains(&archive) {
+        archive
+    } else if release.assets.contains(&raw) {
+        raw
+    } else {
+        return Err(Failure::new(
+            format!(
+                "{} has no download for this computer ({platform}).",
+                release.tag
+            ),
+            format!("Pick another release, or build from source; the files are listed at {page}."),
+        ));
+    };
+    let sums: Vec<&String> = release
+        .assets
+        .iter()
+        .filter(|name| name.starts_with("SHA256SUMS"))
+        .collect();
+    if sums.is_empty() {
+        return Err(Failure::new(
+            format!(
+                "{} has no checksum file, so its download cannot be checked.",
+                release.tag
+            ),
+            format!("Pick another release; the files are listed at {page}."),
+        ));
+    }
+    let folder = TempFolder::new()?;
+    let dir = folder.0.to_string_lossy().into_owned();
+    let mut args = vec![
+        "release",
+        "download",
+        release.tag.as_str(),
+        "--repo",
+        REPOSITORY,
+        "--dir",
+        &dir,
+        "--pattern",
+        &asset,
+    ];
+    for name in &sums {
+        args.extend(["--pattern", name.as_str()]);
+    }
+    println!("Downloading adlc-next {version} ({asset}).");
+    gh(&args).map_err(GhError::into_failure)?;
+    let downloaded = folder.0.join(&asset);
+    let expected = sums
+        .iter()
+        .filter_map(|name| fs::read_to_string(folder.0.join(name)).ok())
+        .find_map(|text| checksum_for(&text, &asset));
+    let Some(expected) = expected else {
+        return Err(Failure::new(
+            format!("The checksum files of {} do not list {asset}.", release.tag),
+            format!("Nothing changed. Pick another release; the files are listed at {page}."),
+        ));
+    };
+    let actual = sha256_file(&downloaded)?;
+    if actual != expected {
+        return Err(Failure::new(
+            format!("The download of {asset} does not match its checksum."),
+            "Nothing changed. Retry; if it fails again, report it with the release name.",
+        ));
+    }
+    let binary = if asset.ends_with(".tar.gz") {
+        extract(&downloaded, &folder.0.join("unpacked"))?
+    } else {
+        downloaded
+    };
+    // A raw download arrives without the execute bit; the version check must run it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).map_err(|error| {
+            Failure::new(
+                format!("Cannot make the download runnable: {error}."),
+                "Nothing changed. Check the temporary folder, then retry.",
+            )
+        })?;
+    }
+    let line = check_version(&binary, Some(version))?;
+    swap(&binary, &installed.path)?;
+    finish(&installed.path, &line)
+}
+
+/// The SHA-256 that a `SHA256SUMS` text lists for `name`, in lowercase hex.
+pub(crate) fn checksum_for(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (sum, file) = line.split_once(char::is_whitespace)?;
+        let file = file.trim_start().trim_start_matches('*');
+        (file == name && sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| sum.to_ascii_lowercase())
+    })
+}
+
+fn sha256_file(path: &Path) -> Result<String, Failure> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).map_err(|error| {
+        Failure::new(
+            format!("Cannot read the download {}: {error}.", path.display()),
+            "Nothing changed. Check the temporary folder's free space, then retry.",
+        )
+    })?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Unpack a release archive that holds exactly one regular file, `adlc-next`.
+fn extract(archive: &Path, into: &Path) -> Result<PathBuf, Failure> {
+    let refuse = |why: String| {
+        Failure::new(
+            format!(
+                "The release archive {} is not as expected: {why}.",
+                archive.display()
+            ),
+            "Nothing changed. Report this with the release name.",
+        )
+    };
+    let tar = |args: &[&std::ffi::OsStr]| {
+        Command::new("tar")
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| {
+                Failure::new(
+                    format!("Cannot run tar: {error}."),
+                    "Install tar and put it on PATH, then retry.",
+                )
+            })
+    };
+    let listing = tar(&["-tzf".as_ref(), archive.as_os_str()])?;
+    if !listing.status.success() {
+        return Err(refuse("tar cannot list it".into()));
+    }
+    let entries: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .map(|line| line.trim_start_matches("./").to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    if entries != ["adlc-next"] {
+        return Err(refuse(format!("it holds {entries:?}, not only adlc-next")));
+    }
+    fs::create_dir(into)
+        .map_err(|error| refuse(format!("cannot create {}: {error}", into.display())))?;
+    let unpacked = tar(&[
+        "-xzf".as_ref(),
+        archive.as_os_str(),
+        "-C".as_ref(),
+        into.as_os_str(),
+    ])?;
+    let binary = into.join("adlc-next");
+    if !unpacked.status.success() || !binary.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(refuse("adlc-next is not a regular file in it".into()));
+    }
+    Ok(binary)
+}
+
+// --- Branches ---
+
+struct Commit {
+    sha: String,
+    time: i64,
+}
+
+pub(crate) fn commit_from_json(bytes: &[u8]) -> Option<(String, i64)> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let sha = value["sha"].as_str()?;
+    if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let time = value["commit"]["committer"]["date"]
+        .as_str()?
+        .parse::<jiff::Timestamp>()
+        .ok()?
+        .as_second();
+    Some((sha.to_ascii_lowercase(), time))
+}
+
+fn branch_commit(branch: &str) -> Result<Commit, Failure> {
+    let path = format!("repos/{REPOSITORY}/commits/{branch}");
+    let bytes = gh(&["api", &path]).map_err(|error| {
+        if error.not_found() {
+            Failure::new(
+                format!("No branch {branch} in {REPOSITORY}."),
+                "Check the branch name, push the branch if it is only local, then retry.",
+            )
+        } else {
+            error.into_failure()
+        }
+    })?;
+    let (sha, time) = commit_from_json(&bytes).ok_or_else(|| {
+        Failure::new(
+            format!("gh returned the commit of {branch} in a form update cannot read."),
+            "Update gh, then retry.",
+        )
+    })?;
+    Ok(Commit { sha, time })
+}
+
+/// Ask until the answer is yes or no. `y`, `yes`, `n` and `no` count in any case; Enter and end of input
+/// mean no.
+pub(crate) fn ask(
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    question: &str,
+) -> io::Result<bool> {
+    loop {
+        write!(output, "{question}")?;
+        output.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            writeln!(output)?;
+            return Ok(false);
+        }
+        match line.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "" | "n" | "no" => return Ok(false),
+            _ => writeln!(output, "Answer y or n.")?,
+        }
+    }
+}
+
+fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result<i32, Failure> {
+    if !terminal {
+        return Err(Failure::new(
+            "Building a branch of adlc-next needs a person at a terminal.",
+            format!("Ask the owner to run adlc-next update {branch} in their terminal."),
+        ));
+    }
+    let cargo = Command::new("cargo")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if !cargo.is_ok_and(|status| status.success()) {
+        return Err(Failure::new(
+            "Cannot run cargo, which builds a branch.",
+            "Install Rust with rustup (https://rustup.rs), then retry.",
+        ));
+    }
+    let commit = branch_commit(branch)?;
+    let time = build_info::local_time(commit.time, &build_info::local_zone());
+    let question = format!(
+        "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
+        &commit.sha[..8]
+    );
+    let yes = ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false);
+    if !yes {
+        println!("Nothing changed.");
+        return Ok(0);
+    }
+    let folder = TempFolder::new()?;
+    // Build the commit shown above, so a push after the answer changes nothing.
+    let status = Command::new("cargo")
+        .args(["install", "--locked", "--git"])
+        .arg(format!("https://github.com/{REPOSITORY}"))
+        .args(["--rev", &commit.sha, "--root"])
+        .arg(&folder.0)
+        .arg("adlc-core")
+        .env("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+        .env("ADLC_BUILD_BRANCH", branch)
+        .env("ADLC_BUILD_COMMIT", &commit.sha)
+        .env("ADLC_BUILD_COMMIT_TIME", commit.time.to_string())
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| {
+            Failure::new(
+                format!("Cannot run cargo: {error}."),
+                "Install Rust with rustup (https://rustup.rs), then retry.",
+            )
+        })?;
+    if !status.success() {
+        return Err(Failure::new(
+            format!(
+                "The build of {branch} at {} failed. Nothing changed.",
+                &commit.sha[..8]
+            ),
+            "Read the cargo output above, fix the branch or the toolchain, then retry.",
+        ));
+    }
+    let binary = folder.0.join("bin").join("adlc-next");
+    let line = check_version(&binary, None)?;
+    swap(&binary, &installed.path)?;
+    finish(&installed.path, &line)
+}
+
+// --- Picker ---
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    Release(usize),
+    Branch(String),
+    Cancel,
+}
+
+/// The picker's state, apart from the terminal. The rows are the releases, then a field for a branch name.
+pub(crate) struct Picker {
+    pub index: usize,
+    releases: usize,
+    pub branch: String,
+    /// A hint under the rows, such as after Enter on an empty branch field.
+    pub hint: &'static str,
+}
+
+impl Picker {
+    pub(crate) fn new(releases: usize) -> Self {
+        Self {
+            index: 0,
+            releases,
+            branch: String::new(),
+            hint: "",
+        }
+    }
+
+    pub(crate) fn on_branch(&self) -> bool {
+        self.index == self.releases
+    }
+
+    /// Characters a branch name may hold, as `valid_branch` allows.
+    fn branch_char(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-')
+    }
+
+    pub(crate) fn handle(&mut self, key: Key) -> Option<Pick> {
+        self.hint = "";
+        if self.on_branch() {
+            match key {
+                Key::Up => self.index = self.index.saturating_sub(1),
+                Key::Backspace => {
+                    self.branch.pop();
+                }
+                Key::Char(c) if Self::branch_char(c) && self.branch.len() < 200 => {
+                    self.branch.push(c)
+                }
+                Key::Enter if build_info::valid_branch(&self.branch) => {
+                    return Some(Pick::Branch(self.branch.clone()));
+                }
+                Key::Enter => self.hint = "Type a branch name, such as main, then press Enter.",
+                Key::Escape | Key::Interrupt => return Some(Pick::Cancel),
+                _ => {}
+            }
+            return None;
+        }
+        match key {
+            Key::Up | Key::Char('k') => self.index = self.index.saturating_sub(1),
+            Key::Down | Key::Char('j') => self.index += 1,
+            Key::Enter => return Some(Pick::Release(self.index)),
+            Key::Escape | Key::Interrupt | Key::Char('q' | 'Q') => return Some(Pick::Cancel),
+            // Typing on a release row starts a branch name.
+            Key::Char(c) if Self::branch_char(c) => {
+                self.index = self.releases;
+                self.branch.push(c);
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The picker's rows: one per release with its tag, kind, publish date and the installed mark, a blank line,
+/// the branch field, and the hint line. The count stays the same, so a redraw can move up over them.
+pub(crate) fn picker_rows(
+    releases: &[Release],
+    installed: Option<&str>,
+    picker: &Picker,
+    zone: &jiff::tz::TimeZone,
+) -> Vec<String> {
+    let width = releases.iter().map(|r| r.tag.len()).max().unwrap_or(0);
+    let mut rows: Vec<String> = releases
+        .iter()
+        .enumerate()
+        .map(|(index, release)| {
+            let marker = if index == picker.index { ">" } else { " " };
+            let kind = if release.prerelease {
+                "pre-release"
+            } else {
+                "stable"
+            };
+            let date = release
+                .published
+                .map(|time| build_info::local_time(time, zone)[..10].to_owned())
+                .unwrap_or_else(|| "unpublished".into());
+            let mark = if installed == Some(release.version.as_str()) {
+                "  (installed)"
+            } else {
+                ""
+            };
+            format!("{marker} {:width$}  {kind:<11}  {date}{mark}", release.tag)
+        })
+        .collect();
+    rows.push(String::new());
+    let (marker, cursor) = if picker.on_branch() {
+        (">", "_")
+    } else {
+        (" ", "")
+    };
+    rows.push(format!(
+        "{marker} Build from a branch: {}{cursor}",
+        picker.branch
+    ));
+    rows.push(picker.hint.to_owned());
+    rows
+}
+
+#[cfg(unix)]
+fn pick(releases: &[Release], installed: &Installed) -> Result<Pick, Failure> {
+    use crate::dashboard::keys::Decoder;
+    use std::io::Read;
+    let failure = |error: io::Error| {
+        Failure::new(
+            format!("Cannot read keys from the terminal: {error}."),
+            "Run adlc-next update v<version> to install a named release instead.",
+        )
+    };
+    let raw = RawTerminal::enter().map_err(failure)?;
+    let zone = build_info::local_zone();
+    let installed = installed.release.then_some(installed.version);
+    let mut picker = Picker::new(releases.len());
+    let mut out = io::stdout().lock();
+    let draw = |out: &mut io::StdoutLock<'_>, picker: &Picker, again: bool| -> io::Result<()> {
+        let rows = picker_rows(releases, installed, picker, &zone);
+        if again {
+            write!(out, "\x1b[{}A", rows.len())?;
+        }
+        for row in rows {
+            write!(out, "\r\x1b[2K{row}\r\n")?;
+        }
+        out.flush()
+    };
+    (|| {
+        write!(out, "Pick a release:\r\n\x1b[?25l")?;
+        draw(&mut out, &picker, false)
+    })()
+    .map_err(failure)?;
+    let mut decoder = Decoder::default();
+    let mut input = io::stdin().lock();
+    let result = loop {
+        let mut byte = [0];
+        let key = match input.read(&mut byte) {
+            Ok(0) => decoder.timeout(),
+            Ok(_) => decoder.push(byte[0]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => break Err(failure(error)),
+        };
+        let mut done = None;
+        for key in key.into_iter().chain(decoder.queued()) {
+            if let Some(pick) = picker.handle(key) {
+                done = Some(pick);
+                break;
+            }
+        }
+        match done {
+            Some(pick) => break Ok(pick),
+            None => {
+                if let Err(error) = draw(&mut out, &picker, true) {
+                    break Err(failure(error));
+                }
+            }
+        }
+    };
+    let _ = write!(out, "\x1b[?25h");
+    let _ = out.flush();
+    drop(raw);
+    result
+}
+
+#[cfg(not(unix))]
+fn pick(_releases: &[Release], _installed: &Installed) -> Result<Pick, Failure> {
+    Err(Failure::new(
+        "The release picker needs a Unix terminal.",
+        "Run adlc-next update v<version> to install a named release instead.",
+    ))
+}
+
+/// Raw key input for the picker; the saved terminal mode comes back on drop.
+#[cfg(unix)]
+struct RawTerminal {
+    saved: String,
+}
+
+#[cfg(unix)]
+impl RawTerminal {
+    fn stty(args: &[&str]) -> io::Result<String> {
+        let out = Command::new("stty")
+            .args(args)
+            .stdin(Stdio::inherit())
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "stty failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    fn enter() -> io::Result<Self> {
+        let saved = Self::stty(&["-g"])?;
+        let raw = Self { saved };
+        // Restore even if stty changes the mode and then reports an error.
+        Self::stty(&["raw", "-echo", "min", "0", "time", "2"])?;
+        Ok(raw)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        let _ = Self::stty(&[&self.saved]);
+    }
+}
+
+// --- Shared steps ---
+
+/// Run the new binary's `--version` before it replaces anything. A release must report its own version.
+fn check_version(binary: &Path, expected: Option<&str>) -> Result<String, Failure> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            Failure::new(
+                format!("The new adlc-next does not start: {error}."),
+                "Nothing changed. Report this with the release or branch name.",
+            )
+        })?;
+    let line = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let fits = match expected {
+        Some(version) => line == format!("adlc-next {version}"),
+        None => line.starts_with("adlc-next "),
+    };
+    if !output.status.success() || !fits {
+        return Err(Failure::new(
+            format!(
+                "The new adlc-next reports {:?}{}.",
+                line.chars().filter(|c| !c.is_control()).collect::<String>(),
+                expected
+                    .map(|v| format!(", not adlc-next {v}"))
+                    .unwrap_or_default()
+            ),
+            "Nothing changed. Report this with the release or branch name.",
+        ));
+    }
+    Ok(line)
+}
+
+/// Copy the new binary beside the installed one, then rename it over the installed one. The rename is atomic,
+/// so the installed path always holds a whole program, and doctor's pin stays valid.
+fn swap(new: &Path, target: &Path) -> Result<(), Failure> {
+    let folder = target.parent().unwrap_or(Path::new("."));
+    let staged = folder.join(format!(".adlc-next.update-{}", std::process::id()));
+    let result = (|| {
+        fs::copy(new, &staged)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+        }
+        fs::rename(&staged, target)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&staged);
+        return Err(Failure::new(
+            format!("Cannot replace {}: {error}.", target.display()),
+            format!(
+                "Nothing changed. Make {} writable for you, or install adlc-next in a folder you own, then retry.",
+                folder.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
+    println!("Installed {line} at {}.", target.display());
+    println!("Running adlc-next doctor:");
+    let _ = io::stdout().flush();
+    match Command::new(target).arg("doctor").status() {
+        Ok(status) if status.success() => {
+            println!("Restart OpenCode to load the updated plugin.");
+            Ok(0)
+        }
+        result => {
+            let why = match result {
+                Err(error) => format!(" ({error})"),
+                Ok(_) => String::new(),
+            };
+            eprintln!(
+                "adlc-next: The new adlc-next is installed, but doctor reported a problem{why}. Read the doctor output above, fix it, then run adlc-next doctor again."
+            );
+            Ok(1)
+        }
+    }
+}
+
+/// A private temporary folder, removed on drop.
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new() -> Result<Self, Failure> {
+        let base = std::env::temp_dir();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.subsec_nanos());
+        let mut last = None;
+        for attempt in 0..100 {
+            let path = base.join(format!(
+                "adlc-next-update-{}-{nanos}-{attempt}",
+                std::process::id()
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => last = Some(error),
+                Err(error) => {
+                    last = Some(error);
+                    break;
+                }
+            }
+        }
+        Err(Failure::new(
+            format!(
+                "Cannot create a temporary folder in {}: {}.",
+                base.display(),
+                last.map_or_else(|| "unknown error".into(), |e| e.to_string())
+            ),
+            "Set TMPDIR to a writable folder, then retry.",
+        ))
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+// --- gh ---
+
+struct GhError {
+    action: String,
+    stderr: String,
+    missing: bool,
+}
+
+impl GhError {
+    fn not_found(&self) -> bool {
+        self.stderr.contains("HTTP 404")
+            || self.stderr.contains("HTTP 422")
+            || self.stderr.contains("Not Found")
+    }
+
+    fn into_failure(self) -> Failure {
+        if self.missing {
+            return Failure::new(
+                "Cannot run gh, the GitHub CLI.",
+                "Install gh from https://cli.github.com, run gh auth login, then retry.",
+            );
+        }
+        let detail: String = self
+            .stderr
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("no error output")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(300)
+            .collect();
+        let next = if self.stderr.contains("auth login") || self.stderr.contains("not logged") {
+            "Run gh auth login, then retry."
+        } else {
+            "Check gh auth status and your network, then retry."
+        };
+        Failure::new(format!("gh {} failed: {detail}", self.action), next)
+    }
+}
+
+fn gh(args: &[&str]) -> Result<Vec<u8>, GhError> {
+    let action = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+    let output = Command::new("gh")
+        .args(args)
+        .env("GH_HOST", "github.com")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| GhError {
+            action: action.clone(),
+            stderr: error.to_string(),
+            missing: error.kind() == io::ErrorKind::NotFound,
+        })?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(GhError {
+            action,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            missing: false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    #[test]
+    fn arguments_pick_a_release_a_tag_or_a_branch() {
+        assert_eq!(parse(&[]), Ok(Target::Newest));
+        assert_eq!(
+            parse(&strings(&["v0.1.0-alpha.6"])),
+            Ok(Target::Release("v0.1.0-alpha.6".into()))
+        );
+        assert_eq!(
+            parse(&strings(&["main"])),
+            Ok(Target::Branch("main".into()))
+        );
+        assert_eq!(
+            parse(&strings(&["feat/652-update-verb"])),
+            Ok(Target::Branch("feat/652-update-verb".into()))
+        );
+        assert_eq!(
+            parse(&strings(&["vnext"])),
+            Ok(Target::Branch("vnext".into()))
+        );
+    }
+
+    #[test]
+    fn bad_arguments_are_usage_errors() {
+        for args in [
+            vec!["a", "b"],
+            vec![""],
+            vec!["-x"],
+            vec!["--help"],
+            vec!["a b"],
+            vec!["v1.0;rm"],
+        ] {
+            assert_eq!(parse(&strings(&args)), Err(USAGE), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn versions_order_pre_releases_by_number() {
+        use Ordering::*;
+        for (a, b, order) in [
+            ("0.1.0-alpha.10", "0.1.0-alpha.9", Greater),
+            ("0.1.0-alpha.6", "0.1.0-alpha.6", Equal),
+            ("0.1.0-alpha.5", "0.1.0-alpha.6", Less),
+            ("0.1.0", "0.1.0-alpha.6", Greater),
+            ("0.1.0-beta.1", "0.1.0-alpha.9", Greater),
+            ("0.1.0-alpha", "0.1.0-alpha.1", Less),
+            ("0.2.0-alpha.1", "0.1.9", Greater),
+            ("1.0.0", "0.99.99", Greater),
+        ] {
+            assert_eq!(compare_versions(a, b), Some(order), "{a} vs {b}");
+        }
+        assert_eq!(compare_versions("1.0", "1.0.0"), None);
+    }
+
+    #[test]
+    fn yes_and_no_count_in_any_case_and_enter_means_no() {
+        for (input, expected) in [
+            ("y\n", true),
+            ("Y\n", true),
+            ("yes\n", true),
+            ("YeS\n", true),
+            ("n\n", false),
+            ("NO\n", false),
+            ("\n", false),
+            ("", false),
+            ("maybe\nyes\n", true),
+            ("ok\nsure\nN\n", false),
+        ] {
+            let mut output = Vec::new();
+            let answer = ask(&mut input.as_bytes(), &mut output, "Go? [y/N] ").unwrap();
+            assert_eq!(answer, expected, "{input:?}");
+            let shown = String::from_utf8(output).unwrap();
+            let retries = input.lines().count().saturating_sub(1);
+            assert_eq!(
+                shown.matches("Answer y or n.").count(),
+                retries,
+                "{input:?}: {shown}"
+            );
+        }
+    }
+
+    #[test]
+    fn picker_keys_move_choose_and_cancel() {
+        let mut picker = Picker::new(3);
+        assert_eq!(picker.handle(Key::Up), None);
+        assert_eq!(picker.index, 0);
+        assert_eq!(picker.handle(Key::Down), None);
+        assert_eq!(picker.handle(Key::Char('j')), None);
+        assert_eq!(picker.index, 2);
+        assert_eq!(picker.handle(Key::Char('k')), None);
+        assert_eq!(picker.handle(Key::Enter), Some(Pick::Release(1)));
+        for cancel in [Key::Escape, Key::Interrupt, Key::Char('q'), Key::Char('Q')] {
+            assert_eq!(Picker::new(3).handle(cancel), Some(Pick::Cancel));
+        }
+    }
+
+    #[test]
+    fn the_branch_field_takes_a_name_below_the_releases() {
+        let mut picker = Picker::new(2);
+        for _ in 0..5 {
+            picker.handle(Key::Down);
+        }
+        assert!(picker.on_branch());
+        assert_eq!(picker.handle(Key::Enter), None);
+        assert!(!picker.hint.is_empty());
+        for c in "feat/q-1 x".chars() {
+            picker.handle(Key::Char(c));
+        }
+        // On the field, q and j type letters; a space is not a branch character.
+        assert_eq!(picker.branch, "feat/q-1x");
+        assert!(picker.hint.is_empty());
+        picker.handle(Key::Backspace);
+        assert_eq!(
+            picker.handle(Key::Enter),
+            Some(Pick::Branch("feat/q-1".into()))
+        );
+        picker.handle(Key::Up);
+        assert_eq!(picker.index, 1);
+        assert_eq!(picker.handle(Key::Enter), Some(Pick::Release(1)));
+        let mut typing = Picker::new(3);
+        typing.handle(Key::Char('m'));
+        assert!(typing.on_branch());
+        assert_eq!(typing.branch, "m");
+        assert_eq!(typing.handle(Key::Escape), Some(Pick::Cancel));
+        let mut invalid = Picker::new(1);
+        for c in "a..b".chars() {
+            invalid.handle(Key::Char(c));
+        }
+        assert_eq!(invalid.handle(Key::Enter), None);
+    }
+
+    #[test]
+    fn picker_rows_show_tag_kind_date_and_installed() {
+        let release = |tag: &str, prerelease, published| Release {
+            tag: tag.into(),
+            version: tag[1..].into(),
+            prerelease,
+            published,
+            assets: vec![],
+        };
+        let releases = [
+            release("v0.2.0", false, Some(1_795_375_982)),
+            release("v0.1.0-alpha.6", true, Some(1_795_375_982 - 86_400)),
+        ];
+        let mut picker = Picker::new(2);
+        picker.handle(Key::Down);
+        let rows = picker_rows(
+            &releases,
+            Some("0.1.0-alpha.6"),
+            &picker,
+            &jiff::tz::TimeZone::UTC,
+        );
+        assert_eq!(
+            rows,
+            [
+                "  v0.2.0          stable       2026-11-22",
+                "> v0.1.0-alpha.6  pre-release  2026-11-21  (installed)",
+                "",
+                "  Build from a branch: ",
+                "",
+            ]
+        );
+        picker.handle(Key::Down);
+        for c in "main".chars() {
+            picker.handle(Key::Char(c));
+        }
+        let rows = picker_rows(&releases, None, &picker, &jiff::tz::TimeZone::UTC);
+        assert_eq!(rows[0], "  v0.2.0          stable       2026-11-22");
+        assert_eq!(rows[3], "> Build from a branch: main_");
+    }
+
+    #[test]
+    fn releases_skip_drafts_and_keep_order() {
+        let json = br#"[
+            {"tag_name":"v0.2.0","draft":true,"prerelease":false,"published_at":null,"assets":[]},
+            {"tag_name":"v0.1.0-alpha.6","draft":false,"prerelease":true,"published_at":"2026-11-22T04:07:50Z","assets":[{"name":"SHA256SUMS"}]},
+            {"tag_name":"nightly","draft":false,"prerelease":true,"published_at":null,"assets":[]},
+            {"tag_name":"v0.1.0-alpha.5","draft":false,"prerelease":true,"published_at":"2026-11-20T07:08:35Z","assets":[]}
+        ]"#;
+        let releases = releases_from_json(json).unwrap();
+        let tags: Vec<_> = releases.iter().map(|r| r.tag.as_str()).collect();
+        assert_eq!(tags, ["v0.1.0-alpha.6", "v0.1.0-alpha.5"]);
+        assert_eq!(releases[0].version, "0.1.0-alpha.6");
+        assert_eq!(releases[0].assets, ["SHA256SUMS"]);
+        assert!(releases[0].published.is_some());
+    }
+
+    #[test]
+    fn checksums_match_exact_names_only() {
+        let sum = "a".repeat(64);
+        let text = format!(
+            "{sum}  adlc-next-1-x.tar.gz\n{}  adlc-next-1-x\n",
+            "B".repeat(64)
+        );
+        assert_eq!(checksum_for(&text, "adlc-next-1-x.tar.gz"), Some(sum));
+        assert_eq!(checksum_for(&text, "adlc-next-1-x"), Some("b".repeat(64)));
+        assert_eq!(checksum_for(&text, "adlc-next-1"), None);
+        assert_eq!(
+            checksum_for(
+                &format!("{}  *adlc-next-1-x\n", "c".repeat(64)),
+                "adlc-next-1-x"
+            ),
+            Some("c".repeat(64))
+        );
+        assert_eq!(
+            checksum_for("short  adlc-next-1-x\n", "adlc-next-1-x"),
+            None
+        );
+    }
+
+    #[test]
+    fn commits_read_sha_and_committer_time() {
+        let json = br#"{"sha":"B8B4016F0123456789ABCDEF0123456789ABCDEF","commit":{"committer":{"date":"2026-11-22T19:33:02Z"}}}"#;
+        assert_eq!(
+            commit_from_json(json),
+            Some((
+                "b8b4016f0123456789abcdef0123456789abcdef".into(),
+                1_795_375_982
+            ))
+        );
+        assert_eq!(
+            commit_from_json(
+                br#"{"sha":"short","commit":{"committer":{"date":"2026-11-22T19:33:02Z"}}}"#
+            ),
+            None
+        );
+    }
+}
