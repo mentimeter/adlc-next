@@ -396,7 +396,6 @@ mod unix {
                 }
             }
             if redraw {
-                view.now = Some(now());
                 let (rows, cols) = dimensions();
                 let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);

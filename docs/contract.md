@@ -1717,6 +1717,11 @@ When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after th
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
 pin, the effort, and any family advice.
 
+- A line whose model is under a `models.virtualFamilies` prefix says that the model counts as its own family, with
+  independence assumed.
+- For each listed prefix that no strength or pinned role uses, doctor prints a `models: note:` line before the role
+  lines.
+
 - For a packet-only role, discovery can say that the first strength model is not listed. When another candidate is
   available, the role line names that fallback.
 - Harness role lines do not show this fallback. Dispatch can still fall back (§7.4).
@@ -2127,6 +2132,9 @@ it scrolls, waiting runs stay at the top when space permits.
 
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
+- The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
+  columns or seven rows, or when the selected row and candidate waiting rows, with their group title, header and
+  intervening lines, do not fit. It also omits them when they would leave a row without its group title and header.
 - Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
   column headers are dimmed. Table output keeps one header at the top.
 - When the view scrolls, the selected row's group title and column header stay above its first visible row. The view
@@ -2134,10 +2142,8 @@ it scrolls, waiting runs stay at the top when space permits.
 - The live view ends with these lines, from top to bottom:
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
   2. The keys: `<N> runs | Enter to open | w wait | / find | a all | x stop | q quit`.
-  3. `Last updated: <age>`. The age is the time since the last successful refresh, in whole units: `1 second`,
-     `30 seconds`, `5 minutes`, `2 hours` or `3 days`.
-- A screen of three rows drops the last line. A screen of two rows keeps only the keys. A screen of one row shows only
-  the table. While a question is open, a screen of two rows or fewer shows only the question.
+- A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
+  of two rows or fewer shows only the question.
 
 | Key | Effect |
 |---|---|
@@ -2179,8 +2185,10 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
-- Narrow terminals shorten Request first, then Repo. Then they drop Step, In step, Phase and `#`, in that order.
-  Space freed by a dropped column goes to Repo, up to 12 cells, and then to Request.
+- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Step, In step, Phase
+  and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop these columns only
+  when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12 cells, and then to
+  Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
 - Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
@@ -2193,7 +2201,8 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   - The mark for dropped text never replaces part of a URL. It follows the URL, or takes a line of its own.
   - On a capable Unix terminal, each part of a URL is an OSC 8 hyperlink to the whole URL. Trailing punctuation stays
     outside the link. A URL with characters other than printable ASCII stays plain text.
-- In the live view, the selected row shows all its lines, or none.
+- In the live view, the selected row shows all its lines, or none. When the view scrolls, it never shows only part of
+  a wrapped row.
 - The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
   together, the row can exceed the terminal width and wrap.
 - Cuts keep zero-width marks with their base.
@@ -2223,7 +2232,7 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
-`  5% · P4 (Build)`.
+`5% · P4 (Build)`.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 [`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
@@ -2240,10 +2249,12 @@ The phase label is fixed for each step. It does not depend on which steps the ru
 `P0` is the request and `P6` the certificate. Neither is a step, so neither appears in the column. A step with no
 phase shows `P?`.
 
-- The percentage is capped at 100 and rounded down. It is left-padded with spaces to three characters.
+- The percentage is capped at 100 and rounded down. It is left-padded to match the widest displayed percentage.
+  In the live view, only rows retained after screen clipping count for this padding.
 - With `--ascii`, `TERM=dumb` or a non-UTF-8 locale, `|` replaces `·`.
-- A zero total, a missing step or an empty schedule leaves the whole cell blank.
-- The widest visible cell sets the column width. The header takes at least five cells.
+- A zero total, a missing step or an empty schedule leaves the whole cell blank and does not affect the padding.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least five cells.
 
 **The Step column.** Step shows the current step's id, such as `premortem` or `second-opinion`. It is blank when the
 Phase cell is blank. The widest visible id sets the column width. The header takes at least four cells.
@@ -2282,6 +2293,8 @@ Phase cell is blank. The widest visible id sets the column width. The header tak
 **The In step column.**
 
 - It shows the elapsed time since `stepSince`, or `--` when that is unknown.
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
+  The header takes at least seven cells.
 - Finished rows use their finish time, or `--` without one.
 - Open-run time turns yellow at 20 minutes and red at 60 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
@@ -3914,6 +3927,9 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
   stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
   so.
+- The family of a model is the text before the first `/` of its id. A model under a `models.virtualFamilies` prefix
+  is its own family, named by its full id (§12). Every family comparison uses this rule, also for a model that the
+  harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
 #### Model fallback for packet-only roles
@@ -5536,6 +5552,17 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
+- `missingCapabilities` of a `review` or `second-opinion` statement holds at most one family value:
+
+| Value | When |
+|---|---|
+| `reviewer-other-family` | A reviewer shares the builder's family, or its model is unknown |
+| `reviewer-family-proof` | Every reviewer has another family than the builder's, but a family difference rests on a model under a `models.virtualFamilies` prefix |
+| `second-opinion-third-family` | `second-opinion` shares a reviewer's family |
+| `second-opinion-family-proof` | `second-opinion` shares no reviewer's family, but the builder, a reviewer or `second-opinion` uses a model under a `models.virtualFamilies` prefix |
+
+A `-family-proof` value means that the independence is assumed from the owner's settings. The core cannot see the model
+behind a virtual alias.
 
 #### Stored bytes and the chain
 
@@ -7164,6 +7191,10 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - The policy maps each strength to a model per provider. It may set an effort level.
+- `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
+  white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
+  two aliases are two families, and one alias is one family. A prefix that no model uses is allowed.
+- `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
 
@@ -7348,6 +7379,7 @@ Reviewer models:
   dispatch. It holds `null` when the model was unmapped.
 - A missing record also means an unknown model and no family independence. It must not silently become the
   configured other-family model.
+- A mapped model is compared by the family rule of §7.4.
 
 #### Team plan review
 

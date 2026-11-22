@@ -231,3 +231,106 @@ fn single_family_pinned_reviewer_keeps_the_existing_note() {
     assert!(note.contains("Only one family"), "{note}");
     assert!(!note.contains("Kept pinned"), "{note}");
 }
+
+fn virtual_config(extra: serde_json::Value) -> ModelsConfig {
+    let mut root = serde_json::json!({"models":{
+        "strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},
+        "virtualFamilies":["virt"]
+    }});
+    if let serde_json::Value::Object(extra) = extra {
+        for (key, value) in extra {
+            root["models"][key] = value;
+        }
+    }
+    ModelsConfig::from_config_json(Some(&root.to_string())).unwrap()
+}
+
+#[test]
+fn each_virtual_alias_is_its_own_family() {
+    let cfg = virtual_config(serde_json::json!({}));
+    let mid = ModelId::parse("virt/mid").unwrap();
+    assert_eq!(cfg.family(&mid), "virt/mid");
+    assert_eq!(cfg.family_of("virt/frontier"), "virt/frontier");
+    assert_eq!(cfg.family_of("acme/m"), "acme");
+    assert!(cfg.is_virtual("virt/mid"));
+    assert!(!cfg.is_virtual("acme/m"));
+    assert!(!cfg.is_virtual("virt"));
+    assert_eq!(cfg.families().len(), 2);
+    // The prefix rule itself does not change.
+    assert_eq!(mid.family(), "virt");
+}
+
+#[test]
+fn unpinned_reviewer_moves_to_another_virtual_alias() {
+    let cfg = virtual_config(serde_json::json!({}));
+    let builder = resolve(&cfg, &Role::Builder);
+    assert_eq!(builder.family, "virt/mid");
+    let reviewer = resolve_reviewer(&cfg, &Role::Reviewer("tests".into()), &builder);
+    assert_eq!(reviewer.model.as_str(), "virt/frontier");
+    assert_eq!(reviewer.family, "virt/frontier");
+    assert!(!reviewer.same_family);
+    assert!(reviewer.note.unwrap().contains("another model family"));
+}
+
+#[test]
+fn the_same_virtual_alias_stays_the_same_family() {
+    let cfg = virtual_config(serde_json::json!({"roles":{"reviewer.tests":"virt/mid"}}));
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.model.as_str(), "virt/mid");
+    assert!(reviewer.same_family);
+    assert!(reviewer.note.unwrap().contains("Kept pinned virt/mid"));
+}
+
+#[test]
+fn without_virtual_families_aliases_share_one_family() {
+    let cfg = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"}}}"#,
+    ))
+    .unwrap();
+    let reviewer = resolve_reviewer(
+        &cfg,
+        &Role::Reviewer("tests".into()),
+        &resolve(&cfg, &Role::Builder),
+    );
+    assert_eq!(reviewer.model.as_str(), "virt/mid");
+    assert!(reviewer.same_family);
+    assert!(reviewer.note.unwrap().contains("Only one family"));
+}
+
+#[test]
+fn unused_virtual_prefixes_are_listed() {
+    let cfg = virtual_config(serde_json::json!({"virtualFamilies":["virt","spare"]}));
+    assert_eq!(cfg.unused_virtual_families(), ["spare"]);
+    assert!(
+        virtual_config(serde_json::json!({}))
+            .unused_virtual_families()
+            .is_empty()
+    );
+}
+
+#[test]
+fn invalid_virtual_families_are_refused() {
+    for value in [
+        serde_json::json!("virt"),
+        serde_json::json!(["virt/mid"]),
+        serde_json::json!([""]),
+        serde_json::json!(["a b"]),
+        serde_json::json!([1]),
+    ] {
+        let text = serde_json::json!({"models":{"virtualFamilies":value}}).to_string();
+        let error = ModelsConfig::from_config_json(Some(&text))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("models.virtualFamilies"), "{error}");
+    }
+    assert!(
+        ModelsConfig::from_config_json(Some(r#"{"models":{"virtualFamilies":[]}}"#))
+            .unwrap()
+            .unused_virtual_families()
+            .is_empty()
+    );
+}
