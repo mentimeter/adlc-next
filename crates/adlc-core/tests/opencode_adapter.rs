@@ -1764,8 +1764,7 @@ fn opencode_start_waits_past_ten_seconds_for_a_slow_judge() {
     );
     assert_eq!(stub.requests().len(), 1);
     let timers = replies[3].as_array().unwrap();
-    // The start budget now includes the 15 s preflight allowance (#455).
-    assert!(timers.contains(&json!(170_000)), "{timers:?}");
+    assert!(timers.contains(&json!(155_000)), "{timers:?}");
     assert!(!timers.contains(&json!(1_890_000)), "{timers:?}");
 }
 

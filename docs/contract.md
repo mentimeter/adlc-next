@@ -1242,19 +1242,14 @@ leaving 60 s for output draining, state checks and the reply. This margin is pin
 **Proposed (#418).** `start` and `done` use a longer reply limit from the core (§7.3). `start` allows for two
 judgments, for the request and an existing diff, but they share one deadline. The deadline allows for one
 catalogue lookup, a preferred attempt and the resolved fallback, or only one call for a pin. `start` caps
-that deadline at 180 s to limit how long tool hooks wait behind it, then adds 10 s for the reply.
-**Proposed (#455).** `start` sends its limit before its Git preflight, which can outlast the adapter's first timer
-under load. The limit adds 15 s for that preflight, and the judge's window ends 10 s before the limit does, so a
-slow preflight shortens the judge's window instead of the reply's. The default judge gets 145 s and the adapter
-waits 170 s. A `start` with no judge and no named issue sends no limit.
-`done` allows for the open step's commands or review calls.
+that deadline at 180 s to limit how long tool hooks wait behind it, then adds 10 s for the reply. The default
+judge gets 145 s and the adapter waits 155 s. `done` allows for the open step's commands or review calls.
 A review fix that runs tests and then starts the next round can use both budgets. `done` adds a diff judgment
 budget when that step can judge the diff, and 60 s for output and state work.
 The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
 A `done` that only settles a pending eval-owner question gets 130 s.
 The pull-request step and the first existing-work host read get 600 s.
 **Proposed (#362).** A `start` that reads a named issue allows up to 20 s for `gh` before the judge window.
-Without a judge, it waits 45 s.
 A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. Git's network calls
 have no separate timeout. This does not change the step's check budget.
 Other operations keep their 10 s limit.
@@ -1844,8 +1839,7 @@ Every request carries an `id` and the harness session id. Every final reply carr
 
 **Proposed (#418).** The adapter sends `"replyBudget": true` on each request. After preflight, an operation
 that reaches a model call or long check may send one line with the same `id` and `replyTimeoutMs` before its
-final reply. `start` sends that line before its Git preflight instead (#455). Before publication to `origin`,
-`start` or `done` may send one line with the same fields and
+final reply. Before publication to `origin`, `start` or `done` may send one line with the same fields and
 `"phase": "publication"`. No other operation may send this phase, and a phase without `replyTimeoutMs` is invalid.
 The adapter starts a new timer when it receives a limit. A check limit cannot follow a publication limit. Only the oldest
 pending request runs a timer. Short operations and requests without opt-in send only the final reply.

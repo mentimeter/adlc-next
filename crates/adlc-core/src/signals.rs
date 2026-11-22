@@ -923,53 +923,6 @@ pub(crate) struct Judge {
 }
 
 pub(crate) const START_JUDGE_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
-/// Time for start's Git preflight, which runs after its budget is announced (#455).
-pub(crate) const START_PREFLIGHT_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
-const START_REPLY_MARGIN: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The reply budget a start announces before its preflight, or `None` when it
-/// reads no issue and has no judge to call.
-pub(crate) fn start_reply_budget(
-    judge: Option<std::time::Duration>,
-    named_issue: bool,
-) -> Option<std::time::Duration> {
-    let issue = if named_issue {
-        crate::named_issue::TIMEOUT
-    } else {
-        std::time::Duration::ZERO
-    };
-    (judge.is_some() || named_issue).then(|| {
-        START_PREFLIGHT_LIMIT
-            + issue
-            + judge.map_or(std::time::Duration::ZERO, |j| j.min(START_JUDGE_LIMIT))
-            + START_REPLY_MARGIN
-    })
-}
-
-/// The start judge's window, cut so that it ends by the announced deadline.
-fn start_judge_window(
-    budget: std::time::Duration,
-    deadline: Option<std::time::Instant>,
-    now: std::time::Instant,
-) -> std::time::Duration {
-    deadline.map_or(budget, |d| budget.min(d.saturating_duration_since(now)))
-}
-
-/// What a start can announce before its preflight: its whole reply budget, and
-/// the moment by which its judgments must end.
-pub(crate) fn start_budget(
-    judge_top: Option<&Path>,
-    named_issue: bool,
-) -> Option<(std::time::Duration, std::time::Instant)> {
-    let judge = judge_top
-        .and_then(Judge::for_repo)
-        .map(|judge| judge.budget());
-    let budget = start_reply_budget(judge, named_issue)?;
-    Some((
-        budget,
-        std::time::Instant::now() + budget - START_REPLY_MARGIN,
-    ))
-}
 
 struct JudgeWindow {
     budget: std::time::Duration,
@@ -1221,7 +1174,6 @@ pub(crate) fn start(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
     announce: &mut dyn FnMut(ReplyBudget),
-    deadline: Option<std::time::Instant>,
     before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)),
 ) -> Result<(), Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
@@ -1296,7 +1248,6 @@ pub(crate) fn start(
             // Two judgments can share one model window. Cap stronger settings at three
             // minutes so start cannot block queued tool hooks for a full frontier call.
             let budget = judge.budget().min(START_JUDGE_LIMIT);
-            let budget = start_judge_window(budget, deadline, std::time::Instant::now());
             let judge = judge.with_budget(budget, judge_request && judge_diff);
             announce(ReplyBudget::Work(
                 budget + std::time::Duration::from_secs(10),
@@ -2061,49 +2012,6 @@ mod planted_tests {
         let diff = committed_test_diff(&repo.0, &st, &head).unwrap();
         assert_eq!(existing_test_changes(&diff).unwrap(), ["before.test.js"]);
         assert_eq!(diff.files.len(), 1, "{diff:?}");
-    }
-
-    #[test]
-    fn start_reply_budget_covers_preflight_issue_read_and_judge() {
-        use std::time::Duration;
-        let judge = Some(Duration::from_secs(145));
-        assert_eq!(
-            start_reply_budget(judge, false),
-            Some(Duration::from_secs(170))
-        );
-        assert_eq!(
-            start_reply_budget(judge, true),
-            Some(Duration::from_secs(190))
-        );
-        assert_eq!(
-            start_reply_budget(Some(Duration::from_secs(600)), false),
-            Some(START_PREFLIGHT_LIMIT + START_JUDGE_LIMIT + Duration::from_secs(10))
-        );
-        assert_eq!(
-            start_reply_budget(None, true),
-            Some(Duration::from_secs(45))
-        );
-        assert_eq!(start_reply_budget(None, false), None);
-    }
-
-    #[test]
-    fn start_judge_window_never_outlasts_the_announced_start_deadline() {
-        use std::time::{Duration, Instant};
-        let now = Instant::now();
-        let judge = Duration::from_secs(145);
-        assert_eq!(start_judge_window(judge, None, now), judge);
-        assert_eq!(
-            start_judge_window(judge, Some(now + Duration::from_secs(400)), now),
-            judge
-        );
-        assert_eq!(
-            start_judge_window(judge, Some(now + Duration::from_secs(30)), now),
-            Duration::from_secs(30)
-        );
-        assert_eq!(
-            start_judge_window(judge, Some(now - Duration::from_secs(1)), now),
-            Duration::ZERO
-        );
     }
 
     #[test]
