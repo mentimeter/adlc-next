@@ -214,7 +214,7 @@ fn progress_and_phase_start_at_same_columns() {
                 if line.ends_with("1m") || line.ends_with("--") {
                     let clock =
                         width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
-                    let step = clock - 12; // Three percentage cells, separator, P100 and a column gap.
+                    let step = clock - 12; // Four percentage cells, separator, P100 and a column gap.
                     let at = |col| {
                         line.char_indices()
                             .find(|(byte, _)| width::display_width(&line[..*byte]) == col)
@@ -407,6 +407,39 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
             } else {
                 assert!(cell.trim().is_empty(), "{row}");
             }
+        }
+    }
+}
+
+#[test]
+fn progress_percentage_rounds_down_near_the_next_integer() {
+    let mut view = snapshot();
+    view.runs[0].progress = Progress { done: 2, total: 3 };
+    view.runs[1].progress = Progress {
+        done: 199,
+        total: 200,
+    };
+    for style in [
+        PLAIN,
+        STYLED,
+        Style {
+            emoji: false,
+            ..PLAIN
+        },
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        let text = render::table(&view, 120, style);
+        let separator = if style.emoji { '·' } else { '|' };
+        for (state, percent) in [(State::Waiting, " 66%"), (State::Stalled, " 99%")] {
+            let row = text
+                .lines()
+                .map(|line| visible(line).0)
+                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
+                .unwrap();
+            assert!(row.contains(&format!("{percent} {separator} P")), "{row}");
         }
     }
 }
@@ -1062,6 +1095,122 @@ fn adversarial_requests_never_overflow_independent_counter() {
                         conservative_cells(line)
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn wrapping_branch_header_aligns_with_rows_when_header_fits() {
+    let mut view = snapshot();
+    for (index, row) in view.runs.iter_mut().enumerate() {
+        row.branch = Some(format!("feature/synthetic-wrapping-branch-{index}"));
+    }
+    for style in [
+        PLAIN,
+        STYLED,
+        Style {
+            emoji: false,
+            ..PLAIN
+        },
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        for cols in [9, 10, 12, 20] {
+            let text = render::table(&view, cols, style);
+            let header = visible(text.lines().next().unwrap()).0;
+            let header_byte = header.find("Branch").expect("full Branch header fits");
+            let header_col = width::display_width(&header[..header_byte]);
+            for row in &view.runs {
+                let symbol = render::state_symbol(row.state, style.emoji);
+                let branch = row.branch.as_deref().unwrap();
+                let line = text
+                    .lines()
+                    .find(|line| visible(line).0.starts_with(symbol))
+                    .unwrap();
+                let plain = visible(line).0;
+                let branch_byte = plain.find(branch).expect("full branch is visible");
+                assert!(width::display_width(&plain) > cols, "{cols}: {line:?}");
+                assert_eq!(
+                    width::display_width(&plain[..branch_byte]),
+                    header_col,
+                    "{cols} {style:?}: {text:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn styled_wrapping_branches_use_an_absolute_column_for_each_state() {
+    let mut view = snapshot();
+    for (index, row) in view.runs.iter_mut().enumerate() {
+        row.branch = Some(format!("feature/synthetic-wrapping-branch-{index}"));
+    }
+    for style in [
+        STYLED,
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        for cols in [9, 10, 20] {
+            let text = render::table(&view, cols, style);
+            let header = visible(text.lines().next().unwrap()).0;
+            let header_byte = header.find("Branch").unwrap();
+            let column = width::display_width(&header[..header_byte]) + 1;
+            for row in &view.runs {
+                let symbol = render::state_symbol(row.state, style.emoji);
+                let branch = row.branch.as_deref().unwrap();
+                let line = text
+                    .lines()
+                    .find(|line| visible(line).0.starts_with(symbol))
+                    .unwrap();
+                let symbol_end = line.find(symbol).unwrap() + symbol.len();
+                let branch_start = line.find(branch).unwrap();
+                // A move after the symbol fixes the branch even if the terminal
+                // gives that symbol a different width from the renderer.
+                assert!(
+                    line[symbol_end..branch_start].contains(&format!("\x1b[{column}G")),
+                    "{cols} {style:?}: {line:?}"
+                );
+                assert!(column <= cols);
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_cursor_moves_never_exceed_terminal_width() {
+    let view = snapshot();
+    for style in [
+        STYLED,
+        Style {
+            emoji: false,
+            ..STYLED
+        },
+    ] {
+        for cols in 1..=30 {
+            let text = render::table(&view, cols, style);
+            for line in text.lines() {
+                let (_, moves) = visible(line);
+                assert!(
+                    moves.iter().all(|column| *column <= cols),
+                    "{cols} {style:?}: {line:?}"
+                );
+            }
+            for row in &view.runs {
+                let symbol = render::state_symbol(row.state, style.emoji);
+                let branch = row.branch.as_deref().unwrap();
+                assert!(
+                    text.lines().any(|line| {
+                        let plain = visible(line).0;
+                        plain.starts_with(symbol) && plain.contains(branch)
+                    }),
+                    "{cols} {style:?}: {text:?}"
+                );
             }
         }
     }

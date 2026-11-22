@@ -96,6 +96,37 @@ fn sample() -> View {
     )
 }
 
+// Strip SGR and expand absolute horizontal moves, as in dashboard_render.
+fn visible(line: &str) -> (String, Vec<usize>) {
+    let mut out = String::new();
+    let mut moves = vec![];
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        assert_eq!(chars.next(), Some('['));
+        let mut arg = String::new();
+        for c in chars.by_ref() {
+            if c.is_ascii_alphabetic() {
+                if c == 'G' {
+                    let col: usize = arg.parse().unwrap();
+                    moves.push(col);
+                    let current = adlc_core::dashboard::width::display_width(&out);
+                    assert!(col > current, "backward move: {line:?}");
+                    out.push_str(&" ".repeat(col - 1 - current));
+                } else {
+                    assert_eq!(c, 'm');
+                }
+                break;
+            }
+            arg.push(c);
+        }
+    }
+    (out, moves)
+}
+
 #[test]
 fn decoder_handles_split_arrows_utf8_and_escape() {
     let mut d = Decoder::default();
@@ -296,6 +327,85 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
             &selected.replace("\x1b[7m", "").replace("\x1b[0m", "")
         ) > cols
     );
+}
+
+#[test]
+fn styled_wrapping_rows_keep_selection_waiting_footer_and_screen_height() {
+    let mut waiting = row(1, State::Waiting);
+    waiting.branch = Some("feature/waiting".into());
+    let mut rows = vec![waiting];
+    rows.extend((2..=9).map(|n| row(n, State::Working)));
+    rows.last_mut().unwrap().branch = Some("feature/selected".into());
+    for emoji in [false, true] {
+        for cursor_moves in [false, true] {
+            let style = Style {
+                color: true,
+                bold: true,
+                emoji,
+                cursor_moves,
+            };
+            let mut view = View::new(snapshot(rows.clone()), false);
+            for _ in 0..8 {
+                view.handle(Key::Down);
+            }
+            let (cols, height) = (10, 14);
+            let screen = view.draw(cols, height, style);
+            let lines: Vec<_> = screen.split("\r\n").collect();
+            let waiting = lines
+                .iter()
+                .find(|line| visible(line).0.starts_with(if emoji { "🙋" } else { "?" }))
+                .unwrap();
+            let selected = lines
+                .iter()
+                .find(|line| line.starts_with("\x1b[7m"))
+                .unwrap();
+            let waiting_plain = visible(waiting).0;
+            let selected_plain = visible(selected).0;
+            assert!(waiting_plain.contains("feature/waiting"), "{screen:?}");
+            assert!(
+                selected_plain.starts_with(if emoji { "⚙️" } else { "*" })
+                    && selected_plain.contains("feature/selected"),
+                "{screen:?}"
+            );
+            assert!(
+                visible(lines.last().unwrap()).0.starts_with("9 runs"),
+                "{screen:?}"
+            );
+            assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 9));
+            assert!(adlc_core::dashboard::width::display_width(&waiting_plain) > cols);
+            assert!(adlc_core::dashboard::width::display_width(&selected_plain) > cols);
+            if cursor_moves {
+                let column = *visible(waiting)
+                    .1
+                    .first()
+                    .expect("waiting branch cursor move");
+                for (line, symbol, branch) in [
+                    (*waiting, if emoji { "🙋" } else { "?" }, "feature/waiting"),
+                    (
+                        *selected,
+                        if emoji { "⚙️" } else { "*" },
+                        "feature/selected",
+                    ),
+                ] {
+                    let start = line.find(symbol).unwrap() + symbol.len();
+                    let end = line.find(branch).unwrap();
+                    assert!(
+                        line[start..end].contains(&format!("\x1b[{column}G")),
+                        "{line:?}"
+                    );
+                }
+            }
+            let mut occupied = 0;
+            for line in lines {
+                let (plain, moves) = visible(line);
+                assert!(moves.iter().all(|column| *column <= cols), "{line:?}");
+                occupied += adlc_core::dashboard::width::display_width(&plain)
+                    .max(1)
+                    .div_ceil(cols);
+            }
+            assert!(occupied <= height, "{occupied} rows: {screen:?}");
+        }
+    }
 }
 
 #[test]
