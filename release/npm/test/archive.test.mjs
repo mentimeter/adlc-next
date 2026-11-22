@@ -94,13 +94,18 @@ test('archive cleans temporary files when tar fails', (t) => {
 
 test('archive rejects a malformed target checksum even when another checksum is valid', (t) => {
   const f = fixture(t);
-  const other = Buffer.from('other release binary');
-  writeFileSync(join(f.dist, 'other-binary'), other);
-  const valid = `${createHash('sha256').update(other).digest('hex')}  other-binary\n`;
-  writeFileSync(join(f.dist, 'SHA256SUMS'), `${valid}not-a-hash  ${raw}\n`);
+  const lines = f.manifest.trimEnd().split('\n');
+  lines[0] = `not-a-hash  ${raw}`;
+  writeFileSync(join(f.dist, 'SHA256SUMS'), `${lines.join('\n')}\n`);
   const result = run(f);
   assert.notEqual(result.status, 0, `archive accepted malformed checksum:\n${result.stdout}\n${result.stderr}`);
   assert.deepEqual(readdirSync(f.output), []);
+  const mutant = join(f.root, 'without-strict.sh');
+  const source = readFileSync(script, 'utf8');
+  assert.ok(source.includes('shasum -a 256 --check --strict SHA256SUMS'));
+  writeFileSync(mutant, source.replace('shasum -a 256 --check --strict SHA256SUMS', 'shasum -a 256 --check SHA256SUMS'));
+  const control = spawnSync('bash', [mutant, version, f.dist, join(f.root, 'mutant-output')], { encoding: 'utf8' });
+  assert.equal(control.status, 0, control.stderr);
 });
 
 test('archive refuses a manifest without exactly one named raw entry', (t) => {
