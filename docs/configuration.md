@@ -1,0 +1,143 @@
+# Configuration
+
+`adlc-next` reads settings from three levels. A lower level cannot change what a higher level locks.
+
+| Level | Where | Who sets it |
+|---|---|---|
+| Organisation policy | A JSON file that `policy` in the repository settings names | The organisation |
+| Repository settings | `.adlc/config.json`, committed to the repository | The team |
+| Personal settings | `~/.config/adlc/settings.json` | Each person |
+
+This page lists the settings that people change most. [Contract §12](contract.md#12-settings-and-policy) lists
+every setting, with its exact rules.
+
+## Repository settings
+
+`adlc-next init` creates `.adlc/config.json` with the `test`, `signing` and `models` sections.
+Commit the file before you start a run.
+
+> `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.
+> The gate always reads it from the base branch, never from the change under review.
+
+### Test command
+
+```json
+{
+  "test": {
+    "command": "npm test",
+    "scopes": [
+      { "paths": ["packages/api/**"], "command": "npm test --workspace packages/api" }
+    ]
+  }
+}
+```
+
+- `test.command` runs the whole test suite.
+- `test.scopes` is optional. When every changed file matches the `paths` of one scope, the run uses that scope's
+  command. Otherwise it uses `test.command`.
+- The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
+
+If a run needs tests and no command is set, it asks you for one before you approve the plan.
+
+### Signing
+
+```json
+{ "signing": { "mode": "git", "emailDomain": "example.com" } }
+```
+
+- `emailDomain` is the domain of the email that signs your commits, in lowercase.
+- The gate accepts a signature only when GitHub verifies it and its email is in this domain.
+- GitHub `noreply` domains are not accepted.
+
+### Static checks
+
+Each language pack has default type-check and lint commands. You can replace one:
+
+```json
+{ "staticChecks": { "typescript/typecheck": "pnpm run typecheck:affected" } }
+```
+
+In a TypeScript monorepo, a root `package.json` script named `typecheck:affected` is used automatically,
+when its text matches the run's base commit. An explicit `staticChecks` entry wins.
+
+### Signals
+
+You can add paths to two signals. You cannot remove built-in paths.
+
+```json
+{
+  "signals": {
+    "sensitive-code": { "paths": ["src/auth/**"] },
+    "trust-root-change": { "paths": ["deploy/**"] },
+    "wide-change": { "lines": 300, "files": 15, "modules": 2 }
+  }
+}
+```
+
+The `wide-change` limits can only be lower than the defaults: 500 lines, 20 files and 3 modules.
+
+### Other repository settings
+
+| Key | What it does |
+|---|---|
+| `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role. `init` writes defaults. |
+| `review.rounds` | How many review rounds a run gets. |
+| `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
+| `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
+| `planReview.team` | `true` opens each plan for team review before approval. |
+| `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. |
+| `policy` | The path of the organisation policy file, in this repository. |
+
+## Personal settings
+
+View your settings:
+
+```sh
+adlc-next settings
+```
+
+Change one:
+
+```sh
+adlc-next settings set owner.away 10m
+```
+
+You can also ask the agent to use the `adlc-next-user-config` skill. It shows the settings and asks you to confirm
+each change.
+
+| Key | Values | Default | What it does |
+|---|---|---|---|
+| `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
+| `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
+| `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
+| `pullRequest.titleRule` | text | empty | A rule for commit subjects and pull request titles, for example "Use conventional commits". |
+| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The session title. An empty value turns title updates off. |
+| `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
+| `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
+| `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
+| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository allows it. |
+
+Only you can turn on `owner.away`, in a terminal. An agent can only turn it off.
+
+## Environment variables
+
+Set secrets in a safe way, for example from a password manager. Never commit them.
+
+| Variable | What it does |
+|---|---|
+| `AI_GATEWAY_API_KEY` | The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for reviewers and other AI roles. Without it, AI reviews cannot run. |
+| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a separate judge endpoint, for example `https://openrouter.ai/api`. |
+| `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
+| `ADLC_JUDGE_MODEL` | The judge model. The default is `jev-latest`. |
+| `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
+| `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH`. |
+| `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for the core. `GH_TOKEN` wins. Without either, the core uses your `gh` login. |
+| `GITHUB_API_URL` | The API URL for GitHub Enterprise. |
+| `GH_CONFIG_DIR` | The folder of your `gh` login, when a custom `XDG_CONFIG_HOME` hides it. |
+| `ADLC_NEXT_SETTINGS` | Another path for the personal settings file. |
+
+The pull request gate reads only `GITHUB_TOKEN`, not `GH_TOKEN`.
+
+The judge decides signals that rules cannot decide. When the judge endpoint fails, the core tries a cheap model through
+the AI Gateway. When no judge can answer, the core adds the unclear signals. Then more runs ask questions and need plan
+approval.

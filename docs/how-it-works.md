@@ -1,0 +1,243 @@
+# How it works
+
+This page explains the parts of `adlc-next` and how they fit together.
+It is for readers who want to understand the design.
+For the exact rules, see [the contract](contract.md).
+
+## The idea in one paragraph
+
+An AI agent is fast and capable, but you cannot trust what it says about its own work.
+So `adlc-next` never asks the agent whether the work is good.
+A separate program, the **core**, gives the agent one step at a time.
+When the agent says a step is done, the core checks the result itself.
+Each checked step leaves a signed record in git. CI verifies those records before the pull request merges.
+
+## The parts
+
+```mermaid
+flowchart TB
+    owner([Owner])
+    subgraph harness [Agent harness: OpenCode]
+        agent[Main agent]
+        subs[Planner and builder subagents]
+        adapter[Adapter plugin]
+    end
+    core[[Core: the adlc-next binary]]
+    models[(AI models)]
+    repo[(Git repository)]
+    gh[(GitHub)]
+
+    owner -- request, answers, approval --> agent
+    agent --> subs
+    agent <--> adapter
+    subs <--> adapter
+    adapter <-- every event --> core
+    core -- reviewers, judge --> models
+    core -- runs tests and checks --> repo
+    core -- signed statements --> repo
+    repo --> gh
+    gh -- pull request gate in CI --> core
+```
+
+| Part | What it does |
+|---|---|
+| **Owner** | The person who asks for the change. The owner answers questions, approves plans and merges. |
+| **Harness** | The agent app, today [OpenCode](https://opencode.ai). It runs the AI sessions. |
+| **Adapter** | A small plugin inside the harness. It forwards every event to the core and does what the core answers. It holds no logic. |
+| **Core** | One Rust binary. It owns the workflow, the rules and every check. |
+| **Packs** | Data files that teach the core one language or one set of review rules. |
+| **Gate** | The same binary, run in CI. It verifies the signed records of a pull request. |
+
+### Why the logic lives in the core
+
+Many agent workflows are a long prompt that tells the agent what to do.
+That has two problems:
+
+- The prompt costs tokens on every run.
+- The agent follows it a little differently each time.
+
+The core is ordinary code. It behaves the same way every time, and tests pin its behavior.
+The agent only receives short instructions for the step in front of it.
+
+A single static binary is also easy to ship: one file per platform, and no runtime to install.
+
+## A run
+
+A **run** takes one change from request to pull request.
+Each run has a folder in the repository, `.adlc/changes/<id>/`, with two files:
+
+- `ticket.json` holds the machine data: the request, the signals, the steps and the owner's answers.
+- `spec.md` holds the plan in plain prose.
+
+Both files are committed with the change. Reviewers can read why the change exists and what "done" means.
+
+### The spec
+
+`spec.md` has two parts, split by a `---` line.
+
+| Part | Sections | Who it is for |
+|---|---|---|
+| Above the line | Intent, Done when, Behavior choices, Out of scope | The owner. Plan approval covers this part. |
+| Below the line | Appendix: changes, implementation choices, test plan, checks | Engineers. Approval does not cover it. |
+
+Each "Done when" line has a matching check: a command that proves it.
+The core refuses a plan that has a "Done when" line without a check.
+
+## Signals and steps
+
+A **step** is one unit of work that the core gives to the agent. The core checks each step before the next one.
+
+A **signal** is a fact about the change that adds steps. There are no fixed modes or tiers.
+A change gets exactly the steps that its signals need.
+
+- The core finds signals in the request, in the plan, and in the diff after each build.
+- Rules come first: file paths, file types and the diff. A small AI judgment decides what rules cannot.
+- When the core is unsure, it adds the signal. Signals only add work. A run never drops a signal.
+
+Some examples:
+
+| Signal | Raised when | Adds |
+|---|---|---|
+| `behavior-change` | The change alters what the code does. | Failing tests first, mutation testing, correctness and test reviewers. |
+| `sensitive-code` | The change touches security-related code. | Security review, a pre-mortem, plan approval, a second opinion. |
+| `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
+| `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
+| `wide-change` | The diff is large or spans many modules. | A review that compares the diff with the spec. |
+| `dependency-change` | The change only bumps dependency versions. | A plan and a build, without failing tests first. |
+
+A change with no signal takes the `minimal` path: the agent makes the change and commits it.
+The core still checks the diff, and new signals can add steps.
+
+### The steps
+
+| Step | What the agent does | What the core checks |
+|---|---|---|
+| `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
+| `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. |
+| `plan-approval` | Shows the plan to the owner. | The owner's signature covers the exact plan text. |
+| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
+| `build` | Changes the code. | The tests and every check pass. The frozen tests are unchanged. |
+| `static-checks` | Nothing. | The language pack's type checks and lint pass. |
+| `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |
+| `review` | Dispatches reviewers and fixes confirmed findings. | A verifier confirms or dismisses each finding. |
+| `second-opinion` | Nothing. | A model from a different family reviews the change. |
+| `certificate` | Nothing. | The core signs the final record and pushes the branch. |
+| `pull-request` | Opens the pull request. | An open pull request exists at the certified commit. |
+
+The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
+[steps](contract.md#6-steps).
+
+## Who does what
+
+The core splits the AI work into roles. It sends each role to a model of a set strength: `cheap`, `mid` or `frontier`.
+
+**Roles that read or change the repository** run inside the harness, as subagents:
+
+- The **planner** writes the ticket and the spec.
+- The **builder** writes tests and code.
+- The **main agent** talks to the owner and to the core. It never writes code itself.
+
+**Roles that only judge** get a packet of text from the core and return a verdict. The core calls their models directly:
+
+- **Reviewers** look for problems in the diff. Each one has one focus, such as security, tests or correctness.
+- A **verifier** checks each finding, so that invented findings do not reach the fixer.
+- The **judge** decides signals that rules cannot decide.
+- The **advisor** gives a second view at fixed points, for example before a plan approval.
+
+When more than one model family is configured, no role reviews work made by its own model family.
+
+## Guardrails during a run
+
+The adapter sends every file write and shell command to the core first. The core allows or denies it.
+
+- **Each step can write only certain paths.** For example, the planner can write only its run folder.
+- **Frozen tests stay frozen.** After `test-first`, a write to a frozen test is denied.
+- **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
+  A change to one raises a signal.
+- **Without the core, writes stop.** If the adapter cannot reach the binary, it allows reads and blocks writes.
+
+These path rules stop mistakes and the common one-command escapes. They are a guardrail, not a sandbox.
+Confining a determined agent needs an operating-system sandbox, which `adlc-next` does not provide yet.
+
+## Checks the core runs
+
+The core runs every check itself and reads the exit code. The agent cannot report a result.
+
+- **Tests.** The repository's test command, from `.adlc/config.json`.
+- **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
+- **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
+  A good test fails for each one. A surviving change means a test is too weak.
+  The mutator uses [tree-sitter](https://tree-sitter.github.io) grammars, compiled to WebAssembly.
+  They run sandboxed and give the same result on every platform.
+- **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
+  confirmed ones. By default, fixes are reviewed once, then the run moves on.
+
+## Evidence: statements and the certificate
+
+Each checked step leaves a **statement**: a small JSON record that says which step ran, on which commits, with which
+result. Statements use the [in-toto](https://in-toto.io) format.
+
+- Each statement is a git commit, signed with the owner's normal git signing key.
+- The statements of a run form a chain under one git ref, `refs/adlc/cert/<ticket id>`. The chain is the
+  **certificate**.
+- Raw evidence, such as test output, lives in other refs under `refs/adlc/`.
+- A normal clone downloads none of these refs. The repository stays small.
+- No copy of the diff is stored. A statement names the commits it covers.
+
+A signature shows who ran the step. It does not prove that the step ran correctly.
+That is why the core runs the checks, and why the gate checks the chain.
+
+### Signing by identity
+
+No list of keys exists anywhere. The gate asks GitHub whether each statement commit has a verified signature.
+Then it checks that the verified email is in the domain that the policy allows.
+When someone leaves the organisation, removing their email from their GitHub account removes their access.
+
+Public transparency logs were rejected. They record the signer's email for every statement.
+That would show who worked on a private repository, and when.
+
+## The pull request gate
+
+The gate runs in CI on each pull request:
+
+```sh
+adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce
+```
+
+- It runs the binary from the trusted base branch, never a binary built from the change.
+- It reads its settings from the base branch, never from the change under review.
+- It makes no AI calls and runs no command from the change. It only reads git objects.
+- It checks that every statement has a verified signature from an allowed email.
+- It checks that each statement still matches the code, even after a rebase.
+- It checks that the frozen tests did not change after `test-first`.
+- It posts one status comment on the pull request.
+
+It has three modes: `off`, `warn` and `enforce`. In `enforce` mode, a failed check fails the CI job.
+
+## Packs
+
+A **pack** is a folder of data. It cannot run code.
+
+- A **language pack** maps file patterns to grammars and names the test, type-check and lint commands.
+  It also holds the mutation rules for the language. Packs exist for [Rust](../packs/rust) and
+  [TypeScript](../packs/typescript).
+- A **rule pack** adds review rules, for example [accessibility](../crates/adlc-review/rule-packs/accessibility.md).
+
+## Settings
+
+Settings come from three levels. A lower level cannot change what a higher level locks.
+
+| Level | Where | Who sets it |
+|---|---|---|
+| Organisation policy | A file that the repository settings name | The organisation |
+| Repository settings | `.adlc/config.json`, committed | The team |
+| Personal settings | `~/.config/adlc/settings.json` | Each person |
+
+See [configuration](configuration.md) for the settings that people change most.
+
+## What is not built yet
+
+- Adapters for harnesses other than OpenCode.
+- Windows support.
+- An operating-system sandbox for the agent.
+- Pull requests from forks, and git hosts other than GitHub, in the gate.

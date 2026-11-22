@@ -1,0 +1,86 @@
+# Troubleshooting
+
+When the core refuses a step, it names the next action. Read it first.
+This page covers the problems that people meet most often.
+
+## A run stopped
+
+| What you see | What to do |
+|---|---|
+| The agent stops in the chat. | Type `/adlc-next` on the same branch. The run continues from the open step. |
+| The run waits for you (`⏳` in the title). | Answer in the prompt that the chat shows. A plain chat message is not an answer. |
+| A step ran out of time. | Install dependencies and run the tests once before a run. Cold builds use up the time budget. Smaller requests fit best. |
+| A pack tool is missing (`pack-tools` or `setup`). | Follow the printed fix from the repository root. For TypeScript, run `npm ci` or your package manager's install. Then reply `retry`. |
+| A fetch of refs is refused. | Update git and check HTTPS access to the remote. Follow the next action in the error. |
+| You want to stop the run. | Run `adlc-next stop` in a terminal, on the run's branch. Type `stop` to confirm. |
+
+## Read doctor's output
+
+`adlc-next doctor` prints one line for each check. Missing tools still exit with zero, so read every line.
+
+| Line | What it means | What to do |
+|---|---|---|
+| `doctor:` | Doctor stopped. | Follow the fix it prints. |
+| `plugin:` | The folder of the OpenCode plugin. | Nothing. |
+| `skill:`, `settings-skill:` | The installed skills. | Nothing. |
+| `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
+| `binary:` | The binary that this shell finds. | Check that it is the version you expect. |
+| `curl:` | The curl version. | On a warning, install a newer curl. |
+| `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
+| `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
+| `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login`, or follow the `GH_CONFIG_DIR` advice. |
+| `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
+| `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
+| `model …` | The model for each role. | Check the model if it is not what you expect. |
+| `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |
+| `signing: note:` | Another program could approve with your key without asking you. | Optional: use a key that needs a touch. |
+
+## The binary is not found
+
+- Put the binary first on `PATH`. Check the `PATH` of the app that starts OpenCode, not only your shell.
+- An app started from the Dock or a launcher may not see your shell profile. Set `ADLC_NEXT_BIN` to the absolute
+  path of the binary in that app's environment.
+
+## OpenCode does not load the plugin
+
+- Doctor installs the plugin in one OpenCode config folder. A server that reads another folder does not see it.
+- Unset `OPENCODE_CONFIG_DIR`, or point it at the folder that doctor names.
+- Use an absolute `HOME` or `XDG_CONFIG_HOME`, without `..`. Then run `adlc-next doctor` again and restart OpenCode.
+
+## Signing problems
+
+The gate accepts a signature only when GitHub shows it as **Verified** with an email in the allowed domain.
+
+- Set `user.signingkey` and `gpg.format` in git for your key.
+- Add the public key to GitHub as a **signing key**. An SSH authentication key alone is not enough.
+- In the repository, `git config user.email` must print an email that is verified on your GitHub account.
+  A repository setting wins over the global one.
+- A GitHub `noreply` email cannot match the allowed domain.
+- Do not turn off signing to pass a check.
+
+If your recent commits show **Verified** on GitHub with the right email, signing is set up.
+
+## The AI key is missing
+
+Set `AI_GATEWAY_API_KEY` in the environment of the process that starts OpenCode, and of its child processes.
+Without it:
+
+- AI reviews cannot run.
+- The judge cannot decide unclear signals. The core adds them, so the run asks more questions and needs plan approval.
+
+## GitHub access fails
+
+- Install `gh`, run `gh auth login`, and check that you can push to `origin`.
+- A custom `XDG_CONFIG_HOME` can hide your `gh` login. Set `GH_CONFIG_DIR` to the folder that holds it.
+- For GitHub Enterprise, set `GITHUB_API_URL`. The core does not pass `GH_ENTERPRISE_TOKEN` to `gh`. Set `GH_TOKEN`
+  or `GITHUB_TOKEN` instead.
+- The pull request gate reads only `GITHUB_TOKEN`.
+
+## Report a problem
+
+In OpenCode, type `@adlc-next-report-issue`, or ask the agent to report a problem.
+The skill asks what you expected and what happened. It shows you the full issue and files it only when you agree.
+
+You can also open an issue yourself. Run `adlc-next report` on the run's branch and paste its output.
+It lists the run, the step, the refusal and the versions, with secrets removed.
+Do not paste secrets or private code in a public issue.
