@@ -14,7 +14,6 @@
   "engines": { "node": ">=24" },
   "optionalDependencies": {
     "@mentimeter/adlc-next-darwin-arm64": "0.0.0",
-    "@mentimeter/adlc-next-darwin-x64": "0.0.0",
     "@mentimeter/adlc-next-linux-arm64": "0.0.0",
     "@mentimeter/adlc-next-linux-x64": "0.0.0"
   }

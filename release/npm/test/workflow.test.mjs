@@ -73,7 +73,7 @@ for (const version of ['0.1.0-alpha.1', '1.2.3']) {
   });
 }
 
-const allTargets = ['aarch64-apple-darwin', 'x86_64-apple-darwin', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
+const allTargets = ['aarch64-apple-darwin', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
 const linuxTargets = ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
 
 for (const [event, ref, full] of [
@@ -85,9 +85,10 @@ for (const [event, ref, full] of [
     const result = runScript(t, 'plan', { V: '1.2.3', EVENT_NAME: event, REF: ref, REF_NAME: ref.split('/').at(-1), GITHUB_SHA: 'HEAD', ANCESTOR: 'true' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.output, new RegExp(`^full=${full}$`, 'm'));
+    if (event !== 'push') assert.match(result.output, /^publish=false$/m);
     const targets = JSON.parse(result.output.match(/^targets=(.+)$/m)[1]);
     assert.deepEqual(targets.map((entry) => entry.target), full ? allTargets : linuxTargets);
-    for (const entry of targets) assert.equal(entry.os, entry.target.includes('apple') ? (entry.target.startsWith('x86_64') ? 'macos-15-intel' : 'macos-15') : 'ubuntu-24.04');
+    for (const entry of targets) assert.equal(entry.os, entry.target.includes('apple') ? 'macos-15' : 'ubuntu-24.04');
   });
 }
 
@@ -105,10 +106,12 @@ function checksums(t, { targets, full, files }) {
 
 for (const [label, options, ok] of [
   ['the planned Linux targets on a pull request', { targets: linuxTargets, full: false, files: linuxTargets }, true],
-  ['all four targets on a full run', { targets: allTargets, full: true, files: allTargets }, true],
+  ['all three targets on a full run', { targets: allTargets, full: true, files: allTargets }, true],
   ['a missing planned target', { targets: linuxTargets, full: false, files: linuxTargets.slice(1) }, false],
   ['an unplanned extra target', { targets: linuxTargets, full: false, files: allTargets }, false],
-  ['a full run that planned fewer than four targets', { targets: linuxTargets, full: true, files: linuxTargets }, false],
+  ['an extra Intel Mac checksum on a full run', { targets: allTargets, full: true, files: [...allTargets, 'x86_64-apple-darwin'] }, false],
+  ['a full run that planned four targets', { targets: [...allTargets, 'x86_64-apple-darwin'], full: true, files: [...allTargets, 'x86_64-apple-darwin'] }, false],
+  ['a full run that planned fewer than three targets', { targets: linuxTargets, full: true, files: linuxTargets }, false],
 ]) {
   test(`checksums ${ok ? 'accept' : 'refuse'} ${label}`, (t) => {
     const result = checksums(t, options);
@@ -118,7 +121,7 @@ for (const [label, options, ok] of [
 
 test('npm packing and everything after it need a full run', () => {
   assert.ok(job('npm-pack').includes("\n    if: needs.plan.outputs.full == 'true'\n"));
-  assert.match(job('npm-pack'), /test "\$\(find tarballs -name '\*\.tgz' \| wc -l\)" -eq 5/);
+  assert.match(job('npm-pack'), /test "\$\(find tarballs -name '\*\.tgz' \| wc -l\)" -eq 4/);
   assert.match(job('npm-install'), /needs: \[plan, npm-pack\]/);
   assert.match(job('release'), /needs: \[plan, npm-install, checksums\]/);
   assert.match(job('checksums'), /needs: \[plan, build\]/);
