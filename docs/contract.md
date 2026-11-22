@@ -2099,14 +2099,28 @@ They are bold only on a capable terminal.
   starts the header.
 - Piped output uses computed cell widths.
 
-**The Step column.** Step shows the completed-step percentage, then the zero-based `P<n>` label in the run's own
-schedule. An example is `  5% · P4`.
+**The Step column.** Step shows the completed-step percentage, then the step's phase label. An example is
+`  5% · P4`.
+
+The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
+[`phase`](../crates/adlc-signals/src/steps.rs) holds the map:
+
+| Label | Phase | Steps |
+|---|---|---|
+| `P1` | Plan | `plan`, `questions` |
+| `P2` | Approval | `plan-approval` |
+| `P3` | Guardrails | `premortem`, `test-first`, `base-proof` |
+| `P4` | Build | `minimal`, `build` |
+| `P5` | Checks and review | `static-checks`, `mutation`, `review`, `second-opinion` |
+| `P7` | Pull request | `pull-request` |
+
+`P0` is the request and `P6` the certificate. Neither is a step, so neither appears in the column. A step with no
+phase shows `P?`.
 
 - The percentage is capped at 100 and rounded down. It is left-padded with spaces to three characters.
 - With `--ascii`, `TERM=dumb` or a non-UTF-8 locale, `|` replaces `·`.
 - A zero total, a missing step or an empty schedule leaves the whole cell blank.
-- The widest visible cell sets the column width. The header takes at least four cells. So `P100` and larger labels
-  stay intact.
+- The widest visible cell sets the column width. The header takes at least four cells.
 
 **Layout.**
 
@@ -2165,7 +2179,7 @@ schedule. An example is `  5% · P4`.
  "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
    "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
    "status":"open","waitingFor":"agent","steps":["plan","build","review"],
-   "step":{"index":1,"label":"P1","id":"build"},"progress":{"done":1,"total":3},
+   "step":{"index":1,"label":"P4","id":"build"},"progress":{"done":1,"total":3},
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,

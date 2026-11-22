@@ -679,7 +679,7 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(!out.stdout.contains(&27));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("Step"));
-        assert!(text.contains("P0"));
+        assert!(text.contains("P4"));
         assert!(!text.contains("build"));
         assert!(text.contains("1h 5m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
@@ -720,7 +720,7 @@ fn colour_only_on_terminal_and_no_color() {
             let out = command.output().unwrap();
             assert!(out.status.success(), "{out:?}");
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("P0") && !text.contains("build"), "{text:?}");
+            assert!(text.contains("P4") && !text.contains("build"), "{text:?}");
             assert_eq!(
                 text.contains("\x1b[31m"),
                 value != Some("1"),

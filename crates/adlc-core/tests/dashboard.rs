@@ -342,7 +342,7 @@ fn done_hides_after_24h_unless_all() {
     save(&common, &st, NOW - dashboard::DONE_AFTER);
     assert_eq!(snapshot(&path, false).hidden.done, 1);
     let view = snapshot(&path, true);
-    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P2");
+    assert_eq!(view.runs[0].step.as_ref().unwrap().label, "P5");
     assert_eq!(view.runs[0].progress.done, 3);
     assert_eq!(
         view.runs[0].times.finished,
@@ -423,7 +423,7 @@ fn json_shape_has_every_field() {
         row["session"],
         json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null})
     );
-    assert_eq!(row["step"], json!({"index":1,"label":"P1","id":"build"}));
+    assert_eq!(row["step"], json!({"index":1,"label":"P4","id":"build"}));
     assert_eq!(
         row["times"],
         json!({"started":NOW-60_000,"lastEvent":NOW-60_000,"stepSince":NOW-60_000,"waitingSince":null,"finished":null})
@@ -456,7 +456,7 @@ fn once_and_json_work_piped_without_escape_bytes() {
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(text.lines().next().unwrap().contains("Step"));
             assert!(text.contains("Working and idle (1)"));
-            assert_eq!(text.lines().filter(|l| l.contains("P1")).count(), 1);
+            assert_eq!(text.lines().filter(|l| l.contains("P4")).count(), 1);
         }
     }
     for args in [
@@ -789,7 +789,7 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
     assert!(plain.lines().next().unwrap().starts_with("warning:"));
     assert!(plain.contains("Step"));
     assert!(plain.contains("Working and idle (1)"));
-    assert_eq!(plain.lines().filter(|l| l.contains("P1")).count(), 1);
+    assert_eq!(plain.lines().filter(|l| l.contains("P4")).count(), 1);
     assert!(plain.contains("repos-unreadable"));
     assert!(!plain.as_bytes().contains(&27));
     assert_eq!(std::fs::read_to_string(list).unwrap(), "broken JSON");
