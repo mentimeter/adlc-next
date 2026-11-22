@@ -277,6 +277,23 @@ fn status_why_and_stop_keep_json_for_pipes_and_explicit_flag() {
 }
 
 #[cfg(unix)]
+fn terminal_output(mut command: std::process::Command) -> std::process::Output {
+    use std::process::Stdio;
+
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep stdin open so script does not echo EOF into the terminal output.
+    let stdin = child.stdin.take().unwrap();
+    let output = child.wait_with_output().unwrap();
+    drop(stdin);
+    output
+}
+
+#[cfg(unix)]
 #[test]
 fn explicit_json_is_json_on_a_terminal() {
     use std::process::Command;
@@ -300,14 +317,13 @@ fn explicit_json_is_json_on_a_terminal() {
             let invocation = format!("'{}' {args}", support::BIN.replace('\'', "'\\''"));
             command.args(["-q", "-e", "-c", &invocation, "/dev/null"]);
         }
-        let output = command
+        command
             .current_dir(&repo)
             .env("ADLC_NEXT_STEP_TABLE", "stubs")
             .env("ADLC_NEXT_REPOS", "")
             .env("TERM", "xterm-256color")
-            .env("LC_ALL", "C.UTF-8")
-            .output()
-            .unwrap();
+            .env("LC_ALL", "C.UTF-8");
+        let output = terminal_output(command);
         let text = String::from_utf8_lossy(&output.stdout);
         let reply: Value = serde_json::from_str(text.trim()).expect("terminal output is JSON");
         assert_eq!(reply["ok"], !args.contains("no-such-step"), "{text}");
@@ -336,15 +352,14 @@ fn status_and_why_are_readable_on_a_terminal() {
             let invocation = format!("'{}' {args}", support::BIN.replace('\'', "'\\''"));
             command.args(["-q", "-e", "-c", &invocation, "/dev/null"]);
         }
-        let output = command
+        command
             .current_dir(&repo)
             .env("ADLC_NEXT_STEP_TABLE", "stubs")
             .env("ADLC_NEXT_REPOS", "")
             .env("TERM", "dumb")
             .env("LC_ALL", "C.UTF-8")
-            .env("NO_COLOR", "1")
-            .output()
-            .unwrap();
+            .env("NO_COLOR", "1");
+        let output = terminal_output(command);
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(!text.contains('\u{1b}'), "{text:?}");
         if args == "done" {
