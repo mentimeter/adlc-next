@@ -293,6 +293,10 @@ impl View {
 
     /// Select the viewport by rows, keeping waiting runs visible when possible.
     pub fn viewport(&self, height: usize) -> Vec<Row> {
+        self.viewport_with_reserve(height, 0)
+    }
+
+    fn viewport_with_reserve(&self, height: usize, reserve: usize) -> Vec<Row> {
         let rows = self.visible();
         // Seven lines can fit two rows, their title and column header, the
         // hidden-runs line and the controls. draw() accounts for wrapped height.
@@ -304,7 +308,7 @@ impl View {
             .filter(|group| rows.iter().any(|row| row.group == group.id))
             .count();
         // Each group takes a blank line, its title and a column header.
-        let budget = height.saturating_sub(3 * groups + 2).max(minimum);
+        let budget = height.saturating_sub(3 * groups + 2 + reserve).max(minimum);
         let waiting = rows
             .iter()
             .take_while(|r| r.state == State::Waiting)
@@ -353,8 +357,37 @@ impl View {
     }
 
     pub fn draw(&mut self, cols: usize, height: usize, style: render::Style) -> String {
+        self.draw_inner(cols, height, style, true)
+    }
+
+    fn draw_inner(
+        &mut self,
+        cols: usize,
+        height: usize,
+        style: render::Style,
+        try_heading: bool,
+    ) -> String {
         let visible_count = self.visible().len();
-        let rows = self.viewport(height);
+        let without_heading = self.viewport(height);
+        let try_heading = try_heading && cols >= 4 && height >= 7;
+        let rows = if try_heading {
+            // The viewport already reserves a blank line before its first group.
+            let rows = self.viewport_with_reserve(height, 1);
+            if rows
+                .iter()
+                .filter(|row| row.state == State::Waiting)
+                .count()
+                < without_heading
+                    .iter()
+                    .filter(|row| row.state == State::Waiting)
+                    .count()
+            {
+                return self.draw_inner(cols, height, style, false);
+            }
+            rows
+        } else {
+            without_heading
+        };
         let groups = self
             .dashboard
             .groups
@@ -429,19 +462,25 @@ impl View {
         let selected_line = lines
             .iter()
             .position(|line| line.text.starts_with("\x1b[7m"));
-        let heading = cols >= 4
-            && height >= 7
+        let heading = try_heading
             && selected_line.is_none_or(|index| {
                 let first_waiting = lines[..index]
                     .iter()
                     .position(|line| line.row.is_some_and(|row| table.rows[row].waiting));
                 let first = first_waiting.unwrap_or(index);
-                lines[first..=index]
+                let start = (1..first)
+                    .rev()
+                    .find(|&line| is_header(&lines[line]))
+                    .map_or(first, |header| header - 1);
+                lines[start..=index]
                     .iter()
                     .map(|line| line_height(&line.text, cols))
                     .sum::<usize>()
                     <= budget.saturating_sub(2)
             });
+        if try_heading && !heading {
+            return self.draw_inner(cols, height, style, false);
+        }
         let budget = budget.saturating_sub(if heading { 2 } else { 0 });
         if let Some(index) = selected_line {
             if line_height(&lines[index].text, cols) > budget {

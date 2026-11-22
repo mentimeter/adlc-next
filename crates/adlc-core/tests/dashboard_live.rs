@@ -618,12 +618,15 @@ fn heading_is_bold_and_followed_by_a_blank_line() {
         for _ in 0..10 {
             view.handle(Key::Down);
         }
-        let screen = view.draw(120, 10, style);
+        let screen = view.draw(120, 12, style);
         let lines: Vec<_> = screen.split("\r\n").collect();
         assert_eq!(visible(lines[0]).0, "ADLC", "{screen:?}");
         assert_eq!(lines[1], "", "{screen:?}");
+        assert!(screen.contains("topic/1 "), "{screen:?}");
+        assert!(screen.contains("topic/2 "), "{screen:?}");
         assert!(screen.contains("topic/11"), "{screen:?}");
-        assert!(lines.len() <= 10, "{screen:?}");
+        assert!(!screen.contains("topic/3 "), "{screen:?}");
+        assert!(lines.len() <= 12, "{screen:?}");
     }
 }
 
@@ -653,6 +656,35 @@ fn heading_does_not_displace_the_run_or_controls_on_tiny_screens() {
         assert!(occupied <= 30, "{cols}: {screen:?}");
     }
     assert!(view.draw(4, 30, plain_style()).starts_with("ADLC\r\n\r\n"));
+}
+
+#[test]
+fn heading_yields_when_waiting_rows_need_their_group_header() {
+    let rows = (1..=5).map(|n| row(n, State::Waiting)).collect();
+    let mut view = View::new(snapshot(rows), false);
+    for _ in 0..4 {
+        view.handle(Key::Down);
+    }
+    let screen = view.draw(120, 10, plain_style());
+    assert!(!screen.contains("ADLC"), "{screen:?}");
+    assert!(screen.contains("Waiting for you (5)"), "{screen:?}");
+    assert!(screen.contains("Branch"), "{screen:?}");
+    for n in 1..=5 {
+        assert!(screen.contains(&format!("topic/{n}")), "{screen:?}");
+    }
+    assert!(screen.contains("5 runs |"), "{screen:?}");
+}
+
+#[test]
+fn heading_yields_when_a_wrapped_selection_needs_its_group_header() {
+    let mut selected = row(1, State::Working);
+    selected.branch = Some("feature/longname".into());
+    let mut view = View::new(snapshot(vec![selected]), false);
+    let screen = view.draw(10, 7, plain_style());
+    assert!(!screen.contains("ADLC"), "{screen:?}");
+    assert!(screen.contains("Working"), "{screen:?}");
+    assert!(screen.contains("Branch"), "{screen:?}");
+    assert!(screen.contains("feature/longname"), "{screen:?}");
 }
 
 #[test]
