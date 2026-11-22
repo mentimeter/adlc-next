@@ -526,7 +526,7 @@ fn stop_asks_below_the_table_and_names_the_selected_run() {
     let screen = view.draw(100, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     assert!(
-        lines[lines.len() - 2].starts_with("Stop #2 on topic/2? y/n:"),
+        lines[lines.len() - 2].starts_with("Stop #2 in example on topic/2? y/n:"),
         "{screen:?}"
     );
     type_text(&mut view, "y");
@@ -584,6 +584,168 @@ fn other_stop_answers_ask_again_and_escape_cancels() {
 }
 
 #[test]
+fn a_no_answer_says_the_run_was_kept() {
+    let mut view = sample();
+    view.handle(Key::Char('x'));
+    type_text(&mut view, "n");
+    view.handle(Key::Enter);
+    let screen = view.draw(100, 30, plain_style());
+    assert!(screen.contains("Kept the run on topic/1."), "{screen:?}");
+}
+
+#[test]
+fn stop_question_keeps_the_typed_answer_visible_on_narrow_screens() {
+    let mut rows: Vec<_> = (1..=2).map(|n| row(n, State::Waiting)).collect();
+    rows[0].branch = Some("feature/a-very-long-synthetic-branch-name-for-stopping".into());
+    let mut view = View::new(snapshot(rows), false);
+    view.handle(Key::Char('x'));
+    type_text(&mut view, "maybe");
+    view.handle(Key::Enter);
+    type_text(&mut view, "ye");
+    let screen = view.draw(60, 30, plain_style());
+    let lines: Vec<_> = screen.split("\r\n").collect();
+    let prompt = lines[lines.len() - 2];
+    assert!(prompt.ends_with("? y/n: ye"), "{prompt:?}");
+    assert!(
+        prompt.starts_with("Type y or n, then press Enter. Stop #1"),
+        "{prompt:?}"
+    );
+    assert!(prompt.chars().count() <= 60, "{prompt:?}");
+}
+
+#[test]
+fn stop_question_follows_the_run_and_ends_when_it_closes() {
+    let mut view = sample();
+    view.handle(Key::Down);
+    view.handle(Key::Char('x'));
+    // The row above leaves, so the run is renumbered: the question follows it.
+    let mut runs: Vec<_> = view.dashboard.runs.clone();
+    runs.remove(0);
+    view.refresh(snapshot(runs));
+    let screen = view.draw(100, 30, plain_style());
+    assert!(
+        screen.contains("Stop #1 in example on topic/2?"),
+        "{screen:?}"
+    );
+    type_text(&mut view, "y");
+    assert!(matches!(
+        view.handle(Key::Enter),
+        Action::Stop(r) if r.n == 1 && r.branch.as_deref() == Some("topic/2")
+    ));
+
+    for closed in [true, false] {
+        let mut view = sample();
+        view.handle(Key::Char('x'));
+        let mut runs: Vec<_> = view.dashboard.runs.clone();
+        if closed {
+            runs[0].status = RunStatus::Finished;
+        } else {
+            runs.remove(0);
+        }
+        view.refresh(snapshot(runs));
+        let screen = view.draw(100, 30, plain_style());
+        assert!(!screen.contains("Stop #1"), "{screen:?}");
+        assert!(
+            screen.contains("The run is no longer open, so nothing was stopped."),
+            "{screen:?}"
+        );
+        type_text(&mut view, "y");
+        assert!(!matches!(view.handle(Key::Enter), Action::Stop(_)));
+    }
+}
+
+#[test]
+fn stop_is_not_offered_for_a_run_that_is_not_open() {
+    let mut rows = vec![row(1, State::Done)];
+    rows[0].status = RunStatus::Finished;
+    let mut view = View::new(snapshot(rows), true);
+    view.handle(Key::Char('x'));
+    let screen = view.draw(100, 30, plain_style());
+    assert!(!screen.contains("y/n"), "{screen:?}");
+    assert!(
+        screen.contains("Run #1 is not open, so there is nothing to stop."),
+        "{screen:?}"
+    );
+}
+
+#[test]
+fn questions_replace_the_footer_on_tiny_screens() {
+    for height in [1, 2] {
+        let mut view = sample();
+        view.handle(Key::Char('x'));
+        let screen = view.draw(100, height, plain_style());
+        let lines: Vec<_> = screen.split("\r\n").collect();
+        assert!(lines.len() <= height, "{height}: {screen:?}");
+        assert!(
+            lines.last().unwrap().starts_with("Stop #1"),
+            "{height}: {screen:?}"
+        );
+        view.handle(Key::Escape);
+        view.handle(Key::Char('/'));
+        let screen = view.draw(100, height, plain_style());
+        assert!(
+            screen.split("\r\n").last().unwrap().starts_with("Search:"),
+            "{height}: {screen:?}"
+        );
+    }
+}
+
+#[test]
+fn escape_then_a_quick_key_is_two_keys() {
+    let mut decoder = Decoder::default();
+    assert_eq!(decoder.push(27), None);
+    assert_eq!(decoder.push(b'/'), Some(Key::Escape));
+    assert_eq!(decoder.queued(), Some(Key::Char('/')));
+    assert_eq!(decoder.queued(), None);
+    // Escape, Escape: the second can still start a sequence.
+    assert_eq!(decoder.push(27), None);
+    assert_eq!(decoder.push(27), Some(Key::Escape));
+    assert_eq!(decoder.queued(), None);
+    assert_eq!(decoder.push(b'['), None);
+    assert_eq!(decoder.push(b'A'), Some(Key::Up));
+}
+
+#[test]
+fn scrolled_groups_keep_their_title_and_header_and_never_end_on_one() {
+    let mut view = sample();
+    // Select the last working row so the view scrolls past the group title.
+    for _ in 0..11 {
+        view.handle(Key::Down);
+    }
+    let header = |line: &str| line.contains("Repo") && line.contains("In step");
+    for height in 7..=16 {
+        let screen = view.draw(100, height, plain_style());
+        let lines: Vec<_> = screen.split("\r\n").collect();
+        assert!(lines.len() <= height, "{height}: {screen:?}");
+        let selected = lines.iter().position(|l| l.contains("topic/12")).unwrap();
+        let above = &lines[..selected];
+        let title = above
+            .iter()
+            .rposition(|l| l.starts_with("Working and idle"));
+        assert!(title.is_some(), "{height}: {screen:?}");
+        assert!(header(lines[title.unwrap() + 1]), "{height}: {screen:?}");
+        let table = &lines[..lines.len() - 2];
+        let last = table.iter().rposition(|l| !l.is_empty()).unwrap();
+        assert!(
+            !header(table[last]) && !table[last].ends_with(')'),
+            "{height}: {screen:?}"
+        );
+    }
+    // From the top, a cut never leaves the second group's title or header last.
+    let mut view = sample();
+    for height in 7..=16 {
+        let screen = view.draw(100, height, plain_style());
+        let lines: Vec<_> = screen.split("\r\n").collect();
+        let table = &lines[..lines.len() - 2];
+        let last = table.iter().rposition(|l| !l.is_empty()).unwrap();
+        assert!(
+            !header(table[last]) && !table[last].ends_with(')'),
+            "{height}: {screen:?}"
+        );
+    }
+}
+
+#[test]
 fn search_filters_as_you_type_and_escape_clears_every_filter() {
     let mut view = sample();
     view.handle(Key::Char('/'));
@@ -610,7 +772,8 @@ fn search_filters_as_you_type_and_escape_clears_every_filter() {
     assert!(!screen.contains("Esc clear"), "{screen:?}");
     assert!(!screen.contains("Filter:"), "{screen:?}");
 
-    // Escape while searching also clears the typed filter.
+    // Escape while searching also clears the typed and waiting filters.
+    view.handle(Key::Char('w'));
     view.handle(Key::Char('/'));
     type_text(&mut view, "topic/2");
     assert_eq!(view.visible().len(), 1);
@@ -638,7 +801,7 @@ fn every_group_repeats_the_column_header_with_dim_headers_and_bold_titles() {
     let screen = view.draw(100, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     let header = |line: &str| line.contains("Repo") && line.contains("In step");
-    assert!(!header(lines[0]), "{screen:?}");
+    assert_eq!(lines[0], "Waiting for you (1)", "{screen:?}");
     for title in ["Waiting for you (1)", "Stalled and failed (1)"] {
         let at = lines.iter().position(|l| *l == title).unwrap();
         assert!(header(lines[at + 1]), "{title}: {screen:?}");

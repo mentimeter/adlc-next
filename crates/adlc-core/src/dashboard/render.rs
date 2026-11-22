@@ -375,6 +375,7 @@ fn table_inner(
         output.push_str(&header);
         output.push('\n');
     }
+    let mut first_group = true;
     for group in &view.groups {
         if group.count == 0 {
             continue;
@@ -391,7 +392,11 @@ fn table_inner(
             cols,
             style.ellipsis(),
         );
-        output.push('\n');
+        // The live view has no header above its first group to separate.
+        if !(live && first_group) {
+            output.push('\n');
+        }
+        first_group = false;
         if live && group.id != "abandoned" {
             output.push_str(&style.paint(&title, "1", style.bold));
         } else {

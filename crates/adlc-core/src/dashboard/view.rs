@@ -1,5 +1,6 @@
 //! Live dashboard state. Input and refresh are independent of terminal I/O.
 use super::{Dashboard, Group, Row, State, keys::Key, order, render, width};
+use crate::state::RunStatus;
 
 #[derive(Debug)]
 pub enum Action {
@@ -13,7 +14,11 @@ pub enum Action {
 enum Mode {
     Normal,
     Search,
-    ConfirmStop(Box<Row>),
+    /// `retry` is set after an answer that was neither yes nor no.
+    ConfirmStop {
+        row: Box<Row>,
+        retry: bool,
+    },
 }
 
 /// A typed answer to the stop question, in any case. Anything else asks again.
@@ -64,6 +69,22 @@ impl View {
         dashboard.runs = order(&previous, dashboard.runs);
         self.dashboard = dashboard;
         self.ensure_selection();
+        if let Mode::ConfirmStop { row, .. } = &mut self.mode {
+            // Ask about the run as it is now, or stop asking once it can no longer be stopped.
+            match self
+                .dashboard
+                .runs
+                .iter()
+                .find(|r| identity(r) == identity(row))
+            {
+                Some(current) if current.status == RunStatus::Open => **row = current.clone(),
+                _ => {
+                    self.mode = Mode::Normal;
+                    self.input.clear();
+                    self.message = "The run is no longer open, so nothing was stopped.".into();
+                }
+            }
+        }
     }
 
     pub fn visible(&self) -> Vec<&Row> {
@@ -131,6 +152,7 @@ impl View {
                     Key::Escape => {
                         self.input.clear();
                         self.query.clear();
+                        self.waiting_only = false;
                     }
                     Key::Enter => self.input.clear(),
                     _ => {
@@ -142,26 +164,23 @@ impl View {
                 self.ensure_selection();
                 return Action::None;
             }
-            Mode::ConfirmStop(row) => {
+            Mode::ConfirmStop { row, retry } => {
+                self.message.clear();
                 match key {
-                    Key::Escape => {
-                        self.input.clear();
-                        self.message.clear();
-                    }
+                    Key::Escape => self.input.clear(),
                     Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
-                        Some(true) => {
-                            self.message.clear();
-                            return Action::Stop(row);
+                        Some(true) => return Action::Stop(row),
+                        Some(false) => {
+                            self.message = format!(
+                                "Kept the run on {}.",
+                                row.branch.as_deref().unwrap_or("(detached)")
+                            );
                         }
-                        Some(false) => self.message.clear(),
-                        None => {
-                            self.message = "Type y or n, then press Enter.".into();
-                            self.mode = Mode::ConfirmStop(row);
-                        }
+                        None => self.mode = Mode::ConfirmStop { row, retry: true },
                     },
                     _ => {
                         self.edit_input(&key);
-                        self.mode = Mode::ConfirmStop(row);
+                        self.mode = Mode::ConfirmStop { row, retry };
                     }
                 }
                 return Action::None;
@@ -246,8 +265,16 @@ impl View {
             }
             Key::Char('x') => {
                 if let Some(row) = self.selected() {
-                    self.mode = Mode::ConfirmStop(Box::new(row.clone()));
-                    self.input.clear();
+                    if row.status == RunStatus::Open {
+                        self.mode = Mode::ConfirmStop {
+                            row: Box::new(row.clone()),
+                            retry: false,
+                        };
+                        self.input.clear();
+                    } else {
+                        self.message =
+                            format!("Run #{} is not open, so there is nothing to stop.", row.n);
+                    }
                 }
                 self.clear_number();
             }
@@ -267,10 +294,17 @@ impl View {
     /// Select the viewport by rows, keeping waiting runs visible when possible.
     pub fn viewport(&self, height: usize) -> Vec<Row> {
         let rows = self.visible();
-        // Seven lines can fit two rows, their headings, a separator and the
-        // controls. draw() accounts for their actual wrapped height.
+        // Seven lines can fit two rows, their title and column header, the
+        // hidden-runs line and the controls. draw() accounts for wrapped height.
         let minimum = if height >= 7 { 2 } else { 1 };
-        let budget = height.saturating_sub(14).max(minimum);
+        let groups = self
+            .dashboard
+            .groups
+            .iter()
+            .filter(|group| rows.iter().any(|row| row.group == group.id))
+            .count();
+        // Each group takes a blank line, its title and a column header.
+        let budget = height.saturating_sub(3 * groups + 3).max(minimum);
         let waiting = rows
             .iter()
             .take_while(|r| r.state == State::Waiting)
@@ -349,8 +383,15 @@ impl View {
         // The table's own footer is replaced with the live controls. Account for
         // group headings and wrapped rows, not just the number of runs.
         lines.pop();
+        // The live table starts with the first group's title and column header,
+        // and every group repeats that same header line.
+        let header = lines.get(1).cloned();
+        let is_header = |line: &String| Some(line) == header.as_ref();
+        let asking = !matches!(self.mode, Mode::Normal);
         let controls = if height >= 3 {
             2
+        } else if asking {
+            height.min(1)
         } else {
             height.saturating_sub(1)
         };
@@ -366,7 +407,34 @@ impl View {
                     start -= 1;
                     used += line_height(&lines[start], cols);
                 }
-                lines.drain(..start);
+                // When the cut hides the selected row's group title, show the
+                // title and its column header above the first visible row.
+                let group_header = (1..=index).rev().find(|&i| is_header(&lines[i]));
+                match group_header {
+                    Some(at) if start >= at => {
+                        let sticky =
+                            line_height(&lines[at - 1], cols) + line_height(&lines[at], cols);
+                        let mut from = start.max(at + 1);
+                        let mut used: usize = lines[from..=index]
+                            .iter()
+                            .map(|l| line_height(l, cols))
+                            .sum();
+                        while used + sticky > budget && from < index {
+                            used -= line_height(&lines[from], cols);
+                            from += 1;
+                        }
+                        if used + sticky <= budget {
+                            let mut kept = vec![lines[at - 1].clone(), lines[at].clone()];
+                            kept.extend(lines.drain(from..));
+                            lines = kept;
+                        } else {
+                            lines.drain(..start);
+                        }
+                    }
+                    _ => {
+                        lines.drain(..start);
+                    }
+                }
             }
         } else if self.selected().is_some() {
             lines.clear();
@@ -385,26 +453,50 @@ impl View {
             ));
         }
         let mut used = 0;
-        lines = lines
-            .into_iter()
+        let fitting = lines
+            .iter()
             .take_while(|line| {
                 used += line_height(line, cols);
                 used <= budget
             })
-            .collect();
+            .count();
+        if fitting < lines.len() {
+            // Never end on a group title or column header without a row below it.
+            let next_is_header = is_header(&lines[fitting]);
+            lines.truncate(fitting);
+            if lines.last().is_some_and(is_header) {
+                lines.pop();
+                lines.pop();
+            } else if next_is_header {
+                lines.pop();
+            }
+            while lines.last().is_some_and(String::is_empty) {
+                lines.pop();
+            }
+        }
         let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
-            Mode::ConfirmStop(row) => format!(
-                "{}Stop #{} on {}? y/n: {}",
-                if self.message.is_empty() {
-                    String::new()
-                } else {
-                    format!("{} ", self.message)
-                },
-                row.n,
-                row.branch.as_deref().unwrap_or("(detached)"),
-                self.input
-            ),
+            Mode::ConfirmStop { row, retry } => {
+                // Shorten the run's name, never the typed answer.
+                let head = format!(
+                    "{}Stop #{} ",
+                    if *retry {
+                        "Type y or n, then press Enter. "
+                    } else {
+                        ""
+                    },
+                    row.n
+                );
+                let tail = format!("? y/n: {}", width::clean(&self.input));
+                let target = width::clean(&format!(
+                    "in {} on {}",
+                    row.repo,
+                    row.branch.as_deref().unwrap_or("(detached)")
+                ));
+                let room =
+                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
+                format!("{head}{}{tail}", width::cut_middle(&target, room))
+            }
             Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
             Mode::Normal if !self.message.is_empty() => self.message.clone(),
             Mode::Normal if !self.dashboard.warnings.is_empty() => {
@@ -433,7 +525,7 @@ impl View {
             lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
         }
         if controls > 0 {
-            let footer = if height == 1 && !prompt.is_empty() {
+            let footer = if controls == 1 && asking {
                 prompt
             } else if self.filtered() {
                 format!(
@@ -452,7 +544,7 @@ impl View {
 }
 
 // Count wrapped terminal rows, including the renderer's absolute column moves.
-fn line_height(line: &str, cols: usize) -> usize {
+pub(super) fn line_height(line: &str, cols: usize) -> usize {
     let mut column = 0usize;
     let mut max_column = 0usize;
     let mut text = String::new();

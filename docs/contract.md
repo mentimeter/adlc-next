@@ -2038,12 +2038,14 @@ current repository.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
-- Each redraw overwrites the previous frame in place and clears what is left. It never clears the whole screen, so
-  old frames cannot pile up in the scrollback.
-- Each group repeats the column header below its title. Group titles are bold and column headers are dimmed. Table
-  output keeps one header at the top.
+- Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
+  screen, so old frames cannot pile up in the scrollback.
+- Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
+  column headers are dimmed. Table output keeps one header at the top.
+- When the view scrolls, the selected row's group title and column header stay above its first visible row. The view
+  never ends on a title or a header without a row below it.
 - A line between the table and the footer shows the current question, the last result, a warning or the active
-  filter, in that order.
+  filter, in that order. On a screen too short for both, a question replaces the footer.
 
 | Key | Effect |
 |---|---|
@@ -2051,14 +2053,19 @@ it scrolls, waiting runs stay at the top when space permits.
 | Enter | Opens the session of the selected row. |
 | A number, then Enter | Opens that numbered row. |
 | `w` | Filters to runs waiting for a person. |
-| `/` | Filters the repository, branch and request as the owner types. Enter keeps the filter. Escape clears it. |
+| `/` | Filters the repository, branch and request as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
 | Escape | Clears a typed row number. Without one, it clears the search and waiting filters. The footer shows `Esc clear` while a filter is active. |
 | `a` | Shows all runs. |
-| `x` | Asks below the table to stop the selected run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
+| `x` | Asks below the table to stop the selected open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
 | `q` or Ctrl-C | Exits and restores the terminal. |
 
+The stop question names the run's number, repository and branch. It shortens them, never the typed answer, to fit.
+When a refresh renumbers the run, the question uses the new number. When the run closes or leaves the list, the
+question ends and nothing is stopped.
+
 A confirmed stop uses the core's stop path without leaving the view. The line below the table then names the stopped
-run's branch. It does not repeat the stop notice of `adlc-next stop`. The next key clears it.
+or kept run's branch. It does not repeat the stop notice of `adlc-next stop`. The next key clears it. When another
+operation holds the run, the stop is refused at once instead of waiting, and the line says so.
 
 **Away answers and team review.**
 

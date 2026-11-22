@@ -311,7 +311,7 @@ mod unix {
             common_dir: row.common_dir.clone(),
             branch: row.branch.clone(),
         };
-        match crate::stop::stop_with_eval(&repo, Some(&row.run), &mut AnsweredInView, eval) {
+        match crate::stop::stop_from_dashboard(&repo, &row.run, &mut AnsweredInView, eval) {
             Ok(_) => format!(
                 "Stopped the run on {}.",
                 row.branch.as_deref().unwrap_or("(detached)")
@@ -321,9 +321,19 @@ mod unix {
     }
 
     /// Overwrite the previous frame in place. A full clear can push the old frame
-    /// into scrollback on some terminals, which shows as stacked copies.
-    fn frame(screen: &str) -> String {
-        format!("\x1b[H{}\x1b[K\x1b[J", screen.replace("\r\n", "\x1b[K\r\n"))
+    /// into scrollback on some terminals, which shows as stacked copies. Lines are
+    /// erased before they are written: erasing after a full-width line would also
+    /// erase its last cell on some terminals.
+    fn frame(screen: &str, cols: usize, rows: usize) -> String {
+        let used: usize = screen
+            .split("\r\n")
+            .map(|line| super::super::view::line_height(line, cols))
+            .sum();
+        let mut out = format!("\x1b[H\x1b[2K{}", screen.replace("\r\n", "\r\n\x1b[2K"));
+        if used < rows {
+            out.push_str(&format!("\x1b[{};1H\x1b[J", used + 1));
+        }
+        out
     }
 
     fn open(row: &Row) -> String {
@@ -354,13 +364,13 @@ mod unix {
         let mut last_refresh = Instant::now();
         let mut input = io::stdin();
         let mut redraw = true;
-        loop {
+        'main: loop {
             if redraw {
                 let (rows, cols) = dimensions();
                 let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
-                write!(out, "{}", frame(&screen))?;
+                write!(out, "{}", frame(&screen, cols, rows))?;
                 out.flush()?;
                 redraw = false;
             }
@@ -372,11 +382,11 @@ mod unix {
                 Err(e) => return Err(e),
             };
             let old_all = view.all;
-            if let Some(key) = key {
+            for key in key.into_iter().chain(decoder.queued()) {
                 redraw = true;
                 match view.handle(key) {
                     Action::None => {}
-                    Action::Quit => break,
+                    Action::Quit => break 'main,
                     Action::Open(row) => {
                         terminal.leave()?;
                         let message = open(&row);
@@ -447,9 +457,16 @@ mod unix {
 
         #[test]
         fn frames_overwrite_in_place_without_a_full_clear() {
-            let drawn = frame("one\r\ntwo");
-            assert_eq!(drawn, "\x1b[Hone\x1b[K\r\ntwo\x1b[K\x1b[J");
+            let drawn = frame("one\r\ntwo", 80, 24);
+            assert_eq!(drawn, "\x1b[H\x1b[2Kone\r\n\x1b[2Ktwo\x1b[3;1H\x1b[J");
             assert!(!drawn.contains("\x1b[2J"));
+            // A full screen has nothing left below it, and a full-width last line
+            // must not be followed by an erase that can take its last cell.
+            let full = frame(&format!("one\r\n{}", "x".repeat(80)), 80, 2);
+            assert!(full.ends_with(&"x".repeat(80)), "{full:?}");
+            // Wrapped lines count every terminal row they take.
+            let wrapped = frame(&"x".repeat(81), 80, 24);
+            assert!(wrapped.ends_with("\x1b[3;1H\x1b[J"), "{wrapped:?}");
         }
         #[test]
         fn external_signals_restore_before_terminating() {
