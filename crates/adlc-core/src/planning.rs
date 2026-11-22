@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
     };
 }
 pub(crate) use standard_questions;
