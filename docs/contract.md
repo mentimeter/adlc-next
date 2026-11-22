@@ -1258,7 +1258,8 @@ the issue frame, and the judge window plus 5 s in the judge frame. Reads disable
 `start-git-timeout`, names the step and limit, and asks for `git status` and another `start`. It removes the new run
 folder, state and new local evidence refs under the failed-start cleanup rules below. A completed `.gitignore` repair
 stays committed, and its pending marker stays until a later `start` checks the tree and clears it; the retry does not
-commit the repair twice.
+commit the repair twice. If timeout hits during the final state save, the marker may already be cleared; the completed
+repair commit stays and is harmless.
 
 The deadline does not cover `.gitignore` repair `add` and commit (killing them can leave an index lock), signing,
 or object and ref writes (they must not be interrupted). Failed-start cleanup is unbounded because it must run to the
@@ -1266,12 +1267,16 @@ end. The temporary attribute-index write and its following reads are unbounded b
 The long-lived `cat-file --batch` reader is disabled while a Git deadline is active; after publication or during
 cleanup it has no such deadline. Only the direct Git child is killed: Git-started processes, including fsmonitor and
 credential helpers, may continue. Eval settlement and custom step callbacks are outside the Git deadline because they
-can write or sign. File-system operations and process creation are not bounded by this deadline. The named issue's `gh`
-retains its separate enforced 20 s deadline.
+can write or sign. The change-snapshot `check-attr --stdin` and one-shot `cat-file --batch`, and the evidence Git
+runner's `config`, `var` and `remote` paths, are not on the pre-judge start path and remain unbounded where used.
+File-system operations and process creation are not bounded by this deadline. The named issue's `gh` retains its
+separate enforced 20 s deadline.
 
 A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication. A phased `start`
-clears its Git deadline there; Git's network calls have no separate timeout. Cleanup or other unbounded work may exceed
-the adapter's window. This does not change the step's check budget. Other operations keep their 10 s limit.
+clears its Git deadline there; Git's network calls have no separate timeout. With no judge and no origin, evidence
+signing and ref writes run without being killed inside the 20 s Git stage, so the adapter may report a late start.
+Cleanup or other unbounded work may also exceed the adapter's window. This does not change the step's check budget.
+Other operations keep their 10 s limit.
 
 If the final judge attempt times out, the core refuses with `judge-timeout`, names the limit, and points to
 `models.roles.judge`. A timeout on the preferred attempt can still fall back if there is time left. A `start`

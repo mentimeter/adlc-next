@@ -43,15 +43,19 @@ pub fn git_deadline() -> Option<Instant> {
     DEADLINE.get().at
 }
 
-/// A Git command expired in the current scope, even if its caller handled its error.
+/// A timed Git read was cut off in the current scope, even if its caller handled its error.
 pub fn git_deadline_expired() -> bool {
     DEADLINE.get().expired
 }
 
-fn timed_out() -> io::Error {
+fn mark_cut_off() {
     let mut state = DEADLINE.get();
     state.expired = true;
     DEADLINE.set(state);
+}
+
+fn timed_out() -> io::Error {
+    mark_cut_off();
     io::Error::new(io::ErrorKind::TimedOut, "Git deadline expired")
 }
 
@@ -62,6 +66,8 @@ pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
         if input.is_empty() {
             return command.output();
         }
+        // Callers feeding input must have a deadline; retain the legacy fallback in release builds.
+        debug_assert!(input.is_empty(), "Git input requires a deadline");
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -121,6 +127,10 @@ pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
         };
         fn receive<T>(channel: mpsc::Receiver<io::Result<T>>, deadline: Instant) -> io::Result<T> {
             match channel.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Err(error)) if error.kind() == io::ErrorKind::TimedOut => {
+                    mark_cut_off();
+                    Err(error)
+                }
                 Ok(result) => result,
                 Err(mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -130,11 +140,11 @@ pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
         }
         let stdout = receive(stdout, deadline)?;
         let stderr = receive(stderr, deadline)?;
-        if let Some(written) = written {
-            let written = receive(written, deadline);
-            if status.success() {
-                written?;
-            }
+        if let Some(written) = written
+            && let Err(error) = receive(written, deadline)
+            && (status.success() || error.kind() == io::ErrorKind::TimedOut)
+        {
+            return Err(error);
         }
         Ok(Output {
             status,
@@ -144,8 +154,17 @@ pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
     })();
     if result.is_err() {
         // try_wait may already have reaped it; wait is still safe in that case.
-        let _ = child.kill();
-        child.wait()?;
+        if child.kill().is_ok() {
+            mark_cut_off();
+        }
+        let timed_out = result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
+        if let Err(error) = child.wait()
+            && !timed_out
+        {
+            return Err(error);
+        }
     }
     result
 }

@@ -731,6 +731,12 @@ pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
     let out = adlc_evidence::git_output(reader(top)?.args(["rev-parse", "--verify", "HEAD"]), &[])
         .map_err(start_read_failure)?;
+    let signaled = cfg!(unix) && out.status.code().is_none();
+    if adlc_evidence::git_deadline().is_some()
+        && (adlc_evidence::git_deadline_expired() || signaled)
+    {
+        return Err(start_read_failure("the HEAD read was interrupted"));
+    }
     Ok(out
         .status
         .success()

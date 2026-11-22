@@ -204,6 +204,12 @@ impl Engine {
                         });
                         if adlc_evidence::git_deadline_expired() {
                             let mut refusal = result.err().unwrap_or_else(start_git_timeout);
+                            let repaired = refusal
+                                .message
+                                .starts_with("The core repaired and committed .gitignore")
+                                || refusal.message.starts_with(
+                                    "A previous .gitignore repair is not yet cleared.",
+                                );
                             refusal.code = "start-git-timeout";
                             let timeout = format!(
                                 "Git did not finish the {} within {} s.",
@@ -215,11 +221,16 @@ impl Engine {
                             } else {
                                 refusal.message = format!("{} {timeout}", refusal.message);
                             }
-                            let action = "Check the repository with git status, then call start again. If a .gitignore repair already finished, its commit remains and a pending repair marker is cleared by a later start.";
+                            let mut action = String::from(
+                                "Check the repository with git status, then call start again.",
+                            );
+                            if repaired {
+                                action.push_str(" The .gitignore repair commit remains; a later start clears any pending repair marker.");
+                            }
                             if refusal.next
                                 == "Check the repository with git status, then call start again."
                             {
-                                refusal.next = action.into();
+                                refusal.next = action;
                             } else {
                                 refusal.next = format!("{action} {}", refusal.next);
                             }
@@ -1013,6 +1024,7 @@ impl Engine {
                 adlc_packs::changes::record_base(&repo.top, &dir)
             };
             recorded.map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+            check_start_git_deadline(phased)?;
             if let Some(baseline) = &ignore_baseline {
                 crate::ignore_baseline::save(&dir, baseline)?;
             }
@@ -1068,6 +1080,7 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
+            check_start_git_deadline(phased)?;
             let mut issue_budget = false;
             if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
@@ -1144,6 +1157,7 @@ impl Engine {
             if phased && repair_notice.is_some() {
                 crate::run_documents::finish_start_repair(repo)?;
             }
+            check_start_git_deadline(phased)?;
             let request = Value::Object(obj.clone());
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;

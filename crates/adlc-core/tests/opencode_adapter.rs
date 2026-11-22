@@ -2248,10 +2248,17 @@ fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
         "generated-rules read was not reached: {replies:?}"
     );
     assert!(!wrapper.alive(), "the timed-out Git child is still running");
+    assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
     assert_eq!(
         replies[0]["result"]["refusal"]["code"], "start-git-timeout",
         "{replies:?}"
     );
+    let message = replies[0]["result"]["refusal"]["message"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(!message.contains("unborn"), "{message}");
+    assert!(!message.contains("clean diff"), "{message}");
     let runs = repo.join(".git/adlc-next/runs");
     assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
     let refs = std::process::Command::new("git")
