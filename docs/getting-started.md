@@ -22,8 +22,8 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Or download the pre-release [`v0.1.0-alpha.5`](https://github.com/mentimeter/adlc-next/releases/tag/v0.1.0-alpha.5)
-from the [releases page](https://github.com/mentimeter/adlc-next/releases). Assets are raw executables named
-`adlc-next-<version>-<target>`, not archives. The release workflow builds `aarch64-apple-darwin`,
+from the [releases page](https://github.com/mentimeter/adlc-next/releases). Raw executables are named
+`adlc-next-<version>-<target>`. The release workflow builds `aarch64-apple-darwin`,
 `x86_64-apple-darwin`, `aarch64-unknown-linux-musl` and `x86_64-unknown-linux-musl`.
 Download the matching executable and `SHA256SUMS` from the same release. In the download folder,
 set `ASSET` to the exact downloaded filename, then check only that entry:

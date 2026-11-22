@@ -29,8 +29,9 @@ grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
 ```
 
 Go on only if the last line ends in `OK`. If you downloaded both files in a browser instead, set `ASSET` to the
-binary's file name, run the `grep` line in that folder, then run `xattr -d com.apple.quarantine "$ASSET"` before you
-install it, so macOS does not block it. Then put the binary on PATH as `adlc-next`:
+binary's file name and run the `grep` line in that folder. Browser downloads can carry a quarantine attribute; after
+verifying and trusting the release, you can remove it with `xattr -d com.apple.quarantine "$ASSET"`. The binary is
+unsigned, so macOS may still block it. Then put the binary on PATH as `adlc-next`:
 
 ```sh
 mkdir -p ~/.local/bin
@@ -38,6 +39,12 @@ install -m 755 "$ASSET" ~/.local/bin/adlc-next
 export PATH="$HOME/.local/bin:$PATH"
 adlc-next --version
 ```
+
+Some releases also provide `adlc-next-<version>-aarch64-apple-darwin.tar.gz` and `SHA256SUMS.archives`.
+Check that archive against its separate manifest before extracting it. It contains an executable named `adlc-next`.
+A browser download can add macOS quarantine to the archive or extracted file. The binary is unsigned, so macOS
+may still block it; do not expect it to launch from Finder. Remove quarantine only after you trust and verify the
+release, and follow macOS security prompts if needed.
 
 Add the `export` line to `~/.zshrc` so new shells find it. If macOS blocks an installed copy, run
 `xattr -d com.apple.quarantine ~/.local/bin/adlc-next`. To update later, run both blocks again, then run

@@ -42,6 +42,7 @@ const fs = require('node:fs');
 const command = require('node:path').basename(process.argv[1]);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.WORKFLOW_LOG, JSON.stringify([command, ...args]) + '\\n');
+if (command === 'sha256sum' && args.at(-1) === process.env.FAIL_SUMS) process.exit(1);
 if (command === 'python3') console.log(process.env.V);
 if (command === 'git') process.exit(process.env.ANCESTOR === 'true' ? 0 : 1);
 if (command === 'gh' && args[1] === 'view') {
@@ -85,6 +86,7 @@ for (const [event, ref, full] of [
     const result = runScript(t, 'plan', { V: '1.2.3', EVENT_NAME: event, REF: ref, REF_NAME: ref.split('/').at(-1), GITHUB_SHA: 'HEAD', ANCESTOR: 'true' });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.output, new RegExp(`^full=${full}$`, 'm'));
+    assert.match(result.output, new RegExp(`^publish=${event === 'push'}$`, 'm'));
     const targets = JSON.parse(result.output.match(/^targets=(.+)$/m)[1]);
     assert.deepEqual(targets.map((entry) => entry.target), full ? allTargets : linuxTargets);
     for (const entry of targets) assert.equal(entry.os, entry.target.includes('apple') ? (entry.target.startsWith('x86_64') ? 'macos-15-intel' : 'macos-15') : 'ubuntu-24.04');
@@ -120,8 +122,37 @@ test('npm packing and everything after it need a full run', () => {
   assert.ok(job('npm-pack').includes("\n    if: needs.plan.outputs.full == 'true'\n"));
   assert.match(job('npm-pack'), /test "\$\(find tarballs -name '\*\.tgz' \| wc -l\)" -eq 5/);
   assert.match(job('npm-install'), /needs: \[plan, npm-pack\]/);
-  assert.match(job('release'), /needs: \[plan, npm-install, checksums\]/);
+  assert.match(job('release'), /needs: \[plan, npm-install, checksums, archives\]/);
   assert.match(job('checksums'), /needs: \[plan, build\]/);
+});
+
+test('archive job runs independently after checksums on full runs and checks the extracted binary', () => {
+  const text = job('archives');
+  assert.match(text, /^    needs: \[plan, checksums\]$/m);
+  assert.match(text, /^    if: needs\.plan\.outputs\.full == 'true'$/m);
+  assert.match(text, /^    runs-on: macos-15$/m);
+  assert.match(text, /    permissions:\n      contents: read\n/);
+  assert.match(text, /name: binaries/);
+  assert.match(text, /bash release\/archive\.sh/);
+  assert.match(text, /tar -xzf/);
+  assert.match(text, /--version/);
+  assert.match(text, /name: archives/);
+  assert.doesNotMatch(job('npm-pack'), /name: archives|SHA256SUMS\.archives/);
+});
+
+test('release downloads and checks both manifests before staging assets', () => {
+  const text = job('release');
+  assert.match(text, /name: binaries/);
+  assert.match(text, /name: archives/);
+  const rawCheck = text.indexOf('sha256sum -c --strict SHA256SUMS)');
+  const archiveCheck = text.indexOf('sha256sum -c --strict SHA256SUMS.archives)');
+  const staging = text.indexOf('gh release upload');
+  assert.ok(rawCheck !== -1 && archiveCheck !== -1 && staging > rawCheck && staging > archiveCheck);
+  assert.match(text, /gh release upload "v\$V" dist\/\* --clobber/);
+  assert.match(text, /gh release create "v\$V" "\$\{args\[@\]\}" dist\/\*/);
+  const sums = job('checksums');
+  assert.match(sums, /cat \.\/\*\.sha256 > SHA256SUMS/);
+  assert.doesNotMatch(sums, /SHA256SUMS\.archives|\.tar\.gz/);
 });
 
 test('pull requests run the release dry run only for release files', () => {
@@ -142,6 +173,14 @@ for (const version of ['1.2.3', '1.2.3-rc.1']) {
     assert.ok(create.includes('--draft'));
     assert.equal(create.includes('--prerelease'), version.includes('-'));
     assert.ok(create.includes('--verify-tag'));
+  });
+}
+
+for (const manifest of ['SHA256SUMS', 'SHA256SUMS.archives']) {
+  test(`a failing ${manifest} prevents all release operations`, (t) => {
+    const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'missing', FAIL_SUMS: manifest });
+    assert.notEqual(result.status, 0);
+    assert.ok(!result.calls.some((call) => call[0] === 'gh'));
   });
 }
 

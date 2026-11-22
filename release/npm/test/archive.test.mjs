@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+
+const script = fileURLToPath(new URL('../../archive.sh', import.meta.url));
+const version = '0.1.0-alpha.5';
+const target = 'aarch64-apple-darwin';
+const raw = `adlc-next-${version}-${target}`;
+const archive = `${raw}.tar.gz`;
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'adlc archive test '));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dist = join(root, 'raw assets');
+  const output = join(root, 'archive assets');
+  mkdirSync(dist);
+  const bytes = Buffer.from(`#!/bin/sh\necho 'adlc-next ${version}'\n`);
+  writeFileSync(join(dist, raw), bytes, { mode: 0o644 });
+  const manifest = `${createHash('sha256').update(bytes).digest('hex')}  ${raw}\n`;
+  writeFileSync(join(dist, 'SHA256SUMS'), manifest);
+  return { root, dist, output, bytes, manifest };
+}
+
+function run(f, v = version) {
+  return spawnSync('bash', [script, v, f.dist, f.output], { encoding: 'utf8' });
+}
+
+test('archive preserves raw inputs and extracts one executable with the expected version', (t) => {
+  const f = fixture(t);
+  const result = run(f);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', raw].sort());
+  assert.equal(readFileSync(join(f.dist, 'SHA256SUMS'), 'utf8'), f.manifest);
+  assert.deepEqual(readFileSync(join(f.dist, raw)), f.bytes);
+  assert.deepEqual(readdirSync(f.output).sort(), ['SHA256SUMS.archives', archive].sort());
+  const manifest = readFileSync(join(f.output, 'SHA256SUMS.archives'), 'utf8');
+  assert.equal(manifest, `${createHash('sha256').update(readFileSync(join(f.output, archive))).digest('hex')}  ${archive}\n`);
+  const grep = spawnSync('bash', ['-o', 'pipefail', '-c', 'grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check'], {
+    cwd: f.dist, encoding: 'utf8', env: { ...process.env, ASSET: raw },
+  });
+  assert.equal(grep.status, 0, grep.stderr);
+  assert.equal(grep.stdout.trim(), `${raw}: OK`);
+  assert.equal(f.manifest.split('\n').filter((line) => line.includes(`  ${raw}`)).length, 1);
+  const list = spawnSync('tar', ['-tzf', join(f.output, archive)], { encoding: 'utf8' });
+  assert.equal(list.status, 0, list.stderr);
+  assert.equal(list.stdout, 'adlc-next\n');
+  const extracted = join(f.root, 'extracted');
+  mkdirSync(extracted);
+  const unpack = spawnSync('tar', ['-xzf', join(f.output, archive), '-C', extracted], { encoding: 'utf8' });
+  assert.equal(unpack.status, 0, unpack.stderr);
+  assert.equal(statSync(join(extracted, 'adlc-next')).mode & 0o777, 0o755);
+  const binary = spawnSync(join(extracted, 'adlc-next'), ['--version'], { encoding: 'utf8' });
+  assert.equal(binary.status, 0, binary.stderr);
+  assert.equal(binary.stdout.trim(), `adlc-next ${version}`);
+});
+
+test('archive rejects a corrupt raw binary without leaving output assets or temporary files', (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.dist, raw), 'tampered');
+  const result = run(f);
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+});
+
+test('archive refuses to overwrite existing output or write into raw inputs', (t) => {
+  const f = fixture(t);
+  mkdirSync(f.output);
+  writeFileSync(join(f.output, archive), 'existing');
+  assert.notEqual(run(f).status, 0);
+  assert.equal(readFileSync(join(f.output, archive), 'utf8'), 'existing');
+  const same = spawnSync('bash', [script, version, f.dist, f.dist], { encoding: 'utf8' });
+  assert.notEqual(same.status, 0);
+  assert.deepEqual(readdirSync(f.dist).sort(), ['SHA256SUMS', raw].sort());
+});
+
+test('archive cleans temporary files when tar fails', (t) => {
+  const f = fixture(t);
+  const bin = join(f.root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'tar'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const result = spawnSync('bash', [script, version, f.dist, f.output], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+  });
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+});
+
+test('archive refuses a manifest without exactly one named raw entry', (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.dist, 'SHA256SUMS'), f.manifest + f.manifest);
+  assert.notEqual(run(f).status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+});
+
+test('archive rejects a missing raw binary and an unsafe version', (t) => {
+  const f = fixture(t);
+  rmSync(join(f.dist, raw));
+  assert.notEqual(run(f).status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+  assert.notEqual(run(f, '../unsafe').status, 0);
+  assert.deepEqual(readdirSync(f.output), []);
+});
