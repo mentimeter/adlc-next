@@ -275,12 +275,17 @@ In `## Done when`, the core finds outcomes this way:
 
 #### Readability of the approved text
 
-The text above `---` must be easy to scan. At `plan`, `questions` and `plan-approval`, the core refuses it when:
+The text above `---` must be easy to scan. At `plan`, `questions` and `plan-approval`, the core refuses it when a part
+is longer than its refusal limit. Each limit is the target plus a margin of about 10%:
 
-- a sentence has more than 25 words;
-- a paragraph has more than 50 words;
-- a list item, with its indented continuation lines, has more than 40 words;
-- a parenthetical lists three or more items, separated by commas or semicolons. Write them as a sub-list instead.
+| Part | Target | Refused above |
+|---|---|---|
+| A sentence | 25 words | 27 words |
+| A paragraph | 50 words | 55 words |
+| A list item, with its indented continuation lines | 40 words | 44 words |
+
+The core also refuses a parenthetical that lists three or more items, separated by commas or semicolons. Write them as
+a sub-list instead.
 
 The core counts this way:
 
@@ -291,8 +296,8 @@ The core counts this way:
 - Code fences, tables and headings are not counted.
 - In a run for existing work, quoted owner text in `## Intent` is exempt. Quoted text is lines that start with `>`.
 
-The refusal names the section and line, and quotes the first words. It names the fix: split the sentence, the
-paragraph or the list item, or move the items into a sub-list.
+The refusal names the section and line, and quotes the first words. It names the target, not the word count. It
+names the fix: split the sentence, the paragraph or the list item, or move the items into a sub-list.
 
 The rule runs only at those three steps. It does not run for a covered plan that the owner's approval already covers.
 Later steps, approval digests and the gate do not apply it, so existing approvals stay valid.
@@ -301,10 +306,15 @@ Later steps, approval digests and the gate do not apply it, so existing approval
 
 The planner brief asks for:
 
-- an Intent shaped as an outcome sentence with the issue link;
+- an Intent shaped as an outcome sentence with the issue link, if any;
 - the reason as 2 to 4 bullets;
 - one boundary line;
 - Done-when outcomes whose first line reads alone.
+
+Each planner brief states the targets of the table above, not the refusal limits. The briefs that write a new plan
+also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
+`### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
+`existing-work`.
 
 #### Length of the approved text
 
@@ -3553,6 +3563,13 @@ In `plan`, `questions` and `plan-approval`, `done` does these in order:
 2. It updates and seals the ticket's run fields.
 3. It saves signals.
 4. It requires `.adlc/changes/<run>/` to be clean.
+
+The step check refuses once with all the problems it finds: `ticket.json` problems, `spec.md` structure problems, then
+readability problems. The core runs the other `spec.md` checks only when the structure is valid.
+
+- The refusal shows each next action once.
+- The refusal lists at most 20 problems and counts the rest.
+- A problem about an unknown `ticket.json` field names the fields allowed at that place.
 
 A dirty folder refuses `uncommitted-changes` and leaves the step open.
 

@@ -269,7 +269,18 @@ fn validate(node: &Node, value: &Value, pointer: &str, out: &mut Vec<Violation>)
             } else if node.closed {
                 out.push(Violation {
                     pointer: child_pointer(pointer, key),
-                    message: "Unknown field.".into(),
+                    message: if node.properties.is_empty() {
+                        "Unknown field. This object takes no fields.".into()
+                    } else {
+                        format!(
+                            "Unknown field. Allowed fields: {}.",
+                            node.properties
+                                .keys()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    },
                 });
             }
         }

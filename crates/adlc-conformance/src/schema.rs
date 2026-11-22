@@ -215,10 +215,37 @@ pub const SPECS: &[Spec] = &[
                 Ty::OneOf(&["ticket.json", "spec.md", "questions.json"]),
             ),
             req("content", Ty::Str),
+            // A second bad file, so that one refusal must list the problems of both files.
+            opt("also", Ty::Obj),
             req("messageIncludes", Ty::NonEmptyStr),
+            opt("messageIncludesAll", Ty::StrList),
             req("nextIncludes", Ty::StrList),
         ],
         check: |v| {
+            if let Some(also) = v.get("also") {
+                check_fields(
+                    also,
+                    &[
+                        req(
+                            "file",
+                            Ty::OneOf(&["ticket.json", "spec.md", "questions.json"]),
+                        ),
+                        req("content", Ty::Str),
+                    ],
+                    "also",
+                )?;
+                if also["file"] == v["file"] {
+                    return Err("also must name a different file".into());
+                }
+            }
+            for text in v
+                .get("messageIncludesAll")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_type(text, Ty::NonEmptyStr)?;
+            }
             if v["nextIncludes"].as_array().unwrap().is_empty() {
                 return Err("nextIncludes must not be empty".into());
             }

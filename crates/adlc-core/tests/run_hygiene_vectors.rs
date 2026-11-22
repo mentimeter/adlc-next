@@ -204,6 +204,13 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         }
         let head = repo.git(&["rev-parse", "HEAD"]);
         fs::write(dir.join(case.str("file")), case.str("content")).unwrap();
+        if let Some(also) = case.value.get("also") {
+            fs::write(
+                dir.join(also["file"].as_str().unwrap()),
+                also["content"].as_str().unwrap(),
+            )
+            .unwrap();
+        }
 
         let refusal = ask(&mut serve, "done");
         assert_eq!(refusal["ok"], false, "{}: {refusal}", case.at());
@@ -220,6 +227,19 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
             "{}: {refusal}",
             case.at()
         );
+        for expected in case
+            .value
+            .get("messageIncludesAll")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                message.contains(expected.as_str().unwrap()),
+                "{}: {refusal}",
+                case.at()
+            );
+        }
         for expected in case.get("nextIncludes").as_array().unwrap() {
             assert!(
                 next.to_lowercase()

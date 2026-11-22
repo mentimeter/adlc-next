@@ -203,9 +203,17 @@ fn planner_brief_names_known_gaps() {
             "None.",
             "nobody will build in this run",
             "not Done-when",
+            r#""source":{"kind":"existing-work","ref":null}"#,
+            r#""links":{"issue":null"#,
+            "then ### Checks",
         ] {
             assert!(brief.contains(expected), "{expected}: {brief}");
         }
+        assert!(!brief.contains("{ticketShape}"), "{brief}");
+        assert!(
+            adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
         assert!(
             reply["instruction"]
                 .as_str()
