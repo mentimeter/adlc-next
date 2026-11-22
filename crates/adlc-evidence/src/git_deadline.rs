@@ -1,0 +1,150 @@
+//! Request-local deadlines for Git commands during phased start.
+use std::cell::Cell;
+use std::io::{self, Read, Write};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Default)]
+struct Deadline {
+    at: Option<Instant>,
+    expired: bool,
+}
+
+thread_local! {
+    static DEADLINE: Cell<Deadline> = Cell::new(Deadline::default());
+}
+
+/// Set an independent deadline scope, restoring the previous scope even on unwind.
+pub fn with_git_deadline<T>(deadline: Option<Instant>, f: impl FnOnce() -> T) -> T {
+    struct Restore(Deadline);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let previous = DEADLINE.replace(Deadline {
+        at: deadline,
+        expired: false,
+    });
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Update the current scope when a new work or publication frame is sent.
+pub fn set_git_deadline(deadline: Option<Instant>) {
+    let mut state = DEADLINE.get();
+    state.at = deadline;
+    DEADLINE.set(state);
+}
+
+/// The current Git deadline, if the request has one.
+pub fn git_deadline() -> Option<Instant> {
+    DEADLINE.get().at
+}
+
+/// A Git command expired in the current scope, even if its caller handled its error.
+pub fn git_deadline_expired() -> bool {
+    DEADLINE.get().expired
+}
+
+fn timed_out() -> io::Error {
+    let mut state = DEADLINE.get();
+    state.expired = true;
+    DEADLINE.set(state);
+    io::Error::new(io::ErrorKind::TimedOut, "Git deadline expired")
+}
+
+/// Run a command with optional stdin. With no deadline, retain normal blocking behavior.
+/// With a deadline, drain both output pipes concurrently and kill and reap the child on expiry.
+pub fn git_output(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    let Some(deadline) = git_deadline() else {
+        if input.is_empty() {
+            return command.output();
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let written = child.stdin.take().expect("piped stdin").write_all(input);
+        let output = child.wait_with_output()?;
+        if output.status.success() {
+            written?;
+        }
+        return Ok(output);
+    };
+    if Instant::now() >= deadline {
+        return Err(timed_out());
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let result = (|| {
+        fn reader(
+            mut pipe: impl Read + Send + 'static,
+        ) -> io::Result<mpsc::Receiver<io::Result<Vec<u8>>>> {
+            let (send, receive) = mpsc::channel();
+            std::thread::Builder::new().spawn(move || {
+                let mut bytes = Vec::new();
+                let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+                let _ = send.send(result);
+            })?;
+            Ok(receive)
+        }
+        let stdout = reader(child.stdout.take().expect("piped stdout"))?;
+        let stderr = reader(child.stderr.take().expect("piped stderr"))?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let written = if input.is_empty() {
+            drop(stdin);
+            None
+        } else {
+            let bytes = input.to_vec();
+            let (send, receive) = mpsc::channel();
+            std::thread::Builder::new().spawn(move || {
+                let _ = send.send((&stdin).write_all(&bytes));
+            })?;
+            Some(receive)
+        };
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timed_out());
+            }
+            std::thread::sleep(Duration::from_millis(5).min(remaining));
+        };
+        fn receive<T>(channel: mpsc::Receiver<io::Result<T>>, deadline: Instant) -> io::Result<T> {
+            match channel.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(result) => result,
+                Err(mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(io::Error::other("Git output reader stopped"))
+                }
+            }
+        }
+        let stdout = receive(stdout, deadline)?;
+        let stderr = receive(stderr, deadline)?;
+        if let Some(written) = written {
+            let written = receive(written, deadline);
+            if status.success() {
+                written?;
+            }
+        }
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })();
+    if result.is_err() {
+        // try_wait may already have reaped it; wait is still safe in that case.
+        let _ = child.kill();
+        child.wait()?;
+    }
+    result
+}
