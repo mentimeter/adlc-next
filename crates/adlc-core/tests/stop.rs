@@ -255,6 +255,22 @@ fn busy_run_waits_until_the_holder_releases_the_lock() {
 }
 
 #[test]
+fn dashboard_stop_refuses_a_busy_run_instead_of_waiting() {
+    let (path, _, run) = setup("stop-dashboard-busy");
+    let repo = git::discover(&path).unwrap();
+    let lock = state::lock(&state::run_dir(&repo.common_dir, &run)).unwrap();
+    let error = stop::stop_from_dashboard(&repo, &run, &mut Choice(true), None).unwrap_err();
+    assert_eq!(error.code, "run-busy");
+    assert_eq!(
+        state::load(&repo.common_dir, &run).unwrap().status,
+        RunStatus::Open
+    );
+    drop(lock);
+    let reply = stop::stop_from_dashboard(&repo, &run, &mut Choice(true), None).unwrap();
+    assert_eq!(reply["status"], "stopped");
+}
+
+#[test]
 fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
     for (status, code) in [
         (RunStatus::Finished, "run-finished"),

@@ -30,6 +30,25 @@ pub fn phase(step: &str) -> Option<u8> {
     }
 }
 
+/// The short name that people see next to a phase number.
+pub fn phase_name(phase: u8) -> Option<&'static str> {
+    match phase {
+        1 => Some("Plan"),
+        2 => Some("Approval"),
+        3 => Some("Guardrails"),
+        4 => Some("Build"),
+        5 => Some("Review"),
+        7 => Some("PR"),
+        _ => None,
+    }
+}
+
+/// The dashboard label for a step, such as `P4 (Build)`.
+pub fn phase_label(step: &str) -> Option<String> {
+    let number = phase(step)?;
+    Some(format!("P{number} ({})", phase_name(number)?))
+}
+
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
     step == "build" || post_build(step)

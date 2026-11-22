@@ -25,7 +25,7 @@ impl StopSummary<'_> {
 }
 
 pub trait Confirm {
-    /// Show the run summary; return true only when the person types `stop`.
+    /// Show the run summary; return true only after the person confirms the stop.
     fn confirm(&mut self, text: &str) -> bool;
 
     /// Structured summary for clients that present the fields separately.
@@ -45,6 +45,26 @@ pub(crate) fn stop_with_eval(
     run: Option<&str>,
     confirm: &mut dyn Confirm,
     eval: Option<&crate::eval::EvalMode>,
+) -> Result<Value, Refusal> {
+    stop_from(repo, run, confirm, eval, StopSource::Terminal)
+}
+
+/// The live dashboard owns a raw-mode screen, so a busy run is refused, not waited on.
+pub fn stop_from_dashboard(
+    repo: &Repo,
+    run: &str,
+    confirm: &mut dyn Confirm,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<Value, Refusal> {
+    stop_from(repo, Some(run), confirm, eval, StopSource::Dashboard)
+}
+
+fn stop_from(
+    repo: &Repo,
+    run: Option<&str>,
+    confirm: &mut dyn Confirm,
+    eval: Option<&crate::eval::EvalMode>,
+    source: StopSource<'_>,
 ) -> Result<Value, Refusal> {
     let st = match run {
         Some(id) => {
@@ -89,11 +109,12 @@ pub(crate) fn stop_with_eval(
         ));
     }
     // Time only the core's work, not the person's confirmation.
-    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval, StopSource::Terminal))
+    crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval, source))
 }
 
 pub(crate) enum StopSource<'a> {
     Terminal,
+    Dashboard,
     Chat {
         session: &'a str,
         snapshot: &'a str,
@@ -112,6 +133,13 @@ pub(crate) fn stop_confirmed(
     // lock so a concurrent operation cannot be overwritten by stale state.
     let _lock = match state::try_lock(dir) {
         Ok(lock) => lock,
+        Err(error) if error.code == "run-busy" && matches!(source, StopSource::Dashboard) => {
+            return Err(Refusal::new(
+                "run-busy",
+                "Another adlc-next operation is running on this run, so it was not stopped.",
+                "Wait for it to finish, then stop the run again.",
+            ));
+        }
         Err(error) if error.code == "run-busy" => {
             eprintln!("Waiting for the running operation to finish…");
             state::lock(dir)?
@@ -122,7 +150,7 @@ pub(crate) fn stop_confirmed(
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
     let (source, session, confirmation) = match source {
-        StopSource::Terminal => ("terminal", "cli", None),
+        StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None),
         StopSource::Chat {
             session,
             snapshot,
