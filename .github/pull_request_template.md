@@ -12,7 +12,7 @@
 
 ## 🛠️ Implementation
 
-<!-- Technical changes: code paths, harness behavior, data layout, config—what you built or changed. Optionally, include a mermaid diagram if it's not redundant and helps legibility. -->
+<!-- Technical changes: code paths, harness behavior, data layout, config—what you built or changed. Optionally, include a mermaid diagram if it's not redundant and helps readability. -->
 
 ## 🤖 Findings
 
