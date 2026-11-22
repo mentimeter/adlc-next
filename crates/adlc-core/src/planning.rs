@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; offer 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
     };
 }
 pub(crate) use standard_questions;
@@ -68,8 +68,8 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         )
         .replacen(
-            "Above ---, plain words for product managers.",
-            "Use plain words above ---.",
+            "Above ---, plain words for product managers;",
+            "Plain words above ---;",
             1,
         );
     format!(
@@ -80,13 +80,13 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 const BRIEF: &str = concat!(
     r#"Read full request verbatim: `{requestFile}`. Request: {request}
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
-Don't commit or call done.
+Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     r#"
-Above ---, plain words for product managers. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Other paths/code/commands below ---. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -988,7 +988,7 @@ pub(crate) mod tests {
             "filters reject `--`",
             "plain words for product managers",
             "Read full request verbatim:",
-            "Don't commit or call done",
+            "Return without committing or calling done",
             "Require Intent, Done when, Out of scope, Checks",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
