@@ -2944,6 +2944,125 @@ fn review_does_not_trust_a_legacy_mutation_without_static_check_evidence() {
 
 #[cfg(unix)]
 #[test]
+fn review_rechecks_a_mutation_based_on_older_static_checks() {
+    if fixture::isolated("review_rechecks_a_mutation_based_on_older_static_checks") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let intermediate = run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    run.repo.commit(
+        "tests/another.rs",
+        "#[test]\nfn another() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let chain = run.chain();
+    let mut checked = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1
+        .clone();
+    let mut mutation = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(checked.predicate.result, StepResult::Pass);
+    assert_eq!(mutation.predicate.result, StepResult::Pass);
+    let old_tree = checked.subject[0].digest.git_tree.clone();
+    let new_tree = git(
+        &run.repo.0,
+        &["rev-parse", &format!("{intermediate}^{{tree}}")],
+    );
+    assert_ne!(old_tree, new_tree);
+    assert_ne!(mutation.subject[0].digest.git_tree, new_tree);
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    let evidence: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!(
+                "refs/adlc/evidence/{}/{}:sha256/{}",
+                adlc_evidence::shard(&run.id),
+                run.id,
+                entry.digest.strip_prefix("sha256:").unwrap()
+            ),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(evidence["staticCheckBase"], old_tree);
+    checked.subject[0].digest.git_commit = intermediate;
+    checked.subject[0].digest.git_tree = new_tree;
+    checked.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
+        .unwrap();
+    mutation.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+        .unwrap();
+    // checked_tree accepts mutation only when its base equals the latest static tree.
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, s)| s.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn review_rechecks_when_mutation_evidence_is_unreadable() {
+    if fixture::isolated("review_rechecks_when_mutation_evidence_is_unreadable") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let chain = run.chain();
+    let checked = &chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "static-checks")
+        .unwrap()
+        .1;
+    let mut mutation = chain
+        .iter()
+        .rfind(|(_, s)| s.predicate.step == "mutation")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        checked.subject[0].digest.git_tree,
+        mutation.subject[0].digest.git_tree
+    );
+    let entry = mutation
+        .predicate
+        .evidence
+        .iter_mut()
+        .find(|e| e.name == "mutation")
+        .unwrap();
+    entry.digest = adlc_evidence::sha256(b"missing synthetic mutation evidence");
+    mutation.predicate.previous = None;
+    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+        .unwrap();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, s)| s.predicate.step != "certificate")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn mutation_static_checks_use_only_the_new_test_paths() {
     if fixture::isolated("mutation_static_checks_use_only_the_new_test_paths") {
         return;

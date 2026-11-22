@@ -188,29 +188,28 @@ fn scenario_with_usage(
     } else {
         String::new()
     };
-    let mut serve = Serve::start_with_env(
-        Path::new(support::BIN),
-        &repo.0,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
-            (adlc_models::ApiKey::ENV, &token),
-            ("GITHUB_API_URL", &server.url),
-            ("GITHUB_REPOSITORY", "example/project"),
-            (
-                "GH_TOKEN",
-                if usage_case == Some("secret") {
-                    &secret
-                } else {
-                    &token
-                },
-            ),
-            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
-            ("CARGO_TARGET_DIR", target.to_str().unwrap()),
-            ("ADLC_NEXT_EVAL", &eval_config),
-        ],
-    )
-    .unwrap();
+    let model_url = models.url();
+    let mut env = vec![
+        ("ADLC_NEXT_STEP_TABLE", "builtin"),
+        (adlc_models::GatewayProvider::BASE_ENV, model_url.as_str()),
+        (adlc_models::ApiKey::ENV, token.as_str()),
+        ("GITHUB_API_URL", server.url.as_str()),
+        ("GITHUB_REPOSITORY", "example/project"),
+        (
+            "GH_TOKEN",
+            if usage_case == Some("secret") {
+                secret.as_str()
+            } else {
+                token.as_str()
+            },
+        ),
+        ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+        ("ADLC_NEXT_EVAL", eval_config.as_str()),
+    ];
+    if usage_case != Some("review-tree") {
+        env.push(("CARGO_TARGET_DIR", target.to_str().unwrap()));
+    }
+    let mut serve = Serve::start_with_env(Path::new(support::BIN), &repo.0, &env).unwrap();
     let started = ask(&mut serve, "start");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
@@ -387,6 +386,16 @@ fn scenario_with_usage(
             "cargo test --test must fall back: {report}"
         );
     }
+    if usage_case == Some("review-tree") {
+        let source_path = repo.0.join(source);
+        let text = std::fs::read_to_string(&source_path).unwrap();
+        std::fs::write(
+            source_path,
+            format!("{text}\n// Changed after static checks.\n"),
+        )
+        .unwrap();
+        commit(&repo.0);
+    }
     let mut reviewed = ask(&mut serve, "done");
     if pack == "rust" {
         assert_eq!(reviewed["dispatch"]["role"], "verifier", "{reviewed}");
@@ -415,6 +424,16 @@ fn scenario_with_usage(
             })).unwrap();
         }
         reviewed = ask(&mut serve, "done");
+    }
+    if usage_case == Some("review-tree") {
+        assert!(eval);
+        assert_eq!(reviewed["step"], "build", "{reviewed}");
+        let chain = adlc_evidence::read_chain(&repo.0, run).unwrap();
+        assert!(chain.iter().all(|(_, bytes)| {
+            let statement: adlc_evidence::Statement = serde_json::from_slice(bytes).unwrap();
+            statement.predicate.eval && statement.predicate.step != "certificate"
+        }));
+        return;
     }
     if held {
         assert!(reviewed["step"].is_null(), "{reviewed}");
@@ -798,6 +817,11 @@ fn held_pull_request_finishes_after_certificate() {
 #[test]
 fn eval_run_reaches_the_certificate_with_no_person() {
     scenario_with_eval("rust", true, true);
+}
+
+#[test]
+fn eval_review_reopens_build_when_the_checked_tree_changed() {
+    scenario_with_usage("rust", true, true, false, true, Some("review-tree"));
 }
 
 #[test]
