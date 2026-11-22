@@ -796,7 +796,11 @@ esac
         fn archive_release(&self, version: &str) -> Vec<String> {
             let pack = self.root.join(format!("pack-{version}"));
             fs::create_dir_all(&pack).unwrap();
-            write_executable(&pack.join("adlc-next"), NEW_BINARY, 0o755);
+            write_executable(
+                &pack.join("adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, version),
+                0o755,
+            );
             let name = format!("adlc-next-{version}-{}.tar.gz", platform());
             let archive = self.fixtures.join("assets").join(&name);
             let status = Command::new("tar")
@@ -896,7 +900,7 @@ esac
         }
 
         fn replaced(&self) -> bool {
-            fs::read(&self.installed).unwrap() == NEW_BINARY.as_bytes()
+            String::from_utf8_lossy(&fs::read(&self.installed).unwrap()).contains("new doctor ran")
         }
 
         fn unchanged(&self) -> bool {
@@ -1021,7 +1025,7 @@ esac
     }
 
     #[test]
-    fn the_installed_release_is_not_installed_again() {
+    fn without_a_terminal_the_installed_release_is_not_installed_again() {
         let bed = Bed::new("same");
         let version = env!("CARGO_PKG_VERSION");
         bed.releases(&[(version, &[])]);
@@ -1029,6 +1033,33 @@ esac
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(String::from_utf8_lossy(&output.stdout).contains("is already installed"));
         assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn on_a_terminal_the_installed_release_installs_again_only_on_yes() {
+        let version = env!("CARGO_PKG_VERSION");
+        let tag = format!("v{version}");
+        for (name, input, again) in [("same-yes", "Y\n", true), ("same-enter", "\n", false)] {
+            let bed = Bed::new(name);
+            let assets = bed.archive_release(version);
+            bed.releases(&[(version, &assets)]);
+            let Some(output) = bed.run_on_terminal(&["update", &tag], input) else {
+                return;
+            };
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                text.contains(&format!(
+                    "adlc-next {version} is already installed. Install it again? [y/N]"
+                )),
+                "{text}"
+            );
+            assert_eq!(bed.replaced(), again, "{input:?}: {text}");
+            assert_eq!(
+                text.contains("Nothing changed."),
+                !again,
+                "{input:?}: {text}"
+            );
+        }
     }
 
     #[test]

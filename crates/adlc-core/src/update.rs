@@ -324,9 +324,18 @@ fn install_release(
     terminal: bool,
 ) -> Result<i32, Failure> {
     let version = release.version.as_str();
+    // A build without build info looks like the release of its version, so a person may install it again.
     if installed.release && version == installed.version {
-        println!("adlc-next {version} is already installed. Nothing changed.");
-        return Ok(0);
+        if !terminal {
+            println!("adlc-next {version} is already installed. Nothing changed.");
+            return Ok(0);
+        }
+        let question =
+            format!("adlc-next {version} is already installed. Install it again? [y/N] ");
+        if !ask(&mut io::stdin().lock(), &mut io::stdout().lock(), &question).unwrap_or(false) {
+            println!("Nothing changed.");
+            return Ok(0);
+        }
     }
     if !terminal && compare_versions(version, installed.version) == Some(Ordering::Less) {
         return Err(Failure::new(

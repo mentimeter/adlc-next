@@ -1806,7 +1806,11 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
 - A `SHA256SUMS` file of the release must list the download, and the download must match it.
 - The new binary must report `adlc-next <version>` before it replaces anything.
-- When the chosen release is the installed release build, update says so and changes nothing.
+- When the chosen release has the installed version and the installed binary has no build info, update says so.
+  Without a terminal, it changes nothing. On a terminal, it asks
+  `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
+  A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
+  replace it with the release.
 - Without a terminal, update refuses a release older than the installed one. A person on a terminal may pick it.
 
 **Branches.**
