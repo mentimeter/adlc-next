@@ -16,7 +16,8 @@ This page covers the problems that people meet most often.
 
 ## Read doctor's output
 
-`adlc-next doctor` prints one line for each check. Missing tools still exit with zero, so read every line.
+`adlc-next doctor` prints one line for each check. A missing prerequisite or pack tool still exits with zero, so read
+every line.
 
 | Line | What it means | What to do |
 |---|---|---|
@@ -25,8 +26,12 @@ This page covers the problems that people meet most often.
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. |
+| `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
+| `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
+| `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
+| `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login`, or follow the `GH_CONFIG_DIR` advice. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
@@ -62,11 +67,13 @@ If your recent commits show **Verified** on GitHub with the right email, signing
 
 ## The AI key is missing
 
-Set `AI_GATEWAY_API_KEY` in the environment of the process that starts OpenCode, and of its child processes.
-Without it:
+The key is optional. Set `AI_GATEWAY_API_KEY` in the environment of the process that starts OpenCode, and of its
+child processes. Without it:
 
-- AI reviews cannot run.
-- The judge cannot decide unclear signals. The core adds them, so the run asks more questions and needs plan approval.
+- Reviewers run as OpenCode subagents instead of direct model calls.
+- `second-opinion` does not run. A run that needs it asks you to continue without it.
+- Without a judge endpoint too, the judge cannot decide unclear signals. The core adds them, so the run asks more
+  questions and needs plan approval.
 
 ## GitHub access fails
 
@@ -78,7 +85,7 @@ Without it:
 
 ## Report a problem
 
-In OpenCode, type `@adlc-next-report-issue`, or ask the agent to report a problem.
+In OpenCode, type `/adlc-next bug-report`, or ask the agent to report a problem.
 The skill asks what you expected and what happened. It shows you the full issue and files it only when you agree.
 
 You can also open an issue yourself. Run `adlc-next report` on the run's branch and paste its output.

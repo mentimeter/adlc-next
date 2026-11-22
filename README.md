@@ -91,5 +91,5 @@ Issues and discussions are open to everyone. Read [CONTRIBUTING.md](CONTRIBUTING
 
 ## Credits and licence
 
-`adlc-next` is inspired by, and in parts derived from, [ADLC](https://github.com/voodootikigod/adlc) by Chris Williams.
-See [NOTICE.md](NOTICE.md). `adlc-next` is released under the [MIT License](LICENSE).
+`adlc-next` is inspired by, and in parts derived from, [ADLC](https://github.com/voodootikigod/adlc) by Chris Williams,
+described at [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). See [NOTICE.md](NOTICE.md). `adlc-next` is released under the [MIT License](LICENSE).

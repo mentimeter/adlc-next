@@ -13,9 +13,9 @@ Use a small repository and a small request for your first run.
 | Tools | git, curl 7.54 or newer, the [GitHub CLI](https://cli.github.com) (`gh`), and [OpenCode](https://opencode.ai) 2.x. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` as a development dependency. |
-| For Rust | The repository's Rust toolchain. |
+| For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
-| An AI key | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key, for the AI reviewers. |
+| An AI key (optional) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as OpenCode subagents and `second-opinion` does not run. |
 
 You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.
@@ -34,7 +34,7 @@ Pick the file for your computer:
 Download `SHA256SUMS` from the same release. Then, in the download folder, check the file and install it:
 
 ```sh
-ASSET=adlc-next-0.1.0-alpha.6-aarch64-apple-darwin   # the exact file name you downloaded
+ASSET=adlc-next-0.1.0-alpha.6-aarch64-apple-darwin   # replace with the exact file name you downloaded
 grep -F "  $ASSET" SHA256SUMS | shasum -a 256 --check
 mkdir -p ~/.local/bin
 install -m 755 "$ASSET" ~/.local/bin/adlc-next
@@ -77,7 +77,7 @@ A key that needs a touch or a passphrase for each signature is safer. Then no ot
 gh auth login
 ```
 
-**AI key.** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode.
+**AI key (optional).** Set `AI_GATEWAY_API_KEY` in the environment of the shell or app that starts OpenCode.
 Set it in a safe way, for example from your password manager. Do not commit it.
 
 > An app that you start from the Dock or a launcher may not see your shell profile.
@@ -94,7 +94,7 @@ adlc-next doctor
 Doctor installs or updates the OpenCode plugin and two skills. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
-- Read every line. A missing tool prints `missing` and a fix, but doctor still exits with zero.
+- Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
 - Restart OpenCode after doctor installs or updates the plugin.
 
 [Troubleshooting](troubleshooting.md#read-doctors-output) explains each line.
@@ -118,7 +118,10 @@ Open `.adlc/config.json` and check it:
 - `test.command` must run your tests. If init found more than one, keep one.
 - If init skipped signing, set `signing.emailDomain` to the domain of your signing email, in lowercase.
 
-**Commit `.adlc/config.json` before you start a run.** A change to it during a run adds extra checks.
+Init can also add lines to `.gitignore`, so that git keeps the run files in `.adlc/changes/`.
+
+**Commit `.adlc/config.json`, and any `.gitignore` change, before you start a run.** A change to the config during a
+run adds extra checks.
 
 ## 5. Ask for a change
 
@@ -131,7 +134,7 @@ Make a new branch. Do not work on the default branch. Then, in OpenCode, type:
 Say what to change and how you will know it is done. For example:
 
 ```text
-/adlc-next Keep line breaks in the slide subtitle. Done when a subtitle with a newline renders two lines.
+/adlc-next Make the --name flag of the greet command optional. Done when greet without --name prints "Hello, world".
 ```
 
 While the run works:
@@ -145,11 +148,15 @@ While the run works:
 Some changes need your approval: sensitive code, changes that are hard to undo, and unclear requests.
 For these, OpenCode shows an approval prompt with the plan.
 
-1. Read the plan. The part you approve is the top of `spec.md`: why, what "done" means, the choices you can see,
-   and what is out of scope.
+1. Read the plan. You approve all of `spec.md` above the `---` line:
+   - **Intent**: why the change is needed.
+   - **Done when**: how you will know it is done.
+   - **Behavior choices**: the choices you can see, if any.
+   - **Out of scope**: what the run does not change.
+   - **Known gaps**, **Changed tests** and **Outside states**, when the plan has them.
 2. Pick **Approve** to sign the plan with your git key, or **Change** to ask for edits.
 
-You can also approve in a terminal:
+You can also approve in a terminal. The command shows the plan and asks you to type `approve`:
 
 ```sh
 adlc-next approve
@@ -172,6 +179,9 @@ The pull request gate checks the certificate of a pull request. Run it in CI wit
 adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce
 ```
 
+`--mode` applies only when neither an organisation policy nor `gate.mode` in the base branch's `.adlc/config.json`
+sets a mode. To make sure the gate fails a pull request, set `"gate": {"mode": "enforce"}` in that file.
+
 It needs `GITHUB_TOKEN` with read access to the repository and write access to pull requests.
 It posts one status comment on the pull request.
 See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
@@ -181,7 +191,7 @@ See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
 | Command | What it does |
 |---|---|
 | `adlc-next status` | Shows where the run is and who it waits for. |
-| `adlc-next dashboard` | Lists your runs and shows which ones wait for you. |
+| `adlc-next dashboard` | Shows a live view of your runs and which ones wait for you. Press `q` to leave. `--once` prints a table. |
 | `adlc-next approve` | Signs the plan of the open run. |
 | `adlc-next stop` | Stops the open run on this branch. Type `stop` to confirm. |
 | `adlc-next report` | Prints a diagnostic bundle, with secrets removed, for a bug report. |

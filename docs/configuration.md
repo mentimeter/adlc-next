@@ -81,11 +81,11 @@ The `wide-change` limits can only be lower than the defaults: 500 lines, 20 file
 | Key | What it does |
 |---|---|
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role. `init` writes defaults. |
-| `review.rounds` | How many review rounds a run gets. |
+| `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `planReview.team` | `true` opens each plan for team review before approval. |
-| `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. |
+| `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
 | `policy` | The path of the organisation policy file, in this repository. |
 
 ## Personal settings
@@ -125,10 +125,11 @@ Set secrets in a safe way, for example from a password manager. Never commit the
 
 | Variable | What it does |
 |---|---|
-| `AI_GATEWAY_API_KEY` | The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for reviewers and other AI roles. Without it, AI reviews cannot run. |
-| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a separate judge endpoint, for example `https://openrouter.ai/api`. |
+| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and the judge needs its own endpoint. |
+| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
 | `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
-| `ADLC_JUDGE_MODEL` | The judge model. The default is `jev-latest`. |
+| `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
+| `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
 | `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH`. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for the core. `GH_TOKEN` wins. Without either, the core uses your `gh` login. |

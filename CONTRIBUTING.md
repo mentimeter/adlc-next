@@ -48,9 +48,10 @@ issue. Comment `/recheck-intake` on a pull request to check it again.
 3. If no fix merges within two hours of the failure, open a revert pull request for the commit that broke `main`.
    The owner merges the revert with bypass.
 
-What blocks merges:
+A failure of one of these on `main` makes `main` red and blocks merges:
 
-- Ubuntu and macOS jobs, the secret scan, scripts and a broken workflow file.
+- An Ubuntu job, the secret scan, the scripts job or a broken workflow file.
+- A macOS job, when the macOS suite runs. It runs only on request.
 - An unknown failed job. Treat it as required until you understand it.
 
 A Windows-only failure gets the `main-windows` label instead. It is a signal, not a block.

@@ -47,10 +47,9 @@ published JSON Schema.
   "request": { "text": "…", "source": { "kind": "issue", "ref": "…" } },
   "scope": ["src/slides/**"],
   "signals": [
-    { "id": "behavior-change", "from": "request", "reason": "changes how text is rendered" },
-    { "id": "ui-change", "from": "diff", "reason": "src/slides/Text.tsx" }
+    { "id": "behavior-change", "from": "request", "reason": "changes how text is rendered" }
   ],
-  "steps": ["plan", "design-loop", "test-first", "build", "static-checks", "mutation", "review", "certificate"],
+  "steps": ["plan", "test-first", "build", "static-checks", "mutation", "review", "pull-request"],
   "size": "standard",
   "decisions": [
     { "id": "D1", "question": "…", "answer": "…", "by": "owner", "specSection": "Done when" }
@@ -468,16 +467,16 @@ The starting list of signals:
 | Id | Adds |
 |---|---|
 | `behavior-change` | `test-first`, `mutation`, reviewers `correctness` and `tests` |
-| `ui-change` | `design-loop`, `visual-check`, the accessibility rule pack |
-| `sensitive-code` | reviewer `security`, `premortem`, `plan-approval`, `second-opinion` |
-| `contract-change` | reviewer `contract`, `consumer-list` |
-| `hard-to-undo` | `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
+| `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
+| `sensitive-code` | Reviewer `security`, `plan-approval`, `second-opinion`. Not built yet: `premortem` |
+| `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
+| `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
 | `wide-change` | `review` with reviewer `spec-diff`. Not built yet: `split-offer` and `premortem` join once built |
-| `removal` | `removal-check` |
+| `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `plan` and `build`. No `test-first`. Not built yet: `advisory-check` joins once built |
-| `outside-write` | `consent`, where the consent guard is on |
+| `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
@@ -716,8 +715,8 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | By signal |
-| `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | `ui-change` |
+| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
+| `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
@@ -725,11 +724,11 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
-| `certificate` | Nothing | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
+| `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
-Smaller steps named in the signal table follow the same shape. They are `consumer-list`, `rollback-note`,
-`removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`.
+Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
+`removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
 #### A named issue
 
@@ -3491,7 +3490,7 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | Mode | Use |
 |---|---|
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
-| `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands |
+| `adlc-next hook <event>` | Not built yet. One shot, JSON on stdin, for harnesses that run hooks as shell commands |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
@@ -5988,9 +5987,9 @@ steps:
 #### Output
 
 - One status comment, edited in place.
-- An inline thread for each rule finding still present on a line the pull request adds. The gate resolves the thread
-  when the finding is gone.
-- Inline comments where a person must decide.
+- Not built yet: an inline thread for each rule finding still present on a line the pull request adds. The gate will
+  resolve the thread when the finding is gone.
+- Not built yet: inline comments where a person must decide.
 
 #### Eval chains
 

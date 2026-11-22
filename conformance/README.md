@@ -23,8 +23,9 @@ off until someone also passed `--ignored`. With the early return, the variable i
 
 ### In CI
 
-CI runs [`scripts/ci-conformance.sh`](../scripts/ci-conformance.sh) on every pull request, on Linux, macOS and
-Windows. Every skip fails the run, with one exception. On Windows, a `tool-before` vector with a nonempty
+CI runs [`scripts/ci-conformance.sh`](../scripts/ci-conformance.sh) on every pull request on Linux. It runs on macOS
+and Windows when a pull request has the `ci:mac` or `ci:windows` label, or by hand. Every skip fails the run, with one
+exception. On Windows, a `tool-before` vector with a nonempty
 `fixture.symlinks` prints `needs Unix symlinks (fixture.symlinks)` and does not run.
 
 ### Vectors that run in process
