@@ -101,7 +101,7 @@ export function decide(input: Input): { actions: Action[] } {
   const sha7 = run.head_sha.slice(0, 7);
   const links = `[Run](${root}/actions/runs/${run.id}) at [${sha7}](${root}/commit/${run.head_sha}).
 
-See [the red-main rule](${root}/blob/main/docs/decisions/red-main.md).`;
+See [the red-main rule](${root}/blob/main/CONTRIBUTING.md#a-red-main).`;
   if (run.conclusion === "success") {
     // A green run that did not run a job the issue recorded as failed, such as a Linux-only
     // run after a Windows failure, says nothing about that job. Leave the issue open.

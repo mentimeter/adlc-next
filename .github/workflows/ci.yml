@@ -23,7 +23,7 @@ env:
 jobs:
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
   # is also required. macOS and Windows run only on request, in platforms.yml.
-  # See docs/decisions/0414-lean-private-ci.md.
+  # macOS and Windows minutes cost a multiple of Linux minutes, so CI stays lean while the repository is private.
   rust-checks:
     name: rust (ubuntu-latest, checks)
     runs-on: ubuntu-latest

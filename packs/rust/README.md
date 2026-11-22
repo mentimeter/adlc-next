@@ -1,51 +1,108 @@
 # Rust pack
 
-The synthetic test repository lives in [`conformance/packs/rust/test-repo`](../../conformance/packs/rust/test-repo).
-Scenarios copy it to scratch repositories; they never change the source fixture.
-Test files match `testFiles` globs under `tests/`; inline test modules are not frozen here.
-Grammar and mutation-rule loading belong to the mutator. Results use exit codes (`results: null`).
+The Rust pack lets the core check, lint and mutate Rust code. [`pack.json`](pack.json) lists its commands and file
+globs. The contract rules for every pack are in [contract 11.1](../../docs/contract.md#111-language-pack).
 
-## Clippy at test-first
+## Install the tools
 
-After the format check, `test-first` runs Clippy on the whole project before freezing changed tests.
-It checks each diagnostic by its primary location. Errors outside the changed tests are left to `static-checks`.
+The pack runs Cargo, rustfmt and Clippy from your `PATH`. Install Rust with rustup, then add the two components:
 
-The pack allows E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609 so tests can call
-code you have not written yet. Diagnostics that say `undeclared crate` or `unlinked crate` are still refused.
-E0432 and E0433 can hide a typo in an external crate path; E0599 and E0609 can hide a typo on an existing type.
-Mismatched types (E0308) and Clippy lint errors in changed tests are refused. The final `static-checks` has no allow list.
+```sh
+rustup component add rustfmt clippy
+cargo fetch
+```
 
-## Security lint
+- The pack runs Clippy and `cargo check` with `--offline`. Run `cargo fetch` first, so the dependencies are present.
+- If `adlc-next doctor` reports `pack-tools rust: missing`, install the program it names.
+- If a step refuses with `setup`, install the tools, then call done. A `setup` refusal does not spend a try.
+- If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
-The `security-lint` static check runs [lint.json](lint.json) in process with the embedded grammar. No extra lint tool
-is needed. It also runs on changed tests at `test-first`, before freezing. Errors on changed lines refuse the step;
-advice goes into the diagnostic `<run dir>/lint.json` and the review packet without failing the step. Common text
-rules run on every changed file and cannot be replaced.
-A repository replacement for `rust/security-lint` skips only this pack's rules and is recorded in the statement.
-At `test-first`, the replacement command runs for the changed tests, and the common rules still run in process.
-A replacement that compiles code can refuse a test for code not yet written: lint replacements have no allow list.
-Use a reasoned `adlc-lint-ignore` for a specific exception; every ignore is listed for reviewers. Other tools'
-disable comments do not suppress these checks, and blanket disables are refused. See the
-[lint guide](../../crates/adlc-lint/README.md) for syntax and limits.
+The security lint needs no extra tool. It runs inside the core.
+
+## What the pack checks
+
+| Step | Checks |
+|---|---|
+| `test-first` | `cargo fmt --check`, then Clippy on the whole project, then the security lint on changed tests |
+| `static-checks` | `cargo fmt --check`, Clippy and the security lint, with no exceptions |
+| `mutation` | `cargo check` on the unmutated code, and on each mutant that fails the tests |
+
+Test files match `testFiles` in [`pack.json`](pack.json): files under `tests/` and files named `tests.rs`.
+Inline `#[cfg(test)]` modules are not test files, so `test-first` does not freeze them.
+The pack reads test results from exit codes only (`results: null`).
+
+### Clippy at `test-first`
+
+At `test-first`, tests may call code that does not exist yet. So the pack allows some compiler errors in changed tests:
+E0061, E0412, E0422, E0423, E0425, E0432, E0433, E0560, E0599 and E0609.
+
+- Errors outside the changed tests wait for `static-checks`.
+- The core still refuses `undeclared crate`, `unlinked crate`, E0308 (mismatched types) and Clippy lint errors.
+- The allowed errors can hide a typo. E0432 and E0433 can hide one in a crate path. E0599 and E0609 can hide one on
+  an existing type.
+
+The exact rules are in [contract 6](../../docs/contract.md#test-first-static-checks).
+
+### Security lint
+
+The `security-lint` check runs the rules in [`lint.json`](lint.json) with the embedded grammar.
+
+- Errors on changed lines refuse the step. Advice goes to `<run dir>/lint.json` and the review packet.
+- Common text rules run on every changed file. A repository cannot replace them.
+- A repository can replace `rust/security-lint` in `.adlc/config.json`. The statement records the replacement.
+- A replacement that compiles code can refuse a test for code not yet written. Lint replacements have no allow list.
+- To allow one finding, add a reasoned `adlc-lint-ignore`. Reviewers see every ignore.
+- Disable comments of other tools do not turn these checks off. Blanket disables are refused.
+
+The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. The exact rules are in
+[contract 11.3](../../docs/contract.md#113-lint-rules).
+
+## Write tests during mutation
+
+- Add stronger tests in **new test files** that match `testFiles`.
+- Frozen files stay frozen.
+- You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
+- Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
 ## Mutation data
 
+The [mutator crate](../../crates/adlc-mutator/README.md) loads the grammar and the mutation rules.
+
+[`rules.json`](rules.json) holds these mutations:
+
+- comparisons, boolean operators, arithmetic and compound assignments
+- decimal integers, including integer suffixes
+- return values and boolean literals
+- removed `!`, negated conditions and removed early returns
+
+The engine reparses each mutant. A mutant that does not compile is `unviable`, not killed. The outcomes are in
+[contract 6](../../docs/contract.md#mutation-outcomes).
+
+### The grammar
+
 `rust.wasm` is the unchanged `tree-sitter-rust.wasm` asset from
 [tree-sitter-rust v0.24.2](https://github.com/tree-sitter/tree-sitter-rust/releases/tag/v0.24.2).
-Its MIT licence is in [LICENSE](LICENSE). Verify it with
-`shasum -a 256 -c grammars.sha256` from this folder.
-The SHA-256 is `24c89bd9252255e4aebbcbd7d2d308bd92c86dd95a130fdc80efa49577b8d738`.
+Its MIT licence is in [LICENSE](LICENSE). Its SHA-256 is
+`24c89bd9252255e4aebbcbd7d2d308bd92c86dd95a130fdc80efa49577b8d738`. Verify it from this folder:
 
-To update, download a release asset, verify its published provenance and checksum,
-record the version and checksum here and in `grammars.sha256`, and run the workspace
-tests. Keep the grammar licence alongside it.
+```sh
+shasum -a 256 -c grammars.sha256
+```
 
-`rules.json` holds comparisons, boolean operators, arithmetic and compound assignments,
-decimal integers (including integer suffixes), return values, boolean literals,
-removed `!`, negated conditions and removed early returns. The engine reparses each
-mutant; compiler errors count as killed mutants when the test command fails.
+To update the grammar:
 
-During `mutation`, strengthen tests in **new test files** under `testFiles`.
-Frozen files stay frozen. Inline `#[cfg(test)]` modules cannot be added in this step
-because implementation files are not writable. Explain intentional survivors in
-`.adlc/changes/{run}/mutation.json`.
+1. Download a release asset.
+2. Verify its published provenance and checksum.
+3. Record the version and checksum here and in [`grammars.sha256`](grammars.sha256).
+4. Keep the grammar licence next to it.
+5. Run the workspace tests.
+
+## Test it
+
+The synthetic test repository is [`conformance/packs/rust/test-repo`](../../conformance/packs/rust/test-repo).
+Scenarios copy it to scratch repositories. They never change the source fixture.
+
+```sh
+cargo test -p adlc-packs
+cargo test -p adlc-conformance
+```

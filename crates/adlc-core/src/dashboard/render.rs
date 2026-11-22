@@ -105,34 +105,66 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, progress and P label, elapsed.
-    pub cells: [usize; 7],
+    /// State, number, repo, branch, request, phase, step, elapsed, cost.
+    pub cells: [usize; 9],
 }
 
+const REQUEST_MIN: usize = "Request".len();
+
+/// Costs at or above this are not plausible for one session and would widen the column.
+pub const MAX_COST: f64 = 1e9;
+
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 9, if cols >= 60 { 3 } else { 2 }, 6, 2)
+    layout_with(cols, 9, 4, if cols >= 60 { 3 } else { 2 }, 6, 2, 4)
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, label: usize, number: usize, branch: usize, state: usize) -> Widths {
+fn layout_with(
+    cols: usize,
+    phase: usize,
+    step: usize,
+    number: usize,
+    branch: usize,
+    state: usize,
+    cost: usize,
+) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = [state, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
-    // Reserve one separator for Request when there is room for it.
-    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
-    // Request gets the remaining space. Shorten Repo before dropping the
-    // remaining columns; state and Branch are never shortened or dropped.
-    while occupied(&cells) > cols && cells[2] > 0 {
-        cells[2] -= 1;
+    let base = [
+        state,
+        number.max(3),
+        0,
+        branch.max(6),
+        0,
+        phase.max(5),
+        step.max(4),
+        12,
+        cost.max(4),
+    ];
+    let mut cells = fit(base, cols);
+    // Cost is optional, so it gives way before Request drops below its header width.
+    if cells[4] < REQUEST_MIN {
+        let mut without_cost = base;
+        without_cost[8] = 0;
+        cells = fit(without_cost, cols);
     }
-    for index in [6, 5, 1] {
+    Widths { cells }
+}
+
+/// Drop columns only when they cannot fit even without Repo and Request;
+/// state and Branch are never shortened or dropped.
+fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
+    for index in [6, 7, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
         }
     }
-    Widths { cells }
+    // Each of Repo and Request needs one separator when it has width.
+    cells[2] = cols.saturating_sub(occupied(&cells) + 1).min(12);
+    cells[4] = cols.saturating_sub(occupied(&cells) + 1);
+    cells
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
@@ -167,11 +199,29 @@ fn elapsed(age: u64) -> String {
     }
 }
 
+/// US dollars with thousands separators and cents, such as `$1,200.43`.
+/// Unknown, negative, non-finite or implausibly large amounts show `N/A`.
+pub fn cost_cell(cost: Option<f64>) -> String {
+    let Some(cost) = cost.filter(|c| c.is_finite() && *c >= 0.0 && *c < MAX_COST) else {
+        return "N/A".into();
+    };
+    let cents = (cost * 100.0).round() as u64;
+    let dollars = (cents / 100).to_string();
+    let mut grouped = String::new();
+    for (i, digit) in dollars.chars().enumerate() {
+        if i > 0 && (dollars.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("${grouped}.{:02}", cents % 100)
+}
+
 fn known_step(row: &Row) -> bool {
     row.step.is_some() && !row.steps.is_empty() && row.progress.total > 0
 }
 
-fn step_cell(row: &Row, style: Style) -> String {
+fn phase_cell(row: &Row, style: Style) -> String {
     if !known_step(row) {
         return String::new();
     }
@@ -184,6 +234,15 @@ fn step_cell(row: &Row, style: Style) -> String {
         style.separator(),
         width::clean(label)
     )
+}
+
+fn step_cell(row: &Row) -> String {
+    if !known_step(row) {
+        return String::new();
+    }
+    row.step
+        .as_ref()
+        .map_or_else(String::new, |step| width::clean(&step.id))
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
@@ -239,22 +298,23 @@ fn fields(
 }
 
 pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, false, None)
+    table_inner(view, cols, style, false, false, None)
 }
 
 /// Piped rows include a copyable command when the session and worktree are known.
 pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, true, None)
+    table_inner(view, cols, style, true, false, None)
 }
 
-/// Mark a live row by identity, independently of which columns fit.
+/// The live table: rows marked by identity, independently of which columns fit,
+/// and the column header repeated under each group title.
 pub(crate) fn table_selected(
     view: &Dashboard,
     cols: usize,
     style: Style,
     selected: Option<(&std::path::Path, &str)>,
 ) -> String {
-    table_inner(view, cols, style, false, selected)
+    table_inner(view, cols, style, false, true, selected)
 }
 
 fn table_inner(
@@ -262,16 +322,22 @@ fn table_inner(
     cols: usize,
     style: Style,
     open_commands: bool,
+    live: bool,
     selected: Option<(&std::path::Path, &str)>,
 ) -> String {
     let cols = cols.min(MAX_COLUMNS);
-    let label = view
+    let phase = view
         .runs
         .iter()
-        .map(|row| width::display_width(&step_cell(row, style)))
+        .map(|row| width::display_width(&phase_cell(row, style)))
         .max()
-        .unwrap_or(4)
-        .max(4);
+        .unwrap_or(0);
+    let step = view
+        .runs
+        .iter()
+        .map(|row| width::display_width(&step_cell(row)))
+        .max()
+        .unwrap_or(0);
     let number = view
         .runs
         .iter()
@@ -287,7 +353,15 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
-    let widths = layout_with(cols, label, number, branch, if style.emoji { 2 } else { 1 }).cells;
+    let cost = view
+        .runs
+        .iter()
+        .map(|row| width::display_width(&cost_cell(row.session.cost)))
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let state = if style.emoji { 2 } else { 1 };
+    let widths = layout_with(cols, phase, step, number, branch, state, cost).cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -312,10 +386,13 @@ fn table_inner(
         output.push_str(&line);
         output.push('\n');
     }
-    let titles: Vec<String> = ["", "#", "Repo", "Branch", "Request", "Step", "In step"]
-        .iter()
-        .map(|s| (*s).into())
-        .collect();
+    let titles: Vec<String> = [
+        "", "#", "Repo", "Branch", "Request", "Phase", "Step", "In step",
+    ]
+    .iter()
+    .map(|s| (*s).into())
+    .chain([format!("{:>cost$}", "Cost")])
+    .collect();
     let mut header_widths = widths;
     if occupied(&header_widths) > cols {
         let state_and_gap = header_widths[0] + 1;
@@ -326,9 +403,23 @@ fn table_inner(
             header_widths[3] = header_widths[3].min(cols);
         }
     }
-    let codes = vec![style.bold.then_some("1"); titles.len()];
-    output.push_str(&fields(&titles, &header_widths, &codes, style, cols));
-    output.push('\n');
+    let header_code = if live {
+        (style.bold || style.color).then_some("2")
+    } else {
+        style.bold.then_some("1")
+    };
+    let header = fields(
+        &titles,
+        &header_widths,
+        &vec![header_code; titles.len()],
+        style,
+        cols,
+    );
+    if !live {
+        output.push_str(&header);
+        output.push('\n');
+    }
+    let mut first_group = true;
     for group in &view.groups {
         if group.count == 0 {
             continue;
@@ -345,9 +436,21 @@ fn table_inner(
             cols,
             style.ellipsis(),
         );
+        // The live view has no header above its first group to separate.
+        if !(live && first_group) {
+            output.push('\n');
+        }
+        first_group = false;
+        if live && group.id != "abandoned" {
+            output.push_str(&style.paint(&title, "1", style.bold));
+        } else {
+            output.push_str(&style.paint(&title, "2", style.bold || style.color));
+        }
         output.push('\n');
-        output.push_str(&style.paint(&title, "2", style.bold || style.color));
-        output.push('\n');
+        if live {
+            output.push_str(&header);
+            output.push('\n');
+        }
         for row in view.runs.iter().filter(|r| r.group == group.id) {
             let done = row.state == State::Done;
             let age = row
@@ -370,12 +473,14 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
-                step_cell(row, style),
+                phase_cell(row, style),
+                step_cell(row),
                 clock,
+                format!("{:>cost$}", cost_cell(row.session.cost)),
             ];
-            let mut codes = [None; 7];
+            let mut codes = [None; 9];
             if style.color && !done {
-                codes[6] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
+                codes[7] = if gone || (row.times.step_since != 0 && age >= TIME_RED_AFTER) {
                     Some("31")
                 } else if row.times.step_since != 0 && age >= TIME_YELLOW_AFTER {
                     Some("33")

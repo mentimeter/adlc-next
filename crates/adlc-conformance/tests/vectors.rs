@@ -246,7 +246,7 @@ fn section_map_names_existing_tests() {
                 continue;
             };
             let target = target.split(')').next().unwrap().split('#').next().unwrap();
-            if section == "The whole run" && target == "../docs/checkpoints/m0.1.md" {
+            if section == "The whole run" && target == "live-run.md" {
                 assert!(readme_dir.join(target).is_file(), "restore {target}");
                 checkpoint = true;
                 continue;
@@ -285,7 +285,7 @@ fn section_map_names_existing_tests() {
             found = true;
         }
         if section == "The whole run" {
-            assert!(checkpoint, "{section}: link ../docs/checkpoints/m0.1.md");
+            assert!(checkpoint, "{section}: link live-run.md");
         } else {
             assert!(found, "{section}: link a path::fn test");
         }

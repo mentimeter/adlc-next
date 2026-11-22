@@ -1,55 +1,97 @@
 # adlc-next
 
-A tool that takes a code change from request to pull request. An AI agent does the work; a Rust core checks each step.
-The OpenCode adapter is built, with Rust and TypeScript language packs. This is early software: start with a small
-repository and review the result yourself.
+`adlc-next` takes a code change from a request to a reviewed pull request.
+AI agents write the plan, the tests and the code.
+A separate program, the **core**, decides each step and runs every check itself.
+You approve the plan when it matters, and you decide whether to merge.
 
-**[Try a first change](docs/getting-started.md)** in OpenCode or OpenChamber connected to OpenCode.
+> **Status: early pre-release.** It works with [OpenCode](https://opencode.ai), on macOS (Apple silicon) and Linux.
+> It supports Rust and TypeScript repositories. Start with a small repository and review every result.
 
-Testing the pre-release? Start with the [tester guide](docs/testers.md).
-Use the [`@adlc-next-report-issue` skill](docs/testers.md#when-something-breaks) to report a problem or share an idea.
+## Why it exists
 
-## How a run goes
+Software processes were built to catch human mistakes: people forget, get tired and skip steps.
+AI agents make different mistakes. This list is adapted from [ADLC](https://www.agenticlifecycle.ai/), by Chris
+Williams:
 
-Start with `/adlc-next <request>`. Signals choose the needed steps:
+- They declare a task done before it is done.
+- They agree with whatever the prompt suggests.
+- They invent APIs, files and results.
+- They change a test so that it passes, instead of fixing the code.
+- They lose track of the goal in a long session.
 
-1. Plan the change, ask questions, and get person approval when needed.
-2. Write failing tests, then build the change. The core freezes the tests and runs the checks itself.
-3. Run static checks, mutation tests and review as required. Fix confirmed findings.
-4. Sign the certificate, push the refs and run branch, then open a pull request. A person decides whether to merge.
+The **Agentic Development Lifecycle** (ADLC) is a process designed around these failures.
+Each phase ends at a gate that a machine can check, and a person approves at the points that need judgment.
+`adlc-next` applies that idea.
+Read about the original ADLC at [agenticlifecycle.ai](https://www.agenticlifecycle.ai/) and in its
+[source repository](https://github.com/voodootikigod/adlc).
 
-A change with no signals takes the minimal path. See [the step contract](docs/contract.md#6-steps) for the full order.
-The [pull-request tail](docs/decisions/015-pull-request-step.md) checks the open pull request after certification;
-personal `pullRequest.hold` stops before that tail, leaving the pull request to you.
+### What is different here
 
-Use the `adlc-next-user-config` skill to view or change personal settings.
+Most agent workflows are written as instructions for the agent, in prose.
+Prose costs tokens on every run, and the agent follows it a little differently each time.
 
-Eval policies are not settings. A harness sets `ADLC_NEXT_EVAL` before starting the core, pointing to
-an external `adlc.eval/1` config. Its `questions` section can use
-`{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable.","otherwise":"stop"}`.
-The model-backed owner is packet-only, not a repository model role. See [eval mode](docs/contract.md#75-eval-mode)
-for the full config, fallback rules, intervention counts and marked evidence.
+In `adlc-next`, the workflow is code:
 
-`adlc-next settings set owner.away 10m` takes an unanswered planning question's recommended answer after ten minutes.
-Choices are `off` (the default), `5m`, `10m`, `30m` and `1h`. The personal file stores `{"owner":{"away":"10m"}}`.
-The core checks the deadline on the next run request; an adapter with end-of-turn support also wakes the waiting chat.
-Only a person in a terminal can turn away on. An agent may only turn it off.
-The wait starts when the question was first asked, even if you turn away on later.
-Status, the dashboard and the approval request show away answers and their times. Before plan approval, submit a late
-`answer <id> <text>` to replace one. Plan approval, handovers and stop always wait for you.
-See [settings and policy](docs/contract.md#12-settings-and-policy) for defaults and advisory locks.
+- **The core holds all the logic.** It is one Rust binary. The agent asks it what to do next.
+- **The core runs the checks.** The agent cannot report "tests pass". The core runs the tests and reads the result.
+- **Tests are frozen.** After the failing tests are written, the agent cannot change them while it builds.
+- **Every checked step leaves signed evidence** in the repository's git refs.
+- **A CI check verifies that evidence** before the pull request can merge.
 
-The [gate's status comments](crates/adlc-gate/src/comment.rs) reuse marked bot comments when the author is hidden.
-They try newest first within each group (GitHub Actions, then other bots), skip only 403/404 edit errors, and create
-a comment only when none can be edited.
+## How a run works
 
-## In this repository
+You type `/adlc-next <request>` in OpenCode. The core then leads the agent through these steps:
 
-- [`crates/`](crates): the core, checks, evidence, models, review and supporting libraries.
-- [`adapters/opencode/`](adapters/opencode): the OpenCode plugin; it forwards calls to the core.
-- [`packs/`](packs): built-in language and review rules.
-- [`conformance/`](conformance): rule vectors and test repositories.
-- [`release/`](release): distribution tooling.
+```mermaid
+flowchart LR
+    A["P0 · Request"] --> B["P1 · Plan"]
+    B --> C{Needs approval?}
+    C -- yes --> D["P2 · Approval"]
+    C -- no --> E
+    D --> E["P3 · Guardrails"]
+    E --> F["P4 · Build"]
+    F --> G["P5 · Checks and review"]
+    G --> H["P6 · Signed certificate"]
+    H --> I["P7 · Pull request"]
+```
 
-[Getting started](docs/getting-started.md) · [Contract](docs/contract.md) · [Decisions](docs/decisions/README.md) ·
-[Contributing](CONTRIBUTING.md) · [Agent rules](AGENTS.md) · [Notice](NOTICE.md)
+1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
+2. **P2 · Approval.** For risky or unclear changes, you read the plan and sign it with your git key.
+3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and freezes them.
+4. **P4 · Build.** The agent changes the code until the frozen tests and every check pass.
+5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
+6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
+7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.
+
+Not every change needs every step. Facts about the change, called **signals**, add steps.
+For example, a change to sensitive code adds a security review and your approval.
+A change with no signals takes the shortest path.
+
+## Get started
+
+- [Try a first change](docs/getting-started.md): install, set up a repository and run one small change.
+- [How it works](docs/how-it-works.md): the parts of the system and how they fit together.
+- [Configuration](docs/configuration.md): repository and personal settings.
+- [Troubleshooting](docs/troubleshooting.md): what to do when a run stops.
+- [Glossary](docs/glossary.md): every term, defined once.
+- [The contract](docs/contract.md): the full specification, for contributors.
+
+## What is in this repository
+
+| Folder | What it holds |
+|---|---|
+| [`crates/`](crates) | The Rust core and its libraries: signals, steps, checks, evidence, review, the gate. |
+| [`adapters/opencode/`](adapters/opencode) | The OpenCode plugin. It forwards events to the core and holds no logic. |
+| [`packs/`](packs) | Language packs for Rust and TypeScript, and review rule packs. |
+| [`conformance/`](conformance) | The conformance tests: rule vectors and test repositories. |
+| [`release/`](release) | Release and distribution tooling. |
+
+## Contributing
+
+Issues and discussions are open to everyone. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+
+## Credits and licence
+
+`adlc-next` is inspired by, and in parts derived from, [ADLC](https://github.com/voodootikigod/adlc) by Chris Williams,
+described at [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). See [NOTICE.md](NOTICE.md). `adlc-next` is released under the [MIT License](LICENSE).

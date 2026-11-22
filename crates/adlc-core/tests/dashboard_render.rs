@@ -152,6 +152,15 @@ fn visible(line: &str) -> (String, Vec<usize>) {
     (out, moves)
 }
 
+// Rows without a known cost end in `N/A`; drop it to check the cells before it.
+fn without_cost(line: &str) -> String {
+    let trimmed = line.trim_end();
+    trimmed
+        .strip_suffix("N/A")
+        .map_or(trimmed, str::trim_end)
+        .to_owned()
+}
+
 #[test]
 fn progress_and_phase_start_at_same_columns() {
     let mut view = snapshot();
@@ -208,24 +217,39 @@ fn progress_and_phase_start_at_same_columns() {
             let mut positions = vec![];
             let mut row_moves = vec![];
             for line in text.lines() {
-                let (line, moves) = visible(line);
+                let (line, mut moves) = visible(line);
                 assert!(width::display_width(&line) <= cols, "{cols}: {line}");
-                // At these widths each row ends in its clock.
+                let stripped = without_cost(&line);
+                if stripped != line {
+                    moves.pop();
+                }
+                let line = stripped;
+                // At these widths each row ends in its clock, then its cost.
                 if line.ends_with("1m") || line.ends_with("--") {
                     let clock =
                         width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
-                    let step = clock - 12; // Four percentage cells, separator, P100 and a column gap.
+                    // From 80 columns the Step column fits: `build` and a column gap.
+                    let id = if cols >= 80 { 6 } else { 0 };
+                    let step = clock - id - 12; // Four percentage cells, separator, P100 and a column gap.
                     let at = |col| {
                         line.char_indices()
                             .find(|(byte, _)| width::display_width(&line[..*byte]) == col)
                             .map(|(byte, _)| byte)
                             .unwrap()
                     };
-                    let step_text = &line[at(step)..at(clock)];
+                    let step_text = &line[at(step)..at(clock - id)];
+                    let id_text = &line[at(clock - id)..at(clock)];
                     let number: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                    assert_eq!(
+                        line.matches("build").count(),
+                        usize::from(id > 0 && number != 9),
+                        "{cols}: {line}"
+                    );
                     if number == 9 {
                         assert!(step_text.trim().is_empty(), "{line}");
+                        assert!(id_text.trim().is_empty(), "{line}");
                     } else {
+                        assert_eq!(id_text, if id > 0 { "build " } else { "" }, "{line}");
                         let (percent, phase) = match number {
                             1 | 4 => ("  5%", "P0"),
                             2 => ("  5%", "P1"),
@@ -245,11 +269,13 @@ fn progress_and_phase_start_at_same_columns() {
                         );
                     }
                     assert!(!line.contains(['█', '░']));
-                    assert!(!line.contains("build"));
                     positions.push((step, clock));
                     if style.cursor_moves {
-                        assert!(moves.len() == 5 || moves.len() == 6);
-                        assert_eq!(moves[moves.len() - 2] - 1, step);
+                        assert!((5..=7).contains(&moves.len()), "{cols}: {moves:?}");
+                        assert_eq!(moves[moves.len() - 2 - usize::from(id > 0)] - 1, step);
+                        if id > 0 {
+                            assert_eq!(moves[moves.len() - 2] - 1, clock - id);
+                        }
                         assert_eq!(moves[moves.len() - 1] - 1, clock);
                         row_moves.push(moves);
                     }
@@ -332,8 +358,10 @@ fn step_cells_show_exact_percentages_and_phases() {
             assert_eq!(separator, if style.emoji { '·' } else { '|' }, "{row}");
             assert_eq!(prefix, format!("{percent} {separator} "), "{row}");
             assert!(!row.contains(['█', '░']));
+            assert!(!row.contains("##") && !row.contains("---"), "{row}");
+            assert_eq!(row.matches("build").count(), 1, "{row}");
             assert!(
-                !row.contains("build") && !row.contains("##") && !row.contains("---"),
+                row[phase_byte..].contains(&format!("{phase} build ")),
                 "{row}"
             );
             phase_columns.push(phase_column);
@@ -393,6 +421,7 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
                 .iter()
                 .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
                 .unwrap();
+            let row = &without_cost(row);
             let clock = width::display_width(row.trim_end_matches("1m").trim_end_matches("--"));
             let at = |col| {
                 row.char_indices()
@@ -400,12 +429,16 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
                     .map(|(byte, _)| byte)
                     .unwrap()
             };
-            // The longest visible phase is P11, so the step cell is ten cells wide.
-            let cell = &row[at(clock - 11)..at(clock)];
+            // The longest visible phase is P11, so the phase cell is ten cells wide.
+            // The Step cell holds `build` and a column gap.
+            let cell = &row[at(clock - 17)..at(clock - 6)];
+            let id = &row[at(clock - 6)..at(clock)];
             if let Some((percent, phase)) = expected {
                 assert_eq!(cell, format!("{percent} {separator} {phase:<3} "), "{row}");
+                assert_eq!(id, "build ", "{row}");
             } else {
                 assert!(cell.trim().is_empty(), "{row}");
+                assert!(id.trim().is_empty(), "{row}");
             }
         }
     }
@@ -470,6 +503,7 @@ fn missing_schedule_or_step_blanks_the_whole_step_cell() {
                 .map(|line| visible(line).0)
                 .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
                 .unwrap();
+            let row = without_cost(&row);
             let clock = width::display_width(row.trim_end_matches("1m"));
             let at = |col| {
                 row.char_indices()
@@ -477,7 +511,7 @@ fn missing_schedule_or_step_blanks_the_whole_step_cell() {
                     .map(|(byte, _)| byte)
                     .unwrap()
             };
-            assert!(row[at(clock - 11)..at(clock)].trim().is_empty(), "{row}");
+            assert!(row[at(clock - 17)..at(clock)].trim().is_empty(), "{row}");
         }
     }
 }
@@ -525,7 +559,7 @@ fn p_label_two_then_three_cells() {
     let text = render::table(&snapshot(), 80, PLAIN);
     assert!(text.contains("P0"));
     assert!(text.contains("P10"));
-    assert!(!text.contains("build"));
+    assert_eq!(text.matches("build").count(), snapshot().runs.len());
     let mut view = snapshot();
     view.runs[0].step.as_mut().unwrap().label = "P1000".into();
     assert!(render::table(&view, 80, PLAIN).contains("P1000"));
@@ -562,10 +596,8 @@ fn done_and_failed_progress_text() {
         );
         assert!(done.contains(&format!("100% {separator} P11")), "{done}");
         for line in [failed, done] {
-            assert!(
-                !line.contains("build") && !line.contains("failed") && !line.contains("done"),
-                "{line}"
-            );
+            assert!(!line.contains("failed") && !line.contains("done"), "{line}");
+            assert_eq!(line.matches("build").count(), 1, "{line}");
             assert!(!line.contains(['█', '░']));
             assert!(!line.contains("##") && !line.contains("---"));
         }
@@ -678,9 +710,9 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(out.status.success(), "{out:?}");
         assert!(!out.stdout.contains(&27));
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("Step"));
-        assert!(text.contains("P0"));
-        assert!(!text.contains("build"));
+        assert!(text.contains("Phase") && text.contains("Step"));
+        assert!(text.contains("P4 (Build)"));
+        assert!(text.contains("build"));
         assert!(text.contains("1h 5m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
@@ -720,7 +752,10 @@ fn colour_only_on_terminal_and_no_color() {
             let out = command.output().unwrap();
             assert!(out.status.success(), "{out:?}");
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.contains("P0") && !text.contains("build"), "{text:?}");
+            assert!(
+                text.contains("P4 (Build)") && text.contains("build"),
+                "{text:?}"
+            );
             assert_eq!(
                 text.contains("\x1b[31m"),
                 value != Some("1"),
@@ -782,10 +817,10 @@ fn group_lines_dimmed_with_counts() {
 #[test]
 fn headers_bold_capitalised() {
     for style in [PLAIN, STYLED] {
-        let text = render::table(&snapshot(), 80, style);
+        let text = render::table(&snapshot(), 100, style);
         let header = text.lines().next().unwrap();
         let (plain, _) = visible(header);
-        for title in ["#", "Repo", "Branch", "Request", "Step", "In step"] {
+        for title in ["#", "Repo", "Branch", "Request", "Phase", "Step", "In step"] {
             assert!(plain.contains(title), "{plain}");
         }
         assert_eq!(header.contains("\x1b[1m"), style.bold);
@@ -957,15 +992,16 @@ fn unknown_schedule_has_blank_step_cell() {
         let rows: Vec<_> = text
             .lines()
             .filter(|line| {
-                let plain = visible(line).0;
+                let plain = without_cost(&visible(line).0);
                 plain.ends_with("1m") || plain.ends_with("--")
             })
             .collect();
         assert_eq!(rows.len(), 6);
         for row in rows {
             let (line, moves) = visible(row);
+            assert!(line.ends_with("N/A"), "{line}");
             if style.cursor_moves {
-                assert_eq!(moves.len(), 6);
+                assert_eq!(moves.len(), 8);
             } else {
                 assert!(moves.is_empty());
             }
@@ -1333,14 +1369,14 @@ fn full_branch_and_request_space() {
     }
     let mut view = snapshot();
     view.runs[0].request = "x".repeat(100);
-    let text = render::table(&view, 120, PLAIN);
+    let text = render::table(&view, 130, PLAIN);
     let row = text.lines().find(|line| line.starts_with('🙋')).unwrap();
     let request = row
         .split_whitespace()
         .find(|part| part.starts_with('x'))
         .unwrap();
     assert!(
-        width::display_width(request) >= 50 && request.ends_with('…'),
+        width::display_width(request) >= 44 && request.ends_with('…'),
         "{row}"
     );
 }
@@ -1419,6 +1455,73 @@ fn table_rendering_keeps_json_snapshot_fields() {
 }
 
 #[test]
+fn cost_cell_formats_dollars_or_not_available() {
+    for (cost, text) in [
+        (Some(0.0), "$0.00"),
+        (Some(0.004), "$0.00"),
+        (Some(0.005), "$0.01"),
+        (Some(12.5), "$12.50"),
+        (Some(999.999), "$1,000.00"),
+        (Some(1200.43), "$1,200.43"),
+        (Some(1_234_567.891), "$1,234,567.89"),
+        (None, "N/A"),
+        (Some(-1.0), "N/A"),
+        (Some(f64::NAN), "N/A"),
+        (Some(f64::INFINITY), "N/A"),
+        (Some(999_999_999.99), "$999,999,999.99"),
+        (Some(1e9), "N/A"),
+        (Some(1e16), "N/A"),
+    ] {
+        assert_eq!(render::cost_cell(cost), text, "{cost:?}");
+    }
+}
+
+#[test]
+fn cost_is_the_last_right_aligned_column() {
+    let mut view = snapshot();
+    view.runs[0].session.cost = Some(1200.43);
+    view.runs[1].session.cost = Some(3.5);
+    for style in [PLAIN, STYLED] {
+        let text = render::table(&view, 160, style);
+        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+        let header = &lines[0];
+        assert!(header.ends_with("Cost"), "{header}");
+        let right = width::display_width(header);
+        for (state, cell) in [
+            (State::Waiting, "$1,200.43"),
+            (State::Stalled, "$3.50"),
+            (State::Failed, "N/A"),
+        ] {
+            let row = lines
+                .iter()
+                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
+                .unwrap();
+            assert!(row.ends_with(&format!(" {cell}")), "{row}");
+            assert_eq!(width::display_width(row), right, "{row}\n{header}");
+        }
+    }
+}
+
+#[test]
+fn cost_gives_way_before_request_drops_below_its_header() {
+    let view = snapshot();
+    for cols in [80, 84, 85, 120] {
+        let text = render::table(&view, cols, PLAIN);
+        let header = text.lines().next().unwrap();
+        if header.contains("Cost") {
+            assert!(header.contains("Request"), "{cols}: {header}");
+        }
+        assert_eq!(
+            header.contains("Cost"),
+            text.lines().any(|line| line.ends_with("N/A")),
+            "{cols}: {text}"
+        );
+    }
+    assert!(!render::table(&view, 80, PLAIN).contains("Cost"));
+    assert!(render::table(&view, 120, PLAIN).contains("Cost"));
+}
+
+#[test]
 fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
     let mut view = snapshot();
     for row in &mut view.runs {
@@ -1431,12 +1534,12 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
         assert_eq!(plain.trim_end(), plain);
     }
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
-    assert!(visible(done).0.ends_with("--"));
+    assert!(without_cost(&visible(done).0).ends_with("--"));
     assert!(!done.contains("\x1b[31m"));
     view.runs[5].times.finished = Some(NOW);
     let text = render::table(&view, 100, STYLED);
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
-    assert!(visible(done).0.ends_with("1h 5m"));
+    assert!(without_cost(&visible(done).0).ends_with("1h 5m"));
     assert!(!done.contains("\x1b[31m"));
     assert!(!done.contains("\x1b[33m"));
     view.runs[5].session.gone = Some(true);
@@ -1444,4 +1547,21 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
     assert!(done.contains("session gone"));
     assert!(!done.contains("\x1b[31m"));
+}
+
+#[test]
+fn dropped_columns_give_their_space_back_to_repo_and_request() {
+    let mut view = snapshot();
+    view.runs.truncate(1);
+    view.runs[0].repo = "repository12".into();
+    view.runs[0].request = "x".repeat(100);
+    view.runs[0].step.as_mut().unwrap().id = "a-very-long-synthetic-step-name".into();
+    let text = render::table(&view, 60, PLAIN);
+    let row = text.lines().find(|line| line.starts_with('🙋')).unwrap();
+    assert!(!row.contains("a-very-long"), "{row}");
+    assert!(
+        row.contains("repository12") && row.contains("xxxx"),
+        "{row}"
+    );
+    assert!(width::display_width(row) <= 60, "{row}");
 }

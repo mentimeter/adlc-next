@@ -1,28 +1,27 @@
 # Contributing
 
-This project is maintainer-led. Issues and discussion are open to everyone.
+This project is maintainer-led. Issues and discussions are open to everyone.
 
 ## Report a bug
 
-Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml) to describe what
-happened, what you expected and how to reproduce it. The form applies the `bug`
-label.
+Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml). Say what happened, what you expected and how to
+reproduce it. The form adds the `bug` label.
 
 ## Propose a feature
 
-Use the [feature request form](.github/ISSUE_TEMPLATE/feature_request.yml) to
-describe the problem and the outcome you want. Wait for a maintainer to mark the
-issue `accepted` before opening a pull request.
+Use the [feature request form](.github/ISSUE_TEMPLATE/feature_request.yml). Describe the problem and the outcome you
+want. Wait for a maintainer to mark the issue `accepted` before you open a pull request.
 
 ## Open a pull request
 
-A bug fix needs a linked bug report with the `bug` label. Link it in the pull
-request description with `Fixes #N`, replacing `N` with the issue number.
-Anything else needs a linked issue that a maintainer marked `accepted`.
+Every pull request needs a linked issue:
 
-Other pull requests are closed automatically. They reopen on their own once
-they link a bug report or an accepted issue. Comment `/recheck-intake` on a pull
-request to recheck it.
+- A bug fix links a bug report with the `bug` label. Write `Fixes #N` in the description, where `N` is the issue
+  number.
+- Anything else links an issue that a maintainer marked `accepted`.
+
+Other pull requests are closed automatically. They reopen on their own once they link a bug report or an accepted
+issue. Comment `/recheck-intake` on a pull request to check it again.
 
 ## Rules for every pull request
 
@@ -33,10 +32,47 @@ request to recheck it.
 - **Never weaken a test, a check or a vector to make a build pass.** If a check is wrong, say so in the pull request
   and leave it failing.
 - **A contract change comes with its conformance tests,** in the same pull request.
-- **While `main` is red, stop merging unrelated changes.** Fix or revert first. See
-  [the red-main rule](docs/decisions/red-main.md).
-- **Write as if the repository were public today,** including commit messages, issues and pull requests:
+- **While `main` is red, stop merging unrelated changes.** See [a red main](#a-red-main).
+- **Write as if the repository were public,** including commit messages, issues and pull requests:
   - no names of internal repositories, people, channels, tickets or customers;
   - no credentials, tokens or keys of any kind, and no credential-shaped test strings in committed files; build such
     strings at run time in tests;
   - synthetic test data only.
+
+## A red main
+
+`main` is red when CI fails on it. Then:
+
+1. Whoever is free fixes the open issue labelled `main-red`.
+2. Nobody merges unrelated changes until a fix or a revert merges.
+3. If no fix merges within two hours of the failure, open a revert pull request for the commit that broke `main`.
+   The owner merges the revert with bypass.
+
+A failure of one of these on `main` makes `main` red and blocks merges:
+
+- An Ubuntu job, the secret scan, the scripts job or a broken workflow file.
+- A macOS job, when the macOS suite runs. It runs only on request.
+- An unknown failed job. Treat it as required until you understand it.
+
+A Windows-only failure gets the `main-windows` label instead. It is a signal, not a block.
+
+### The watch
+
+[Main watch](.github/workflows/main-watch.yml) reads CI runs on `main`.
+
+- On a failure, it opens or updates one marked issue.
+- On a success, it comments on the issue and closes it.
+- It closes the issue only when the green run passed every job that failed before.
+- It skips cancelled and inconclusive runs, and runs from forks and pull requests.
+
+Do not close the watch issue by hand while `main` is still red. The next watch run opens a new one. Fix or revert
+instead.
+
+### Before you merge
+
+[wait-checks.sh](scripts/wait-checks.sh) waits for the required checks. Then it looks for open `main-red` issues.
+
+- It exits with code 3 if a `main-red` issue is open, or if the issue query fails.
+- A `main-red` label added by hand also blocks merges. The watch never removes it. Remove it yourself to lift the
+  block.
+- Set `ADLC_MAIN_FIX=1` only when your pull request fixes `main`. It skips the issue query, not the required checks.
