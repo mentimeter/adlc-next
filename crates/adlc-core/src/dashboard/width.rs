@@ -203,6 +203,42 @@ fn cut(text: &str, cols: usize, middle: bool, ellipsis: char) -> String {
     output
 }
 
+/// Wrap text into at most `max_lines` lines of `cols` cells. Lines break after a
+/// space when one fits, else inside a word. The last line is cut at the end.
+pub fn wrap(text: &str, cols: usize, max_lines: usize, ellipsis: char) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = text.trim();
+    while lines.len() + 1 < max_lines && display_width(rest) > cols {
+        let mut used = 0;
+        let mut end = 0;
+        let mut space = None;
+        let mut next_is_space = false;
+        for (unit, w) in units(rest) {
+            if used + w > cols {
+                next_is_space = unit == " ";
+                break;
+            }
+            if unit == " " && end > 0 {
+                space = Some(end);
+            }
+            used += w;
+            end += unit.len();
+        }
+        if end == 0 {
+            break;
+        }
+        let split = if next_is_space {
+            end
+        } else {
+            space.unwrap_or(end)
+        };
+        lines.push(rest[..split].trim_end().to_string());
+        rest = rest[split..].trim_start();
+    }
+    lines.push(cut_end_with(rest, cols, ellipsis));
+    lines
+}
+
 /// Untrusted saved text must not add rows, escapes or directional controls.
 pub fn clean(text: &str) -> String {
     text.chars()

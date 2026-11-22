@@ -1367,18 +1367,97 @@ fn full_branch_and_request_space() {
             );
         }
     }
+    // A request longer than its lines wraps, then is cut at the end.
     let mut view = snapshot();
-    view.runs[0].request = "x".repeat(100);
+    view.runs[0].request = "x".repeat(400);
     let text = render::table(&view, 130, PLAIN);
-    let row = text.lines().find(|line| line.starts_with('🙋')).unwrap();
-    let request = row
-        .split_whitespace()
-        .find(|part| part.starts_with('x'))
+    let lines: Vec<_> = text.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.starts_with('🙋'))
         .unwrap();
+    let request: Vec<_> = lines[first..first + render::REQUEST_LINES]
+        .iter()
+        .map(|line| {
+            line.split_whitespace()
+                .find(|part| part.starts_with('x'))
+                .unwrap()
+        })
+        .collect();
+    assert!(width::display_width(request[0]) >= 44, "{text}");
+    assert!(request.last().unwrap().ends_with('…'), "{text}");
     assert!(
-        width::display_width(request) >= 44 && request.ends_with('…'),
-        "{row}"
+        !lines[first + render::REQUEST_LINES].contains('x'),
+        "{text}"
     );
+}
+
+#[test]
+fn wrap_breaks_after_spaces_then_inside_words_and_cuts_the_last_line() {
+    for (text, cols, lines, expected) in [
+        ("Add note", 20, 3, vec!["Add note"]),
+        (
+            "Build the plan in a file",
+            10,
+            3,
+            vec!["Build the", "plan in a", "file"],
+        ),
+        (
+            "one two three four five six",
+            9,
+            2,
+            vec!["one two", "three fo…"],
+        ),
+        ("abcdefghijkl", 5, 3, vec!["abcde", "fghij", "kl"]),
+        ("abcdefghijklmnopq", 5, 3, vec!["abcde", "fghij", "klmn…"]),
+        (
+            "Path /very/long/path/name",
+            12,
+            3,
+            vec!["Path", "/very/long/p", "ath/name"],
+        ),
+        ("工具工具工具", 5, 2, vec!["工具", "工具…"]),
+        ("anything long here", 6, 1, vec!["anyth…"]),
+        ("  padded  words  ", 7, 3, vec!["padded", "words"]),
+    ] {
+        assert_eq!(width::wrap(text, cols, lines, '…'), expected, "{text:?}");
+    }
+    assert_eq!(width::wrap("abc", 0, 3, '…'), [""]);
+    // A two-cell character that cannot fit in one cell does not loop.
+    assert_eq!(width::wrap("工具", 1, 3, '…'), ["…"]);
+}
+
+#[test]
+fn long_requests_wrap_in_the_request_column() {
+    let mut view = snapshot();
+    view.runs.truncate(1);
+    view.runs[0].request =
+        "Build the plan in /synthetic/plans/a-very-long-synthetic-plan-name.md and keep every step small"
+            .into();
+    for style in [PLAIN, STYLED] {
+        let text = render::table(&view, 100, style);
+        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with('🙋'))
+            .unwrap();
+        let at = lines[first].find("Build the plan").unwrap();
+        let column = width::display_width(&lines[first][..at]);
+        let more: Vec<_> = lines[first + 1..first + render::REQUEST_LINES].to_vec();
+        for line in &more {
+            assert_eq!(line.len() - line.trim_start().len(), column, "{text}");
+            assert!(width::display_width(line) <= 100, "{line}");
+        }
+        let joined = std::iter::once(lines[first][at..].split("  ").next().unwrap())
+            .chain(more.iter().map(|line| line.trim()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.starts_with("Build the plan in /synthetic/plans/"),
+            "{joined}"
+        );
+        assert!(joined.contains("keep"), "{text}");
+    }
 }
 
 #[test]

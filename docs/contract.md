@@ -2183,7 +2183,10 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   Space freed by a dropped column goes to Repo, up to 12 cells, and then to Request.
 - Cost appears only when Request keeps at least seven cells, the width of its header. Cost gives way before Request
   drops below that width.
-- Repo and Request are cut at the end with `…`. In ASCII mode the mark is `~`.
+- Repo is cut at the end with `…`. In ASCII mode the mark is `~`.
+- A long Request wraps onto at most three lines of its row. A line breaks after a space when one fits, else inside a
+  word. The third line is cut at the end with the same mark. The other columns stay on the first line.
+- In the live view, the selected row shows all its lines, or none.
 - The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
   together, the row can exceed the terminal width and wrap.
 - Cuts keep zero-width marks with their base.

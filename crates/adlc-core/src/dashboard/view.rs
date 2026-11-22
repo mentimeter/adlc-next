@@ -416,11 +416,21 @@ impl View {
         let budget = height.saturating_sub(controls);
         let selected_line = lines.iter().position(|line| line.starts_with("\x1b[7m"));
         if let Some(index) = selected_line {
-            if line_height(&lines[index], cols) > budget {
+            // A wrapped request gives the selected row more highlighted lines.
+            let end = index
+                + lines[index + 1..]
+                    .iter()
+                    .take_while(|line| line.starts_with("\x1b[7m"))
+                    .count();
+            let row_height: usize = lines[index..=end]
+                .iter()
+                .map(|line| line_height(line, cols))
+                .sum();
+            if row_height > budget {
                 lines.clear();
             } else {
                 let mut start = index;
-                let mut used = line_height(&lines[index], cols);
+                let mut used = row_height;
                 while start > 0 && used + line_height(&lines[start - 1], cols) <= budget {
                     start -= 1;
                     used += line_height(&lines[start], cols);
@@ -433,10 +443,8 @@ impl View {
                         let sticky =
                             line_height(&lines[at - 1], cols) + line_height(&lines[at], cols);
                         let mut from = start.max(at + 1);
-                        let mut used: usize = lines[from..=index]
-                            .iter()
-                            .map(|l| line_height(l, cols))
-                            .sum();
+                        let mut used: usize =
+                            lines[from..=end].iter().map(|l| line_height(l, cols)).sum();
                         while used + sticky > budget && from < index {
                             used -= line_height(&lines[from], cols);
                             from += 1;

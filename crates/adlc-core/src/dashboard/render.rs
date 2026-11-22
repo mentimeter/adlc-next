@@ -110,6 +110,8 @@ pub struct Widths {
 }
 
 const REQUEST_MIN: usize = "Request".len();
+/// A long request wraps onto at most this many lines of its row.
+pub const REQUEST_LINES: usize = 3;
 
 /// Costs at or above this are not plausible for one session and would widen the column.
 pub const MAX_COST: f64 = 1e9;
@@ -467,12 +469,19 @@ fn table_inner(
             } else {
                 elapsed(age)
             };
+            let mut request = width::wrap(
+                &width::clean(&row.request),
+                widths[4],
+                REQUEST_LINES,
+                style.ellipsis(),
+            )
+            .into_iter();
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
-                width::cut_end_with(&width::clean(&row.request), widths[4], style.ellipsis()),
+                request.next().unwrap_or_default(),
                 phase_cell(row, style),
                 step_cell(row),
                 clock,
@@ -493,24 +502,34 @@ fn table_inner(
             if line.is_empty() {
                 continue;
             }
+            // Further request lines sit in the Request column, under the first.
+            let more = request
+                .filter(|text| widths[4] > 0 && !text.is_empty())
+                .map(|text| {
+                    let mut values = vec![String::new(); 9];
+                    values[4] = text;
+                    fields(&values, &widths, &[None; 9], style, cols)
+                });
             let highlighted = selected
                 .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
-            if highlighted {
-                output.push_str("\x1b[7m");
+            for line in std::iter::once(line).chain(more) {
+                if highlighted {
+                    output.push_str("\x1b[7m");
+                }
+                if dim {
+                    output.push_str("\x1b[2m");
+                }
+                if highlighted {
+                    // Cell colours reset styling; restore the row highlight after each reset.
+                    output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
+                } else {
+                    output.push_str(&line);
+                }
+                if dim || highlighted {
+                    output.push_str("\x1b[0m");
+                }
+                output.push('\n');
             }
-            if dim {
-                output.push_str("\x1b[2m");
-            }
-            if highlighted {
-                // Cell colours reset styling; restore the row highlight after each reset.
-                output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
-            } else {
-                output.push_str(&line);
-            }
-            if dim || highlighted {
-                output.push_str("\x1b[0m");
-            }
-            output.push('\n');
             if open_commands && let Some(command) = super::live::open_command(row) {
                 output.push_str(&format!("  #{} Open: {command}\n", row.n));
             }

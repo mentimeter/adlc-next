@@ -277,6 +277,35 @@ fn scrolling_pins_waiting_rows_and_shows_the_selection() {
 }
 
 #[test]
+fn a_selected_wrapped_request_keeps_all_its_lines_on_screen() {
+    let mut view = sample();
+    for row in &mut view.dashboard.runs {
+        row.request = "Synthetic words for a long request ".repeat(8);
+    }
+    for _ in 0..11 {
+        view.handle(Key::Char('j'));
+    }
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    for height in [8, 12, 20] {
+        let drawn = view.draw(100, height, style);
+        let lines: Vec<_> = drawn.lines().collect();
+        assert!(lines.len() <= height, "{height}: {drawn}");
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with("\x1b[7m"))
+            .unwrap();
+        let selected: Vec<_> = lines[first..]
+            .iter()
+            .take_while(|line| line.starts_with("\x1b[7m"))
+            .collect();
+        assert_eq!(selected.len(), 3, "{height}: {drawn}");
+        assert!(visible(selected[0]).0.contains("topic/12"), "{drawn}");
+        assert!(visible(selected[2]).0.trim_end().ends_with('~'), "{drawn}");
+        assert!(drawn.contains("12 runs"), "{drawn}");
+    }
+}
+
+#[test]
 fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen() {
     let mut waiting = row(1, State::Waiting);
     waiting.branch = Some("feature/waiting".into());
