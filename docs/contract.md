@@ -922,9 +922,10 @@ checked build. It keeps the new-test lint and freeze checks. No changed files me
 passing evidence names the build tree used to select those checks. When review or second-opinion passes, a tree that
 differs from the latest passing build or mutation tree reopens build and its scheduled checks before certification.
 An older mutation statement without the checked-build evidence falls back to the build tree. A mutation-added test alone
-does not reopen build. The check commands use the same frozen config, overrides, scripts and step deadline as
-static-checks. A failure keeps mutation open for the builder. `verify` may still warn about stale build and static-checks
-patch IDs after mutation adds tests; gate coverage is separate.
+does not reopen build. The check commands use the same frozen config, overrides and scripts as static-checks, within
+mutation's own step deadline. Pack checks such as `tsc --noEmit` or clippy check the whole project, and they run on
+each mutation `done` with changed files. A failure keeps mutation open for the builder. `verify` may still warn about
+stale build and static-checks patch IDs after mutation adds tests; #622 tracks that gate change.
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 `mutation_static_failure_keeps_mutation_open_contract` and `review_pass_rechecks_a_tree_changed_since_build_contract` in
 [`core.rs`](../crates/adlc-conformance/tests/core.rs).
