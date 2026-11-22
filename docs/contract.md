@@ -2038,16 +2038,27 @@ current repository.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
+- Each redraw overwrites the previous frame in place and clears what is left. It never clears the whole screen, so
+  old frames cannot pile up in the scrollback.
+- Each group repeats the column header below its title. Group titles are bold and column headers are dimmed. Table
+  output keeps one header at the top.
+- A line between the table and the footer shows the current question, the last result, a warning or the active
+  filter, in that order.
+
 | Key | Effect |
 |---|---|
-| Up and down, or `j` and `k` | Select a row. |
+| Up and down | Select a row. `j` and `k` also work. The footer does not list them. |
 | Enter | Opens the session of the selected row. |
 | A number, then Enter | Opens that numbered row. |
 | `w` | Filters to runs waiting for a person. |
-| `/` | Searches the repository, branch and request. |
+| `/` | Filters the repository, branch and request as the owner types. Enter keeps the filter. Escape clears it. |
+| Escape | Clears a typed row number. Without one, it clears the search and waiting filters. The footer shows `Esc clear` while a filter is active. |
 | `a` | Shows all runs. |
-| `x` | Asks the owner to type `stop`, then uses the core's stop path. |
+| `x` | Asks below the table to stop the selected run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
 | `q` or Ctrl-C | Exits and restores the terminal. |
+
+A confirmed stop uses the core's stop path without leaving the view. The line below the table then names the stopped
+run's branch. It does not repeat the stop notice of `adlc-next stop`. The next key clears it.
 
 **Away answers and team review.**
 
@@ -2061,7 +2072,7 @@ it scrolls, waiting runs stay at the top when space permits.
 - Neither `status` nor the dashboard calls the host.
 
 **Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Step and In step. Headers are capitalised.
-They are bold only on a capable terminal.
+They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
 **Width.**
 
@@ -2163,7 +2174,8 @@ phase shows `P?`.
 
 **Groups.**
 
-- Nonempty groups have dimmed titles with their counts. A blank line comes before each heading.
+- Nonempty groups have titles with their counts. A blank line comes before each heading. Table output dims the
+  titles. The live view makes them bold.
 - The table omits empty groups.
 - The abandoned group and its rows are dimmed. They appear only with `--all`.
 - A footer shows the hidden done and abandoned counts and the visible run count. It shortens only when space runs out.

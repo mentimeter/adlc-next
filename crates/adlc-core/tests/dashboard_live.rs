@@ -505,12 +505,159 @@ fn filters_search_all_and_quit() {
     assert!(matches!(view.handle(Key::Interrupt), Action::Quit));
 }
 
+fn type_text(view: &mut View, text: &str) -> Vec<Action> {
+    text.chars().map(|ch| view.handle(Key::Char(ch))).collect()
+}
+
+fn plain_style() -> Style {
+    Style {
+        color: false,
+        bold: false,
+        emoji: false,
+        cursor_moves: false,
+    }
+}
+
 #[test]
-fn stop_action_names_the_selected_run_without_changing_it() {
+fn stop_asks_below_the_table_and_names_the_selected_run() {
     let mut view = sample();
     view.handle(Key::Down);
-    assert!(matches!(view.handle(Key::Char('x')), Action::Stop(r) if r.n == 2));
+    assert!(matches!(view.handle(Key::Char('x')), Action::None));
+    let screen = view.draw(100, 30, plain_style());
+    let lines: Vec<_> = screen.split("\r\n").collect();
+    assert!(
+        lines[lines.len() - 2].starts_with("Stop #2 on topic/2? y/n:"),
+        "{screen:?}"
+    );
+    type_text(&mut view, "y");
+    assert!(matches!(view.handle(Key::Enter), Action::Stop(r) if r.n == 2));
     assert_eq!(view.dashboard.runs.len(), 12);
+}
+
+#[test]
+fn stop_answers_ignore_case_and_accept_words() {
+    for (answer, stops) in [
+        ("y", true),
+        ("Y", true),
+        ("yes", true),
+        ("YeS", true),
+        ("n", false),
+        ("N", false),
+        ("no", false),
+        ("NO", false),
+    ] {
+        let mut view = sample();
+        view.handle(Key::Char('x'));
+        assert!(
+            type_text(&mut view, answer)
+                .iter()
+                .all(|a| matches!(a, Action::None))
+        );
+        let action = view.handle(Key::Enter);
+        assert_eq!(matches!(action, Action::Stop(_)), stops, "{answer}");
+        if !stops {
+            assert!(
+                matches!(view.handle(Key::Char('q')), Action::Quit),
+                "{answer}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_stop_answers_ask_again_and_escape_cancels() {
+    let mut view = sample();
+    view.handle(Key::Char('x'));
+    type_text(&mut view, "stop");
+    assert!(matches!(view.handle(Key::Enter), Action::None));
+    let screen = view.draw(100, 30, plain_style());
+    assert!(
+        screen.contains("Type y or n, then press Enter. Stop #1"),
+        "{screen:?}"
+    );
+    // Still asking: q is part of the answer, not a quit.
+    assert!(matches!(view.handle(Key::Char('q')), Action::None));
+    view.handle(Key::Escape);
+    let screen = view.draw(100, 30, plain_style());
+    assert!(!screen.contains("Stop #1"), "{screen:?}");
+    assert!(matches!(view.handle(Key::Char('q')), Action::Quit));
+}
+
+#[test]
+fn search_filters_as_you_type_and_escape_clears_every_filter() {
+    let mut view = sample();
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "topic/1");
+    assert_eq!(view.visible().len(), 4);
+    view.handle(Key::Char('2'));
+    assert_eq!(view.visible().len(), 1);
+    view.handle(Key::Backspace);
+    assert_eq!(view.visible().len(), 4);
+    view.handle(Key::Enter);
+    assert_eq!(view.visible().len(), 4);
+    view.handle(Key::Char('w'));
+    assert_eq!(view.visible().len(), 1);
+    let screen = view.draw(200, 30, plain_style());
+    assert!(
+        screen.contains("Filter: waiting, \"topic/1\""),
+        "{screen:?}"
+    );
+    assert!(screen.contains("1 of 12 runs |"), "{screen:?}");
+    assert!(screen.contains("Esc clear"), "{screen:?}");
+    view.handle(Key::Escape);
+    assert_eq!(view.visible().len(), 12);
+    let screen = view.draw(200, 30, plain_style());
+    assert!(!screen.contains("Esc clear"), "{screen:?}");
+    assert!(!screen.contains("Filter:"), "{screen:?}");
+
+    // Escape while searching also clears the typed filter.
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "topic/2");
+    assert_eq!(view.visible().len(), 1);
+    view.handle(Key::Escape);
+    assert_eq!(view.visible().len(), 12);
+}
+
+#[test]
+fn footer_lists_arrows_and_j_k_still_move() {
+    let mut view = sample();
+    let screen = view.draw(200, 30, plain_style());
+    let footer = screen.split("\r\n").last().unwrap();
+    assert!(footer.contains("| up/down |"), "{footer:?}");
+    assert!(!footer.contains("j/k"), "{footer:?}");
+    view.handle(Key::Char('j'));
+    assert_eq!(view.selected().unwrap().n, 2);
+    view.handle(Key::Char('k'));
+    assert_eq!(view.selected().unwrap().n, 1);
+}
+
+#[test]
+fn every_group_repeats_the_column_header_with_dim_headers_and_bold_titles() {
+    let rows = vec![row(1, State::Waiting), row(2, State::Stalled)];
+    let mut view = View::new(snapshot(rows), false);
+    let screen = view.draw(100, 30, plain_style());
+    let lines: Vec<_> = screen.split("\r\n").collect();
+    let header = |line: &str| line.contains("Repo") && line.contains("In step");
+    assert!(!header(lines[0]), "{screen:?}");
+    for title in ["Waiting for you (1)", "Stalled and failed (1)"] {
+        let at = lines.iter().position(|l| *l == title).unwrap();
+        assert!(header(lines[at + 1]), "{title}: {screen:?}");
+    }
+    assert_eq!(lines.iter().filter(|l| header(l)).count(), 2);
+
+    let styled = Style {
+        color: true,
+        bold: true,
+        emoji: false,
+        cursor_moves: false,
+    };
+    let screen = view.draw(100, 30, styled);
+    assert!(
+        screen.contains("\x1b[1mWaiting for you (1)\x1b[0m"),
+        "{screen:?}"
+    );
+    assert!(screen.contains("\x1b[2mRepo\x1b[0m"), "{screen:?}");
+    assert!(!screen.contains("\x1b[1mRepo"), "{screen:?}");
 }
 
 #[test]

@@ -239,22 +239,23 @@ fn fields(
 }
 
 pub fn table(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, false, None)
+    table_inner(view, cols, style, false, false, None)
 }
 
 /// Piped rows include a copyable command when the session and worktree are known.
 pub fn table_with_open_commands(view: &Dashboard, cols: usize, style: Style) -> String {
-    table_inner(view, cols, style, true, None)
+    table_inner(view, cols, style, true, false, None)
 }
 
-/// Mark a live row by identity, independently of which columns fit.
+/// The live table: rows marked by identity, independently of which columns fit,
+/// and the column header repeated under each group title.
 pub(crate) fn table_selected(
     view: &Dashboard,
     cols: usize,
     style: Style,
     selected: Option<(&std::path::Path, &str)>,
 ) -> String {
-    table_inner(view, cols, style, false, selected)
+    table_inner(view, cols, style, false, true, selected)
 }
 
 fn table_inner(
@@ -262,6 +263,7 @@ fn table_inner(
     cols: usize,
     style: Style,
     open_commands: bool,
+    live: bool,
     selected: Option<(&std::path::Path, &str)>,
 ) -> String {
     let cols = cols.min(MAX_COLUMNS);
@@ -326,9 +328,22 @@ fn table_inner(
             header_widths[3] = header_widths[3].min(cols);
         }
     }
-    let codes = vec![style.bold.then_some("1"); titles.len()];
-    output.push_str(&fields(&titles, &header_widths, &codes, style, cols));
-    output.push('\n');
+    let header_code = if live {
+        (style.bold || style.color).then_some("2")
+    } else {
+        style.bold.then_some("1")
+    };
+    let header = fields(
+        &titles,
+        &header_widths,
+        &vec![header_code; titles.len()],
+        style,
+        cols,
+    );
+    if !live {
+        output.push_str(&header);
+        output.push('\n');
+    }
     for group in &view.groups {
         if group.count == 0 {
             continue;
@@ -346,8 +361,16 @@ fn table_inner(
             style.ellipsis(),
         );
         output.push('\n');
-        output.push_str(&style.paint(&title, "2", style.bold || style.color));
+        if live && group.id != "abandoned" {
+            output.push_str(&style.paint(&title, "1", style.bold));
+        } else {
+            output.push_str(&style.paint(&title, "2", style.bold || style.color));
+        }
         output.push('\n');
+        if live {
+            output.push_str(&header);
+            output.push('\n');
+        }
         for row in view.runs.iter().filter(|r| r.group == group.id) {
             let done = row.state == State::Done;
             let age = row

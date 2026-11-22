@@ -242,7 +242,7 @@ mod unix {
             stty(&["raw", "-echo", "min", "0", "time", "2"])?;
             self.alternate = true;
             let mut out = io::stdout().lock();
-            write!(out, "\x1b[?1049h\x1b[?25l")?;
+            write!(out, "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J")?;
             out.flush()
         }
         fn leave(&mut self) -> io::Result<()> {
@@ -298,25 +298,11 @@ mod unix {
             .map_or(0, |t| t.as_millis().min(u64::MAX as u128) as u64)
     }
 
-    fn confirm<R: io::BufRead, W: Write>(text: &str, input: &mut R, output: &mut W) -> bool {
-        let summary = text
-            .lines()
-            .map(super::super::width::clean)
-            .collect::<Vec<_>>()
-            .join("\n");
-        if writeln!(output, "{summary}\n\nType stop to stop this run:")
-            .and_then(|()| output.flush())
-            .is_err()
-        {
-            return false;
-        }
-        let mut line = String::new();
-        input.read_line(&mut line).is_ok() && line.trim_end_matches(['\r', '\n']) == "stop"
-    }
-    struct PersonConfirm;
-    impl crate::stop::Confirm for PersonConfirm {
-        fn confirm(&mut self, text: &str) -> bool {
-            confirm(text, &mut io::stdin().lock(), &mut io::stdout().lock())
+    /// The person already answered the dashboard's own y/n question.
+    struct AnsweredInView;
+    impl crate::stop::Confirm for AnsweredInView {
+        fn confirm(&mut self, _text: &str) -> bool {
+            true
         }
     }
     fn stop(row: &Row, eval: Option<&crate::eval::EvalMode>) -> String {
@@ -325,13 +311,19 @@ mod unix {
             common_dir: row.common_dir.clone(),
             branch: row.branch.clone(),
         };
-        match crate::stop::stop_with_eval(&repo, Some(&row.run), &mut PersonConfirm, eval) {
-            Ok(value) => value["notice"]
-                .as_str()
-                .unwrap_or("Run stopped.")
-                .to_owned(),
+        match crate::stop::stop_with_eval(&repo, Some(&row.run), &mut AnsweredInView, eval) {
+            Ok(_) => format!(
+                "Stopped the run on {}.",
+                row.branch.as_deref().unwrap_or("(detached)")
+            ),
             Err(error) => format!("{} {}", error.message, error.next),
         }
+    }
+
+    /// Overwrite the previous frame in place. A full clear can push the old frame
+    /// into scrollback on some terminals, which shows as stacked copies.
+    fn frame(screen: &str) -> String {
+        format!("\x1b[H{}\x1b[K\x1b[J", screen.replace("\r\n", "\x1b[K\r\n"))
     }
 
     fn open(row: &Row) -> String {
@@ -368,7 +360,7 @@ mod unix {
                 let screen = view.draw(cols, rows, render::Style::from_env(true, ascii));
                 let _terminal_lock = lock_guard(&terminal.guard);
                 let mut out = io::stdout().lock();
-                write!(out, "\x1b[H\x1b[2J{screen}")?;
+                write!(out, "{}", frame(&screen))?;
                 out.flush()?;
                 redraw = false;
             }
@@ -392,17 +384,7 @@ mod unix {
                         view.message = message;
                     }
                     Action::Stop(row) => {
-                        terminal.leave()?;
-                        let message = stop(&row, eval);
-                        println!(
-                            "{}\n\nPress Enter to return to the dashboard.",
-                            super::super::width::clean(&message)
-                        );
-                        io::stdout().flush()?;
-                        let mut line = String::new();
-                        io::stdin().read_line(&mut line)?;
-                        terminal.enter()?;
-                        view.message = message;
+                        view.message = stop(&row, eval);
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }
                 }
@@ -464,26 +446,10 @@ mod unix {
         }
 
         #[test]
-        fn confirmation_uses_the_core_summary_and_requires_exact_stop() {
-            for (answer, expected) in [
-                ("stop\n", true),
-                ("stop\r\n", true),
-                (" stop\n", false),
-                ("stop now\n", false),
-                ("", false),
-            ] {
-                let mut output = Vec::new();
-                assert_eq!(
-                    confirm(
-                        "Run: T-example\nBranch: topic",
-                        &mut answer.as_bytes(),
-                        &mut output
-                    ),
-                    expected
-                );
-                let prompt = String::from_utf8(output).unwrap();
-                assert!(prompt.contains("Run: T-example\nBranch: topic"));
-            }
+        fn frames_overwrite_in_place_without_a_full_clear() {
+            let drawn = frame("one\r\ntwo");
+            assert_eq!(drawn, "\x1b[Hone\x1b[K\r\ntwo\x1b[K\x1b[J");
+            assert!(!drawn.contains("\x1b[2J"));
         }
         #[test]
         fn external_signals_restore_before_terminating() {

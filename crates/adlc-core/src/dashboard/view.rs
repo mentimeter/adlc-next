@@ -9,10 +9,20 @@ pub enum Action {
     Stop(Box<Row>),
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum Mode {
     Normal,
     Search,
+    ConfirmStop(Box<Row>),
+}
+
+/// A typed answer to the stop question, in any case. Anything else asks again.
+fn stop_answer(text: &str) -> Option<bool> {
+    match text.trim().to_lowercase().as_str() {
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 pub struct View {
@@ -94,32 +104,70 @@ impl View {
         self.numbered_rows.clear();
     }
 
+    fn filtered(&self) -> bool {
+        self.waiting_only || !self.query.is_empty()
+    }
+
+    fn edit_input(&mut self, key: &Key) {
+        match key {
+            Key::Backspace => {
+                self.input.pop();
+            }
+            Key::Char(ch) if !ch.is_control() && self.input.len() < 1024 => {
+                self.input.push(*ch);
+            }
+            _ => {}
+        }
+    }
+
     pub fn handle(&mut self, key: Key) -> Action {
         if key == Key::Interrupt {
             return Action::Quit;
         }
-        if self.mode != Mode::Normal {
-            match key {
-                Key::Escape => {
-                    self.mode = Mode::Normal;
-                    self.input.clear();
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Normal => {}
+            Mode::Search => {
+                match key {
+                    Key::Escape => {
+                        self.input.clear();
+                        self.query.clear();
+                    }
+                    Key::Enter => self.input.clear(),
+                    _ => {
+                        self.edit_input(&key);
+                        self.query = self.input.clone();
+                        self.mode = Mode::Search;
+                    }
                 }
-                Key::Backspace => {
-                    self.input.pop();
-                }
-                Key::Char(ch) if !ch.is_control() && self.input.len() < 1024 => {
-                    self.input.push(ch);
-                }
-                Key::Enter => {
-                    let text = std::mem::take(&mut self.input);
-                    self.mode = Mode::Normal;
-                    self.query = text;
-                    self.ensure_selection();
-                }
-                _ => {}
+                self.ensure_selection();
+                return Action::None;
             }
-            return Action::None;
+            Mode::ConfirmStop(row) => {
+                match key {
+                    Key::Escape => {
+                        self.input.clear();
+                        self.message.clear();
+                    }
+                    Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
+                        Some(true) => {
+                            self.message.clear();
+                            return Action::Stop(row);
+                        }
+                        Some(false) => self.message.clear(),
+                        None => {
+                            self.message = "Type y or n, then press Enter.".into();
+                            self.mode = Mode::ConfirmStop(row);
+                        }
+                    },
+                    _ => {
+                        self.edit_input(&key);
+                        self.mode = Mode::ConfirmStop(row);
+                    }
+                }
+                return Action::None;
+            }
         }
+        self.message.clear();
         match key {
             Key::Char('q') => return Action::Quit,
             Key::Down | Key::Char('j') | Key::Up | Key::Char('k') => {
@@ -198,10 +246,17 @@ impl View {
             }
             Key::Char('x') => {
                 if let Some(row) = self.selected() {
-                    return Action::Stop(Box::new(row.clone()));
+                    self.mode = Mode::ConfirmStop(Box::new(row.clone()));
+                    self.input.clear();
                 }
+                self.clear_number();
             }
             Key::Escape => {
+                if self.number.is_empty() {
+                    self.waiting_only = false;
+                    self.query.clear();
+                    self.ensure_selection();
+                }
                 self.clear_number();
             }
             _ => {}
@@ -337,16 +392,41 @@ impl View {
                 used <= budget
             })
             .collect();
-        let prompt = match self.mode {
+        let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
+            Mode::ConfirmStop(row) => format!(
+                "{}Stop #{} on {}? y/n: {}",
+                if self.message.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} ", self.message)
+                },
+                row.n,
+                row.branch.as_deref().unwrap_or("(detached)"),
+                self.input
+            ),
             Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
-            Mode::Normal if self.message.is_empty() && !self.dashboard.warnings.is_empty() => {
+            Mode::Normal if !self.message.is_empty() => self.message.clone(),
+            Mode::Normal if !self.dashboard.warnings.is_empty() => {
                 format!(
                     "Warning: {} {}",
                     self.dashboard.warnings[0].message, self.dashboard.warnings[0].next
                 )
             }
-            Mode::Normal => self.message.clone(),
+            Mode::Normal => {
+                let mut filters = vec![];
+                if self.waiting_only {
+                    filters.push("waiting".to_owned());
+                }
+                if !self.query.is_empty() {
+                    filters.push(format!("\"{}\"", self.query));
+                }
+                if filters.is_empty() {
+                    String::new()
+                } else {
+                    format!("Filter: {}", filters.join(", "))
+                }
+            }
         };
         let ellipsis = if style.emoji { '…' } else { '~' };
         if controls == 2 {
@@ -355,9 +435,14 @@ impl View {
         if controls > 0 {
             let footer = if height == 1 && !prompt.is_empty() {
                 prompt
+            } else if self.filtered() {
+                format!(
+                    "{visible_count} of {} runs | up/down | Enter open | w wait | / find | Esc clear | a all | x stop | q quit",
+                    self.dashboard.runs.len()
+                )
             } else {
                 format!(
-                    "{visible_count} runs | up/down j/k | Enter open | w wait | / find | a all | x stop | q quit"
+                    "{visible_count} runs | up/down | Enter open | w wait | / find | a all | x stop | q quit"
                 )
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
