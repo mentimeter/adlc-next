@@ -198,7 +198,7 @@ fn typed_number_distinguishes_the_same_run_id_in_different_repositories() {
     view.handle(Key::Char('1'));
     view.refresh(snapshot(vec![other_repo, original]));
     assert!(
-        matches!(view.handle(Key::Enter), Action::Open(r) if r.common_dir == PathBuf::from("/example/.git"))
+        matches!(view.handle(Key::Enter), Action::Open(r) if r.common_dir == std::path::Path::new("/example/.git"))
     );
 }
 
