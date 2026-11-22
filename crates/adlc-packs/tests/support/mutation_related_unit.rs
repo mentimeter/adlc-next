@@ -122,3 +122,131 @@ fn resumed_related_baseline_must_belong_to_this_key_and_command() {
         assert!(!verified_kill(&saved, &kill));
     }
 }
+
+fn scoped_candidates(
+    top: &Path,
+    command: &str,
+    file: &str,
+) -> (
+    std::collections::BTreeMap<String, String>,
+    serde_json::Map<String, Value>,
+) {
+    let mutants = builtin("typescript")
+        .unwrap()
+        .generate(vec![Input {
+            file: file.into(),
+            bytes: b"export const answer = 42;\n".to_vec(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants;
+    assert!(!mutants.is_empty());
+    let mut records = serde_json::Map::new();
+    let result = prepare(
+        top,
+        manifest::builtin().unwrap(),
+        command,
+        &mutants,
+        Instant::now() + Duration::from_secs(15),
+        Baselines {
+            key: "key",
+            records: &mut records,
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    (result, records)
+}
+
+fn scoped_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    let scratch = adlc_conformance::fixture::Scratch::new(&root, name).unwrap();
+    fs::create_dir_all(scratch.path.join("packages/web/src")).unwrap();
+    for name in ["pnpm", "yarn", "vitest"] {
+        let path = scratch.path.join(name);
+        fs::write(&path, "#!/bin/sh\nprintf 'Tests  1 passed (1)\\n'\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    scratch
+}
+
+#[test]
+fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
+    let scratch = scoped_fixture("related-scoped-forms");
+    for prefix in [
+        "./pnpm --dir packages/web exec",
+        "./pnpm --dir packages/web exec --",
+        "./pnpm -C packages/web exec",
+        "./pnpm -C packages/web exec --",
+        "./yarn --cwd packages/web exec",
+        "./yarn --cwd packages/web exec --",
+        "./pnpm --dir ./packages/web/ exec",
+    ] {
+        let command = format!("{prefix} vitest run");
+        let expected = format!("{prefix} vitest related src/rows.ts --run --bail=1");
+        let (commands, _) = scoped_candidates(&scratch.path, &command, "packages/web/src/rows.ts");
+        assert_eq!(
+            commands.get("packages/web/src/rows.ts"),
+            Some(&expected),
+            "{command}"
+        );
+    }
+    let (commands, _) =
+        scoped_candidates(&scratch.path, "./vitest run", "packages/web/src/rows.ts");
+    assert_eq!(
+        commands["packages/web/src/rows.ts"],
+        "./vitest related packages/web/src/rows.ts --run --bail=1"
+    );
+}
+
+#[test]
+fn scoped_related_rejects_unsafe_folders_and_unmatched_prefixes() {
+    let scratch = scoped_fixture("related-scoped-invalid");
+    std::os::unix::fs::symlink(
+        scratch.path.join("packages/web"),
+        scratch.path.join("linked"),
+    )
+    .unwrap();
+    for (command, file) in [
+        (
+            "./pnpm --dir packages/web exec vitest run",
+            "packages/other/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir packages/../web exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir packages/./web exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir /packages/web exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        ("./pnpm --dir -x exec vitest run", "-x/src/rows.ts"),
+        ("./pnpm --dir linked exec vitest run", "linked/src/rows.ts"),
+        (
+            "./pnpm exec --dir packages/web vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --filter web exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir 'packages\\web' exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+        (
+            "./pnpm --dir '' exec vitest run",
+            "packages/web/src/rows.ts",
+        ),
+    ] {
+        let (commands, records) = scoped_candidates(&scratch.path, command, file);
+        assert!(
+            commands.is_empty() && records.is_empty(),
+            "{command}: {commands:?} {records:?}"
+        );
+    }
+}

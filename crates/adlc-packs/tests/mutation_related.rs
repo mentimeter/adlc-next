@@ -115,6 +115,78 @@ fn related_jest_keeps_a_file_with_spaces_in_one_word() {
     }
 }
 
+#[cfg(unix)]
+fn scoped_mutation_run(empty_baseline: bool) {
+    if !support::needs_node("scoped_mutation_run", false) {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch =
+        adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), "related-scoped-e2e")
+            .unwrap();
+    let top = &scratch.path;
+    fs::create_dir_all(top.join("packages/web/src")).unwrap();
+    fs::write(
+        top.join("packages/web/src/rows.ts"),
+        "export const answer = 42;\n",
+    )
+    .unwrap();
+    fs::create_dir_all(top.join("node_modules/typescript/bin")).unwrap();
+    fs::write(top.join("node_modules/typescript/bin/tsc"), "").unwrap();
+    let script = top.join("pnpm");
+    fs::write(&script, "#!/bin/sh\n[ \"$1\" = --dir ] && [ \"$2\" = packages/web ] && [ \"$3\" = exec ] && [ \"$4\" = vitest ] || exit 2\ncd \"$2\" || exit 2\nshift 4\nprintf '%s\\n' \"$*\" >> ../../events\nif [ \"$1\" = related ]; then\n  [ \"$2\" = src/rows.ts ] && [ \"$3\" = --run ] && [ \"$4\" = --bail=1 ] || exit 2\n  if [ -f ../../empty ]; then printf 'No test files found\\n'; exit 0; fi\n  if grep -q '42;' src/rows.ts; then printf 'Tests  1 passed (1)\\n'; exit 0; fi\n  exit 1\nfi\n[ \"$1\" = run ] || exit 2\nif grep -q '42;' src/rows.ts; then exit 0; fi\nexit 1\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    if empty_baseline {
+        fs::write(top.join("empty"), "").unwrap();
+    }
+    let selected = "./pnpm --dir packages/web exec vitest run";
+    let related = "./pnpm --dir packages/web exec vitest related src/rows.ts --run --bail=1";
+    let result = mutate_reply(
+        &json!({"repo":top,"pack":"typescript","testCommand":selected,
+        "changed":[{"file":"packages/web/src/rows.ts","lines":null}]}),
+    );
+    let mutants = result["mutants"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert!(!mutants.is_empty(), "{result}");
+    for mutant in mutants {
+        assert_eq!(
+            mutant["command"],
+            if empty_baseline { selected } else { related },
+            "{result}"
+        );
+        assert_eq!(
+            mutant["tests"],
+            if empty_baseline {
+                "selected"
+            } else {
+                "related"
+            },
+            "{result}"
+        );
+        assert_eq!(mutant["outcome"], "killed", "{result}");
+    }
+    let events = fs::read_to_string(top.join("events")).unwrap();
+    assert!(
+        events
+            .lines()
+            .any(|line| line == "related src/rows.ts --run --bail=1"),
+        "{events}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn scoped_related_baseline_and_mutant_run_in_folder_and_kill() {
+    scoped_mutation_run(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn scoped_related_without_tests_falls_back_to_selected() {
+    scoped_mutation_run(true);
+}
+
 #[test]
 fn built_in_test_patterns_cover_component_tests_and_rust_tests_rs() {
     let packs = manifest::builtin().unwrap();
