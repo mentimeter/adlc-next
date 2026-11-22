@@ -78,7 +78,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Read full request verbatim: `{requestFile}`. Request: {request}
+    r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections above --- or noChange:true, specSection:null.
 Return without committing or calling done.
 Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
@@ -111,7 +111,7 @@ End spec."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
+    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
@@ -122,7 +122,7 @@ Return the files without committing or calling done; the coordinator commits the
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it. Change: {request}
+    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
 Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
@@ -911,7 +911,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn normal_planner_brief_fits_a_typical_request() {
+    fn normal_planner_brief_names_the_request_file_without_copying_it() {
         let dispatch = Dispatch {
             role: "planner".into(),
             model: None,
@@ -927,7 +927,9 @@ pub(crate) mod tests {
             r#"{"schema":"adlc.ticket/1"}"#,
         );
         assert_eq!(word_count(&request), 66);
-        assert!(brief.contains(&request), "{brief}");
+        assert!(!brief.contains("synthetic requirement"), "{brief}");
+        assert!(!brief.contains("cut at"), "{brief}");
+        assert!(brief.contains("`request.txt`"), "{brief}");
         assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
     }
 
@@ -941,7 +943,7 @@ pub(crate) mod tests {
             "Decisions: sections above --- or noChange:true, specSection:null.",
             "no pipes/redirects/`;`/`&&`/`$`; use scripts",
             "<visible-to-users/APIs/teams/CI>",
-            "Request: {request}",
+            "Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.",
             "Fill <placeholders>;",
         ] {
             assert!(BRIEF.contains(text), "{text}");
@@ -987,7 +989,7 @@ pub(crate) mod tests {
             "CI-installed tools",
             "filters reject `--`",
             "plain words for product managers",
-            "Read full request verbatim:",
+            "Read the full request verbatim in",
             "Return without committing or calling done",
             "Require Intent, Done when, Out of scope, Checks",
         ] {
