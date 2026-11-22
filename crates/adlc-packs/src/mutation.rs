@@ -734,6 +734,20 @@ fn checked_totals(mut totals: Value, ctx: &Ctx) -> Value {
     totals
 }
 
+fn skipped(ctx: &Ctx, started: Instant) -> Result<Value, PackError> {
+    let mut totals = report(&Value::Null, 0);
+    totals["ms"] = json!(started.elapsed().as_millis());
+    save_totals(&ctx.run_dir.join("mutation"), &totals)?;
+    summary(
+        ctx,
+        &format!(
+            "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, {} ms. Skipped files by reason: {{}}.",
+            totals["ms"]
+        ),
+    )?;
+    Ok(checked_totals(totals, ctx))
+}
+
 fn report(result: &Value, run: usize) -> Value {
     let mutants = result["mutants"]
         .as_array()
@@ -1029,6 +1043,16 @@ fn check_inner(
         error("Cannot read the sealed ticket. Restore ticket.json before mutation.")
     })?;
     let skip = !ctx.tests_required && ticket["tests"]["required"] == false;
+    // A pre-build skip has no static-check scope or checked tree to record.
+    if skip && ctx.built_tree.is_none() {
+        match fs::symlink_metadata(ctx.run_dir.join("built.json")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return skipped(ctx, started);
+            }
+            Err(e) => return Err(error(format!("Cannot inspect built.json: {e}."))),
+            Ok(_) => {}
+        }
+    }
     // Recover before comparing snapshots: an interrupted mutant is not an agent edit.
     adlc_mutator::recover(ctx.top, &state).map_err(engine_error)?;
     let built = changes::load_built(ctx.run_dir)?;
@@ -1079,17 +1103,7 @@ fn check_inner(
         checked?;
     }
     if skip {
-        let mut totals = report(&Value::Null, 0);
-        totals["ms"] = json!(started.elapsed().as_millis());
-        save_totals(&state, &totals)?;
-        summary(
-            ctx,
-            &format!(
-                "Mutation skipped: the sealed ticket and verified run evidence do not require tests. 0 selected, 0 run, 0 carried over, {} ms. Skipped files by reason: {{}}.",
-                totals["ms"]
-            ),
-        )?;
-        return Ok(checked_totals(totals, ctx));
+        return skipped(ctx, started);
     }
     let files = before["files"]
         .as_array()
