@@ -591,7 +591,17 @@ pub(super) fn line_height(line: &str, cols: usize) -> usize {
         column += width::display_width(&text);
         max_column = max_column.max(column);
         text.clear();
-        if chars.next() == Some('[') {
+        let introducer = chars.next();
+        if introducer == Some(']') {
+            // An OSC sequence, such as a hyperlink, ends with BEL or ESC \.
+            while let Some(c) = chars.next() {
+                if c == '\x07' || (c == '\x1b' && chars.next() == Some('\\')) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if introducer == Some('[') {
             let mut parameter = String::new();
             for c in chars.by_ref() {
                 if ('@'..='~').contains(&c) {

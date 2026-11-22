@@ -203,40 +203,91 @@ fn cut(text: &str, cols: usize, middle: bool, ellipsis: char) -> String {
     output
 }
 
-/// Wrap text into at most `max_lines` lines of `cols` cells. Lines break after a
-/// space when one fits, else inside a word. The last line is cut at the end.
+/// Whether a word is an `http` or `https` URL. URLs are never cut or broken.
+pub fn is_url(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    ["http://", "https://"]
+        .iter()
+        .any(|scheme| lower.len() > scheme.len() && lower.starts_with(scheme))
+}
+
+/// Wrap text into at most `max_lines` lines of `cols` cells. Words break onto
+/// the next line, and a word wider than a line breaks inside. Text past the
+/// last line is dropped, and the last kept text line ends with `ellipsis`.
+///
+/// A URL takes a line of its own and is never cut, so it can be wider than
+/// `cols`. Such a URL never sits on the first line, which other columns share.
+/// Every URL is kept, even past `max_lines`.
 pub fn wrap(text: &str, cols: usize, max_lines: usize, ellipsis: char) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut rest = text.trim();
-    while lines.len() + 1 < max_lines && display_width(rest) > cols {
-        let mut used = 0;
-        let mut end = 0;
-        let mut space = None;
-        let mut next_is_space = false;
-        for (unit, w) in units(rest) {
-            if used + w > cols {
-                next_is_space = unit == " ";
-                break;
-            }
-            if unit == " " && end > 0 {
-                space = Some(end);
-            }
-            used += w;
-            end += unit.len();
-        }
-        if end == 0 {
-            break;
-        }
-        let split = if next_is_space {
-            end
-        } else {
-            space.unwrap_or(end)
-        };
-        lines.push(rest[..split].trim_end().to_string());
-        rest = rest[split..].trim_start();
+    if cols == 0 {
+        return vec![String::new()];
     }
-    lines.push(cut_end_with(rest, cols, ellipsis));
-    lines
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    let mut current = String::new();
+    let mut dropped = false;
+    for word in text.split_whitespace() {
+        if is_url(word) {
+            if !current.is_empty() {
+                lines.push((std::mem::take(&mut current), false));
+            }
+            lines.push((word.to_string(), true));
+            continue;
+        }
+        let used = display_width(&current);
+        if !current.is_empty() && used + 1 + display_width(word) > cols {
+            lines.push((std::mem::take(&mut current), false));
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        for (unit, w) in units(word) {
+            // A character wider than the whole column cannot show.
+            if w > cols {
+                dropped = true;
+                continue;
+            }
+            if !current.is_empty() && display_width(&current) + w > cols {
+                lines.push((std::mem::take(&mut current), false));
+            }
+            current.push_str(unit);
+        }
+    }
+    if !current.is_empty() {
+        lines.push((current, false));
+    }
+    if lines
+        .first()
+        .is_some_and(|(line, url)| *url && display_width(line) > cols)
+    {
+        lines.insert(0, (String::new(), false));
+    }
+    let mut kept: Vec<(String, bool)> = Vec::new();
+    for (line, url) in lines {
+        if url || kept.len() < max_lines.max(1) {
+            kept.push((line, url));
+        } else {
+            dropped = true;
+        }
+    }
+    if kept.is_empty() {
+        kept.push((String::new(), false));
+    }
+    if dropped && let Some((line, _)) = kept.iter_mut().rev().find(|(_, url)| !url) {
+        *line = if display_width(line) < cols {
+            format!("{line}{ellipsis}")
+        } else {
+            cut_end_with(&format!("{line} "), cols, ellipsis)
+        };
+    }
+    kept.into_iter()
+        .map(|(line, url)| {
+            if url {
+                line
+            } else {
+                cut_end_with(&line, cols, ellipsis)
+            }
+        })
+        .collect()
 }
 
 /// Untrusted saved text must not add rows, escapes or directional controls.

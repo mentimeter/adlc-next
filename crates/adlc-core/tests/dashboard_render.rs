@@ -122,7 +122,8 @@ fn snapshot() -> Dashboard {
     }
 }
 
-// Strip SGR; expand absolute horizontal moves into spaces as a terminal would.
+// Strip SGR and OSC 8 links; expand absolute horizontal moves into spaces as a
+// terminal would.
 fn visible(line: &str) -> (String, Vec<usize>) {
     let mut out = String::new();
     let mut moves = vec![];
@@ -130,6 +131,15 @@ fn visible(line: &str) -> (String, Vec<usize>) {
     while let Some(c) = chars.next() {
         if c != '\x1b' {
             out.push(c);
+            continue;
+        }
+        if chars.clone().next() == Some(']') {
+            let rest: String = chars.clone().collect();
+            let end = rest.find("\x1b\\").expect("OSC ends with ESC \\");
+            assert!(rest.starts_with("]8;;"), "only OSC 8 links: {line:?}");
+            for _ in 0..rest[..end + 2].chars().count() {
+                chars.next();
+            }
             continue;
         }
         assert_eq!(chars.next(), Some('['));
@@ -1406,7 +1416,7 @@ fn wrap_breaks_after_spaces_then_inside_words_and_cuts_the_last_line() {
             "one two three four five six",
             9,
             2,
-            vec!["one two", "three fo…"],
+            vec!["one two", "three…"],
         ),
         ("abcdefghijkl", 5, 3, vec!["abcde", "fghij", "kl"]),
         ("abcdefghijklmnopq", 5, 3, vec!["abcde", "fghij", "klmn…"]),
@@ -1425,6 +1435,83 @@ fn wrap_breaks_after_spaces_then_inside_words_and_cuts_the_last_line() {
     assert_eq!(width::wrap("abc", 0, 3, '…'), [""]);
     // A two-cell character that cannot fit in one cell does not loop.
     assert_eq!(width::wrap("工具", 1, 3, '…'), ["…"]);
+}
+
+#[test]
+fn wrap_keeps_every_url_whole_on_its_own_line() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    for (text, cols, lines, expected) in [
+        (format!("See {url} now"), 10, 3, vec!["See", url, "now"]),
+        // A URL wider than the column never takes the shared first line.
+        (format!("{url} fix it"), 10, 3, vec!["", url, "fix it"]),
+        (
+            "https://a.test/1 fix".to_string(),
+            20,
+            3,
+            vec!["https://a.test/1", "fix"],
+        ),
+        // Text past the last line goes, but every URL stays.
+        (
+            format!("one two three four {url}"),
+            5,
+            2,
+            vec!["one", "two…", url],
+        ),
+        (format!("{url} {url}"), 10, 1, vec!["", url, url]),
+        (
+            "HTTPS://A.TEST/X".to_string(),
+            4,
+            3,
+            vec!["", "HTTPS://A.TEST/X"],
+        ),
+        // A bare scheme or another scheme is a plain word.
+        (
+            "https:// ftp://a.test/x".to_string(),
+            5,
+            3,
+            vec!["https", "://", "ftp:…"],
+        ),
+    ] {
+        assert_eq!(width::wrap(&text, cols, lines, '…'), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn request_urls_are_whole_and_linked_on_a_capable_terminal() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    let mut view = snapshot();
+    view.runs.truncate(1);
+    view.runs[0].request = format!("Fix the bug in {url}, then close it");
+    for (style, linked) in [(PLAIN, false), (STYLED, true)] {
+        let text = render::table(&view, 80, style);
+        let lines: Vec<_> = text.lines().collect();
+        let first = lines
+            .iter()
+            .position(|line| visible(line).0.starts_with('🙋'))
+            .unwrap();
+        let url_line = lines[first..first + 3]
+            .iter()
+            .find(|line| visible(line).0.contains(url))
+            .unwrap_or_else(|| panic!("{text}"));
+        let shown = visible(url_line).0;
+        assert!(shown.trim_end().ends_with(&format!("{url},")), "{shown}");
+        assert_eq!(
+            url_line.contains(&format!("\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\,")),
+            linked,
+            "{url_line:?}"
+        );
+        assert_eq!(text.contains("\x1b]8;;"), linked, "{text:?}");
+    }
+    // A URL wider than the column runs past the terminal width, uncut.
+    let text = render::table(&view, 60, PLAIN);
+    assert!(
+        text.lines().any(|line| line.trim_start().starts_with(url)),
+        "{text}"
+    );
+    // A target with other characters stays plain text.
+    view.runs[0].request = "See https://example.test/café".into();
+    let text = render::table(&view, 80, STYLED);
+    assert!(!text.contains("\x1b]8;;"), "{text:?}");
 }
 
 #[test]

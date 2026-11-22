@@ -169,6 +169,31 @@ fn fit(mut cells: [usize; 9], cols: usize) -> [usize; 9] {
     cells
 }
 
+/// On a terminal that takes cursor moves, make each URL of `text` in `line` an
+/// OSC 8 hyperlink. Trailing punctuation stays outside the link. A target with
+/// characters other than printable ASCII stays plain text.
+fn link_urls(line: &str, text: &str, style: Style) -> String {
+    if !style.cursor_moves {
+        return line.into();
+    }
+    let mut output = line.to_string();
+    let mut from = 0;
+    for word in text.split_whitespace().filter(|word| width::is_url(word)) {
+        let target =
+            word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'']);
+        if !target.bytes().all(|b| b.is_ascii_graphic()) {
+            continue;
+        }
+        let Some(at) = output[from..].find(target).map(|at| at + from) else {
+            continue;
+        };
+        let linked = format!("\x1b]8;;{target}\x1b\\{target}\x1b]8;;\x1b\\");
+        output.replace_range(at..at + target.len(), &linked);
+        from = at + linked.len();
+    }
+    output
+}
+
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
     match (state, emoji) {
         (State::Waiting, true) => "🙋",
@@ -476,12 +501,13 @@ fn table_inner(
                 style.ellipsis(),
             )
             .into_iter();
+            let request_first = request.next().unwrap_or_default();
             let values = vec![
                 state_symbol(row.state, style.emoji).into(),
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
-                request.next().unwrap_or_default(),
+                request_first.clone(),
                 phase_cell(row, style),
                 step_cell(row),
                 clock,
@@ -502,13 +528,22 @@ fn table_inner(
             if line.is_empty() {
                 continue;
             }
+            let line = link_urls(&line, &request_first, style);
             // Further request lines sit in the Request column, under the first.
+            // A URL line is not cut, so it can run past the terminal width.
+            let column = 1 + widths[..4]
+                .iter()
+                .map(|w| w + usize::from(*w > 0))
+                .sum::<usize>();
             let more = request
                 .filter(|text| widths[4] > 0 && !text.is_empty())
                 .map(|text| {
-                    let mut values = vec![String::new(); 9];
-                    values[4] = text;
-                    fields(&values, &widths, &[None; 9], style, cols)
+                    let line = if style.cursor_moves {
+                        format!("\x1b[{column}G{text}")
+                    } else {
+                        format!("{}{text}", " ".repeat(column - 1))
+                    };
+                    link_urls(&line, &text, style)
                 });
             let highlighted = selected
                 .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);

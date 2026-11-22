@@ -146,3 +146,21 @@ fn completed_step_packets_anchor_finish_without_a_status_field() {
     assert_eq!(facts.finished, Some(20));
     assert_eq!(facts.last_event, 30);
 }
+
+#[test]
+fn line_height_skips_hyperlink_escapes() {
+    let url = "https://example.test/acme/widgets/issues/123";
+    let plain = format!("\x1b[28G{url}");
+    let linked = format!("\x1b[28G\x1b]8;;{url}\x1b\\{url}\x1b]8;;\x1b\\");
+    for cols in [40, 71, 72, 100] {
+        assert_eq!(
+            view::line_height(&linked, cols),
+            view::line_height(&plain, cols),
+            "{cols}"
+        );
+    }
+    assert_eq!(view::line_height(&linked, 71), 1);
+    assert_eq!(view::line_height(&linked, 70), 2);
+    // BEL also ends an OSC sequence.
+    assert_eq!(view::line_height(&format!("\x1b]8;;{url}\x07ab"), 2), 1);
+}
