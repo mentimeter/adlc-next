@@ -653,3 +653,23 @@ fn pending_record_without_its_counter_still_counts_as_pending() {
     std::fs::remove_file(dir.join(generation_name("owner"))).unwrap();
     assert!(pending(&repo, "owner"));
 }
+
+/// While a request holds the confirmations lock it may have saved its counter but not yet
+/// its record, so an older record that looks superseded must still count as pending.
+#[test]
+fn superseded_looking_record_counts_as_pending_while_a_request_holds_the_lock() {
+    let (repo, _, _settings) = fixture();
+    ask(&repo, setting(&repo));
+    let dir = folder(&repo).unwrap();
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(name("owner"))).unwrap()).unwrap();
+    let newer = record["generation"].as_u64().unwrap() + 1;
+    let lock = state::lock(&dir).unwrap();
+    save_confirmation(&dir, &generation_name("owner"), &newer).unwrap();
+    assert!(
+        pending(&repo, "owner"),
+        "a request in progress must keep the handover closed"
+    );
+    drop(lock);
+    assert!(!pending(&repo, "owner"));
+}
