@@ -69,6 +69,9 @@ mod mutation_carry_unit;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/mutation_related_unit.rs"]
 mod mutation_related_unit;
+#[cfg(all(test, windows))]
+#[path = "../tests/support/mutation_related_windows.rs"]
+mod mutation_related_windows;
 #[cfg(test)]
 #[path = "../tests/support/mutation_step_packs.rs"]
 mod mutation_step_tests;
