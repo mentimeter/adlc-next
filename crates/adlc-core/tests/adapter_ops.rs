@@ -1294,6 +1294,39 @@ fn nudge_expiry_fixture() -> (std::path::PathBuf, Engine, Value, std::path::Path
 }
 
 #[test]
+fn nudge_handover_opens_for_a_superseded_confirmation() {
+    let (repo, e, run, path) = nudge_expiry_fixture();
+    let record = std::fs::read(&path).unwrap();
+    let pending: Value = serde_json::from_slice(&record).unwrap();
+    // A newer request advanced the counter, then failed before it saved its own record.
+    let counter = path.with_file_name("732d31.json.generation");
+    assert!(counter.is_file(), "missing counter {}", counter.display());
+    let newer = pending["generation"].as_u64().unwrap() + 1;
+    std::fs::write(&counter, format!("{newer}\n")).unwrap();
+    let reply = turn(&e, "s-1");
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-plan`.",
+        "{reply}"
+    );
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
+    assert_eq!(state.questions[0].id, "handover-plan");
+    assert_eq!(std::fs::read(path).unwrap(), record);
+}
+
+#[test]
+fn nudge_handover_waits_for_a_confirmation_whose_counter_is_missing() {
+    let (repo, e, run, path) = nudge_expiry_fixture();
+    std::fs::remove_file(path.with_file_name("732d31.json.generation")).unwrap();
+    let reply = turn(&e, "s-1");
+    assert!(reply["nudge"].is_null(), "{reply}");
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
+    assert!(state.questions.is_empty());
+}
+
+#[test]
 fn nudge_expiry_old_confirmation_allows_handover_without_removal() {
     let (repo, e, run, path) = nudge_expiry_fixture();
     let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
