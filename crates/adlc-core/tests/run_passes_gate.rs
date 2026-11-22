@@ -2696,22 +2696,43 @@ fn mutation_rechecks_a_test_restored_after_static_checks() {
             repo.commit("static-check.sh", "if test -f tests/late.rs && grep -q STATIC_FAILURE tests/late.rs; then echo restored-test-static-failure; exit 1; fi\n");
         },
     );
-    run.repo.commit("tests/expected.rs", "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n");
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
     assert_eq!(run.call(&["done"])["step"], "build");
-    run.repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    let text = "// STATIC_FAILURE\n#[test]\nfn late() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let text =
+        "// STATIC_FAILURE\n#[test]\nfn late() { assert_eq!(synthetic_answer::answer(), 42); }\n";
     run.repo.commit("tests/late.rs", text);
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     git(&run.repo.0, &["rm", "--", "tests/late.rs"]);
-    git(&run.repo.0, &["commit", "--quiet", "--no-gpg-sign", "-m", "Remove late test"]);
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Remove late test",
+        ],
+    );
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "mutation", "{packet}");
     run.repo.commit("tests/late.rs", text);
     let denied = run.call(&["done"]);
     assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
-    assert!(denied.to_string().contains("restored-test-static-failure"), "{denied}");
+    assert!(
+        denied.to_string().contains("restored-test-static-failure"),
+        "{denied}"
+    );
     assert_eq!(run.call(&["next"])["step"], "mutation");
-    assert!(run.chain().iter().all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate"));
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
+    );
 }
 
 #[cfg(unix)]
@@ -3167,19 +3188,30 @@ fn accepted_not_run_second_opinion_rechecks_a_changed_tree() {
             repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
         },
     );
-    run.repo.commit("tests/expected.rs", "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n");
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
     assert_eq!(run.call(&["done"])["step"], "build");
-    run.repo.commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
-    run.repo.commit(".github/workflows/README.md", "# Workflow\n");
+    run.repo
+        .commit(".github/workflows/README.md", "# Workflow\n");
     for step in ["static-checks", "mutation", "review", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
     }
-    run.repo.commit("src/lib.rs", "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n");
+    run.repo.commit(
+        "src/lib.rs",
+        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
+    );
     let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
     let question = run.call_with_env(&["done"], without_key);
-    assert_eq!(question["questions"][0]["id"], "not-run-second-opinion", "{question}");
+    assert_eq!(
+        question["questions"][0]["id"], "not-run-second-opinion",
+        "{question}"
+    );
     let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
     assert_eq!(answered["ok"], true, "{answered}");
     let packet = run.call_with_env(&["done"], without_key);
