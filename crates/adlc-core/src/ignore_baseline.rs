@@ -261,19 +261,25 @@ fn git(reader: &GitReader, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(unavailable)?;
-    // Write from a thread so that a full stdout pipe cannot block the input.
-    let writer = input.and_then(|bytes| {
-        let mut stdin = child.stdin.take()?;
-        Some(std::thread::spawn(move || stdin.write_all(&bytes)))
-    });
-    let output = child.wait_with_output().map_err(unavailable)?;
-    if let Some(writer) = writer {
-        writer
-            .join()
-            .expect("the git input thread does not panic")
-            .map_err(unavailable)?;
-    }
+    let output = if adlc_evidence::git_deadline().is_some() {
+        adlc_evidence::git_output(&mut command, input.as_deref().unwrap_or_default())
+            .map_err(unavailable)?
+    } else {
+        let mut child = command.spawn().map_err(unavailable)?;
+        // Write from a thread so that a full stdout pipe cannot block the input.
+        let writer = input.and_then(|bytes| {
+            let mut stdin = child.stdin.take()?;
+            Some(std::thread::spawn(move || stdin.write_all(&bytes)))
+        });
+        let output = child.wait_with_output().map_err(unavailable)?;
+        if let Some(writer) = writer {
+            writer
+                .join()
+                .expect("the git input thread does not panic")
+                .map_err(unavailable)?;
+        }
+        output
+    };
     // check-ignore exits 1 when it matched nothing.
     let matched_nothing = args[0] == "check-ignore" && output.status.code() == Some(1);
     if !output.status.success() && !matched_nothing {

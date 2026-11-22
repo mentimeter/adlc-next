@@ -20,11 +20,14 @@ fn trusted_git(top: &Path) -> Result<Command, PackError> {
 }
 
 fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
-    trusted_git(top)?
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| error(format!("Cannot run git: {e}.")))
+    let mut command = trusted_git(top)?;
+    command.args(args).stdin(Stdio::null());
+    let output = if args.first() == Some(&"hash-object") && args.contains(&"-w") {
+        command.output()
+    } else {
+        adlc_evidence::git_output(&mut command, &[])
+    };
+    output.map_err(|e| error(format!("Cannot run git: {e}.")))
 }
 
 fn state_error(message: String) -> PackError {

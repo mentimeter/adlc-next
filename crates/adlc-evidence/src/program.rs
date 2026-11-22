@@ -600,7 +600,8 @@ impl GitReader {
                 "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event))$",
             ]);
         }
-        let output = command.output().map_err(|e| filter_error(&e.to_string()))?;
+        let output =
+            crate::git_output(&mut command, &[]).map_err(|e| filter_error(&e.to_string()))?;
         if !output.status.success() && output.status.code() != Some(1) {
             return Err(filter_error(&String::from_utf8_lossy(&output.stderr)));
         }
@@ -941,23 +942,23 @@ thread_local! {
 fn publication_keys(repo: &Path, trusted: &TrustedProgram) -> Result<Vec<String>, Error> {
     #[cfg(test)]
     PUBLICATION_SCANS.set(PUBLICATION_SCANS.get() + 1);
-    let output = publish_base(repo, trusted)
-        .0
-        .args([
+    let output = crate::git_output(
+        publish_base(repo, trusted).0.args([
             "config",
             "--includes",
             "--list",
             "--show-scope",
             "--null",
             "--name-only",
-        ])
-        .output()
-        .map_err(|e| {
-            Error::new(
-                format!("Cannot read publication settings: {e}."),
-                "Repair the git configuration, then retry publication.",
-            )
-        })?;
+        ]),
+        &[],
+    )
+    .map_err(|e| {
+        Error::new(
+            format!("Cannot read publication settings: {e}."),
+            "Repair the git configuration, then retry publication.",
+        )
+    })?;
     if !output.status.success() {
         return Err(Error::new(
             format!(
@@ -1118,7 +1119,14 @@ impl Publisher {
     }
 
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
-        let output = self.command().args(args).output().map_err(|e| {
+        let mut command = self.command();
+        command.args(args);
+        let output = if matches!(args.first(), Some(&"remote" | &"symbolic-ref")) {
+            crate::git_output(&mut command, &[])
+        } else {
+            command.output()
+        }
+        .map_err(|e| {
             Error::new(
                 format!("Cannot run git: {e}."),
                 "Check that git is installed, then retry publication.",
