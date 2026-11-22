@@ -454,7 +454,7 @@ fn once_and_json_work_piped_without_escape_bytes() {
             assert_eq!(v["version"], 1);
         } else {
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.lines().next().unwrap().contains("Progress"));
+            assert!(text.lines().next().unwrap().contains("Step"));
             assert!(text.contains("Working and idle (1)"));
             assert_eq!(text.lines().filter(|l| l.contains("P1")).count(), 1);
         }
@@ -746,7 +746,7 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
     );
     let plain = dashboard::plain(&view);
     assert!(plain.lines().next().unwrap().starts_with("warning:"));
-    assert!(plain.contains("Progress"));
+    assert!(plain.contains("Step"));
     assert!(plain.contains("Working and idle (1)"));
     assert_eq!(plain.lines().filter(|l| l.contains("P1")).count(), 1);
     assert!(plain.contains("repos-unreadable"));
