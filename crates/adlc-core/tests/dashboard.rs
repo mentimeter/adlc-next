@@ -454,13 +454,13 @@ fn once_and_json_work_piped_without_escape_bytes() {
             assert_eq!(v["version"], 1);
         } else {
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.lines().next().unwrap().contains("Progress"));
+            assert!(text.lines().next().unwrap().contains("Step"));
             assert!(text.contains("Working and idle (1)"));
             assert_eq!(text.lines().filter(|l| l.contains("P1")).count(), 1);
         }
     }
     for args in [
-        vec!["dashboard", "--open", "1"],
+        vec!["dashboard", "--open", "1", "--once"],
         vec!["dashboard", "oops"],
         vec!["--run", RUN, "dashboard"],
         vec!["--session", "s", "dashboard"],
@@ -469,6 +469,23 @@ fn once_and_json_work_piped_without_escape_bytes() {
         assert_eq!(out.status.code(), Some(2), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains("Use adlc-next dashboard"));
     }
+}
+
+#[test]
+fn piped_table_shows_the_open_command_for_a_known_session() {
+    let (path, common, mut st) = fixture("dashboard-piped-open");
+    st.branch = git::discover(&path).unwrap().branch;
+    st.session = "example-session".into();
+    save(&common, &st, NOW);
+    let output = cli(&path, &["dashboard", "--once"]);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("#1 Open:"), "{text}");
+    assert!(
+        text.contains("'opencode' '--session' 'example-session'"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'), "{text:?}");
 }
 
 #[test]
@@ -533,6 +550,30 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
     assert_eq!(open.command, ["opencode", "--session", "root"]);
     assert_eq!(open.cwd.as_os_str(), folder.as_os_str());
     assert_eq!(open.cwd.canonicalize().unwrap(), worktree);
+}
+
+#[test]
+fn snapshot_keeps_unchecked_session_data_but_opening_validates_it() {
+    let (path, common, mut st) = fixture("dashboard-open-unchecked");
+    st.branch = git::discover(&path).unwrap().branch;
+    save(&common, &st, NOW);
+    state::record_parent(&common, "child", "-synthetic-root").unwrap();
+    let view = snapshot(&path, false);
+    let value = serde_json::to_value(&view).unwrap();
+    assert_eq!(value["runs"][0]["session"]["open"], "-synthetic-root");
+    assert_eq!(
+        value["runs"][0]["open"]["command"],
+        json!(["opencode", "--session", "-synthetic-root"])
+    );
+    let mut row = view.runs[0].clone();
+    let missing = path.join("missing-worktree");
+    assert!(!missing.exists());
+    row.open.as_mut().unwrap().cwd = missing;
+    assert!(dashboard::live::open_command(&row).is_none());
+    assert_eq!(
+        dashboard::live::open_session(&row).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
 }
 
 #[test]
@@ -746,7 +787,7 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
     );
     let plain = dashboard::plain(&view);
     assert!(plain.lines().next().unwrap().starts_with("warning:"));
-    assert!(plain.contains("Progress"));
+    assert!(plain.contains("Step"));
     assert!(plain.contains("Working and idle (1)"));
     assert_eq!(plain.lines().filter(|l| l.contains("P1")).count(), 1);
     assert!(plain.contains("repos-unreadable"));

@@ -1,7 +1,10 @@
 //! Read-only snapshots of local runs across registered repositories.
 pub mod derive;
+pub mod keys;
+pub mod live;
 pub mod render;
 pub mod repos;
+pub mod view;
 pub mod width;
 
 #[cfg(test)]

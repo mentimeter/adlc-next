@@ -40,6 +40,8 @@ sha2 = "0.10"
 [target.'cfg(unix)'.dependencies]
 # Open core-owned title records without following links or blocking on a replaced FIFO.
 libc = "0.2"
+# Deliver termination signals to a safe thread so it can restore the terminal.
+signal-hook = "0.3"
 
 [dev-dependencies]
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }

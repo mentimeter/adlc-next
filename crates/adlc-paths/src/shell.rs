@@ -268,6 +268,34 @@ fn stop_markers(text: &str) -> bool {
     program && stop
 }
 
+// An interactive dashboard can stop a run. Inline code in another language is
+// opaque, so a dashboard mention there is reserved even with snapshot flags.
+// Parsed shell commands can prove `--once` or `--json`.
+fn dashboard_markers(text: &str) -> bool {
+    let joined: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let mut program = false;
+    let mut dashboard = false;
+    for word in
+        joined.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.' | '/' | '\\'))
+    {
+        program |= matches!(
+            word.trim_end_matches('.'),
+            "adlc-next"
+                | "adlc-next.exe"
+                | "adlc-next.cmd"
+                | "adlc-next.bat"
+                | "adlc-next.com"
+                | "adlc-next.ps1"
+        );
+        dashboard |= matches!(word, "dashboard" | "dash");
+    }
+    program && dashboard
+}
+
 pub(crate) fn signing_markers(text: &str) -> bool {
     fn contains(text: &str) -> bool {
         (text.contains("adlc-next") && text.contains("approve"))
@@ -1272,7 +1300,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         let commands = match tokenise(command).and_then(split_commands) {
             Ok(commands) => commands,
-            Err(_) if signing_markers(command) => {
+            Err(_) if signing_markers(command) || dashboard_markers(command) => {
                 state.parse_error = true;
                 return true;
             }
@@ -1283,7 +1311,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         };
         let mut facts = SigningFacts {
             names: assigned_names(&commands),
-            markers: signing_markers(command),
+            markers: signing_markers(command) || dashboard_markers(command),
             writes: signing_writes(&commands),
             values: literal_program_values(&commands),
         };
@@ -1479,7 +1507,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 } else {
                     // Inline code may name an executable by absolute path. Its
                     // text markers are conservative; shell argv is parsed above.
-                    let stop = stop_markers(&word.text.replace(['/', '\\'], " "));
+                    let code = word.text.replace(['/', '\\'], " ");
+                    let stop = stop_markers(&code) || dashboard_markers(&code);
                     state.stop |= stop;
                     stop || signing_markers(&word.text)
                 }
@@ -1558,7 +1587,15 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     state.variable_verb = true;
                     return true;
                 }
-                if verb.first().is_some_and(|word| word.text == "stop") {
+                if verb.first().is_some_and(|word| word.text == "stop")
+                    || verb
+                        .first()
+                        .is_some_and(|word| matches!(word.text.as_str(), "dashboard" | "dash"))
+                        && !verb[1..].iter().any(|word| {
+                            word.literal().is_ok()
+                                && matches!(word.text.as_str(), "--once" | "--json")
+                        })
+                {
                     state.stop = true;
                     return true;
                 }

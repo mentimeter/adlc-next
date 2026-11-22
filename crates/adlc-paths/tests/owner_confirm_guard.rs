@@ -39,6 +39,31 @@ fn stop_with_a_variable_remains_denied() {
 }
 
 #[test]
+fn interactive_dashboard_is_reserved_but_snapshots_are_allowed() {
+    for command in [
+        "adlc-next dashboard",
+        "adlc-next dash --all",
+        "adlc-next --run T dashboard",
+        "sh -c 'adlc-next dash'",
+        r#"python3 -c 'import subprocess; subprocess.run(["adlc-next", "dashboard"])'"#,
+        "$(printf adlc-next) dashboard",
+        "\"$(command -v adlc-next)\" dash",
+    ] {
+        assert!(reserved_signing(command), "{command}");
+    }
+    for command in [
+        "adlc-next dashboard --once",
+        "adlc-next dash --json",
+        "adlc-next dash --all --once --ascii",
+        // Mentions that run nothing stay allowed.
+        r#"git commit -m "docs: explain the adlc-next dashboard" -- docs/a.md"#,
+        r#"echo "adlc-next dash shows runs""#,
+    ] {
+        assert!(!reserved_signing(command), "{command}");
+    }
+}
+
+#[test]
 fn unassigned_status_argument_is_denied() {
     assert!(reserved_signing(r#"adlc-next status --run "$RUN""#));
 }
