@@ -18,7 +18,7 @@ fn phase_numbers_are_stable() {
     for (step, expected) in [
         ("plan", 1),
         ("questions", 1),
-        ("premortem", 1),
+        ("premortem", 3),
         ("plan-approval", 2),
         ("test-first", 3),
         ("base-proof", 3),

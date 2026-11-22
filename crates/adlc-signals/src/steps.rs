@@ -20,9 +20,9 @@ pub const TAIL: &[&str] = &["pull-request"];
 /// phase 6 the certificate; neither is a step.
 pub fn phase(step: &str) -> Option<u8> {
     match step {
-        "plan" | "questions" | "premortem" => Some(1),
+        "plan" | "questions" => Some(1),
         "plan-approval" => Some(2),
-        "test-first" | "base-proof" => Some(3),
+        "premortem" | "test-first" | "base-proof" => Some(3),
         "minimal" | "build" => Some(4),
         "static-checks" | "mutation" | "review" | "second-opinion" => Some(5),
         "pull-request" => Some(7),
