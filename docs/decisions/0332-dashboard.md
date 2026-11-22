@@ -59,8 +59,8 @@ The query keeps a read-only terminal descriptor on stderr so captured stdout doe
 
 Show the full branch rather than shortening an identifier a person needs to find or check out. Give the request the
 space freed by removing the bar and step name. Size the P column from the widest label, at least four cells for its header, and the
-number column from the row count and row numbers. A branch that cannot fit makes the row wrap instead of being cut.
-State symbols and group headings distinguish done and failed runs without repeating those words in the step column.
+number column from the row count and row numbers. If the state symbol and branch cannot fit together, the row wraps
+instead of dropping either. Groups combine several states, so the symbol is needed to tell them apart.
 
 ASCII states are `? ~ ! * - + z` for waiting, stalled, failed, working, idle, done and abandoned. ASCII cuts use `~`,
 so the renderer adds no non-ASCII bytes to ASCII source text.

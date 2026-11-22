@@ -246,6 +246,59 @@ fn scrolling_pins_waiting_rows_and_shows_the_selection() {
 }
 
 #[test]
+fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen() {
+    let mut waiting = row(1, State::Waiting);
+    waiting.branch = Some("feature/waiting".into());
+    let mut rows = vec![waiting];
+    rows.extend((2..=9).map(|n| row(n, State::Working)));
+    rows.last_mut().unwrap().branch = Some("feature/selected".into());
+    let mut view = View::new(snapshot(rows), false);
+    for _ in 0..8 {
+        view.handle(Key::Down);
+    }
+
+    let style = Style {
+        color: false,
+        bold: false,
+        emoji: false,
+        cursor_moves: false,
+    };
+    let (cols, height) = (10, 14);
+    let screen = view.draw(cols, height, style);
+    let waiting = screen.lines().find(|line| line.starts_with('?')).unwrap();
+    assert!(waiting.contains("feature/waiting"), "{screen:?}");
+    let selected = screen
+        .lines()
+        .find(|line| line.starts_with("\x1b[7m"))
+        .unwrap();
+    assert!(selected.starts_with("\x1b[7m*"), "{screen:?}");
+    assert!(selected.contains("feature/selected"), "{screen:?}");
+    assert!(
+        screen.lines().last().unwrap().starts_with("9 runs"),
+        "{screen:?}"
+    );
+    assert!(matches!(view.handle(Key::Enter), Action::Open(r) if r.n == 9));
+
+    // Count terminal rows, not just newlines: both branches wrap at 10 cells.
+    let occupied: usize = screen
+        .split("\r\n")
+        .map(|line| {
+            let plain = line.replace("\x1b[7m", "").replace("\x1b[0m", "");
+            adlc_core::dashboard::width::display_width(&plain)
+                .max(1)
+                .div_ceil(cols)
+        })
+        .sum();
+    assert!(occupied <= height, "{occupied} rows: {screen:?}");
+    assert!(adlc_core::dashboard::width::display_width(waiting) > cols);
+    assert!(
+        adlc_core::dashboard::width::display_width(
+            &selected.replace("\x1b[7m", "").replace("\x1b[0m", "")
+        ) > cols
+    );
+}
+
+#[test]
 fn selected_row_is_drawn_on_small_screens_across_groups() {
     let rows = vec![
         row(1, State::Waiting),

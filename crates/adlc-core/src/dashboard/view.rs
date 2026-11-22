@@ -212,7 +212,10 @@ impl View {
     /// Select the viewport by rows, keeping waiting runs visible when possible.
     pub fn viewport(&self, height: usize) -> Vec<Row> {
         let rows = self.visible();
-        let budget = height.saturating_sub(14).max(1);
+        // Seven lines can fit two rows, their headings, a separator and the
+        // controls. draw() accounts for their actual wrapped height.
+        let minimum = if height >= 7 { 2 } else { 1 };
+        let budget = height.saturating_sub(14).max(minimum);
         let waiting = rows
             .iter()
             .take_while(|r| r.state == State::Waiting)

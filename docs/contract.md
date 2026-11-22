@@ -1113,16 +1113,18 @@ for away answers, or names the failure. Neither `status` nor the dashboard calls
 
 The columns are a state symbol, `#`, Repo, Branch, Request, Step and In step. Headers are capitalised and bold
 only on a capable terminal. Table rows use column widths from `COLUMNS` (a positive integer), else `tput cols`
-on a terminal, else 80 cells. The live view reads the terminal size on each redraw, so it follows resizes. Width is capped at 1000 cells, including direct renderer calls. Repo and Request cut
-at the end with `…` (`~` in ASCII mode); Branch is never cut. When a branch cannot fit even after other columns
-are dropped, the row can exceed the terminal width and wrap. Cuts keep zero-width marks with their base.
+on a terminal, else 80 cells. The live view reads the terminal size on each redraw, so it follows resizes. Width is
+capped at 1000 cells, including direct renderer calls. Repo and Request cut at the end with `…` (`~` in ASCII mode).
+The state symbol and Branch are never dropped or cut. When the symbol, separator and full branch cannot fit together,
+the row can exceed the terminal width and wrap. Cuts keep zero-width marks with their base.
 Saved control characters become spaces. Widths count East Asian wide/fullwidth characters and emoji as two cells,
 combining marks, ZWJ and variation selectors as zero, and other characters as one. VS16 promotes an emoji-capable
 base, not ordinary letters, to two cells. Regional-indicator pairs and joined emoji form indivisible two-cell units;
 skin-tone modifiers attach to their base without adding width. Hangul medial/final jamo and the byte-order mark add
 no cells. Uncertain East Asian block gaps count wider to avoid overflow. On a capable Unix terminal, each column
 after the state cell starts with an absolute horizontal cursor move, so a terminal's emoji widths cannot shift columns.
-Piped output uses computed cell widths. Narrow terminals shorten Request first, then Repo, before dropping columns.
+Wrapping rows advance naturally instead of using absolute moves. Piped output uses computed cell widths. Narrow
+terminals shorten Request first, then Repo, then drop In step, Step and `#` in that order.
 
 Step shows the zero-based `P<n>` label in the run's own schedule, or is blank for an unknown schedule. The widest
 visible label determines its width, at least four cells (the header's width), so P100 and larger labels stay intact. The number column fits

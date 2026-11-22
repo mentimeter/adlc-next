@@ -106,24 +106,24 @@ pub struct Widths {
 }
 
 pub fn layout(cols: usize) -> Widths {
-    layout_with(cols, 4, if cols >= 60 { 3 } else { 2 }, 6)
+    layout_with(cols, 4, if cols >= 60 { 3 } else { 2 }, 6, 2)
 }
 
 fn occupied(cells: &[usize]) -> usize {
     cells.iter().sum::<usize>() + cells.iter().filter(|w| **w > 0).count().saturating_sub(1)
 }
 
-fn layout_with(cols: usize, label: usize, number: usize, branch: usize) -> Widths {
+fn layout_with(cols: usize, label: usize, number: usize, branch: usize, state: usize) -> Widths {
     let cols = cols.min(MAX_COLUMNS);
-    let mut cells = [2, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
+    let mut cells = [state, number.max(3), 12, branch.max(6), 0, label.max(4), 12];
     // Reserve one separator for Request when there is room for it.
     cells[4] = cols.saturating_sub(occupied(&cells) + 1);
     // Request gets the remaining space. Shorten Repo before dropping the
-    // remaining columns; Branch is never shortened or dropped.
+    // remaining columns; state and Branch are never shortened or dropped.
     while occupied(&cells) > cols && cells[2] > 0 {
         cells[2] -= 1;
     }
-    for index in [6, 5, 1, 0] {
+    for index in [6, 5, 1] {
         if occupied(&cells) > cols {
             cells[index] = 0;
         }
@@ -262,7 +262,7 @@ fn table_inner(
         })
         .max()
         .unwrap_or(6);
-    let widths = layout_with(cols, label, number, branch).cells;
+    let widths = layout_with(cols, label, number, branch, if style.emoji { 2 } else { 1 }).cells;
     let mut output = String::new();
     for warning in &view.warnings {
         let text = width::clean(&format!(
@@ -292,8 +292,10 @@ fn table_inner(
         .map(|s| (*s).into())
         .collect();
     let mut header_widths = widths;
-    if widths[3] > cols {
-        header_widths[3] = cols;
+    if occupied(&header_widths) > cols {
+        // Only rows need the state symbol; keep the header inside the terminal.
+        header_widths[0] = 0;
+        header_widths[3] = header_widths[3].min(cols);
     }
     let codes = vec![style.bold.then_some("1"); titles.len()];
     output.push_str(&fields(&titles, &header_widths, &codes, style));
@@ -359,7 +361,17 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let line = fields(&values, &widths, &codes, style);
+            // Absolute cursor moves clamp at the right edge; let a wrapping row
+            // advance naturally so the state and full branch stay visible.
+            let row_style = if occupied(&widths) > cols {
+                Style {
+                    cursor_moves: false,
+                    ..style
+                }
+            } else {
+                style
+            };
+            let line = fields(&values, &widths, &codes, row_style);
             if line.is_empty() {
                 continue;
             }

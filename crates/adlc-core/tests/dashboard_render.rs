@@ -557,14 +557,20 @@ fn narrow_width_never_overflows() {
         for style in [PLAIN, STYLED] {
             for line in render::table(&view, cols, style).lines() {
                 let (plain, moves) = visible(line);
-                // Only a full branch wider than the terminal may make a line wrap.
+                // A row wraps only when its state symbol and full branch cannot fit.
                 if width::display_width(&plain) > cols {
                     assert!(
-                        view.runs
-                            .iter()
-                            .filter_map(|r| r.branch.as_deref())
-                            .any(|branch| plain.contains(branch)
-                                && width::display_width(branch) > cols),
+                        view.runs.iter().any(|row| {
+                            let symbol = render::state_symbol(row.state, style.emoji);
+                            row.branch.as_deref().is_some_and(|branch| {
+                                plain.starts_with(symbol)
+                                    && plain.contains(branch)
+                                    && width::display_width(symbol)
+                                        + 1
+                                        + width::display_width(branch)
+                                        > cols
+                            })
+                        }),
                         "{cols}: {line:?}"
                     );
                 }
@@ -675,7 +681,7 @@ fn ascii_truncation_adds_only_ascii() {
             if width::display_width(line) > cols {
                 assert!(
                     line.contains("feat/long-synthetic-branch-name")
-                        && width::display_width("feat/long-synthetic-branch-name") > cols,
+                        && 2 + width::display_width("feat/long-synthetic-branch-name") > cols,
                     "{cols}: {line}"
                 );
             }
@@ -822,11 +828,36 @@ fn adversarial_requests_never_overflow_independent_counter() {
                     assert!(
                         conservative_cells(line) <= cols
                             || (line.contains("feat/324-support-existing")
-                                && conservative_cells("feat/324-support-existing") > cols),
+                                && (if style.emoji { 3 } else { 2 })
+                                    + conservative_cells("feat/324-support-existing")
+                                    > cols),
                         "{payload:?} at {cols}: {line:?} ({} cells)",
                         conservative_cells(line)
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_rows_keep_every_state_symbol_in_emoji_and_ascii() {
+    let view = snapshot();
+    for cols in 8..60 {
+        for style in [
+            PLAIN,
+            Style {
+                emoji: false,
+                ..PLAIN
+            },
+        ] {
+            let text = render::table(&view, cols, style);
+            for row in &view.runs {
+                let symbol = render::state_symbol(row.state, style.emoji);
+                assert!(
+                    text.lines().any(|line| line.starts_with(symbol)),
+                    "{cols} {symbol}: {text}"
+                );
             }
         }
     }
@@ -846,7 +877,7 @@ fn narrow_header_clock_and_status_stay_aligned() {
             assert!(
                 width::display_width(&plain) <= cols
                     || (plain.contains("feat/324-support-existing")
-                        && width::display_width("feat/324-support-existing") > cols)
+                        && 3 + width::display_width("feat/324-support-existing") > cols)
             );
             assert_eq!(header_moves.last(), moves.last(), "{cols}: {text:?}");
         }
@@ -900,7 +931,7 @@ fn row_numbers_and_long_labels_are_never_cut() {
             assert!(
                 width::display_width(line) <= cols
                     || (line.contains("feat/324-support-existing")
-                        && width::display_width("feat/324-support-existing") > cols),
+                        && 3 + width::display_width("feat/324-support-existing") > cols),
                 "{cols}: {line}"
             );
         }
@@ -915,9 +946,11 @@ fn full_branch_and_request_space() {
         for style in [PLAIN, STYLED] {
             let text = render::table(&view, cols, style);
             assert!(
-                text.lines().any(|line| visible(line)
-                    .0
-                    .contains("feature/a-very-long-synthetic-branch-name")),
+                text.lines().any(|line| {
+                    let plain = visible(line).0;
+                    plain.starts_with(render::state_symbol(view.runs[0].state, style.emoji))
+                        && plain.contains("feature/a-very-long-synthetic-branch-name")
+                }),
                 "{cols}: {text}"
             );
         }
