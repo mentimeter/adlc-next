@@ -14,8 +14,6 @@ fn scoped_related_contract_matches_typescript_pack() {
         json!(["pnpm", "--dir", "{dir}", "exec", "--"]),
         json!(["pnpm", "-C", "{dir}", "exec"]),
         json!(["pnpm", "-C", "{dir}", "exec", "--"]),
-        json!(["yarn", "--cwd", "{dir}", "exec"]),
-        json!(["yarn", "--cwd", "{dir}", "exec", "--"]),
     ] {
         assert!(
             pack["mutation"]["relatedPrefixes"]
@@ -25,10 +23,22 @@ fn scoped_related_contract_matches_typescript_pack() {
             "{prefix}"
         );
     }
+    for prefix in [
+        json!(["yarn", "--cwd", "{dir}", "exec"]),
+        json!(["yarn", "--cwd", "{dir}", "exec", "--"]),
+    ] {
+        assert!(
+            !pack["mutation"]["relatedPrefixes"]
+                .as_array()
+                .unwrap()
+                .contains(&prefix),
+            "{prefix}"
+        );
+    }
     for text in [
         "pnpm --dir <dir> exec",
         "pnpm -C <dir> exec",
-        "yarn --cwd <dir> exec",
+        "On Windows, the folder check always fails, so scoped forms run the selected command.",
         "file path relative to `<dir>`",
         "symbolic link",
         "mutant runs the selected command",

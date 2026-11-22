@@ -179,8 +179,6 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
         "./pnpm --dir packages/web exec --",
         "./pnpm -C packages/web exec",
         "./pnpm -C packages/web exec --",
-        "./yarn --cwd packages/web exec",
-        "./yarn --cwd packages/web exec --",
         "./pnpm --dir ./packages/web/ exec",
     ] {
         let command = format!("{prefix} vitest run");
@@ -224,6 +222,52 @@ fn scoped_related_prefixes_rewrite_the_file_and_keep_command_words() {
     assert_eq!(
         commands["packages/web/src/rows.ts"],
         "./vitest related packages/web/src/rows.ts --run --bail=1"
+    );
+}
+
+#[test]
+fn yarn_cwd_falls_back_to_the_selected_command() {
+    let scratch = scoped_fixture("related-yarn-cwd-fallback");
+    for command in [
+        "./yarn --cwd packages/web exec vitest run",
+        "./yarn --cwd packages/web exec -- vitest run",
+    ] {
+        let (commands, records) =
+            scoped_candidates(&scratch.path, command, "packages/web/src/rows.ts");
+        assert!(
+            commands.is_empty() && records.is_empty(),
+            "{command}: {commands:?} {records:?}"
+        );
+    }
+}
+
+#[test]
+fn scoped_related_falls_back_for_a_regular_file_folder() {
+    let scratch = scoped_fixture("related-file-folder");
+    fs::write(scratch.path.join("not-a-folder"), "data").unwrap();
+    let (commands, records) = scoped_candidates(
+        &scratch.path,
+        "./pnpm --dir not-a-folder exec vitest run",
+        "not-a-folder/rows.ts",
+    );
+    assert!(
+        commands.is_empty() && records.is_empty(),
+        "{commands:?} {records:?}"
+    );
+}
+
+#[test]
+fn scoped_related_falls_back_for_a_symlinked_parent() {
+    let scratch = scoped_fixture("related-symlink-parent");
+    std::os::unix::fs::symlink(scratch.path.join("packages"), scratch.path.join("alias")).unwrap();
+    let (commands, records) = scoped_candidates(
+        &scratch.path,
+        "./pnpm --dir alias/web exec vitest run",
+        "alias/web/src/rows.ts",
+    );
+    assert!(
+        commands.is_empty() && records.is_empty(),
+        "{commands:?} {records:?}"
     );
 }
 
