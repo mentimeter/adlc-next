@@ -1785,7 +1785,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 | Command | What it installs | Asks first |
 |---|---|---|
-| `adlc-next update` on a terminal | A release that the person picks from the three newest | Picker |
+| `adlc-next update` on a terminal | A release that the person picks from the three newest, or a branch typed in the picker | Picker |
 | `adlc-next update` without a terminal | The newest release | No |
 | `adlc-next update v<version>` | That release | No |
 | `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
@@ -1796,8 +1796,12 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 **Releases.**
 
-- The picker shows the tag, `stable` or `pre-release`, the publish date and an `(installed)` mark. Up and down move.
-  Enter installs. Escape or `q` cancels, and nothing changes.
+- The picker starts with `Pick a release:`. Each release row shows the tag, `stable` or `pre-release`, the publish
+  date and an `(installed)` mark. Up and down move. Enter installs. Escape, or `q` on a release row, cancels, and
+  nothing changes.
+- Below the releases, the `Build from a branch:` field takes a branch name. Down from the last release, or typing a
+  branch character on a release row, moves to it. Enter with a valid name continues as `adlc-next update <branch>`,
+  with its question. Enter with an empty or invalid name shows a hint and stays.
 - Update prefers the archive `adlc-next-<version>-<target>.tar.gz`, and accepts the raw `adlc-next-<version>-<target>`
   when a release has no archive. The archive must hold exactly one regular file, `adlc-next`.
 - A `SHA256SUMS` file of the release must list the download, and the download must match it.

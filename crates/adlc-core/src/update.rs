@@ -178,8 +178,9 @@ fn run(target: Target) -> Result<i32, Failure> {
             }
             let shown = &releases[..releases.len().min(PICKER_RELEASES)];
             match pick(shown, &installed)? {
-                Some(index) => install_release(&installed, &shown[index], terminal),
-                None => {
+                Pick::Release(index) => install_release(&installed, &shown[index], terminal),
+                Pick::Branch(branch) => install_branch(&installed, &branch, terminal),
+                Pick::Cancel => {
                     println!("Cancelled. Nothing changed.");
                     Ok(0)
                 }
@@ -643,50 +644,89 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Pick {
-    Chosen(usize),
+    Release(usize),
+    Branch(String),
     Cancel,
 }
 
-/// The picker's state, apart from the terminal.
+/// The picker's state, apart from the terminal. The rows are the releases, then a field for a branch name.
 pub(crate) struct Picker {
     pub index: usize,
-    len: usize,
+    releases: usize,
+    pub branch: String,
+    /// A hint under the rows, such as after Enter on an empty branch field.
+    pub hint: &'static str,
 }
 
 impl Picker {
-    pub(crate) fn new(len: usize) -> Self {
-        Self { index: 0, len }
+    pub(crate) fn new(releases: usize) -> Self {
+        Self {
+            index: 0,
+            releases,
+            branch: String::new(),
+            hint: "",
+        }
+    }
+
+    pub(crate) fn on_branch(&self) -> bool {
+        self.index == self.releases
+    }
+
+    /// Characters a branch name may hold, as `valid_branch` allows.
+    fn branch_char(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-')
     }
 
     pub(crate) fn handle(&mut self, key: Key) -> Option<Pick> {
+        self.hint = "";
+        if self.on_branch() {
+            match key {
+                Key::Up => self.index = self.index.saturating_sub(1),
+                Key::Backspace => {
+                    self.branch.pop();
+                }
+                Key::Char(c) if Self::branch_char(c) && self.branch.len() < 200 => {
+                    self.branch.push(c)
+                }
+                Key::Enter if build_info::valid_branch(&self.branch) => {
+                    return Some(Pick::Branch(self.branch.clone()));
+                }
+                Key::Enter => self.hint = "Type a branch name, such as main, then press Enter.",
+                Key::Escape | Key::Interrupt => return Some(Pick::Cancel),
+                _ => {}
+            }
+            return None;
+        }
         match key {
             Key::Up | Key::Char('k') => self.index = self.index.saturating_sub(1),
-            Key::Down | Key::Char('j') => {
-                if self.index + 1 < self.len {
-                    self.index += 1;
-                }
-            }
-            Key::Enter => return Some(Pick::Chosen(self.index)),
+            Key::Down | Key::Char('j') => self.index += 1,
+            Key::Enter => return Some(Pick::Release(self.index)),
             Key::Escape | Key::Interrupt | Key::Char('q' | 'Q') => return Some(Pick::Cancel),
+            // Typing on a release row starts a branch name.
+            Key::Char(c) if Self::branch_char(c) => {
+                self.index = self.releases;
+                self.branch.push(c);
+            }
             _ => {}
         }
         None
     }
 }
 
-/// One picker row per release: tag, kind, publish date and the installed mark.
+/// The picker's rows: one per release with its tag, kind, publish date and the installed mark, a blank line,
+/// the branch field, and the hint line. The count stays the same, so a redraw can move up over them.
 pub(crate) fn picker_rows(
     releases: &[Release],
     installed: Option<&str>,
-    selected: usize,
+    picker: &Picker,
     zone: &jiff::tz::TimeZone,
 ) -> Vec<String> {
     let width = releases.iter().map(|r| r.tag.len()).max().unwrap_or(0);
-    releases
+    let mut rows: Vec<String> = releases
         .iter()
         .enumerate()
         .map(|(index, release)| {
-            let marker = if index == selected { ">" } else { " " };
+            let marker = if index == picker.index { ">" } else { " " };
             let kind = if release.prerelease {
                 "pre-release"
             } else {
@@ -703,11 +743,23 @@ pub(crate) fn picker_rows(
             };
             format!("{marker} {:width$}  {kind:<11}  {date}{mark}", release.tag)
         })
-        .collect()
+        .collect();
+    rows.push(String::new());
+    let (marker, cursor) = if picker.on_branch() {
+        (">", "_")
+    } else {
+        (" ", "")
+    };
+    rows.push(format!(
+        "{marker} Build from a branch: {}{cursor}",
+        picker.branch
+    ));
+    rows.push(picker.hint.to_owned());
+    rows
 }
 
 #[cfg(unix)]
-fn pick(releases: &[Release], installed: &Installed) -> Result<Option<usize>, Failure> {
+fn pick(releases: &[Release], installed: &Installed) -> Result<Pick, Failure> {
     use crate::dashboard::keys::Decoder;
     use std::io::Read;
     let failure = |error: io::Error| {
@@ -721,8 +773,8 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Option<usize>, Fa
     let installed = installed.release.then_some(installed.version);
     let mut picker = Picker::new(releases.len());
     let mut out = io::stdout().lock();
-    let draw = |out: &mut io::StdoutLock<'_>, index: usize, again: bool| -> io::Result<()> {
-        let rows = picker_rows(releases, installed, index, &zone);
+    let draw = |out: &mut io::StdoutLock<'_>, picker: &Picker, again: bool| -> io::Result<()> {
+        let rows = picker_rows(releases, installed, picker, &zone);
         if again {
             write!(out, "\x1b[{}A", rows.len())?;
         }
@@ -732,11 +784,8 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Option<usize>, Fa
         out.flush()
     };
     (|| {
-        write!(
-            out,
-            "Pick a release: Up and Down move, Enter installs, Esc or q cancels.\r\n\x1b[?25l"
-        )?;
-        draw(&mut out, 0, false)
+        write!(out, "Pick a release:\r\n\x1b[?25l")?;
+        draw(&mut out, &picker, false)
     })()
     .map_err(failure)?;
     let mut decoder = Decoder::default();
@@ -757,10 +806,9 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Option<usize>, Fa
             }
         }
         match done {
-            Some(Pick::Chosen(index)) => break Ok(Some(index)),
-            Some(Pick::Cancel) => break Ok(None),
+            Some(pick) => break Ok(pick),
             None => {
-                if let Err(error) = draw(&mut out, picker.index, true) {
+                if let Err(error) = draw(&mut out, &picker, true) {
                     break Err(failure(error));
                 }
             }
@@ -773,7 +821,7 @@ fn pick(releases: &[Release], installed: &Installed) -> Result<Option<usize>, Fa
 }
 
 #[cfg(not(unix))]
-fn pick(_releases: &[Release], _installed: &Installed) -> Result<Option<usize>, Failure> {
+fn pick(_releases: &[Release], _installed: &Installed) -> Result<Pick, Failure> {
     Err(Failure::new(
         "The release picker needs a Unix terminal.",
         "Run adlc-next update v<version> to install a named release instead.",
@@ -1112,14 +1160,47 @@ mod tests {
         assert_eq!(picker.index, 0);
         assert_eq!(picker.handle(Key::Down), None);
         assert_eq!(picker.handle(Key::Char('j')), None);
-        assert_eq!(picker.handle(Key::Down), None);
         assert_eq!(picker.index, 2);
         assert_eq!(picker.handle(Key::Char('k')), None);
-        assert_eq!(picker.handle(Key::Enter), Some(Pick::Chosen(1)));
+        assert_eq!(picker.handle(Key::Enter), Some(Pick::Release(1)));
         for cancel in [Key::Escape, Key::Interrupt, Key::Char('q'), Key::Char('Q')] {
             assert_eq!(Picker::new(3).handle(cancel), Some(Pick::Cancel));
         }
-        assert_eq!(Picker::new(3).handle(Key::Char('x')), None);
+    }
+
+    #[test]
+    fn the_branch_field_takes_a_name_below_the_releases() {
+        let mut picker = Picker::new(2);
+        for _ in 0..5 {
+            picker.handle(Key::Down);
+        }
+        assert!(picker.on_branch());
+        assert_eq!(picker.handle(Key::Enter), None);
+        assert!(!picker.hint.is_empty());
+        for c in "feat/q-1 x".chars() {
+            picker.handle(Key::Char(c));
+        }
+        // On the field, q and j type letters; a space is not a branch character.
+        assert_eq!(picker.branch, "feat/q-1x");
+        assert!(picker.hint.is_empty());
+        picker.handle(Key::Backspace);
+        assert_eq!(
+            picker.handle(Key::Enter),
+            Some(Pick::Branch("feat/q-1".into()))
+        );
+        picker.handle(Key::Up);
+        assert_eq!(picker.index, 1);
+        assert_eq!(picker.handle(Key::Enter), Some(Pick::Release(1)));
+        let mut typing = Picker::new(3);
+        typing.handle(Key::Char('m'));
+        assert!(typing.on_branch());
+        assert_eq!(typing.branch, "m");
+        assert_eq!(typing.handle(Key::Escape), Some(Pick::Cancel));
+        let mut invalid = Picker::new(1);
+        for c in "a..b".chars() {
+            invalid.handle(Key::Char(c));
+        }
+        assert_eq!(invalid.handle(Key::Enter), None);
     }
 
     #[test]
@@ -1131,13 +1212,16 @@ mod tests {
             published,
             assets: vec![],
         };
+        let releases = [
+            release("v0.2.0", false, Some(1_795_375_982)),
+            release("v0.1.0-alpha.6", true, Some(1_795_375_982 - 86_400)),
+        ];
+        let mut picker = Picker::new(2);
+        picker.handle(Key::Down);
         let rows = picker_rows(
-            &[
-                release("v0.2.0", false, Some(1_795_375_982)),
-                release("v0.1.0-alpha.6", true, Some(1_795_375_982 - 86_400)),
-            ],
+            &releases,
             Some("0.1.0-alpha.6"),
-            1,
+            &picker,
             &jiff::tz::TimeZone::UTC,
         );
         assert_eq!(
@@ -1145,8 +1229,18 @@ mod tests {
             [
                 "  v0.2.0          stable       2026-11-22",
                 "> v0.1.0-alpha.6  pre-release  2026-11-21  (installed)",
+                "",
+                "  Build from a branch: ",
+                "",
             ]
         );
+        picker.handle(Key::Down);
+        for c in "main".chars() {
+            picker.handle(Key::Char(c));
+        }
+        let rows = picker_rows(&releases, None, &picker, &jiff::tz::TimeZone::UTC);
+        assert_eq!(rows[0], "  v0.2.0          stable       2026-11-22");
+        assert_eq!(rows[3], "> Build from a branch: main_");
     }
 
     #[test]
