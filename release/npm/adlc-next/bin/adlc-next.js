@@ -5,14 +5,17 @@ const { spawn } = require('node:child_process');
 const { constants } = require('node:os');
 const supported = {
   'darwin-arm64': '@mentimeter/adlc-next-darwin-arm64',
-  'darwin-x64': '@mentimeter/adlc-next-darwin-x64',
   'linux-arm64': '@mentimeter/adlc-next-linux-arm64',
   'linux-x64': '@mentimeter/adlc-next-linux-x64',
 };
 const platform = `${process.platform}-${process.arch}`;
 const name = supported[platform];
 if (!name) {
-  console.error(`adlc-next: unsupported platform ${platform}. Use macOS or Linux on arm64 or x64.`);
+  if (platform === 'darwin-x64') {
+    console.error('adlc-next: unsupported platform darwin-x64. Intel Macs are not supported. On Apple silicon, use arm64 Node instead of x64 Node under Rosetta.');
+  } else {
+    console.error(`adlc-next: unsupported platform ${platform}. Use macOS on arm64 or Linux on arm64 or x64.`);
+  }
   process.exit(1);
 }
 

@@ -12,7 +12,7 @@ import vm from 'node:vm';
 const launcher = fileURLToPath(new URL('../adlc-next/bin/adlc-next.js', import.meta.url));
 
 for (const platform of ['darwin', 'linux']) {
-  for (const arch of ['arm64', 'x64']) {
+  for (const arch of platform === 'darwin' ? ['arm64'] : ['arm64', 'x64']) {
     test(`maps ${platform}-${arch} to its platform package`, () => {
       let resolved;
       let spawned;
@@ -32,6 +32,26 @@ for (const platform of ['darwin', 'linux']) {
     });
   }
 }
+
+test('macOS x64 Node on Intel or Rosetta refuses before package resolution', () => {
+  let code;
+  let error = '';
+  let resolved = false;
+  const require = Object.assign((name) => name === 'node:os' ? { constants } : {}, {
+    resolve: () => { resolved = true; throw new Error('unexpected resolution'); },
+  });
+  assert.throws(() => vm.runInNewContext(readFileSync(launcher, 'utf8'), {
+    require,
+    process: { platform: 'darwin', arch: 'x64', exit: (value) => { code = value; throw new Error('exit'); } },
+    console: { error: (text) => { error += text; } },
+  }), /exit/);
+  assert.equal(code, 1);
+  assert.equal(resolved, false);
+  assert.match(error, /unsupported.*darwin-x64/i);
+  assert.match(error, /Intel/i);
+  assert.match(error, /Rosetta/i);
+  assert.match(error, /arm64.*Node/i);
+});
 
 test('unsupported platform names the next action', () => {
   let code;
