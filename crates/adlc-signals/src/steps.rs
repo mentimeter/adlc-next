@@ -15,6 +15,21 @@ pub const ORDER: &[&str] = &[
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
+/// The fixed phase number that people see for a step, whatever steps the run skips.
+/// People learn these numbers, so never renumber a phase. Phase 0 is the request and
+/// phase 6 the certificate; neither is a step.
+pub fn phase(step: &str) -> Option<u8> {
+    match step {
+        "plan" | "questions" | "premortem" => Some(1),
+        "plan-approval" => Some(2),
+        "test-first" | "base-proof" => Some(3),
+        "minimal" | "build" => Some(4),
+        "static-checks" | "mutation" | "review" | "second-opinion" => Some(5),
+        "pull-request" => Some(7),
+        _ => None,
+    }
+}
+
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
     step == "build" || post_build(step)
