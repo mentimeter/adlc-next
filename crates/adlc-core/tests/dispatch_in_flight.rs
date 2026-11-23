@@ -601,3 +601,578 @@ fn child_call_without_holder_dispatch_keeps_turn_end_nudges() {
     let reply = f.ask("holder", "done", json!({}));
     assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
 }
+
+const TIMEOUT_MS: u64 = 10 * 60_000;
+const FIVE_MIN: u64 = 5 * 60_000;
+/// The longest wake: the 10 minute timeout, and a second of margin.
+const MAX_WAKE_MS: u64 = TIMEOUT_MS + 1_000;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+// #569: a child tool call refreshes the record's expiry. A wake that a holder
+// turn end scheduled for the earlier expiry can then run while the child still
+// works. It must not leave the run without a timer.
+impl Fixture {
+    /// Makes the record look as if the child's last tool call was `ago` ms
+    /// ago, and returns that time.
+    fn age(&self, ago: u64) -> u64 {
+        let seen = now_ms() - ago;
+        self.set_last_seen(seen);
+        seen
+    }
+
+    fn set_last_seen(&self, seen: u64) {
+        let path = self.dir.join("dispatch.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record["lastSeen"] = json!(seen);
+        fs::write(path, record.to_string()).unwrap();
+    }
+
+    fn last_seen(&self) -> u64 {
+        let record: Value =
+            serde_json::from_slice(&fs::read(self.dir.join("dispatch.json")).unwrap()).unwrap();
+        record["lastSeen"].as_u64().unwrap()
+    }
+
+    /// The holder dispatches, the child works, and the holder's turn ends. Then
+    /// the first expiry is almost due, and a child tool call refreshes it.
+    fn running_with_a_refreshed_expiry(role: &str) -> Self {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        let turn = f.ask("holder", "turn-ended", json!({}));
+        assert!(turn["wakeAfterMs"].is_u64(), "{turn}");
+        f.age(FIVE_MIN);
+        let aged = f.last_seen();
+        f.tool("child", Some("holder"), "read");
+        assert!(f.last_seen() > aged, "the child call did not refresh");
+        f
+    }
+}
+
+#[test]
+fn early_wake_while_child_runs_rearms_for_the_refreshed_expiry() {
+    for role in ["planner", "builder"] {
+        let f = Fixture::running_with_a_refreshed_expiry(role);
+        for _ in 0..2 {
+            let early = f.ask("holder", "turn-ended", json!({"wake":true}));
+            assert!(early["nudge"].is_null(), "{role}: {early}");
+            let wake = early["wakeAfterMs"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("{role}: no new wake, so no timer is left: {early}"));
+            assert!(
+                wake > 9 * 60_000 && wake <= 10 * 60_000 + 1_000,
+                "{role}: {early}"
+            );
+            f.age(FIVE_MIN);
+            f.tool("child", Some("holder"), "read");
+        }
+        f.expire();
+        let woken = f.ask("holder", "turn-ended", json!({"wake":true}));
+        assert!(
+            woken["nudge"]
+                .as_str()
+                .is_some_and(|nudge| nudge.starts_with(&format!("The open step is `{}`.", f.step))),
+            "{role}: {woken}"
+        );
+    }
+}
+
+#[test]
+fn early_wake_while_child_runs_spends_nothing_and_does_not_redispatch() {
+    for role in ["planner", "builder"] {
+        let f = Fixture::running_with_a_refreshed_expiry(role);
+        let early = f.ask("holder", "turn-ended", json!({"wake":true}));
+        assert!(early["nudge"].is_null(), "{role}: {early}");
+        assert!(
+            early.get("dispatch").is_none_or(Value::is_null),
+            "{role}: {early}"
+        );
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert!(st.nudges.is_empty(), "{role}: {:?}", st.nudges);
+        assert!(st.flail.is_empty(), "{role}: {:?}", st.flail);
+        let record: Value =
+            serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+        assert_eq!(record["child"], "child", "{role}: {record}");
+        f.waiting(&f.ask("holder", "next", json!({})), role);
+    }
+}
+
+impl Fixture {
+    fn edit_record(&self, change: impl FnOnce(&mut Value)) {
+        let path = self.dir.join("dispatch.json");
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        change(&mut record);
+        fs::write(path, record.to_string()).unwrap();
+    }
+
+    /// An early wake must be silent and leave no count, try or dispatch.
+    fn assert_silent_wake(&self, label: &str, wake: &Value) {
+        assert!(wake["nudge"].is_null(), "{label}: {wake}");
+        assert!(
+            wake.get("dispatch").is_none_or(Value::is_null),
+            "{label}: {wake}"
+        );
+        let repo = git::discover(&self.path).unwrap();
+        let st = state::load(&repo.common_dir, &self.run).unwrap();
+        assert!(st.nudges.is_empty(), "{label}: {:?}", st.nudges);
+        assert!(st.flail.is_empty(), "{label}: {:?}", st.flail);
+        assert_eq!(st.status, state::RunStatus::Open, "{label}");
+    }
+}
+
+#[test]
+fn early_wake_rearms_only_for_the_holders_live_record_of_the_open_step() {
+    type Change = fn(&mut Value);
+    let cases: [(&str, Change); 3] = [
+        ("another holder", |record| record["holder"] = json!("other")),
+        ("another step", |record| record["step"] = json!("other")),
+        ("another open index", |record| record["open"] = json!(99)),
+    ];
+    for (label, change) in cases {
+        let f = Fixture::running_with_a_refreshed_expiry("planner");
+        f.edit_record(change);
+        let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
+        f.assert_silent_wake(label, &wake);
+        assert!(wake.get("wakeAfterMs").is_none(), "{label}: {wake}");
+    }
+    let f = Fixture::running_with_a_refreshed_expiry("planner");
+    let wake = f.ask("stranger", "turn-ended", json!({"wake":true}));
+    f.assert_silent_wake("another session", &wake);
+    assert!(wake.get("wakeAfterMs").is_none(), "{wake}");
+}
+
+#[test]
+fn early_wake_while_the_run_waits_for_the_owner_does_not_rearm() {
+    let f = Fixture::running_with_a_refreshed_expiry("planner");
+    let repo = git::discover(&f.path).unwrap();
+    let mut st = state::load(&repo.common_dir, &f.run).unwrap();
+    st.waiting_for = state::WaitingFor::Owner;
+    state::save_atomic(&f.dir, &st).unwrap();
+    let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
+    f.assert_silent_wake("owner wait", &wake);
+    assert!(wake.get("wakeAfterMs").is_none(), "{wake}");
+}
+
+#[test]
+fn early_wake_rearms_from_the_record_without_the_holder_file() {
+    let f = Fixture::running_with_a_refreshed_expiry("planner");
+    fs::remove_file(f.dir.join("dispatch-holder")).unwrap();
+    let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
+    f.assert_silent_wake("no holder file", &wake);
+    assert!(wake["wakeAfterMs"].is_u64(), "{wake}");
+}
+
+#[test]
+fn a_wake_is_set_for_the_time_that_remains() {
+    for scheduled in [true, false] {
+        let f = Fixture::running_with_a_refreshed_expiry("planner");
+        let seen = f.age(FIVE_MIN);
+        let before = now_ms();
+        let wake = f.ask("holder", "turn-ended", json!({"wake":scheduled}));
+        let after = now_ms();
+        f.assert_silent_wake("remaining time", &wake);
+        let ms = wake["wakeAfterMs"].as_u64().expect("a wake");
+        let expires = seen + TIMEOUT_MS;
+        assert!(
+            (expires - after + 1_000..=expires - before + 1_000).contains(&ms),
+            "scheduled {scheduled}: {wake}"
+        );
+    }
+}
+
+#[test]
+fn a_future_record_never_schedules_a_wake_past_the_timeout() {
+    for (label, seen) in [
+        ("30 days ahead", now_ms() + 30 * 24 * 3_600_000),
+        ("u64 maximum", u64::MAX),
+    ] {
+        for scheduled in [true, false] {
+            let f = Fixture::running_with_a_refreshed_expiry("planner");
+            f.set_last_seen(seen);
+            let wake = f.ask("holder", "turn-ended", json!({"wake":scheduled}));
+            f.assert_silent_wake(label, &wake);
+            assert_eq!(
+                wake["wakeAfterMs"].as_u64(),
+                Some(MAX_WAKE_MS),
+                "{label}, scheduled {scheduled}: {wake}"
+            );
+            assert_eq!(f.last_seen(), seen, "{label}: liveness is unchanged");
+            let record: Value =
+                serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+            assert_eq!(record["child"], "child", "{label}: {record}");
+        }
+    }
+}
+
+#[test]
+fn wake_after_expiry_nudges_with_a_warning_and_never_redispatches() {
+    for role in ["planner", "builder"] {
+        let f = Fixture::running_with_a_refreshed_expiry(role);
+        f.age(10 * 60_000 + 1_000);
+        let woken = f.ask("holder", "turn-ended", json!({"wake":true}));
+        let nudge = woken["nudge"].as_str().expect("a nudge");
+        assert!(
+            nudge.starts_with(&format!("The open step is `{}`.", f.step)),
+            "{role}: {woken}"
+        );
+        assert!(
+            nudge.contains(&format!(
+                "The {role} for this step made no tool call for 10 minutes."
+            )) && nudge.contains("It may still be running.")
+                && nudge.contains("Do not dispatch another one unless you know it has stopped."),
+            "{role}: {woken}"
+        );
+        assert!(woken.get("wakeAfterMs").is_none(), "{role}: {woken}");
+        assert!(
+            woken.get("dispatch").is_none_or(Value::is_null),
+            "{role}: {woken}"
+        );
+        let record: Value =
+            serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+        assert_eq!(record["child"], "child", "{role}: {record}");
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.nudges.get(f.step), Some(&1), "{role}");
+        assert!(st.flail.is_empty(), "{role}");
+    }
+}
+
+#[test]
+fn away_wake_keeps_its_own_timer_beside_a_live_dispatch_record() {
+    let (mut model, run, _) = support::planning::waiting_away("rearm-away", "5m");
+    let run_dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let st: Value = serde_json::from_slice(&fs::read(run_dir.join("state.json")).unwrap()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    fs::write(
+        run_dir.join("dispatch.json"),
+        json!({"step":"questions","open":st["open"],"role":"planner","holder":"s-1",
+            "offeredAt":now,"startedAt":now,"child":"child","lastSeen":now})
+        .to_string(),
+    )
+    .unwrap();
+    let wake = model.one(support::model::Call::send_with(
+        "turn-ended",
+        json!({"wake":true}),
+    ));
+    assert!(wake["nudge"].is_null(), "{wake}");
+    let ms = wake["wakeAfterMs"].as_u64().expect("the away timer");
+    assert!(
+        ms <= 300_000,
+        "the away timer, not the dispatch timer: {wake}"
+    );
+}
+
+impl Fixture {
+    /// Three unscheduled nudges are spent first. Then the holder dispatches, the
+    /// child works, and the holder's turn end schedules a wake. The record then
+    /// expires, and the scheduled wake runs.
+    fn spent_nudges_then_an_expired_wake(role: &str) -> (Self, Value) {
+        let (f, _) = Fixture::new(role);
+        for _ in 0..3 {
+            let reply = f.ask("holder", "turn-ended", json!({}));
+            assert!(reply["nudge"].is_string(), "{reply}");
+        }
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        let live = f.ask("holder", "turn-ended", json!({}));
+        assert!(live["nudge"].is_null(), "{live}");
+        assert!(live["wakeAfterMs"].is_u64(), "{live}");
+        f.expire();
+        let woken = f.ask("holder", "turn-ended", json!({"wake":true}));
+        (f, woken)
+    }
+}
+
+#[test]
+fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
+    for role in ["planner", "builder"] {
+        let (f, woken) = Fixture::spent_nudges_then_an_expired_wake(role);
+        let id = format!("handover-{}", f.step);
+        assert_eq!(
+            woken["nudge"],
+            format!("Call adlc_next with action next to see the owner question `{id}`."),
+            "{role}: {woken}"
+        );
+        assert!(
+            woken.get("dispatch").is_none_or(Value::is_null),
+            "{role}: {woken}"
+        );
+        assert!(woken.get("wakeAfterMs").is_none(), "{role}: {woken}");
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.waiting_for, state::WaitingFor::Owner, "{role}");
+        assert_eq!(st.questions.len(), 1, "{role}");
+        assert_eq!(st.questions[0].id, id, "{role}");
+        assert_eq!(st.questions[0].options, ["retry", "stop"], "{role}");
+        assert!(st.answers.is_empty(), "{role}: no answer is recorded");
+        assert_eq!(st.nudges.get(f.step), Some(&3), "{role}: no nudge or try");
+        assert!(st.flail.is_empty(), "{role}");
+        assert_eq!(
+            st.status,
+            state::RunStatus::Open,
+            "{role}: the run is not stopped"
+        );
+        let record: Value =
+            serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+        assert_eq!(record["child"], "child", "{role}: the child is not cleared");
+        assert_eq!(record["holder"], "holder", "{role}: {record}");
+        let again = f.ask("holder", "turn-ended", json!({"wake":true}));
+        assert!(again["nudge"].is_null(), "{role}: {again}");
+        assert!(again.get("wakeAfterMs").is_none(), "{role}: {again}");
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.questions.len(), 1, "{role}");
+        assert!(st.answers.is_empty(), "{role}");
+    }
+}
+
+fn plain_handover(step: &str) -> String {
+    format!(
+        "The agent ended its turn at step `{step}` after 3 reminders without calling done. Reply retry to give the agent 3 more reminders, or stop to end the run."
+    )
+}
+
+/// What the owner reads after the usual question when the holder's own record
+/// for the step has expired.
+fn expiry_warning(role: &str) -> String {
+    format!(
+        "\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\n- If you reply `retry`, the next packet can offer to dispatch that {role} again.\n- If you reply `stop`, the run ends, but the core does not stop a {role} that is still running."
+    )
+}
+
+/// The whole question when the holder's own record has expired. Every line is
+/// short, so that a reader that wraps or truncates long lines still shows it.
+fn warned_handover(step: &str, role: &str) -> String {
+    format!(
+        "The agent ended its turn at step `{step}` after 3 reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent 3 more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
+    )
+}
+
+impl Fixture {
+    fn question_text(&self) -> String {
+        let repo = git::discover(&self.path).unwrap();
+        let st = state::load(&repo.common_dir, &self.run).unwrap();
+        assert_eq!(st.questions.len(), 1, "{:?}", st.questions);
+        st.questions[0].text.clone()
+    }
+}
+
+#[test]
+fn expired_wake_handover_tells_the_owner_the_child_may_still_be_running() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::spent_nudges_then_an_expired_wake(role);
+        assert_eq!(f.question_text(), warned_handover(f.step, role), "{role}");
+    }
+}
+
+#[test]
+fn every_line_of_the_expired_spent_nudge_question_is_short() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::spent_nudges_then_an_expired_wake(role);
+        let text = f.question_text();
+        assert!(text.contains("may still be running"), "{role}: {text:?}");
+        for line in text.lines() {
+            assert!(
+                line.chars().count() <= 120,
+                "{role}: {} chars: {line}",
+                line.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn handover_text_is_unchanged_without_a_matching_expired_record() {
+    type Change = fn(&mut Value);
+    let cases: [(&str, Change); 3] = [
+        ("another holder", |record| record["holder"] = json!("other")),
+        ("another step", |record| record["step"] = json!("other")),
+        ("another open index", |record| record["open"] = json!(99)),
+    ];
+    for (label, change) in cases {
+        let (f, _) = Fixture::new("planner");
+        for _ in 0..3 {
+            f.ask("holder", "turn-ended", json!({}));
+        }
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        f.expire();
+        f.edit_record(change);
+        let reply = f.ask("holder", "turn-ended", json!({}));
+        assert!(reply["nudge"].is_string(), "{label}: {reply}");
+        assert_eq!(f.question_text(), plain_handover(f.step), "{label}");
+    }
+    let (f, _) = Fixture::new("planner");
+    for _ in 0..3 {
+        f.ask("holder", "turn-ended", json!({}));
+    }
+    fs::remove_file(f.dir.join("dispatch.json")).ok();
+    let reply = f.ask("holder", "turn-ended", json!({}));
+    assert!(reply["nudge"].is_string(), "{reply}");
+    assert_eq!(f.question_text(), plain_handover(f.step), "no record");
+}
+
+#[test]
+fn live_record_stays_silent_and_another_holders_expired_record_opens_no_handover_on_a_wake() {
+    let (f, _) = Fixture::new("planner");
+    for _ in 0..3 {
+        f.ask("holder", "turn-ended", json!({}));
+    }
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let live = f.ask("holder", "turn-ended", json!({}));
+    assert!(live["nudge"].is_null(), "{live}");
+    f.expire();
+    f.edit_record(|record| record["holder"] = json!("other"));
+    let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
+    f.assert_no_new_question("another holder's wake", &wake);
+}
+
+impl Fixture {
+    fn assert_no_new_question(&self, label: &str, reply: &Value) {
+        assert!(reply["nudge"].is_null(), "{label}: {reply}");
+        let repo = git::discover(&self.path).unwrap();
+        let st = state::load(&repo.common_dir, &self.run).unwrap();
+        assert!(st.questions.is_empty(), "{label}: {:?}", st.questions);
+        assert_eq!(st.waiting_for, state::WaitingFor::Agent, "{label}");
+    }
+}
+
+#[test]
+fn owner_retry_after_the_warned_handover_clears_reminders_and_may_offer_the_role_again() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::spent_nudges_then_an_expired_wake(role);
+        let id = format!("handover-{}", f.step);
+        let reply = f.ask("holder", "answer", json!({"question":id,"text":"retry"}));
+        assert_eq!(reply["ok"], true, "{role}: {reply}");
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert!(st.questions.is_empty(), "{role}");
+        assert_eq!(st.waiting_for, state::WaitingFor::Agent, "{role}");
+        assert!(!st.nudges.contains_key(f.step), "{role}: {:?}", st.nudges);
+        assert_eq!(st.answers.len(), 1, "{role}");
+        assert_eq!(st.answers[0].text, "retry", "{role}");
+        assert_eq!(reply["dispatch"]["role"], role, "{role}: {reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with(&format!(
+                "The earlier {role} made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again."
+            )),
+            "{role}: {reply}"
+        );
+    }
+}
+
+#[test]
+fn owner_stop_after_the_warned_handover_stops_the_run_and_dispatches_nothing() {
+    let (f, _) = Fixture::spent_nudges_then_an_expired_wake("builder");
+    let id = format!("handover-{}", f.step);
+    let before = fs::read(f.dir.join("dispatch.json")).unwrap();
+    let reply = f.ask("holder", "answer", json!({"question":id,"text":"stop"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.get("dispatch").is_none_or(Value::is_null), "{reply}");
+    let repo = git::discover(&f.path).unwrap();
+    let st = state::load(&repo.common_dir, &f.run).unwrap();
+    assert_eq!(st.status, state::RunStatus::Stopped);
+    assert_eq!(fs::read(f.dir.join("dispatch.json")).unwrap(), before);
+}
+
+impl Fixture {
+    /// Two counted refusals, then a dispatch whose record expires (or does not
+    /// exist). The holder's next turn end counts the saved refusal as the
+    /// third try. Returns the owner question text and its options.
+    fn refusal_handover(expired: bool, change: Option<fn(&mut Value)>) -> (String, Vec<String>) {
+        let (f, _) = Fixture::new("planner");
+        fs::write(f.path.join("refuse"), "no work").unwrap();
+        for _ in 0..2 {
+            let refused = f.ask("holder", "done", json!({}));
+            assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        }
+        if expired {
+            f.tool("holder", None, "subagent");
+            f.tool("child", Some("holder"), "read");
+            let live = f.ask("holder", "turn-ended", json!({}));
+            assert!(live["nudge"].is_null(), "{live}");
+            f.expire();
+            if let Some(change) = change {
+                f.edit_record(change);
+            }
+        }
+        let reply = f.ask("holder", "turn-ended", json!({}));
+        assert_eq!(
+            reply["nudge"],
+            format!(
+                "Call adlc_next with action next to see the owner question `handover-{}`.",
+                f.step
+            ),
+            "{reply}"
+        );
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.flail.get(f.step), Some(&3));
+        assert_eq!(st.questions.len(), 1);
+        (
+            st.questions[0].text.clone(),
+            st.questions[0].options.clone(),
+        )
+    }
+}
+
+#[test]
+fn a_counted_refusal_handover_warns_only_for_a_matching_expired_record() {
+    let (plain, options) = Fixture::refusal_handover(false, None);
+    assert_eq!(options, ["retry", "stop"]);
+    assert!(!plain.contains("may still be running"), "{plain}");
+    let (warned, options) = Fixture::refusal_handover(true, None);
+    assert_eq!(options, ["retry", "stop"]);
+    assert_eq!(warned, format!("{plain}{}", expiry_warning("planner")));
+    // Only the appended note is checked. The usual refusal text is not.
+    for line in expiry_warning("planner").lines() {
+        assert!(line.chars().count() <= 120, "{} chars: {line}", line.len());
+    }
+    type Change = fn(&mut Value);
+    let cases: [(&str, Change); 3] = [
+        ("another holder", |record| record["holder"] = json!("other")),
+        ("another step", |record| record["step"] = json!("other")),
+        ("another open index", |record| record["open"] = json!(99)),
+    ];
+    for (label, change) in cases {
+        let (text, options) = Fixture::refusal_handover(true, Some(change));
+        assert_eq!(options, ["retry", "stop"], "{label}");
+        assert_eq!(text, plain, "{label}");
+    }
+}
+
+#[test]
+fn an_unscheduled_turn_end_after_expiry_nudges_with_the_warning() {
+    for role in ["planner", "builder"] {
+        let f = Fixture::running_with_a_refreshed_expiry(role);
+        f.age(TIMEOUT_MS + 1_000);
+        let reply = f.ask("holder", "turn-ended", json!({}));
+        let nudge = reply["nudge"].as_str().expect("a nudge");
+        assert!(
+            nudge.starts_with(&format!("The open step is `{}`.", f.step)),
+            "{role}: {reply}"
+        );
+        assert!(
+            nudge.contains(&format!(
+                "The {role} for this step made no tool call for 10 minutes. It may still be running. Do not dispatch another one unless you know it has stopped."
+            )),
+            "{role}: {reply}"
+        );
+        assert!(
+            reply.get("dispatch").is_none_or(Value::is_null),
+            "{role}: {reply}"
+        );
+        assert!(reply.get("wakeAfterMs").is_none(), "{role}: {reply}");
+    }
+}
