@@ -240,6 +240,89 @@ fn planning_dirty_handover_contract() {
     );
 }
 
+/// Contract 7.2: a plan-rules refusal with only new problems adds no try, at
+/// most three times for each step. The handover lists each problem with its fix.
+#[test]
+fn new_plan_problems_add_no_try_contract() {
+    let Some(bin) = core::bin_or_skip("new_plan_problems_add_no_try_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    let done_without = |serve: &mut Serve, id: &mut u32, heading: &str| {
+        let start = spec.find(heading).unwrap();
+        let end = start + spec[start..].find("\n\n").unwrap() + 2;
+        std::fs::write(
+            change.join("spec.md"),
+            format!("{}{}", &spec[..start], &spec[end..]),
+        )
+        .unwrap();
+        let reply = ask(serve, id, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let count = ask(serve, id, "status", json!({}))["flail"]["count"].clone();
+        (reply, count)
+    };
+    for heading in ["## Intent", "## Out of scope", "## Done when"] {
+        let (reply, count) = done_without(&mut serve, &mut id, heading);
+        assert_eq!(count, 0, "{reply}");
+    }
+    let (first, count) = done_without(&mut serve, &mut id, "---");
+    assert_eq!(count, 1, "{first}");
+    let mut last = Value::Null;
+    for expected in [2, 3] {
+        let (reply, count) = done_without(&mut serve, &mut id, "---");
+        assert_eq!(count, expected, "{reply}");
+        last = reply;
+    }
+    let packet = ask(&mut serve, &mut id, "next", json!({}));
+    let question = &packet["questions"][0];
+    assert_eq!(question["id"], "handover-plan", "{packet}");
+    let text = question["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "The agent could not finish step `plan` after 3 tries.\n\n- {}\n  Fix: {}\n\n\
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run.",
+            first["refusal"]["message"].as_str().unwrap(),
+            first["refusal"]["next"].as_str().unwrap()
+        )
+    );
+    assert!(last["refusal"]["next"].as_str().unwrap().contains(text));
+    let answer = ask(
+        &mut serve,
+        &mut id,
+        "answer",
+        json!({"question":"handover-plan","text":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let (reply, count) = done_without(&mut serve, &mut id, "## Intent");
+    assert_eq!(count, 0, "{reply}");
+}
+
 /// Contract 7.2: a counted turn does not make the next dirty refusal free.
 #[test]
 fn planning_dirty_turn_handover_contract() {
@@ -371,9 +454,13 @@ fn running_child_turn_end_contract() {
             Duration::from_secs(10),
         )
         .unwrap();
-    let counted = ask(&mut serve, &mut id, "done", json!({}));
-    assert_eq!(counted["refusal"]["code"], "not-ready", "{counted}");
-    assert_eq!(flail(&mut serve, &mut id), 1);
+    // The first counted plan refusal has only new problems, so it adds no
+    // try. The same problems again add one.
+    for count in [0, 1] {
+        let counted = ask(&mut serve, &mut id, "done", json!({}));
+        assert_eq!(counted["refusal"]["code"], "not-ready", "{counted}");
+        assert_eq!(flail(&mut serve, &mut id), count);
+    }
 }
 
 /// Contract 7.2 (#501): a number picks a planner option, and an unclear reply asks again.

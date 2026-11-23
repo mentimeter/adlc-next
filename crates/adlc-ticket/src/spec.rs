@@ -127,6 +127,17 @@ pub fn covered_prefix(text: &str) -> Option<&str> {
 
 /// Headings and the `---` line inside backtick or tilde fences are prose, not boundaries.
 pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
+    let (spec, errors) = parse_partial(text);
+    if errors.is_empty() {
+        Ok(spec)
+    } else {
+        Err(errors)
+    }
+}
+
+/// Returns the sections that the parser could read, with every structure problem.
+/// Only the readability rule may use a spec that has problems.
+pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
     let normalized = text.replace("\r\n", "\n");
     let mut spec = Spec {
         sections: BTreeMap::new(),
@@ -322,11 +333,7 @@ pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
             }
         }
     }
-    if errors.is_empty() {
-        Ok(spec)
-    } else {
-        Err(errors)
-    }
+    (spec, errors)
 }
 
 pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {

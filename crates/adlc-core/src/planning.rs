@@ -86,7 +86,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"u
 "#,
     request_check_plan!(),
     r#"
-Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers; other paths/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item. Done-when line N: one Check N runnable here. Core runs the test command; don't repeat any part in checks. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -117,7 +117,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserv
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---.
+Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -128,7 +128,7 @@ Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answ
     request_check_plan!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -418,27 +418,43 @@ fn check_with_ticket_write(
         },
         Err(problems) => {
             adlc_packs::trace::cause("plan-rules");
-            Outcome::NotReady {
-                message: problems
-                    .iter()
-                    .map(|p| {
-                        format!(
-                            "{}{}: {}",
-                            p.file,
-                            p.line.map_or(String::new(), |n| format!(":{n}")),
-                            p.message
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-                next: problems
-                    .iter()
-                    .map(|p| p.next.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            }
+            let (message, next) = refusal_text(&problems);
+            Outcome::NotReady { message, next }
         }
     }
+}
+
+/// The most problems that one plan refusal lists. The message counts the rest.
+const MAX_LISTED_PROBLEMS: usize = 20;
+
+/// One line for each listed problem. The same next action for many problems appears once, in first-seen order.
+fn refusal_text(problems: &[adlc_ticket::Problem]) -> (String, String) {
+    let listed = &problems[..problems.len().min(MAX_LISTED_PROBLEMS)];
+    let mut lines: Vec<_> = listed
+        .iter()
+        .map(|p| {
+            format!(
+                "{}{}: {}",
+                p.file,
+                p.line.map_or(String::new(), |n| format!(":{n}")),
+                p.message
+            )
+        })
+        .collect();
+    let hidden = problems.len() - listed.len();
+    if hidden > 0 {
+        lines.push(format!(
+            "And {hidden} more problems. Fix these first, then call done to see the rest."
+        ));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let next = listed
+        .iter()
+        .map(|p| p.next.as_str())
+        .filter(|next| seen.insert(*next))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (lines.join("\n"), next)
 }
 
 fn repeated_test_checks(
@@ -735,6 +751,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn refusal_lists_each_next_action_once_and_caps_long_lists() {
+        let problem = |n: usize, next: &str| adlc_ticket::Problem {
+            file: "spec.md",
+            line: Some(n),
+            message: format!("Problem {n}."),
+            next: next.into(),
+        };
+        let (message, next) = refusal_text(&[
+            problem(1, "Fix A."),
+            problem(2, "Fix B."),
+            problem(3, "Fix A."),
+        ]);
+        assert_eq!(
+            message,
+            "spec.md:1: Problem 1.\nspec.md:2: Problem 2.\nspec.md:3: Problem 3."
+        );
+        assert_eq!(next, "Fix A.\nFix B.");
+        let many: Vec<_> = (1..=MAX_LISTED_PROBLEMS + 3)
+            .map(|n| problem(n, "Fix A."))
+            .collect();
+        let (message, next) = refusal_text(&many);
+        assert_eq!(message.lines().count(), MAX_LISTED_PROBLEMS + 1);
+        assert!(
+            message
+                .ends_with("And 3 more problems. Fix these first, then call done to see the rest.")
+        );
+        assert_eq!(next, "Fix A.");
+    }
+
+    #[test]
     fn planning_and_revision_briefs_predict_changed_tests() {
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
             assert_predicts_changed_tests(brief);
@@ -900,9 +946,25 @@ pub(crate) mod tests {
     #[test]
     fn planner_brief_requests_scannable_outcomes() {
         assert!(BRIEF.contains(
-            "Intent: outcome sentence+issue link; 2–4 reason bullets; one boundary line."
+            "Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line."
         ));
         assert!(BRIEF.contains("Done-when first lines read alone."));
+    }
+
+    /// Every planner brief states the readability targets, not the refusal limits.
+    const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.";
+
+    #[test]
+    fn planner_briefs_state_readability_targets() {
+        for brief in [
+            BRIEF,
+            CHANGE_BRIEF,
+            EXISTING_CHANGE_BRIEF,
+            crate::existing_work::planner::BRIEF,
+            crate::existing_work::planner::REQUEST_BRIEF,
+        ] {
+            assert!(brief.contains(TARGETS), "{brief}");
+        }
     }
 
     #[test]

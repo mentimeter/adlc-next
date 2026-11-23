@@ -1136,6 +1136,16 @@ fn command_text_without_arguments_resumes() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(r["text"].as_str().unwrap().contains("next"));
 }
+/// One counted try at `plan`. The first plan refusal has only new problems,
+/// so it adds no try; the repeat counts.
+fn counted_plan_refusal(e: &Engine) -> Value {
+    let free = ask(e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&free, "not-ready");
+    let refused = ask(e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&refused, "not-ready");
+    assert_eq!(refused["refusal"], free["refusal"]);
+    refused
+}
 fn nudge_state(repo: &Path, run: &Value) -> (std::path::PathBuf, adlc_core::state::RunState) {
     let repo = adlc_core::git::discover(repo).unwrap();
     let run = run["run"].as_str().unwrap();
@@ -1221,7 +1231,8 @@ fn nudge_handover_retry_resets_budget_and_stop_stops() {
 fn nudge_handover_retry_clears_spent_nudges_independently() {
     let (repo, e) = engine();
     let run = started(&e);
-    for _ in 0..3 {
+    counted_plan_refusal(&e);
+    for _ in 1..3 {
         let refused = ask(&e, "s-1", "done", json!({}));
         support::model::assert_refusal(&refused, "not-ready");
     }
@@ -1527,8 +1538,7 @@ fn nudge_handover_excludes_review_like_steps() {
 fn nudge_handover_excludes_changed_fingerprint() {
     let (repo, e) = engine();
     let run = started(&e);
-    let refused = ask(&e, "s-1", "done", json!({}));
-    support::model::assert_refusal(&refused, "not-ready");
+    counted_plan_refusal(&e);
     for index in 0..3 {
         std::fs::write(repo.join("draft.md"), format!("Draft {index}\n")).unwrap();
         assert!(turn(&e, "s-1")["nudge"].is_string());
@@ -1632,8 +1642,7 @@ fn turn_ended_nudges_again_after_a_counted_try() {
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&3));
     assert!(ask(&e, "s-1", "turn-ended", json!({"wake":true}))["nudge"].is_null());
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&3));
-    let refused = ask(&e, "s-1", "done", json!({}));
-    support::model::assert_refusal(&refused, "not-ready");
+    counted_plan_refusal(&e);
     let status = ask(&e, "s-1", "status", json!({}));
     assert_eq!(status["flail"], json!({"count":1,"limit":3}), "{status}");
     let reply = turn(&e, "s-1");
@@ -1656,8 +1665,7 @@ fn turn_ended_nudges_again_after_a_counted_try() {
 fn two_ended_turns_after_one_counted_refusal_open_a_handover() {
     let (repo, e) = engine();
     started(&e);
-    let refused = ask(&e, "s-1", "done", json!({}));
-    support::model::assert_refusal(&refused, "not-ready");
+    let refused = counted_plan_refusal(&e);
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
     let e = Engine::new(repo, steps::builtin());
     assert!(turn(&e, "s-1")["nudge"].is_string());
@@ -1668,12 +1676,9 @@ fn two_ended_turns_after_one_counted_refusal_open_a_handover() {
     assert_eq!(question["id"], "handover-plan");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     for field in ["message", "next"] {
-        assert!(
-            question["text"]
-                .as_str()
-                .unwrap()
-                .contains(refused["refusal"][field].as_str().unwrap())
-        );
+        for line in refused["refusal"][field].as_str().unwrap().lines() {
+            assert!(question["text"].as_str().unwrap().contains(line.trim()));
+        }
     }
     assert!(handover["nudge"].as_str().unwrap().contains("next"));
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
@@ -1727,8 +1732,7 @@ fn turn_after_progress(commit: bool) {
 fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
     let (top, e) = engine();
     started(&e);
-    let refused = ask(&e, "s-1", "done", json!({}));
-    support::model::assert_refusal(&refused, "not-ready");
+    counted_plan_refusal(&e);
     std::fs::write(top.join("draft.md"), "Draft after refusal.\n").unwrap();
     assert!(turn(&e, "s-1")["nudge"].is_string());
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
@@ -1864,7 +1868,8 @@ fn turn_ended_nudges_again_after_owner_retry() {
             "{reply}"
         );
     }
-    for _ in 0..3 {
+    counted_plan_refusal(&e);
+    for _ in 1..3 {
         let refused = ask(&e, "s-1", "done", json!({}));
         support::model::assert_refusal(&refused, "not-ready");
     }
@@ -2132,7 +2137,8 @@ fn assert_silent_when_discovered_run_disappears(remove_folder: bool) {
 fn turn_ended_while_waiting_for_owner_is_silent() {
     let (_, e) = engine();
     started(&e);
-    for _ in 0..3 {
+    counted_plan_refusal(&e);
+    for _ in 1..3 {
         ask(&e, "s-1", "done", json!({}));
     }
     assert_eq!(

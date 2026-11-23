@@ -215,10 +215,37 @@ pub const SPECS: &[Spec] = &[
                 Ty::OneOf(&["ticket.json", "spec.md", "questions.json"]),
             ),
             req("content", Ty::Str),
+            // A second bad file, so that one refusal must list the problems of both files.
+            opt("also", Ty::Obj),
             req("messageIncludes", Ty::NonEmptyStr),
+            opt("messageIncludesAll", Ty::StrList),
             req("nextIncludes", Ty::StrList),
         ],
         check: |v| {
+            if let Some(also) = v.get("also") {
+                check_fields(
+                    also,
+                    &[
+                        req(
+                            "file",
+                            Ty::OneOf(&["ticket.json", "spec.md", "questions.json"]),
+                        ),
+                        req("content", Ty::Str),
+                    ],
+                    "also",
+                )?;
+                if also["file"] == v["file"] {
+                    return Err("also must name a different file".into());
+                }
+            }
+            for text in v
+                .get("messageIncludesAll")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                check_type(text, Ty::NonEmptyStr)?;
+            }
             if v["nextIncludes"].as_array().unwrap().is_empty() {
                 return Err("nextIncludes must not be empty".into());
             }
@@ -240,12 +267,31 @@ pub const SPECS: &[Spec] = &[
                     "executable",
                     "commit-retry",
                     "dirty-retry",
+                    "local-accept",
+                    "local-new",
+                    "local-changed",
+                    "local-run-file",
                 ]),
             ),
             req("initial", Ty::Str),
+            // Local kinds: `initial` is `.git/info/exclude`, `before` exists at start
+            // and `after` is written after start.
+            opt("before", Ty::NonEmptyStr),
+            opt("after", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| match v["kind"].as_str() {
+            Some(kind) if kind.starts_with("local-") && v["before"].is_null() => {
+                Err("local vectors need before".into())
+            }
+            Some("local-new" | "local-changed") if v["after"].is_null() => {
+                Err("local-new and local-changed vectors need after".into())
+            }
+            Some("local-accept") => check_fields(
+                &v["expect"],
+                &[req("noticeIncludes", Ty::NonEmptyStr)],
+                "expect",
+            ),
             Some("repair") => check_fields(
                 &v["expect"],
                 &[
