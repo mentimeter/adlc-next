@@ -2513,6 +2513,9 @@ consequences. A confirmed stop has the same state, `sessions` and `notice` as th
 
 The agent uses these verbs on the command line or over the adapter. `confirm` is adapter-only.
 
+The exact CLI form `adlc-next <verb> --help` prints usage and exits before eval setup or any action. For `confirm`,
+it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do not use this form.
+
 | Verb | Meaning |
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
@@ -4751,7 +4754,8 @@ For governed tool calls in every step, the core makes a best-effort check. It de
   write `refs/adlc/`, glob destinations included;
 - `hash-object -w` for commit or tag objects, or with `--literally`.
 
-Plain blob writes stay allowed. The check also reads the forms below.
+Plain blob writes stay allowed. The exact literal form `adlc-next <verb> --help` is a read and may name a reserved
+verb. Extra or dynamic arguments do not get this exception. The check also reads the forms below.
 
 - **Names:**
   - Program names in any case, with Windows extensions, and with trailing dots or spaces.

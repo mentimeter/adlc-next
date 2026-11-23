@@ -194,7 +194,21 @@ fn planning_git_reads_keep_program_and_directory_guards() {
 
 #[test]
 fn command_help_passes_every_step() {
-    for step in ["plan", "questions", "plan-approval", "test-first", "base-proof", "review"] {
+    for step in [
+        "minimal",
+        "plan",
+        "questions",
+        "plan-approval",
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "pull-request",
+        "custom",
+    ] {
         let ctx = context(step);
         for command in [
             "adlc-next confirm --help",
@@ -221,7 +235,10 @@ fn command_help_cannot_hide_an_action() {
             "adlc-next stop --help; adlc-next stop",
             "adlc-next update --help; adlc-next update branch",
         ] {
-            assert!(matches!(run(&ctx, command), Decision::Deny { .. }), "{step}: {command}");
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
         }
     }
 }

@@ -1584,6 +1584,10 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         match name.as_str() {
             "adlc-next" => {
+                // The exact command-help form exits before any action or eval setup.
+                if adlc_command_help(args) {
+                    return false;
+                }
                 // Only the first verb can stop a run; a relayed handover answer
                 // stays allowed. Global options each consume one value.
                 let mut verb = args;
@@ -2237,7 +2241,9 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
         let Ok(name) = program_name(first) else {
             return false;
         };
-        READ_ONLY.contains(&name) || (name == "git" && planning_git_read(words))
+        READ_ONLY.contains(&name)
+            || (name == "git" && planning_git_read(words))
+            || (name == "adlc-next" && adlc_help_or_version(&words[1..]))
     })
 }
 
@@ -6605,6 +6611,23 @@ mod gh_tests {
     }
 }
 
+fn adlc_command_help(args: &[Word]) -> bool {
+    matches!(args, [verb, flag]
+        if verb.literal().is_ok_and(|text| !text.is_empty() && !text.starts_with('-'))
+            && flag.literal() == Ok("--help"))
+}
+
+fn adlc_help_or_version(args: &[Word]) -> bool {
+    args.iter().all(|word| word.literal().is_ok())
+        && (adlc_command_help(args)
+            || args.first().is_some_and(|word| {
+                matches!(
+                    word.text.as_str(),
+                    "help" | "--help" | "-h" | "--version" | "-V"
+                )
+            }))
+}
+
 /// What the program of a simple command writes, by its arguments.
 fn program_targets(
     words: &[Word],
@@ -6676,18 +6699,8 @@ fn program_targets(
             _ => Err("go with a command that is not test".into()),
         },
         "pytest" => Ok(Vec::new()),
-        // The CLI prints its usage or version and exits on a leading help or
-        // version word, before it reads any later word or any run state.
-        "adlc-next"
-            if args.first().is_some_and(|word| {
-                matches!(
-                    word.literal(),
-                    Ok("help" | "--help" | "-h" | "--version" | "-V")
-                )
-            }) && args.iter().all(|word| word.literal().is_ok()) =>
-        {
-            Ok(Vec::new())
-        }
+        // These forms exit before eval setup or any run action.
+        "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         other => Err(other.to_string()),
     }

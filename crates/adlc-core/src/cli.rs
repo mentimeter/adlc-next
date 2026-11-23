@@ -99,6 +99,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
     };
     let mut rest: Vec<String> = rest.collect();
+    if rest.as_slice() == ["--help"] {
+        if verb == "confirm" {
+            println!("confirm is an adlc_next tool action, not a command-line verb.\n");
+        }
+        println!("{USAGE}");
+        return Ok(0);
+    }
     let mut force_json = false;
     if matches!(verb.as_str(), "status" | "stop" | "why") {
         let count = rest.iter().filter(|arg| arg.as_str() == "--json").count();
