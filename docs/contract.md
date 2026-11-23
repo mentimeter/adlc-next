@@ -4138,6 +4138,15 @@ The lookup applies these rules:
   sticky parent folder may have other writers.
 - On macOS, the `admin` group (gid 80) may also write. Its members can run `sudo` by default, so this access is no
   wider than root's. Homebrew gives its folders to this group.
+- On Linux, the current user's private group may also write. Homebrew on Linux gives its folders to the user's primary
+  group. A group counts as private only when all of these are true:
+  - `/etc/nsswitch.conf` lists only `files` and `systemd` as sources for `passwd`, `group` and `initgroups`.
+    `[STATUS=action]` items are ignored. A missing, repeated or unreadable line refuses.
+  - With `systemd`, every userdb record folder is empty or missing, and `/run/systemd/userdb` holds only
+    `io.systemd.DynamicUser`, `io.systemd.Machine`, `io.systemd.Multiplexer` and `io.systemd.NameServiceSwitch`.
+  - In `/etc/passwd`, the user's first entry has the group as its primary group. No other account has it, except root.
+  - In `/etc/group`, an entry with the group's id has the user's name. No entry with that id lists a member other
+    than the user or root. NIS `+` and `-` lines refuse.
 - Off Unix, `verify` prints a note on stderr that the write-access check is Unix-only. Warn and enforce both stay
   available.
 - The lookup skips an excluded PATH folder. That is not a reason to refuse when another trusted program is available.
@@ -4209,6 +4218,11 @@ includes included files and worktree config. For each driver, `clean`, `smudge` 
   home folder (`~/.local/bin`, `~/.cargo/bin`, `~/.nix-profile/bin`) or a Homebrew tap under `/opt/homebrew`. This
   fails closed. The refusal names the folder and the checkout.
 - Windows checks location only, not who can write to the executable.
+- The Linux private-group check reads account files only. It cannot read `/etc/gshadow`, so a group password or a
+  `gshadow` member list is not seen. Root can also add a group to a process directly, for example with systemd's
+  `SupplementaryGroups=`. The lookup trusts root, so it trusts that choice too.
+- Account sources other than `files` and `systemd`, such as `sss`, `ldap` or `compat`, make the Linux check refuse.
+  Those users set `ADLC_NEXT_GH` or install `gh` in a folder only they or root can write.
 - Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read the working tree with PATH git and
   clone config.
 - Repository discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`. The clean check

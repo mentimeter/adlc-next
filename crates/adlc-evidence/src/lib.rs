@@ -13,6 +13,8 @@ mod github;
 mod identity;
 mod memo;
 mod not_run;
+#[cfg(unix)]
+mod private_group;
 mod program;
 mod refreeze;
 pub mod run_data;
@@ -49,7 +51,7 @@ pub use memo::request_resource_counts;
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
     GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command, local_url,
-    publication_programs,
+    owner_only_group, publication_programs,
 };
 pub use refreeze::{
     REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,

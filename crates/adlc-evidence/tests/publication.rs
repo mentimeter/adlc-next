@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "support/groups.rs"]
+mod groups;
 mod support;
 use adlc_evidence::*;
 use support::*;
@@ -278,6 +281,11 @@ fn publication_path_omits_group_writable_folders() {
     let tools = Repo(repo.0.with_extension("tools"));
     std::fs::create_dir(&tools.0).unwrap();
     std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(
+        groups::refused_group(&tools.0),
+        "ADLC-FIXTURE-NOT-RUN: {} needs a group that the lookup refuses; add the user to a shared group.",
+        tools.0.display()
+    );
     let marker = tools.0.join("planted-program-ran");
     write_executable(
         &tools.0.join("planted-helper"),

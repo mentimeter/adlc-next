@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "support/groups.rs"]
+mod groups;
 #[path = "support/repo.rs"]
 mod repo;
 use repo::{Repo, git};
@@ -234,6 +237,13 @@ fn skips_planted_git(name: &str, directory_mode: u32, git_mode: u32) {
     let tools = Repo::empty();
     std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(directory_mode)).unwrap();
     fake_git(&tools.0, &repo.0.join("unsafe-used"), git_mode);
+    for planted in [tools.0.clone(), tools.0.join("git")] {
+        assert!(
+            groups::refused_group(&planted),
+            "ADLC-FIXTURE-NOT-RUN: {} needs a group that the lookup refuses; add the user to a shared group.",
+            planted.display()
+        );
+    }
     let actual = real_git();
     let path = std::env::join_paths([tools.0.as_path(), actual.parent().unwrap()]).unwrap();
     reexec(name, &repo.0, &repo.0, &path);
