@@ -256,3 +256,87 @@ test("a duplicate reporter survives failover and pauses its wake during a new tu
     { session: "s-1", turnId: "event-b", wake: true, wakeGeneration: 0 });
   core.reply({ id: newWake.id, ok: true, nudge: null });
 });
+
+test("a refused scheduled wake retries the same identity and generation", { timeout: 30000 }, async t => {
+  const fake = fakeContext(process.cwd()), timers = [], requests = [], waiting = [];
+  const nativeSetTimeout = globalThis.setTimeout, nativeClearTimeout = globalThis.clearTimeout;
+  let retryScheduled, child, cleanup;
+  const retry = new Promise(resolve => { retryScheduled = resolve; });
+  const timeoutMock = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 5000) return nativeSetTimeout(fn, ms, ...args);
+    const timer = { cancelled: false, fired: false, fire() {
+      if (!this.cancelled && !this.fired) { this.fired = true; fn(...args); }
+    } };
+    timers.push(timer);
+    if (timers.length === 2) retryScheduled(timer);
+    return timer;
+  });
+  const clearMock = t.mock.method(globalThis, "clearTimeout", handle => {
+    if (timers.includes(handle)) handle.cancelled = true;
+    else nativeClearTimeout(handle);
+  });
+  const spawnMock = t.mock.method(childProcess, "spawn", (_bin, args) => {
+    assert.deepEqual(args, ["serve"]);
+    child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stdin = new Writable({ write(chunk, _encoding, done) {
+      const request = JSON.parse(chunk.toString());
+      requests.push(request);
+      waiting.shift()?.(request);
+      done();
+    } });
+    child.kill = () => { child.emit("exit", 0); child.stdout.end(); child.stdin.end(); };
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    fake.stop();
+    cleanup?.();
+    spawnMock.mock.restore();
+    clearMock.mock.restore();
+    timeoutMock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const nextRequest = () => new Promise(resolve => waiting.push(resolve));
+  const reply = value => child.stdout.write(`${JSON.stringify(value)}\n`);
+  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
+  const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+  cleanup = await plugin.setup(fake.ctx);
+  const turnRequest = nextRequest();
+  const handled = fake.drive({ kind: "turn", session: "s-1", eventID: "event-a" });
+  const turn = await turnRequest;
+  assert.deepEqual({ op: turn.op, session: turn.session, turnId: turn.turnId, wake: turn.wake },
+    { op: "turn-ended", session: "s-1", turnId: "event-a", wake: false });
+  reply({ id: turn.id, ok: true, nudge: null, wakeAfterMs: 5000, wakeId: "event-a", wakeGeneration: 0 });
+  assert.deepEqual(await handled, []);
+  assert.equal(timers.length, 1);
+
+  const firstRequest = nextRequest();
+  timers[0].fire();
+  const first = await firstRequest;
+  const wakeIdentity = ({ op, session, turnId, wake, wakeGeneration }) => ({ op, session, turnId, wake, wakeGeneration });
+  assert.deepEqual(wakeIdentity(first),
+    { op: "turn-ended", session: "s-1", turnId: "event-a", wake: true, wakeGeneration: 0 });
+  reply({ id: first.id, ok: false, refusal: { code: "state-io" },
+    wakeAfterMs: 5000, wakeId: "event-a", wakeGeneration: 0 });
+  const retryTimer = await retry;
+  assert.deepEqual(await fake.drive({ kind: "prompts" }), [], "the refusal must not deliver a nudge");
+  assert.equal(requests.length, 2, "the retry must wait for its timer");
+
+  const delivered = new Promise(resolve => {
+    const synthetic = fake.ctx.session.synthetic;
+    fake.ctx.session.synthetic = async input => { await synthetic(input); resolve(input); };
+  });
+  const retryRequest = nextRequest();
+  retryTimer.fire();
+  const second = await retryRequest;
+  assert.deepEqual(wakeIdentity(second), wakeIdentity(first));
+  reply({ id: second.id, ok: true, nudge: "Scheduled wake" });
+  assert.deepEqual(await delivered, { sessionID: "s-1", text: "Scheduled wake", resume: true });
+  assert.deepEqual(await fake.drive({ kind: "prompts" }), [
+    { kind: "synthetic", sessionID: "s-1", text: "Scheduled wake", resume: true },
+  ]);
+  assert.equal(requests.length, 3);
+  assert.equal(timers.length, 2, "a successful reply without a wake must not schedule another timer");
+});

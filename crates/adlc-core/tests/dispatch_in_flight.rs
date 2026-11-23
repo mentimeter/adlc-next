@@ -668,6 +668,33 @@ fn duplicate_turns_share_a_wake_without_repeating_expiry() {
 }
 
 #[test]
+fn a_failed_tracked_wake_retries_its_identity() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let turn = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    f.expire();
+    let log = f.dir.join("log.jsonl");
+    let backup = f.dir.join("log.backup");
+    fs::rename(&log, &backup).unwrap();
+    fs::create_dir(&log).unwrap();
+    let wake = json!({"wake":true,"turnId":"event-a","wakeGeneration":0});
+    let failed = f.ask("holder", "turn-ended", wake.clone());
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["wakeAfterMs"], 5_000, "{failed}");
+    assert_eq!(failed["wakeId"], "event-a", "{failed}");
+    assert_eq!(failed["wakeGeneration"], 0, "{failed}");
+    fs::remove_dir(&log).unwrap();
+    fs::rename(&backup, &log).unwrap();
+    let retry = f.ask("holder", "turn-ended", wake.clone());
+    assert!(retry["nudge"].is_string(), "{retry}");
+    let duplicate = f.ask("holder", "turn-ended", wake);
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+}
+
+#[test]
 fn legacy_early_wake_rearms_the_managed_identity() {
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "subagent");

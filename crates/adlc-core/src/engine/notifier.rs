@@ -150,15 +150,48 @@ impl Transition {
         if harness {
             reply["notification"] = json!({"title":title,"text":text});
         }
+        let epoch = st.turn_epoch;
+        if request["op"] == "turn-ended"
+            && reply.get("nudge").and_then(Value::as_str).is_some()
+            && let Some(session) = request.get("session").and_then(Value::as_str)
+            && let Some(turn_id) = request.get("turnId").and_then(Value::as_str)
+            && let Some(pending) = st.pending_turns.get_mut(session).and_then(|turns| {
+                turns.iter_mut().rev().find(|turn| {
+                    turn.turn_id == turn_id
+                        && turn.epoch == epoch
+                        && turn.generation == request.get("wakeGeneration").and_then(Value::as_u64)
+                        && request
+                            .get("id")
+                            .is_none_or(|id| turn.request.get("id") == Some(id))
+                })
+            })
+        {
+            pending.reply = reply.clone();
+            pending.notification = Some(state::PendingNotification {
+                title: title.clone(),
+                text: text.clone(),
+                moment: moment.into(),
+                harness,
+            });
+        }
         persist(dir, st, request, reply, adopted)?;
         let sent = harness || send(&title, &text);
-        // Delivery and its audit entry are best effort once the operation is durable.
-        let _ = state::append_log(
-            dir,
-            &json!({"ts":now_millis(),"event":"notified","moment":moment,"sent":sent}),
-        );
+        audit(dir, moment, sent);
         Ok(())
     }
+}
+
+pub(super) fn deliver_pending(dir: &Path, note: &state::PendingNotification) {
+    let sent = note.harness || send(&note.title, &note.text);
+    audit(dir, &note.moment, sent);
+}
+
+fn audit(dir: &Path, moment: &str, sent: bool) {
+    // Delivery and its audit entry are best effort once the operation is durable.
+    let _ = state::append_log(
+        dir,
+        &json!({"ts":now_millis(),"event":"notified","moment":moment,"sent":sent}),
+    );
 }
 
 fn notification_subject(source: &str) -> String {
