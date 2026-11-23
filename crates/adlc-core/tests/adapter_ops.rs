@@ -1654,12 +1654,196 @@ fn turn_ended_retries_a_nudge_after_a_log_failure() {
     assert!(duplicate["nudge"].is_null(), "{duplicate}");
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
     let text = std::fs::read_to_string(log).unwrap();
-    let logged = text
+    let logged: Vec<Value> = text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|line| line["request"]["turnId"] == "event-a")
-        .count();
-    assert_eq!(logged, 1);
+        .collect();
+    assert_eq!(logged.len(), 2);
+    assert_eq!(logged[0]["event"], "turn-nudge-saved");
+    assert_eq!(logged[1]["event"], "turn-nudge-recovered");
+    assert_eq!(logged[1]["reply"]["nudge"], retry["nudge"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn turn_ended_recovers_pending_harness_notification() {
+    pending_turn_notification(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn turn_ended_recovers_pending_desktop_notification() {
+    pending_turn_notification(false);
+}
+
+#[cfg(unix)]
+fn pending_turn_notification(harness: bool) {
+    use std::io::Write;
+    use support::model::{Call, Model};
+    use support::notifier::{Stub, events};
+
+    for scenario in ["missing", "logged", "stale", "failed-send"] {
+        if harness && scenario == "failed-send" {
+            continue;
+        }
+        let mut model = Model::builtin(&format!("pending-notify-{harness}-{scenario}"))
+            .with_personal_settings();
+        let stub = Stub::new(
+            &model.repo,
+            true,
+            if scenario == "failed-send" {
+                "exit 1"
+            } else {
+                ""
+            },
+        );
+        model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Synthetic change","capabilities":{"notifications":harness}}),
+        ));
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap();
+        let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        for _ in 0..3 {
+            assert!(model.one(Call::send("turn-ended"))["nudge"].is_string());
+        }
+        let log = dir.join("log.jsonl");
+        let backup = dir.join("log.backup");
+        std::fs::rename(&log, &backup).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let failed = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+        assert_eq!(failed["ok"], false, "{failed}");
+        stub.expect(&model.repo, &[]);
+        let path = dir.join("state.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let pending = state["pending_turns"]["s-1"][0].clone();
+        let text = "Synthetic change waits for a handover";
+        let payload = json!({"title":Stub::title(&model.repo),"text":text});
+        assert!(pending["reply"]["nudge"].is_string(), "{pending}");
+        assert!(pending["request"]["id"].is_string(), "{pending}");
+        assert_eq!(
+            pending["notification"],
+            json!({"title":payload["title"],"text":text,"moment":"handover","harness":harness}),
+            "{pending}"
+        );
+        if harness {
+            assert_eq!(pending["reply"]["notification"], payload, "{pending}");
+        } else {
+            assert!(pending["reply"]["notification"].is_null(), "{pending}");
+        }
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::rename(&backup, &log).unwrap();
+        if scenario == "logged" {
+            writeln!(
+                std::fs::OpenOptions::new().append(true).open(&log).unwrap(),
+                "{}",
+                json!({"ts":1,"request":pending["request"],"reply":pending["reply"]})
+            )
+            .unwrap();
+        } else if scenario == "stale" {
+            state["turn_epoch"] = json!(state["turn_epoch"].as_u64().unwrap() + 1);
+            std::fs::write(&path, state.to_string()).unwrap();
+        }
+        model.replay(vec![Call::Restart {
+            session: "s-1".into(),
+        }]);
+        let recovered = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+        if scenario == "stale" {
+            assert_eq!(recovered["duplicate"], true, "{recovered}");
+            assert!(recovered["nudge"].is_null(), "{recovered}");
+            assert!(recovered["notification"].is_null(), "{recovered}");
+        } else {
+            assert_eq!(recovered["nudge"], pending["reply"]["nudge"], "{recovered}");
+            if harness {
+                assert_eq!(recovered["notification"], payload, "{recovered}");
+            } else {
+                assert!(recovered["notification"].is_null(), "{recovered}");
+            }
+        }
+        let duplicate = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+        assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+        assert!(duplicate["nudge"].is_null(), "{duplicate}");
+        assert!(duplicate["notification"].is_null(), "{duplicate}");
+        if !harness && matches!(scenario, "missing" | "failed-send") {
+            stub.expect(&model.repo, &[text]);
+            assert_eq!(
+                events(model.log(run)),
+                vec![("handover".into(), scenario == "missing")]
+            );
+        } else {
+            stub.expect(&model.repo, &[]);
+            if harness && scenario == "missing" {
+                assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
+            } else if scenario != "missing" {
+                assert!(events(model.log(run)).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn turn_ended_keeps_a_pending_nudge_until_an_incomplete_log_is_repaired() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(
+        ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["ok"],
+        false
+    );
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let original = std::fs::read(&log).unwrap();
+    let mut broken = original.clone();
+    broken.extend_from_slice(b"{\"incomplete\":");
+    std::fs::write(&log, broken).unwrap();
+    let refused = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("restore"),
+        "{refused}"
+    );
+    std::fs::write(&log, original).unwrap();
+    let retry = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(retry["nudge"].is_string(), "{retry}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+}
+
+#[test]
+fn pending_turn_redacts_a_reported_model_base() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    let base = format!(
+        "https://example.invalid/{}",
+        ["private", "segment"].join("-")
+    );
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"event-a","harness":{"modelBaseURL":base}}),
+    );
+    assert_eq!(first["ok"], false, "{first}");
+    let saved = std::fs::read_to_string(dir.join("state.json")).unwrap();
+    assert!(!saved.contains(&base));
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let retry = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(retry["nudge"].is_string(), "{retry}");
+    assert!(!std::fs::read_to_string(log).unwrap().contains(&base));
 }
 
 #[test]
@@ -1681,6 +1865,59 @@ fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
     assert_eq!(stale["duplicate"], true, "{stale}");
     assert!(stale["nudge"].is_null(), "{stale}");
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&2));
+    let entries: Vec<Value> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry["event"] == "turn-nudge-suppressed"
+                && entry["request"]["turnId"] == "event-a")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn turn_ended_does_not_replay_a_nudge_after_progress_resets_the_budget() {
+    let repo = scratch_repo("adapter-stale-turn-progress");
+    let e = Engine::new(
+        repo.clone(),
+        steps::StepTable::new(vec![steps::Step {
+            id: "mutation",
+            instruction: "Continue.",
+            may_write: &[],
+            why: "Synthetic progress.",
+            check: |_| steps::Outcome::Progressed {
+                message: "Progress.".into(),
+                next: "Continue.".into(),
+            },
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(
+        ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["ok"],
+        false
+    );
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let progress = ask(&e, "s-1", "done", json!({}));
+    support::model::assert_refusal(&progress, "not-ready");
+    let later = turn(&e, "s-1");
+    assert!(later["nudge"].is_string(), "{later}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("mutation"), Some(&1));
+    let stale = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(stale["duplicate"], true, "{stale}");
+    assert!(stale["nudge"].is_null(), "{stale}");
 }
 
 #[test]
@@ -1699,13 +1936,21 @@ fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
         .unwrap();
     let path = dir.join("state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["pending_turns"] = json!({"s-1":[{"turnId":"event-a","generation":null,
+    state["pending_turns"] = json!({"s-1":[{"turnId":"event-a","generation":null,"epoch":state["turn_epoch"],
         "open":state["open"],"waitingFor":state["waiting_for"],"nudges":state["nudges"],
         "flail":state["flail"],"questions":state["questions"],"request":entry["request"],"reply":entry["reply"]}]});
     std::fs::write(&path, state.to_string()).unwrap();
     let recovered = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
     assert_eq!(recovered["nudge"], first["nudge"], "{recovered}");
-    assert_eq!(std::fs::read_to_string(log).unwrap(), text);
+    let after = std::fs::read_to_string(log).unwrap();
+    assert!(after.starts_with(&text));
+    let added: Vec<Value> = after[text.len()..]
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0]["event"], "turn-nudge-recovered");
+    assert_eq!(added[0]["reply"]["nudge"], recovered["nudge"]);
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
     assert_eq!(
         ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["duplicate"],

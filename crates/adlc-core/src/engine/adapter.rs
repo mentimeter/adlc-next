@@ -119,7 +119,8 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
 
 fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
     prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
-    if let Some((id, generation)) = &commit.identity
+    if st.status == RunStatus::Open
+        && let Some((id, generation)) = &commit.identity
         && reply.get("nudge").and_then(Value::as_str).is_some()
     {
         st.pending_turns
@@ -128,6 +129,7 @@ fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, r
             .push(state::PendingTurn {
                 turn_id: id.clone(),
                 generation: *generation,
+                epoch: st.turn_epoch,
                 open: st.open,
                 waiting_for: st.waiting_for,
                 nudges: st.nudges.clone(),
@@ -135,6 +137,7 @@ fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, r
                 questions: st.questions.clone(),
                 request: commit.request.clone(),
                 reply: reply.clone(),
+                notification: None,
             });
         commit.staged = true;
     }
@@ -171,6 +174,7 @@ fn recover_pending_turn(
     session: &str,
     id: &str,
     generation: Option<u64>,
+    request: &Value,
 ) -> Result<Option<Value>, Refusal> {
     let Some(pending) = st
         .pending_turns
@@ -184,32 +188,86 @@ fn recover_pending_turn(
     else {
         return Ok(None);
     };
-    if pending.open != st.open
+    let stale = pending.epoch != st.turn_epoch
+        || pending.open != st.open
         || pending.waiting_for != st.waiting_for
         || pending.nudges != st.nudges
         || pending.flail != st.flail
-        || pending.questions != st.questions
-    {
-        remove_pending_turn(st, session, id, generation);
-        state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
-        return Ok(None);
-    }
-    let logged = match std::fs::read_to_string(dir.join("log.jsonl")) {
-        Ok(text) => text
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .any(|line| line.get("request") == Some(&pending.request)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        || pending.questions != st.questions;
+    let log = dir.join("log.jsonl");
+    let invalid_log = || {
+        Refusal::new(
+            "state-unreadable",
+            "The run log has an incomplete or invalid entry.",
+            "Ask the owner to restore the run log from backup, then repeat the request.",
+        )
+    };
+    let (logged, recorded, suppressed) = match std::fs::read(&log) {
+        Ok(bytes) => {
+            if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+                return Err(invalid_log());
+            }
+            let (mut logged, mut recorded, mut suppressed) = (false, false, false);
+            for line in bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let entry: Value = serde_json::from_slice(line).map_err(|_| invalid_log())?;
+                if entry.get("request") == Some(&pending.request) {
+                    recorded = true;
+                    match entry["event"].as_str() {
+                        Some("turn-nudge-suppressed") => suppressed = true,
+                        Some("turn-nudge-saved" | "turn-nudge-recovered") => {}
+                        _ => logged = true,
+                    }
+                }
+            }
+            (logged, recorded, suppressed)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, false, false),
         Err(error) => return Err(state_io(dir, &error)),
     };
-    if !logged {
-        persist(dir, st, &pending.request, &pending.reply, None)?;
+    let mut reply = pending.reply;
+    current_turn_wake(st, session, &mut reply);
+    if recorded {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&log)
+            .and_then(|file| file.sync_all())
+            .map_err(|error| state_io(dir, &error))?;
+    }
+    if stale && !suppressed {
+        state::append_log(
+            dir,
+            &json!({"ts":now_millis(),"event":"turn-nudge-suppressed",
+            "request":pending.request}),
+        )
+        .map_err(|error| state_io(dir, &error))?;
+    } else if !stale {
+        if !recorded {
+            state::append_log(
+                dir,
+                &json!({"ts":now_millis(),"event":"turn-nudge-saved",
+                "request":pending.request}),
+            )
+            .map_err(|error| state_io(dir, &error))?;
+        }
+        state::append_log(
+            dir,
+            &json!({"ts":now_millis(),"event":"turn-nudge-recovered",
+            "request":request,"reply":reply}),
+        )
+        .map_err(|error| state_io(dir, &error))?;
     }
     remove_pending_turn(st, session, id, generation);
     state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
-    let mut reply = pending.reply;
-    current_turn_wake(st, session, &mut reply);
-    Ok(Some(reply))
+    if !stale
+        && !logged
+        && let Some(notification) = &pending.notification
+    {
+        notifier::deliver_pending(dir, notification);
+    }
+    Ok((!stale).then_some(reply))
 }
 
 fn current_turn_wake(st: &RunState, session: &str, reply: &mut Value) {
@@ -262,7 +320,24 @@ impl Engine {
                     "Pass the command's arguments as a string, or leave them out to resume.",
                 )),
             }),
-            "turn-ended" => Some(self.turn_ended(session, obj)),
+            "turn-ended" => Some(match self.turn_ended(session, obj) {
+                Err(refusal)
+                    if refusal.code == "state-io"
+                        && obj.get("wake").and_then(Value::as_bool) == Some(true)
+                        && obj
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.trim().is_empty())
+                        && obj.get("wakeGeneration").and_then(Value::as_u64).is_some() =>
+                {
+                    let mut reply = refusal.to_json();
+                    reply["wakeAfterMs"] = json!(5_000);
+                    reply["wakeId"] = obj["turnId"].clone();
+                    reply["wakeGeneration"] = obj["wakeGeneration"].clone();
+                    Ok(reply)
+                }
+                result => result,
+            }),
             "usage" => Some(self.usage(session, obj)),
             _ => None,
         }
@@ -452,9 +527,14 @@ impl Engine {
             }
         };
         let tracked_wake = scheduled && turn_id.is_some() && generation.is_some();
+        let mut request = Value::Object(obj.clone());
+        if let Some(harness) = request.get_mut("harness").and_then(Value::as_object_mut) {
+            harness.remove("modelBaseURL");
+        }
         if (!scheduled || tracked_wake)
             && let Some(id) = turn_id
-            && let Some(reply) = recover_pending_turn(&dir, &mut st, session, id, generation)?
+            && let Some(reply) =
+                recover_pending_turn(&dir, &mut st, session, id, generation, &request)?
         {
             return Ok(reply);
         }
@@ -474,6 +554,9 @@ impl Engine {
                 .insert(id.clone())
         {
             return Ok(duplicate_turn_reply(&st, session));
+        }
+        if turn_id.is_some() || !st.pending_turns.is_empty() {
+            st.turn_epoch = st.turn_epoch.saturating_add(1);
         }
         let prior_wake = st.turn_wakes.get(session).cloned();
         let plan = if tracked_wake {
@@ -518,7 +601,7 @@ impl Engine {
         let mut commit = WakeCommit {
             plan,
             identity,
-            request: Value::Object(obj.clone()),
+            request,
             staged: false,
             persisted: false,
         };

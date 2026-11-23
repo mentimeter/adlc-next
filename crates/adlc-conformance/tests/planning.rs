@@ -560,6 +560,18 @@ fn turn_nudge_recovers_after_a_log_failure_contract() {
     assert_eq!(first["ok"], false, "{first}");
     std::fs::remove_dir(&log).unwrap();
     std::fs::rename(&backup, &log).unwrap();
+    let original = std::fs::read(&log).unwrap();
+    let mut broken = original.clone();
+    broken.extend_from_slice(b"{\"incomplete\":");
+    std::fs::write(&log, broken).unwrap();
+    let refused = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    std::fs::write(&log, original).unwrap();
     let retry = ask(
         &mut serve,
         &mut id,
@@ -572,12 +584,113 @@ fn turn_nudge_recovers_after_a_log_failure_contract() {
             .is_some_and(|text| text.contains("`plan`")),
         "{retry}"
     );
+    let entries: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let recovered = entries
+        .iter()
+        .find(|entry| entry["event"] == "turn-nudge-recovered")
+        .unwrap();
+    assert_eq!(recovered["request"]["id"], id);
+    assert_eq!(recovered["reply"]["nudge"], retry["nudge"]);
     let duplicate = ask(
         &mut serve,
         &mut id,
         "turn-ended",
         json!({"turnId":"event-a"}),
     );
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let pending = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-b"}),
+    );
+    assert_eq!(pending["ok"], false, "{pending}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let later = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-c"}),
+    );
+    assert!(later["nudge"].is_string(), "{later}");
+    let stale = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-b"}),
+    );
+    assert_eq!(stale["duplicate"], true, "{stale}");
+    assert!(stale["nudge"].is_null(), "{stale}");
+}
+
+/// Contract 8: a failed tracked wake retains its retry identity.
+#[test]
+fn tracked_wake_retries_after_log_failure_contract() {
+    let Some(bin) = core::bin_or_skip("tracked_wake_retries_after_log_failure_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    assert_eq!(started["dispatch"]["role"], "planner", "{started}");
+    let dir = repo.0.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    let holder = ask(
+        &mut serve,
+        &mut id,
+        "tool-before",
+        json!({"tool":"subagent","args":{},"parentSession":null}),
+    );
+    assert_eq!(holder["decision"], "allow", "{holder}");
+    id += 1;
+    let report = serve.ask(&json!({"id":id,"op":"usage","session":"planner-child","parentSession":"owner",
+        "source":"opencode","semantics":"opencode-v2","messages":[],
+        "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null}}).to_string(),
+        Duration::from_secs(10)).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let turn = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    let record = dir.join("dispatch.json");
+    let mut dispatch: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    dispatch["lastSeen"] = json!(1);
+    std::fs::write(record, dispatch.to_string()).unwrap();
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let wake = json!({"wake":true,"turnId":"event-a","wakeGeneration":0});
+    let failed = ask(&mut serve, &mut id, "turn-ended", wake.clone());
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert_eq!(failed["wakeAfterMs"], 5_000, "{failed}");
+    assert_eq!(failed["wakeId"], "event-a", "{failed}");
+    assert_eq!(failed["wakeGeneration"], 0, "{failed}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let retry = ask(&mut serve, &mut id, "turn-ended", wake.clone());
+    assert!(retry["nudge"].is_string(), "{retry}");
+    let duplicate = ask(&mut serve, &mut id, "turn-ended", wake);
     assert_eq!(duplicate["duplicate"], true, "{duplicate}");
     assert!(duplicate["nudge"].is_null(), "{duplicate}");
 }

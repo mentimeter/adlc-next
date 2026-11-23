@@ -9,6 +9,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 // During an outage the OpenCode adapter treats every status but `finished` and `stopped` as open.
 // Check `adapters/opencode/index.ts` before adding a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,10 +142,20 @@ pub(crate) struct TurnWake {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PendingNotification {
+    pub title: String,
+    pub text: String,
+    pub moment: String,
+    #[serde(default)]
+    pub harness: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PendingTurn {
     pub turn_id: String,
     pub generation: Option<u64>,
+    pub epoch: u64,
     pub open: usize,
     pub waiting_for: WaitingFor,
     pub nudges: BTreeMap<String, u32>,
@@ -149,6 +163,8 @@ pub(crate) struct PendingTurn {
     pub questions: Vec<Question>,
     pub request: Value,
     pub reply: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification: Option<PendingNotification>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,6 +276,9 @@ pub struct RunState {
     /// Completion identities already handled, by session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ended_turns: BTreeMap<String, BTreeSet<String>>,
+    /// Monotonic count of handled turn reports and wakes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(crate) turn_epoch: u64,
     /// The active shared timer for each session, if any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) turn_wakes: BTreeMap<String, TurnWake>,
@@ -862,6 +881,7 @@ mod tests {
             harness_base_gateway: false,
             nudges: BTreeMap::new(),
             ended_turns: BTreeMap::new(),
+            turn_epoch: 0,
             turn_wakes: BTreeMap::new(),
             pending_turns: BTreeMap::new(),
             signal_base: None,

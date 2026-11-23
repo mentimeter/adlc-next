@@ -4708,9 +4708,10 @@ lists an idle event but never emits it.
   forwards the top-level ID of its `session.execution.succeeded` event.
 - The core saves handled identities with the run state. A repeated identity for the holder returns `duplicate: true`
   and `nudge: null`. It does not count the turn again, even after another turn or a core restart.
-- If the core saves a nudge but cannot append its log entry, a repeat finishes the log and returns the saved nudge
-  once, if the step and nudge state still match. It does not count the turn again. Otherwise the core drops the stale
-  nudge.
+- If the core saves a nudge for an open run but cannot append its log entry, a repeat finishes the log and returns the saved nudge
+  once, if the step and nudge state still match. It logs the recovery request and reply without counting the turn
+  again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
+  owner to restore the log.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
@@ -4718,6 +4719,8 @@ lists an idle event but never emits it.
   the wake. It sends those values as `turnId` and `wakeGeneration` with `wake: true`.
 - The core handles one wake for each generation. A repeat is silent and returns `duplicate: true`. When a wake
   rearms, the generation increases. A newer turn replaces the earlier wake.
+- A tracked wake that refuses with `state-io` returns the same wake identity with a 5-second delay. The adapter
+  retries that wake.
 - A duplicate reply carries the current wake, when one is still active. The adapter cancels its old timer before the
   request and sets the returned wake. A scheduled wake without an identity keeps the older behavior.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.

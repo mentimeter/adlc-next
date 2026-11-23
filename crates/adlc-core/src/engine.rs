@@ -1118,6 +1118,7 @@ impl Engine {
                 harness_base_gateway,
                 nudges: BTreeMap::new(),
                 ended_turns: BTreeMap::new(),
+                turn_epoch: 0,
                 turn_wakes: BTreeMap::new(),
                 pending_turns: BTreeMap::new(),
                 signal_base: None,
