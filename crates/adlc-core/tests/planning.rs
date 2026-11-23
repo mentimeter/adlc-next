@@ -294,6 +294,36 @@ exec /bin/cat "$GH_RESPONSE"
     }
 
     #[test]
+    fn issue_read_uses_the_gh_named_by_adlc_next_gh() {
+        let chosen = support::tool_dir("chosen-gh");
+        let gh = chosen.path.join("gh");
+        let mut fx = Fixture::with_env(None, false, "planning", |env| {
+            env.push(("ADLC_NEXT_GH", gh.to_str().unwrap().into()));
+        });
+        // The only gh is outside PATH, so a read proves the override was used.
+        fs::rename(fx._bin.0.join("gh"), &gh).unwrap();
+        let (issue, _, _) = fx.start("Do example/widgets#17.");
+        let text = fs::read_to_string(issue).unwrap();
+        assert!(
+            text.contains(URL) && !text.contains("could not be read"),
+            "{text}"
+        );
+        fx.check_call("example/widgets");
+    }
+
+    #[test]
+    fn issue_read_without_a_trusted_gh_names_the_next_action() {
+        let mut fx = Fixture::new(None, false);
+        fs::remove_file(fx._bin.0.join("gh")).unwrap();
+        let (issue, _, _) = fx.start("Do example/widgets#17.");
+        let text = fs::read_to_string(issue).unwrap();
+        assert!(text.contains("could not be read"), "{text}");
+        assert!(!text.contains("not installed"), "{text}");
+        assert!(text.contains("ADLC_NEXT_GH"), "{text}");
+        assert!(!fx.calls.exists());
+    }
+
+    #[test]
     fn no_issue_ref_leaves_the_brief_and_gh_alone() {
         let request = "Use heading#17, #17foo, #0, and #18446744073709551616.";
         let mut no_origin = Fixture::new(None, false);

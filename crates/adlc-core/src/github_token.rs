@@ -11,6 +11,15 @@ use std::{
 const TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_LIMIT: usize = 8 * 1024;
 
+/// The `gh` executable the owner selected with `ADLC_NEXT_GH`, if any.
+pub(crate) fn explicit_gh() -> Result<Option<std::path::PathBuf>, &'static str> {
+    match std::env::var_os("ADLC_NEXT_GH").filter(|value| !value.is_empty()) {
+        Some(program) if Path::new(&program).is_absolute() => Ok(Some(program.into())),
+        Some(_) => Err("ADLC_NEXT_GH must be an absolute path; set it and retry"),
+        None => Ok(None),
+    }
+}
+
 pub(crate) fn lookup(host: &str, repo: &Path) -> Result<Secret, &'static str> {
     lookup_with_timeout(host, repo, TIMEOUT)
 }
@@ -25,14 +34,8 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
     }
 
     let deadline = Instant::now() + timeout;
-    let explicit = std::env::var_os("ADLC_NEXT_GH").filter(|value| !value.is_empty());
-    if explicit
-        .as_ref()
-        .is_some_and(|program| !Path::new(program).is_absolute())
-    {
-        return Err("ADLC_NEXT_GH must be an absolute path; set it and retry");
-    }
-    let mut command = adlc_evidence::gh_auth_command(repo, explicit.as_deref().map(Path::new))
+    let explicit = explicit_gh()?;
+    let mut command = adlc_evidence::gh_auth_command(repo, explicit.as_deref())
         .map_err(|_| "gh is not installed; install gh or set a GitHub token")?;
     let mut child = command
         .args(["auth", "token", "--hostname", host])

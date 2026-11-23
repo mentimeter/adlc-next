@@ -257,8 +257,11 @@ struct Author {
 
 fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue, &'static str> {
     let deadline = Instant::now() + limit;
-    let mut child = adlc_evidence::gh_read_command(&repo.top)
-        .map_err(|_| "gh is not installed on a trusted PATH")?
+    let explicit = crate::github_token::explicit_gh()?;
+    let mut child = adlc_evidence::gh_read_command(&repo.top, explicit.as_deref())
+        .map_err(|_| {
+            "no trusted gh was found on PATH; install gh outside the repository in a folder only you or root can write, or set ADLC_NEXT_GH to its absolute path, then retry"
+        })?
         .args([
             "issue",
             "view",
