@@ -2795,12 +2795,12 @@ Nonces:
 
 - Approval prompts, approval pages and confirmation pages require a matching forwarded nonce.
 - The core stores only the nonce's hash. It replaces the nonce when it sends a new prompt.
-- For approval, the core checks the nonce before it evaluates the answer.
-- For approval, the core consumes the nonce under the run lock, immediately before signing.
-- Approval answers that do not sign leave the nonce available.
+- For an approval prompt or page, the core checks the nonce before it evaluates the answer.
+- For an approval prompt or page, the core consumes the nonce under the run lock, immediately before signing.
+- Prompt and page answers that do not sign leave the nonce available. The agent-relayed `approve` action uses no nonce.
 - Confirmation consumes its nonce before it acts.
 - Directory sync after consuming is best effort.
-- Without a match, the core signs nothing and confirms nothing.
+- Without a match, the prompt or page signs nothing and confirms nothing.
 - Replies of CLI verbs other than `serve` never carry `forward`.
 
 Known limits:
