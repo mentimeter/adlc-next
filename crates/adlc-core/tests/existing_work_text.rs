@@ -339,13 +339,13 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
     let reply = f.ask("start", json!({}));
     assert_eq!(
         reply["refusal"],
-        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c <name>`, then call start again."})
+        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c <name>`, then call start again.","audience":"agent"})
     );
     assert!(!f.repo.join(".git/adlc-next/runs").exists());
     let reply = f.ask("next", json!({}));
     assert_eq!(
         reply["refusal"],
-        json!({"code":"no-run","message":"There is no run on branch `main`.","next":"Call start <request> to begin a run."})
+        json!({"code":"no-run","message":"There is no run on branch `main`.","next":"Call start <request> to begin a run.","audience":"agent"})
     );
 }
 

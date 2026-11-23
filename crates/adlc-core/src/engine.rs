@@ -3867,7 +3867,8 @@ mod tests {
                 json!({
                     "code":"not-ready",
                     "message":"Ran 2 of 9 mutants; call done to continue.",
-                    "next":"Call done to continue the saved mutation run."
+                    "next":"Call done to continue the saved mutation run.",
+                    "audience":"agent"
                 })
             );
             let status = ask(&engine, "status", json!({}));
