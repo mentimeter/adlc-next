@@ -80,6 +80,55 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
   }
 });
 
+test("forwards OpenChamber answers that arrive as chat messages, with the answered message", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-inbox-forward-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  const calls = [], closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
+    calls.push(args);
+    const child = spawn(process.execPath, [fixture, "capture-envelope", ...args], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  // Shapes copied from captured OpenChamber messages, with synthetic text.
+  const message = { type: "assistant", id: "msg-form", content: [{ type: "text", text: "Synthetic plan.\n\n```openui-lang\nroot = Stack([plan])\n```" }] };
+  const fake = fakeContext(dir, { messages: [{ type: "assistant", id: "msg-other", content: [] }, message] });
+  let cleanup;
+  try {
+    cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    const inline = { type: "synthetic", payload: { text: "The user answered the UI block in your previous reply:\n- Approve", metadata: { openchamberUiBlockAnswer: { messageId: "msg-form", block: "block-1", answer: { picks: [{ button: "Approve" }], values: {}, skipped: [] } } } }, delivery: "steer" };
+    const [shown] = await fake.drive({ kind: "inbox", item: inline, expectPrompt: true });
+    assert.equal(shown.kind, "synthetic");
+    assert.equal(shown.sessionID, "s-1");
+    assert.equal(shown.resume, false);
+    const forwarded = JSON.parse(shown.text);
+    assert.deepEqual(forwarded.inbox, inline);
+    assert.deepEqual(forwarded.message, message);
+    assert.equal(forwarded.session, "s-1");
+    assert.ok(Array.isArray(forwarded.nonces));
+    const later = { type: "synthetic", payload: { text: "<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\n{\"title\":\"Plan approval\",\"page\":\"root = Stack([])\",\"summary\":\"Approve\",\"data\":{\"button\":\"Approve\",\"values\":{}}}\n</openchamber-page-answer>", metadata: { source: "openchamber-page-answer", callId: "call-1", title: "Plan approval", outcome: "answered" } }, delivery: "steer" };
+    const [laterShown] = await fake.drive({ kind: "inbox", item: later, expectPrompt: true });
+    const laterForwarded = JSON.parse(laterShown.text);
+    assert.deepEqual(laterForwarded.inbox, later);
+    assert.equal(laterForwarded.message, undefined);
+    const before = calls.filter(args => args[0] === "approve").length;
+    // A plain synthetic message, such as the adapter's own nudge, is not an answer.
+    assert.deepEqual(await fake.drive({ kind: "inbox", item: { type: "synthetic", payload: { text: "Call next." }, delivery: "steer" } }), []);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(calls.filter(args => args[0] === "approve").length, before);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("forwards confirmation and completed rendered page results without deciding consent", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-confirm-forward-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
