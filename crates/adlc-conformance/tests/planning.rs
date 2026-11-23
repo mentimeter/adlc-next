@@ -432,8 +432,42 @@ fn running_child_turn_end_contract() {
         )
         .unwrap();
     assert_eq!(report["ok"], true, "{report}");
-    let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+    let turn = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
     assert!(turn["nudge"].is_null(), "{turn}");
+    assert_eq!(turn["wakeId"], "event-a", "{turn}");
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    drop(serve);
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let duplicate = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+    let wake = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert!(wake["nudge"].is_null(), "{wake}");
+    assert_eq!(wake["wakeGeneration"], 1, "{wake}");
+    let repeat = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert_eq!(repeat["duplicate"], true, "{repeat}");
+    assert_eq!(repeat["wakeGeneration"], 1, "{repeat}");
     let early = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(early["refusal"]["code"], "not-ready", "{early}");
     assert!(
@@ -447,13 +481,42 @@ fn running_child_turn_end_contract() {
         assert!(turn["nudge"].is_null(), "{turn}");
     }
     assert_eq!(flail(&mut serve, &mut id), 0);
+    let child_turn = |serve: &mut Serve, id: &mut u32, turn_id: &str| {
+        *id += 1;
+        serve
+            .ask(
+                &json!({"id":id,"op":"turn-ended","session":"planner-child","turnId":turn_id})
+                    .to_string(),
+                Duration::from_secs(10),
+            )
+            .unwrap()
+    };
+    assert_eq!(child_turn(&mut serve, &mut id, "child-a")["ok"], true);
+    assert_eq!(
+        ask(&mut serve, &mut id, "next", json!({}))["dispatch"]["role"],
+        "planner"
+    );
+    assert_eq!(
+        ask(
+            &mut serve,
+            &mut id,
+            "tool-before",
+            json!({"tool":"subagent","args":{},"parentSession":null})
+        )["decision"],
+        "allow"
+    );
     id += 1;
-    serve
-        .ask(
-            &json!({"id":id,"op":"turn-ended","session":"planner-child"}).to_string(),
-            Duration::from_secs(10),
-        )
-        .unwrap();
+    let resumed = serve.ask(
+        &json!({"id":id,"op":"usage","session":"planner-child","parentSession":"owner",
+            "source":"opencode","semantics":"opencode-v2","messages":[],
+            "dispatch":{"call":"call-2","startedAt":2,"agent":"general","model":null,"briefSha256":null}}).to_string(),
+        Duration::from_secs(10),
+    ).unwrap();
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(child_turn(&mut serve, &mut id, "child-a")["ok"], true);
+    let waiting = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(waiting["waitingFor"], "subagent", "{waiting}");
+    assert_eq!(child_turn(&mut serve, &mut id, "child-b")["ok"], true);
     // The first counted plan refusal has only new problems, so it adds no
     // try. The same problems again add one.
     for count in [0, 1] {
@@ -461,6 +524,62 @@ fn running_child_turn_end_contract() {
         assert_eq!(counted["refusal"]["code"], "not-ready", "{counted}");
         assert_eq!(flail(&mut serve, &mut id), count);
     }
+}
+
+/// Contract 8: a log failure does not lose a saved turn nudge.
+#[test]
+fn turn_nudge_recovers_after_a_log_failure_contract() {
+    let Some(bin) = core::bin_or_skip("turn_nudge_recovers_after_a_log_failure_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let dir = repo.0.join(format!(
+        ".git/adlc-next/runs/{}",
+        started["run"].as_str().unwrap()
+    ));
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(first["ok"], false, "{first}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let retry = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert!(
+        retry["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("`plan`")),
+        "{retry}"
+    );
+    let duplicate = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
 }
 
 /// Contract 7.2 (#501): a number picks a planner option, and an unclear reply asks again.

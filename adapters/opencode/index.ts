@@ -91,9 +91,9 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   applyTitle(sessionID,r.sessionTitle); return {content:JSON.stringify(r)}; } })); await ctx.command.transform(editor => editor.add({name:"adlc-next",
   description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
   if(r.request != null) requests.set(sessionID,r.request); else requests.delete(sessionID); if(!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
-  await ctx.session.prompt({...prompt,sessionID,text:r.text,delivery}); } })); const wake = async (sessionID,scheduled = false) => { try { clearTimeout(
-  wakes.get(sessionID)); wakes.delete(sessionID); const r=await ask(sessionID,"turn-ended",{wake:scheduled}), ms=r.wakeAfterMs; applyTitle(sessionID,
-  r.sessionTitle); if(Number.isFinite(ms) && ms >= 0) wakes.set(sessionID,setTimeout(()=>void wake(sessionID,true),ms)); if(r.nudge) { try { await
-  ctx.session.synthetic({sessionID,text:r.nudge,resume:true}); } catch { await ctx.session.prompt({sessionID,text:r.nudge,delivery:"queue"}); } } } catch {
-  /* The next write reports how to recover the core. */ } }; void(async()=>{ for await (const e of ctx.event.subscribe({types:["session.execution.succeeded"],
-  signal:abort.signal })) { await wake(e.data.sessionID); reportTurn(e.data.sessionID); } })().catch(()=>{}); return () => { abort.abort(); core.stop(); }; } };
+  await ctx.session.prompt({...prompt,sessionID,text:r.text,delivery}); } })); const wake=async(id,s=false,turnId,g)=>{try{const clear=()=>{clearTimeout(
+  wakes.get(id));wakes.delete(id)};clear();const r=await ask(id,"turn-ended",{wake:s,turnId,wakeGeneration:g}),ms=r.wakeAfterMs;clear();if(Number.isFinite(ms)&&
+  ms>=0)wakes.set(id,setTimeout(()=>void wake(id,true,r.wakeId,r.wakeGeneration),ms));if(r.duplicate)return;applyTitle(id,r.sessionTitle);if(r.nudge){try{
+  await ctx.session.synthetic({sessionID:id,text:r.nudge,resume:true})}catch{await ctx.session.prompt({sessionID:id,text:r.nudge,delivery:"queue"})}}}catch{
+  /* The next write reports how to recover the core. */}};void(async()=>{for await(const e of ctx.event.subscribe({types:["session.execution.succeeded"],
+  signal:abort.signal})){await wake(e.data.sessionID,false,e.id);reportTurn(e.data.sessionID);}})().catch(()=>{});return()=>{abort.abort();core.stop();};} };

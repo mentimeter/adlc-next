@@ -250,6 +250,56 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
 }
 
 #[test]
+fn away_wake_is_saved_with_the_turn_before_a_log_failure() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("away-wake-log-failure", "5m");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let turn = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(turn["ok"], false, "{turn}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let duplicate = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert_eq!(duplicate["wakeId"], "event-a", "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+}
+
+#[test]
+fn duplicate_away_wakes_report_answers_only_once() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("away-shared-wake", "5m");
+    let turn = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(turn["wakeId"], "event-a", "{turn}");
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    let duplicate = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["asked"]["D1"] = json!(1);
+    std::fs::write(&path, st.to_string()).unwrap();
+    let wake = json!({"wake":true,"turnId":"event-a","wakeGeneration":0});
+    let first = model.one(Call::send_with("turn-ended", wake.clone()));
+    assert!(
+        first["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("D1: CSV")),
+        "{first}"
+    );
+    let duplicate_wake = model.one(Call::send_with("turn-ended", wake));
+    assert_eq!(duplicate_wake["duplicate"], true, "{duplicate_wake}");
+    assert!(duplicate_wake["nudge"].is_null(), "{duplicate_wake}");
+    let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(st["answers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-binding-error", "5m");
@@ -1101,6 +1151,15 @@ fn dispatch_vectors_pass() {
 fn serve_adapter_vectors_pass() {
     core::run_serve_vectors(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")));
 }
+
+#[test]
+fn serve_turn_identity_conformance() {
+    core::run_serve_vector(
+        Path::new(BIN),
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "serve.turn-ended-deduplicates-identities",
+    );
+}
 #[test]
 fn command_text_with_arguments_starts_a_run() {
     let (repo, e) = engine();
@@ -1552,6 +1611,157 @@ fn nudge_handover_excludes_changed_fingerprint() {
         state.counted_refusal.unwrap().fingerprint,
         adlc_packs::changes::checkout_fingerprint(&repo)
     );
+}
+
+#[test]
+fn turn_ended_counts_each_identity_once() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let report = |id| ask(&e, "s-1", "turn-ended", json!({"turnId":id}));
+    assert!(report("event-a")["nudge"].is_string());
+    for _ in 0..3 {
+        let duplicate = report("event-a");
+        assert_eq!(duplicate["nudge"], Value::Null);
+        assert_eq!(duplicate["duplicate"], true);
+    }
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    assert!(report("event-b")["nudge"].is_string());
+    assert!(report("event-a")["nudge"].is_null());
+    let state = nudge_state(&repo, &run).1;
+    assert_eq!(state.nudges.get("plan"), Some(&2));
+    assert!(state.questions.is_empty());
+}
+
+#[test]
+fn turn_ended_retries_a_nudge_after_a_log_failure() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(first["ok"], false, "{first}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let retry = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(retry["nudge"].is_string(), "{retry}");
+    let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    let text = std::fs::read_to_string(log).unwrap();
+    let logged = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["request"]["turnId"] == "event-a")
+        .count();
+    assert_eq!(logged, 1);
+}
+
+#[test]
+fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(first["ok"], false, "{first}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let next = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(next["nudge"].is_string(), "{next}");
+    let stale = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(stale["duplicate"], true, "{stale}");
+    assert!(stale["nudge"].is_null(), "{stale}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&2));
+}
+
+#[test]
+fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(first["nudge"].is_string(), "{first}");
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let entry = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["request"]["turnId"] == "event-a")
+        .unwrap();
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["pending_turns"] = json!({"s-1":[{"turnId":"event-a","generation":null,
+        "open":state["open"],"waitingFor":state["waiting_for"],"nudges":state["nudges"],
+        "flail":state["flail"],"questions":state["questions"],"request":entry["request"],"reply":entry["reply"]}]});
+    std::fs::write(&path, state.to_string()).unwrap();
+    let recovered = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(recovered["nudge"], first["nudge"], "{recovered}");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), text);
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    assert_eq!(
+        ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["duplicate"],
+        true
+    );
+}
+
+#[test]
+fn turn_ended_remembers_silent_identities_after_restart() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, mut state) = nudge_state(&repo, &run);
+    state.waiting_for = adlc_core::state::WaitingFor::Owner;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(first["nudge"].is_null(), "{first}");
+    let (_, mut state) = nudge_state(&repo, &run);
+    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    let next = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(next["nudge"].is_string(), "{next}");
+}
+
+#[test]
+fn turn_ended_duplicate_does_not_count_a_saved_refusal() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    counted_plan_refusal(&e);
+    let report = || ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(report()["nudge"].is_string());
+    let after_first = nudge_state(&repo, &run).1;
+    assert_eq!(after_first.flail.get("plan"), Some(&2));
+    assert_eq!(report()["duplicate"], true);
+    let after_duplicate = nudge_state(&repo, &run).1;
+    assert_eq!(after_duplicate.flail, after_first.flail);
+    assert_eq!(after_duplicate.nudges, after_first.nudges);
+    assert!(after_duplicate.questions.is_empty());
+}
+
+#[test]
+fn turn_ended_wake_does_not_consume_an_identity() {
+    let (_, e) = engine();
+    started(&e);
+    let wake = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a"}),
+    );
+    assert!(wake["nudge"].is_null(), "{wake}");
+    let turn = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(turn["nudge"].is_string(), "{turn}");
 }
 
 #[test]

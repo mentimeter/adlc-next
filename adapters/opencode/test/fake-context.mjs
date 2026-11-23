@@ -1,7 +1,9 @@
 // The Promise plugin API: hooks use input, events use data.sessionID.
+import { randomUUID } from "node:crypto";
 const nativeTimeout = setTimeout;
 const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
+  const contextID = randomUUID();
   const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], updates = [], parents = new Map();
   const titles = new Map(), stored = new Map();
   let rejectTitle;
@@ -68,7 +70,12 @@ export function fakeContext(directory, options = {}) {
       return { decision: "allow", result: action.result ? result : typeof result?.content === "string" ? JSON.parse(tool === "adlc_next" || action.nested ? result.content : "null") : result };
     } finally { for (const hook of hooks.get("execute.after") ?? []) await hook({ ...event, status: action.status ?? "completed", result }); }
   }
-  const turn = sessionID => new Promise(handled => { events.push({ event: { type: "session.execution.succeeded", data: { sessionID } }, handled }); wake?.(); });
+  let turnSerial = 0;
+  const turn = (sessionID, action = {}) => new Promise(handled => {
+    const seq = ++turnSerial;
+    const event = { id: action.eventID ?? `event-${contextID}-${seq}`, created: action.created ?? Date.now(), type: "session.execution.succeeded", durable: { aggregateID: sessionID, seq: action.seq ?? seq, version: 1 }, data: { sessionID } };
+    events.push({ event, handled }); wake?.();
+  });
   return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "tool-schema") return tools.get(action.name ?? "adlc_next").input;
@@ -99,11 +106,11 @@ export function fakeContext(directory, options = {}) {
       return action.branch;
     }
     if (action.kind === "turn") {
-      await turn(action.session ?? "s-1"); return prompts.splice(0);
+      await turn(action.session ?? "s-1", action); return prompts.splice(0);
     }
     if (action.kind === "turn-and-wake") {
       const prompted = new Promise(resolve => { onPrompt = resolve; });
-      await turn(action.session ?? "s-1"); await prompted; onPrompt = undefined;
+      await turn(action.session ?? "s-1", action); await prompted; onPrompt = undefined;
       return prompts.splice(0);
     }
     if (action.kind === "relay-questions") {
@@ -113,7 +120,7 @@ export function fakeContext(directory, options = {}) {
       }
       const prompted = new Promise(resolve => { onPrompt = resolve; });
       // Show the packet's questions in chat, then end the turn, as instructed.
-      await turn(action.session ?? "s-1");
+      await turn(action.session ?? "s-1", action);
       const { readFile, writeFile } = await import("node:fs/promises");
       const state = JSON.parse(await readFile(action.statePath, "utf8"));
       for (const id of Object.keys(state.asked)) state.asked[id] = 1;
