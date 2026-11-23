@@ -1764,6 +1764,30 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
 }
 
 #[test]
+fn opencode_unannounced_approval_recovery_says_to_check_before_retrying() {
+    let Some(r) = fake_scaled_with(
+        "silent-approve",
+        0.1,
+        json!({"realFirst":1}),
+        &[
+            json!({"args":{"action":"approve","question":"approval-1","reply":"Looks good"},"deadline":9000}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_recovery_message(&r[0]);
+    assert!(
+        r[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("next before retrying done or approve"),
+        "{r:?}"
+    );
+    assert_eq!(r[1], json!([10000, 10000, 60000]), "{r:?}");
+}
+
+#[test]
 fn opencode_done_has_a_longer_but_finite_request_deadline() {
     let Some(r) = fake_scaled_with(
         "budgeted-silent-done",

@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
   "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
-  const recover = "adlc-next stopped or sent bad data. Run adlc-next doctor or restart OpenCode. Call next before retrying done or approve."; const slow = op =>
-  `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`; const cwd =
+  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done or approve.";
+  const slow=op=>`adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`; const cwd =
   ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false }); const bin = () => { try
   { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => { const p = JSON.parse(text(new
   URL("./binary.json", import.meta.url))); return isAbsolute(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && p; }; const text = path => { if
