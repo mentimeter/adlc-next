@@ -63,6 +63,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else if (mode !== "late-done") sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
+  if (mode === "late-approve" && r.op === "approve") await new Promise(resolve => setTimeout(resolve, 250));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
   if (mode.startsWith("slow-done") && r.op === "done") {
     process.send?.("slow-done");
@@ -72,7 +73,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
   if (mode === "staged-repeats" && r.op === "start") reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
-  if (mode === "capture" && r.op === "confirm") reply.request = r;
+  if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
   if (mode === "session-titles" && r.op !== "tool-before") {

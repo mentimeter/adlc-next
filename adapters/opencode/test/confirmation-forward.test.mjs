@@ -30,7 +30,8 @@ test("forwards confirmation and completed rendered page results without deciding
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
     const schema = await fake.drive({ kind: "tool-schema" });
     assert.ok(schema.properties.action.enum.includes("confirm"));
-    for (const field of ["kind", "params", "reason", "reply"]) assert.ok(schema.properties[field], field);
+    assert.ok(schema.properties.action.enum.includes("approve"));
+    for (const field of ["kind", "params", "reason", "question", "reply"]) assert.ok(schema.properties[field], field);
     const start = await fake.drive({ args: { action: "start", request: "Add a note" } });
     assert.equal(start.result.capabilities.confirmPrompt, true);
     assert.equal(start.result.capabilities.approvalPage, true);
@@ -39,6 +40,10 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});
     assert.equal(confirm.result.request.reason, "Restart");
+    const approve = await fake.drive({ args: { action: "approve", question: "approval-1", reply: "looks good, go" } });
+    assert.equal(approve.result.request.op, "approve");
+    assert.equal(approve.result.request.question, "approval-1");
+    assert.equal(approve.result.request.reply, "looks good, go");
     const question = await fake.drive({ tool: "question", args: { questions: [{ header: "Owner confirmation" }] }, result: { content: [], output: { answers: [["Yes, stop this run"]] } } });
     assert.equal(question.result.content[0].text, 'confirmation s-1 [["Yes, stop this run"]]');
     const input = { action: "render.page", parameters: { awaitAnswer: true, html: "<p>Plan</p>" } };

@@ -368,7 +368,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 eprintln!(
-                    "adlc-next: run it in a terminal: adlc-next approve. The agent cannot approve a plan."
+                    "adlc-next: this command requires a terminal. For approval in chat, relay the owner's words with the adlc_next approve action and the current approval id."
                 );
                 return Ok(1);
             }

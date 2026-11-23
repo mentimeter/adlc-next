@@ -12,6 +12,24 @@ use support::{BIN, scratch_repo};
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[test]
+fn approve_announces_a_work_budget_before_its_final_reply() {
+    let repo = scratch_repo("serve-approve-budget");
+    let engine = adlc_core::engine::Engine::new(repo, adlc_core::steps::planning());
+    let request = json!({"id":"approve","session":"s-1","op":"approve","question":"approval-example","reply":"Looks good","replyBudget":true});
+    let mut output = Vec::new();
+    adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut output).unwrap();
+    let frames: Vec<Value> = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(frames.len(), 2, "{frames:?}");
+    assert_eq!(frames[0], json!({"id":"approve","replyTimeoutMs":600000}));
+    assert_eq!(frames[1]["id"], "approve");
+    assert_refusal(&frames[1], "no-run");
+}
+
+#[test]
 fn stop_is_not_a_serve_operation() {
     let repo = scratch_repo("serve-stop");
     let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
@@ -58,7 +76,7 @@ fn unknown_op_is_refused_with_next() {
     assert_refusal(&reply, "unknown-op");
     let next = reply["refusal"]["next"].as_str().unwrap();
     for op in [
-        "start", "next", "done", "answer", "confirm", "status", "why",
+        "start", "next", "done", "answer", "approve", "confirm", "status", "why",
     ] {
         assert!(next.contains(op), "{next}");
     }
@@ -101,6 +119,8 @@ fn unknown_and_missing_op_list_every_op() {
             "next",
             "done",
             "answer",
+            "approve",
+            "confirm",
             "status",
             "why",
             "tool-before",

@@ -34,12 +34,13 @@ const WAIT_LIMIT: u32 = 10;
 const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 8] = [
+pub const OPS: [&str; 9] = [
     "confirm",
     "start",
     "next",
     "done",
     "answer",
+    "approve",
     "status",
     "why",
     "tool-before",
@@ -305,6 +306,9 @@ impl Engine {
         }
         if phased {
             announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+        } else if op == "approve" {
+            // Team review and a signing key can both need time to respond.
+            announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
@@ -348,6 +352,38 @@ impl Engine {
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if op == "approve" {
+            let result = (|| {
+                if self.eval.is_some() || st.eval {
+                    return Err(crate::approve::eval_refusal());
+                }
+                let (Some(question), Some(reply)) = (
+                    obj.get("question")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty()),
+                    obj.get("reply")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty()),
+                ) else {
+                    return Err(bad_request(
+                        "approve needs a `question` and a nonempty `reply`.",
+                        "Pass the open approval id and the owner's words verbatim.",
+                    ));
+                };
+                let commit = crate::approve::approve_relayed(
+                    &repo,
+                    &st.run,
+                    &session,
+                    question,
+                    reply,
+                    &self.table,
+                )?;
+                Ok(
+                    json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
+                )
+            })();
+            return log_relay_approval(&dir, req, result);
+        }
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
@@ -717,14 +753,14 @@ impl Engine {
                     && approval_page(run, repo, Some("plan-approval")).is_none()
                     && open_covered_plan(run, repo).is_some()
             }) {
-                let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
+                let mut reason = "This rendered page is not the core's approval page, so it cannot sign the plan.".to_string();
                 if governing.len() > 1 {
                     reason = format!("Run {}: {reason}", run.run);
                 }
                 let next = if run.capabilities.get("approvalPrompt") == Some(&true) {
                     "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
                 } else {
-                    "Ask the person to run `adlc-next approve` in a terminal."
+                    "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
                 };
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
@@ -2272,7 +2308,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "A typed approve signs nothing. Tell the owner, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
+                "Call adlc_next with action approve, the id of the plan the owner approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again.",
             ));
         }
         if st
@@ -2653,6 +2689,11 @@ impl Engine {
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
         let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
+        let approval_notice = if st.questions.iter().any(|q| q.id.starts_with("approval-")) {
+            crate::test_command::notice(repo, st)?
+        } else {
+            String::new()
+        };
         let questions = if st.questions.is_empty() {
             Value::Null
         } else {
@@ -2662,6 +2703,7 @@ impl Engine {
                     .cloned()
                     .map(|mut question| {
                         if question.id.starts_with("approval-") {
+                            question.text.push_str(&approval_notice);
                             question.text.push_str(&crate::away::notice(st));
                         }
                         if crate::test_command::is_legacy_handover(&question)
@@ -3352,6 +3394,103 @@ impl Adoption {
             role,
             step,
         }
+    }
+}
+
+/// Log a relayed approval without saving the state that was read before signing.
+fn log_relay_approval(
+    dir: &Path,
+    request: &Value,
+    result: Result<Value, Refusal>,
+) -> Result<Value, Refusal> {
+    let reply = result
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|error| error.to_json());
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
+    let mut logged_request = scrub_relay_log(request, &known, false);
+    if let Some(words) = request.get("reply") {
+        logged_request["reply"] = scrub_relay_log(words, &known, true);
+    }
+    let logged_reply = scrub_relay_log(&reply, &known, false);
+    let mut line = json!({"ts": now_millis(), "request": logged_request, "reply": logged_reply});
+    line.as_object_mut()
+        .expect("log object")
+        .extend(timing::log_fields(request, &reply));
+    // Do not wait behind the operation that caused a busy refusal. Logging that
+    // refusal is best effort when the other operation still holds the lock.
+    let lock = if result.as_ref().is_err_and(|error| error.code == "run-busy") {
+        state::try_lock(dir)
+    } else {
+        state::lock(dir)
+    };
+    let logged =
+        lock.and_then(|_lock| state::append_log(dir, &line).map_err(|e| state_io(dir, &e)));
+    if logged.is_err() {
+        return match result {
+            Ok(_) => Err(Refusal::new(
+                "state-io",
+                "The approval was signed, but its request and reply could not be logged.",
+                "Make the run log writable, then call next. Do not approve again.",
+            )),
+            Err(mut error) => {
+                error
+                    .message
+                    .push_str(" The request and reply could not be logged.");
+                error.next.push_str(" Make the run log writable if it cannot be logged after the run is no longer busy.");
+                Err(error)
+            }
+        };
+    }
+    Ok(reply)
+}
+
+/// Scrub all strings, including malformed or extra input, before writing the log.
+fn scrub_relay_log(value: &Value, known: &[&str], normalize: bool) -> Value {
+    fn clean(text: &str, known: &[&str], normalize: bool) -> String {
+        let scrubbed = adlc_evidence::scrub_wrapped(text, known);
+        let flat = if normalize {
+            scrubbed
+                .replace('`', "")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect()
+        } else {
+            scrubbed
+        };
+        let cleaned = adlc_evidence::scrub(&flat, known);
+        let mut chars = cleaned.chars();
+        let mut result: String = chars.by_ref().take(300).collect();
+        if chars.next().is_some() {
+            result.pop();
+            result.push('…');
+        }
+        result
+    }
+    match value {
+        Value::String(text) => json!(clean(text, known, normalize)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| scrub_relay_log(item, known, normalize))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        clean(key, known, false),
+                        scrub_relay_log(value, known, normalize),
+                    )
+                })
+                .collect(),
+        ),
+        _ => value.clone(),
     }
 }
 

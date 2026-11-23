@@ -2722,12 +2722,21 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     let (mut model, run) = start("planning-approval-edited-answer");
     let reply = approval(&mut model, &run);
     let instruction = reply["instruction"].as_str().unwrap();
+    for part in [
+        "approves in chat in any words",
+        "action approve",
+        "id of the plan they approved as question",
+        "words verbatim as reply",
+        "If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again",
+        "nothing was signed",
+        "show the current request again",
+        "Never submit approve with answer",
+        "asks for changes",
+    ] {
+        assert!(instruction.contains(part), "{instruction}");
+    }
     assert!(
-        instruction.contains("Plain chat approval signs nothing"),
-        "{instruction}"
-    );
-    assert!(
-        instruction.contains("show the current prompt again"),
+        !instruction.to_lowercase().contains("terminal"),
         "{instruction}"
     );
     assert!(adlc_core::steps::word_count(instruction) <= 300);
@@ -2741,11 +2750,17 @@ fn edited_answer_after_questions_is_refused_at_approval() {
     );
     assert_refusal(&refused, "person-approval-required");
     let next = refused["refusal"]["next"].as_str().unwrap();
-    assert!(next.starts_with("A typed approve signs nothing."), "{next}");
-    assert!(
-        next.contains("call the question tool again with the packet's approvalPrompt args exactly"),
-        "{next}"
-    );
+    for part in [
+        "adlc_next",
+        "action approve",
+        "id of the plan the owner approved as question",
+        "verbatim",
+        "reply",
+        "If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again",
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
+    assert!(!next.to_lowercase().contains("terminal"), "{next}");
     struct Yes;
     impl adlc_core::approve::Confirm for Yes {
         fn confirm(&mut self, _: &str, _: &str) -> bool {
