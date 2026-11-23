@@ -82,9 +82,9 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
     let repo = fixture::Repo::new();
     fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     fs::create_dir_all(repo.0.join("tools")).unwrap();
-    let cargo = repo.0.join("tools/cargo");
+    let cargo = repo.0.join("tools/cargo.exe");
     fixture::write_executable(&cargo, "#!/bin/sh\nexit 0\n", 0o755);
-    repo.commit("tools/cargo", "#!/bin/sh\nexit 0\n");
+    repo.commit("tools/cargo.exe", "#!/bin/sh\nexit 0\n");
     let config = json!({
         "signing":{"mode":"unsigned"},
         "test":{"command":format!("'{}' test --offline", cargo.display())}
@@ -121,6 +121,8 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
     let command = format!("'{wrapper}' '{}' test --offline", cargo.display());
     let direct = format!("'{}' test --offline", cargo.display());
     let direct_extra = format!("{direct} --workspace");
+    let direct_chained = format!("{direct} && true");
+    let direct_piped = format!("{direct} | cat");
     let wrong_wrapper = format!(
         "'{}' '{}' test --offline",
         repo.0.join("other-wrapper").display(),
@@ -135,6 +137,8 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
         (5, chained.as_str(), "deny"),
         (6, direct.as_str(), "deny"),
         (7, direct_extra.as_str(), "deny"),
+        (8, direct_chained.as_str(), "deny"),
+        (9, direct_piped.as_str(), "deny"),
     ] {
         let reply = ask(json!({
             "id":id, "op":"tool-before", "session":"builder", "parentSession":"owner",

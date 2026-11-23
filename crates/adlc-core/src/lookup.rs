@@ -250,19 +250,30 @@ fn read_listed_commands(
     };
     let text = std::str::from_utf8(&bytes).ok()?;
     let tests = adlc_packs::config::test_commands_from(text).ok()?;
-    let wrapper = adlc_packs::command::cargo_test_wrapper().ok().flatten();
+    let wrapper_setting = adlc_packs::command::cargo_test_wrapper();
+    let wrapper_configured = match &wrapper_setting {
+        Ok(Some(_)) | Err(_) => true,
+        Ok(None) => false,
+    };
+    let wrapper = wrapper_setting.ok().flatten();
     let wrapper = wrapper.as_deref().and_then(Path::to_str);
     if !review_like {
-        let wrapper = wrapper?;
-        let direct = tests
-            .iter()
-            .filter(|command| adlc_packs::command::is_cargo_command(command))
-            .filter_map(|command| listed_command(command, false, None, None, true));
-        let wrapped = tests
-            .iter()
-            .filter(|command| adlc_packs::command::is_cargo_command(command))
-            .filter_map(|command| listed_wrapped_command(top, command, wrapper));
-        return Some(direct.chain(wrapped).collect());
+        let direct = if wrapper_configured {
+            tests
+                .iter()
+                .filter(|command| adlc_packs::command::is_cargo_command(command))
+                .filter_map(|command| listed_command(command, false, None, None, true))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let wrapped = wrapper.into_iter().flat_map(|wrapper| {
+            tests
+                .iter()
+                .filter(|command| adlc_packs::command::is_cargo_command(command))
+                .filter_map(|command| listed_wrapped_command(top, command, wrapper))
+        });
+        return Some(direct.into_iter().chain(wrapped).collect());
     }
 
     let packs = adlc_packs::manifest::builtin().ok()?;
@@ -280,7 +291,7 @@ fn read_listed_commands(
             .iter()
             .map(|command| {
                 let requires_wrapper =
-                    wrapper.is_some() && adlc_packs::command::is_cargo_command(command);
+                    wrapper_configured && adlc_packs::command::is_cargo_command(command);
                 listed_command(command, false, None, None, requires_wrapper)
             })
             .chain(wrapper.into_iter().flat_map(|wrapper| {

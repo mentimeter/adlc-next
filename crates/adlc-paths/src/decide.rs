@@ -281,11 +281,19 @@ pub(crate) fn decide_guarded(
         );
     }
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && listed.iter().any(|entry| entry.requires_wrapper)
         && let Some(command) = args.get("command").and_then(Value::as_str)
-        && let Some(runner) = shell::simple_runner(command)
-        && listed
-            .iter()
-            .any(|entry| entry.requires_wrapper && entry.matches(ctx, &runner))
+        && (shell::has_cargo_test(command)
+            || shell::simple_runner(command).is_some_and(|runner| {
+                listed
+                    .iter()
+                    .any(|entry| entry.requires_wrapper && entry.matches(ctx, &runner))
+            }))
+        && !shell::simple_runner(command).is_some_and(|runner| {
+            listed
+                .iter()
+                .any(|entry| entry.runner_prefix > 0 && entry.matches(ctx, &runner))
+        })
     {
         return deny(
             "The configured Cargo test command must use its wrapper.".into(),
@@ -450,18 +458,51 @@ pub(crate) fn decide_guarded(
                 && let Some(runner) = shell::simple_runner(command)
                 && let Some(entry) = listed.iter().find(|entry| entry.matches(ctx, &runner))
             {
-                let runner = if entry.runner_prefix == 0 {
-                    Some(runner)
-                } else {
-                    shell::simple_runner_after(command, entry.runner_prefix)
-                };
-                if let Some(runner) = runner {
+                if entry.runner_prefix == 0 {
                     return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
                 }
-                return deny(
-                    "Cannot check the configured Cargo test wrapper command.".into(),
-                    "Use the exact wrapper command from the repository test configuration.".into(),
-                );
+                let Some(inner) = shell::simple_command_after(command, entry.runner_prefix) else {
+                    return deny(
+                        "Cannot check the configured Cargo test wrapper command.".into(),
+                        "Use the exact wrapper command from the repository test configuration."
+                            .into(),
+                    );
+                };
+                let line = match shell::read_checked_for_step(
+                    &inner,
+                    args["workdir"].as_str(),
+                    Some(&ctx.root),
+                    pull_request,
+                ) {
+                    Ok(line) => line,
+                    Err(error) => {
+                        return match error {
+                            shell::ReadError::Link(why) => unreadable_link(&why),
+                            shell::ReadError::Directory(why) => uncertain_directory(&why),
+                            shell::ReadError::LogicalDirectory(why) => {
+                                uncertain_logical_directory(&why)
+                            }
+                            shell::ReadError::GitEnvironment => git_environment_denial(),
+                            shell::ReadError::Unknown(why) => deny(
+                                format!("Cannot check the configured Cargo command: {why}."),
+                                "Use a literal Cargo test command with paths inside the worktree."
+                                    .into(),
+                            ),
+                        };
+                    }
+                };
+                let runners = line
+                    .commands
+                    .iter()
+                    .filter_map(|command| command.runner.as_ref())
+                    .collect::<Vec<_>>();
+                if runners.is_empty() {
+                    return deny(
+                        "The configured wrapper did not contain a checked Cargo command.".into(),
+                        "Use the exact configured Cargo test command through its wrapper.".into(),
+                    );
+                }
+                return check_runners(ctx, runners).unwrap_or(Decision::Allow);
             }
             decide_unknown(ctx, tool, &why, args)
         }
@@ -999,20 +1040,10 @@ impl Listed {
 }
 
 fn cargo_program_word(word: &str) -> bool {
-    let Some(name) = std::path::Path::new(word)
+    std::path::Path::new(word)
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
-    else {
-        return false;
-    };
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        name.eq_ignore_ascii_case("cargo") || name.eq_ignore_ascii_case("cargo.exe")
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        name == "cargo" || name == "cargo.exe"
-    }
+        .is_some_and(shell::cargo_program_name)
 }
 
 fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], word: &str) -> bool {

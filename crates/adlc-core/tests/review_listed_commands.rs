@@ -200,6 +200,9 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         for direct in [
             "cargo test --offline",
             "cargo test --offline --workspace",
+            "cargo test --offline && true",
+            "cargo test --offline | tail -3",
+            "RUST_BACKTRACE=1 cargo test --offline",
             direct_absolute.as_str(),
         ] {
             let reply = fixture.shell(direct, None);
@@ -226,6 +229,24 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         review.assert_shell(&exact, "allow");
         assert_eq!(
             review.shell("cargo test --offline", None)["decision"],
+            "deny"
+        );
+
+        let assigned = Fixture::with_committed_config(
+            "test-first",
+            json!({"test":{"command":"RUST_BACKTRACE=1 cargo test --offline"}}),
+        );
+        let assigned_cargo = adlc_ticket::program::Lookup::from_env(&assigned.repo.top)
+            .find("RUST_BACKTRACE=1 cargo test --offline")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assigned.assert_shell(
+            &format!("RUST_BACKTRACE=1 '{wrapper}' '{assigned_cargo}' test --offline"),
+            "allow",
+        );
+        assert_eq!(
+            assigned.shell("cargo test --offline", None)["decision"],
             "deny"
         );
 
@@ -269,6 +290,30 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         );
         let command = format!("'{wrapper}' cargo test --target-dir ../outside");
         assert_eq!(outside.shell(&command, None)["decision"], "deny");
+
+        let escaped_config =
+            r#"cargo --config 'build.target-dir="build\u002f..\u002f..\u002foutside"' test"#;
+        let escaped = Fixture::with_committed_config(
+            "test-first",
+            json!({"test":{"command":escaped_config}}),
+        );
+        let cargo = adlc_ticket::program::Lookup::from_env(&escaped.repo.top)
+            .find(escaped_config)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let command = format!(
+            "'{wrapper}' '{cargo}' --config 'build.target-dir=\"build\\u002f..\\u002f..\\u002foutside\"' test"
+        );
+        let reply = escaped.shell(&command, None);
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("Cargo --config value with a backslash escape"),
+            "{reply}"
+        );
         return;
     }
     let path = std::env::temp_dir().join(format!("adlc-test-wrapper-{}", std::process::id()));
@@ -276,6 +321,39 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         .args(["--exact", NAME, "--nocapture"])
         .env(SCENARIO, NAME)
         .env(adlc_packs::command::CARGO_TEST_WRAPPER_ENV, &path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn invalid_cargo_wrapper_still_denies_direct_review_reruns() {
+    const NAME: &str = "invalid_cargo_wrapper_still_denies_direct_review_reruns";
+    const SCENARIO: &str = "ADLC_LISTED_COMMAND_SCENARIO";
+    if std::env::var(SCENARIO).as_deref() == Ok(NAME) {
+        let fixture = Fixture::new("review", json!({"test":{"command":"cargo test --offline"}}));
+        let reply = fixture.shell("cargo test --offline", None);
+        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .contains("must use its wrapper"),
+            "{reply}"
+        );
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(SCENARIO, NAME)
+        .env(
+            adlc_packs::command::CARGO_TEST_WRAPPER_ENV,
+            "relative-wrapper",
+        )
         .output()
         .unwrap();
     assert!(
