@@ -2952,8 +2952,9 @@ Archive:
 - A concurrent writer in the Git directory can still race the rename.
 - Archive checks each path component, and the state and lock files, for links. It checks before and after locking.
 - Unix identity checks detect some swaps during path-based opens or the move. The move is not openat-based.
-- For a relayed archive, the core records the confirmation in the archived run log after it verifies the move. If the log
-  write fails, the refusal says that the move completed and asks the owner to inspect the archive.
+- For a relayed archive, the core records the confirmation in the archived run log after it verifies the move. On Unix,
+  the log must have one link. Other platforms replace a copy of the log instead of writing through a hard link.
+- If the log write fails, the refusal says that the move completed and asks the owner to inspect the archive.
 
 Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
 

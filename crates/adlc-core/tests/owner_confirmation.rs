@@ -369,6 +369,14 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
     let mut model = Model::new("owner-confirm-relayed-checks").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
+    let conflicting = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","run":format!("T-{}", "0".repeat(26)),"params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(
+        conflicting["refusal"]["code"], "bad-request",
+        "{conflicting}"
+    );
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
@@ -480,6 +488,84 @@ fn expired_matching_request_does_not_hide_a_live_relay() {
         json!({"kind":"stop","reply":"stop it"}),
     ));
     assert_eq!(reply["status"], "stopped", "{reply}");
+}
+
+#[test]
+fn superseded_matching_request_does_not_hide_a_live_relay() {
+    let mut model = Model::new("owner-confirm-relayed-superseded-match").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"child","request":"Add a note"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    for session in ["s-1", "child"] {
+        let prompt = model.one(Call::send_with(
+            "confirm",
+            json!({"session":session,"kind":"stop","params":{"run":run},"reason":"Restart"}),
+        ));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+    }
+    let folder = model.repo.join(".git/adlc-next/confirmations");
+    let pending: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("6368696c64.json")).unwrap()).unwrap();
+    std::fs::write(
+        folder.join("6368696c64.json.generation"),
+        (pending["generation"].as_u64().unwrap() + 1).to_string(),
+    )
+    .unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+}
+
+#[test]
+fn stale_archive_candidate_does_not_hide_a_live_relay() {
+    let mut model =
+        Model::new("owner-confirm-relayed-stale-archive-match").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let stop = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
+    ));
+    assert_eq!(stop["ok"], true, "{stop}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let folder = model.repo.join(".git/adlc-next/confirmations");
+    let mut stale: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("732d31.json")).unwrap()).unwrap();
+    stale["session"] = json!("child");
+    stale["run"] = json!(format!("T-{}", "0".repeat(26)));
+    std::fs::write(folder.join("6368696c64.json"), stale.to_string()).unwrap();
+    let archived = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":"archive it"}),
+    ));
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(
+        model
+            .repo
+            .join(format!(".git/adlc-next/archive/{run}/state/state.json"))
+            .exists()
+    );
 }
 
 #[test]
@@ -640,6 +726,52 @@ fn relayed_archive_never_appends_to_a_hard_linked_log() {
     ));
     assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
+}
+
+#[cfg(windows)]
+#[test]
+fn relayed_archive_replaces_a_hard_linked_log_without_changing_its_target() {
+    let mut model = Model::new("owner-confirm-relayed-archive-hard-link").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let outside = model.repo.join("outside-log");
+    let original = "{\"event\":\"synthetic\"}\n";
+    std::fs::write(&outside, original).unwrap();
+    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+    std::fs::hard_link(&outside, dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":"archive it"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), original);
+    let log = std::fs::read_to_string(
+        model
+            .repo
+            .join(format!(".git/adlc-next/archive/{run}/state/log.jsonl")),
+    )
+    .unwrap();
+    let records: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[1]["request"]["words"], "archive it");
 }
 
 #[test]

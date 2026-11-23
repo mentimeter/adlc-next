@@ -528,7 +528,7 @@ pub(crate) fn away_off() -> Result<(), Refusal> {
         return Err(refused(
             "confirmation-away",
             "Away answers are on, so this action cannot be confirmed.",
-            "Turn away answers off, then confirm again.",
+            "Turn away answers off, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
         ));
     }
     Ok(())
@@ -621,12 +621,42 @@ fn get_run(repo: &Repo, id: Option<&str>) -> Result<RunState, Refusal> {
     }
 }
 
+fn checked_run_id<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    params: &'a Value,
+) -> Result<Option<&'a str>, Refusal> {
+    let top_run = obj.get("run");
+    let params_run = params.get("run");
+    for value in [top_run, params_run].into_iter().flatten() {
+        if value
+            .as_str()
+            .is_none_or(|id| !crate::ids::is_ticket_id(id))
+        {
+            return Err(refused(
+                "bad-request",
+                "The confirmation run id is invalid.",
+                "Pass a valid run id.",
+            ));
+        }
+    }
+    if top_run.is_some() && params_run.is_some() && top_run != params_run {
+        return Err(refused(
+            "bad-request",
+            "The confirmation run ids do not match.",
+            "Pass the same run id in run and params.run, or use only one.",
+        ));
+    }
+    Ok(run_id(obj, params))
+}
+
 /// Save one current confirmation for this session. Nothing is acted on here.
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
 ) -> Result<Value, Refusal> {
+    let params = obj.get("params").unwrap_or(&Value::Null);
+    checked_run_id(obj, params)?;
     // The eval scan must not open the archive candidate through the general reader.
     let archive_run = if obj.get("kind").and_then(Value::as_str) == Some("archive") {
         let params = obj.get("params").unwrap_or(&Value::Null);
@@ -1148,28 +1178,7 @@ pub(crate) fn relay(
             "Pass an object as params.",
         ));
     }
-    let top_run = obj.get("run");
-    let params_run = params.get("run");
-    for value in [top_run, params_run].into_iter().flatten() {
-        if value
-            .as_str()
-            .is_none_or(|id| !crate::ids::is_ticket_id(id))
-        {
-            return Err(refused(
-                "bad-request",
-                "The confirmation run id is invalid.",
-                "Pass the run id of the pending confirmation.",
-            ));
-        }
-    }
-    if top_run.is_some() && params_run.is_some() && top_run != params_run {
-        return Err(refused(
-            "bad-request",
-            "The confirmation run ids do not match.",
-            "Pass the same run id in run and params.run, or use only one.",
-        ));
-    }
-    let run = run_id(obj, params);
+    let run = checked_run_id(obj, params)?;
     let words = crate::approve::relay_words(reply);
     consume(
         repo,
@@ -1269,13 +1278,16 @@ fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result
     if pending["kind"] != "archive" {
         return Ok(allowed_session(repo, pending, answerer));
     }
+    let Some(requester) = pending["session"].as_str() else {
+        return Ok(false);
+    };
+    if !ancestor(repo, requester, answerer) && !ancestor(repo, answerer, requester) {
+        return Ok(false);
+    }
     let run = pending_run(pending)?.ok_or_else(|| io_error("invalid run"))?;
     let paths = archive_paths(repo, run)?;
-    let dir = state::run_dir(&repo.common_dir, run);
-    let lock = state::archive_lock(&dir)?;
-    recheck_archive_paths(repo, run, &paths)?;
-    lock.verify_archive(&dir)?;
     let st = archive_state(repo, run)?;
+    recheck_archive_paths(repo, run, &paths)?;
     Ok(allowed_session_with_state(
         repo,
         pending,
@@ -1289,6 +1301,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     let dir = folder(repo)?;
     let lock = state::lock(&dir)?;
     let mut found = None;
+    let mut candidate_error = None;
     let mut expired_match = false;
     let mut count = 0;
     let now = crate::engine::now_millis();
@@ -1314,16 +1327,29 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             return Err(io_error("too many pending confirmations"));
         }
         if same {
-            if matches!(&answer, Answer::Relay { .. })
-                && !relay_session_allowed(repo, &pending, answerer)?
-            {
-                continue;
+            if matches!(&answer, Answer::Relay { .. }) {
+                let (session, generation, _) =
+                    pending_fields(&pending).ok_or_else(damaged_refusal)?;
+                if read_generation(&dir, session)?.is_some_and(|current| current > generation) {
+                    continue;
+                }
+                match relay_session_allowed(repo, &pending, answerer) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        candidate_error.get_or_insert(error);
+                        continue;
+                    }
+                }
             }
             if found.is_some() {
                 return Err(refused(
                     "confirmation-ambiguous",
                     "More than one pending confirmation matches.",
-                    "Pass the run id in params, or request one confirmation at a time.",
+                    format!(
+                        "Pass the run id in params, or request one confirmation with kind {:?} at a time.",
+                        pending["kind"].as_str().unwrap_or("unknown")
+                    ),
                 ));
             }
             found = Some((path, pending, identity));
@@ -1333,6 +1359,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         return Err(expired_refusal());
     }
     let Some((path, pending, identity)) = found else {
+        if let Some(error) = candidate_error {
+            return Err(error);
+        }
         return Err(refused(
             "confirmation-stale",
             "This confirmation is no longer current.",
@@ -1669,6 +1698,7 @@ fn recover_archive_move(
     )
 }
 
+#[cfg(unix)]
 fn append_archive_log(dir: &Path, entry: &Value) -> Result<(), Refusal> {
     let path = dir.join("log.jsonl");
     let before = regular_file(&path)?;
@@ -1699,6 +1729,38 @@ fn append_archive_log(dir: &Path, entry: &Value) -> Result<(), Refusal> {
     }
     writeln!(file, "{entry}").map_err(io_error)?;
     file.sync_all().map_err(io_error)
+}
+
+#[cfg(not(unix))]
+fn append_archive_log(dir: &Path, entry: &Value) -> Result<(), Refusal> {
+    append_archive_log_copy(dir, entry)
+}
+
+// Replacing a copy avoids appending through a hard link on platforms where stable
+// Rust does not expose a link count. Path replacement can still race a local writer.
+#[cfg(any(not(unix), test))]
+fn append_archive_log_copy(dir: &Path, entry: &Value) -> Result<(), Refusal> {
+    let path = dir.join("log.jsonl");
+    let before = regular_file(&path)?;
+    let temporary = dir.join(format!("archive-log-{}.tmp", crate::ids::new_ticket_id()));
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(io_error)?;
+    if before.is_some() {
+        let mut input = std::fs::File::open(&path).map_err(io_error)?;
+        if !input.metadata().map_err(io_error)?.is_file() {
+            return Err(io_error("archive log is not a regular file"));
+        }
+        std::io::copy(&mut input, &mut output).map_err(io_error)?;
+    }
+    writeln!(output, "{entry}").map_err(io_error)?;
+    output.sync_all().map_err(io_error)?;
+    drop(output);
+    regular_file(&path)?;
+    std::fs::rename(&temporary, &path).map_err(io_error)?;
+    Ok(())
 }
 
 fn archive(

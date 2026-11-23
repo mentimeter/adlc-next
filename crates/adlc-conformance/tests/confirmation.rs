@@ -160,6 +160,13 @@ fn relay_stop_requires_a_matching_pending_request_and_records_scrubbed_words_onc
         json!({"kind":"stop","reply":"Go ahead"}),
     );
     assert_eq!(absent["ok"], false, "{absent}");
+    let conflicting = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","run":format!("T-{}", "0".repeat(26)),"params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(conflicting["ok"], false, "{conflicting}");
     let prompt = ask(
         &mut serve,
         "owner",
