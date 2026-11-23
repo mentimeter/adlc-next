@@ -325,6 +325,7 @@ pub(crate) fn decide_guarded(
     }
     // Build steps without a narrow scope or frozen files keep the broad rule.
     let needs_scoped_commit = is_narrow(&ctx.may_write)
+        || test_config_repair != TestConfigRepair::Inactive
         || !ctx.frozen.is_empty()
         || matches!(
             ctx.step.as_str(),
@@ -371,7 +372,7 @@ pub(crate) fn decide_guarded(
                 SCOPED_COMMIT_NEXT.into(),
             );
         }
-        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
+        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
     let access = crate::tools::classify_for_step(&ctx.harness, tool, args, pull_request);
@@ -413,6 +414,14 @@ pub(crate) fn decide_guarded(
                     shell::ReadError::Unknown(_) => {}
                 }
             }
+            if test_config_repair != TestConfigRepair::Inactive
+                && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            {
+                return deny(
+                    "Only scoped Git commands may write from the shell during test config repair.".into(),
+                    "Use a file edit tool, then stage and commit the file with scoped Git commands.".into(),
+                );
+            }
             if !listed.is_empty()
                 && matches!(ctx.step.as_str(), "review" | "second-opinion")
                 && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -431,16 +440,15 @@ pub(crate) fn decide_guarded(
                         && targets.is_empty()
                         && root_workdir(&ctx.root, args)
                         && let Some(command) = args["command"].as_str()
-                        && shell::repair_git_status(command)
+                        && shell::repair_reads(command)
                         && let Ok(line) = shell::read_checked_for_step(
                             command,
                             args["workdir"].as_str(),
                             Some(&ctx.root),
                             pull_request,
                         )
-                        && line.commands.len() == 1
                         && line.targets().is_empty()
-                        && line.commands[0].runner.is_none()
+                        && line.commands.iter().all(|command| command.runner.is_none())
                     {
                         return Decision::Allow;
                     }

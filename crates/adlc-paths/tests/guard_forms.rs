@@ -84,6 +84,167 @@ fn read_only_ref_listings_and_cli_help_pass_narrow_steps() {
 }
 
 #[test]
+fn issue_command_passes_at_plan() {
+    let command = "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list";
+    assert_eq!(run(&context("plan"), command), Decision::Allow);
+}
+
+#[test]
+fn read_only_git_passes_every_ordinary_step() {
+    for step in [
+        "minimal",
+        "plan",
+        "questions",
+        "plan-approval",
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "pull-request",
+        "custom",
+    ] {
+        let ctx = context(step);
+        for command in [
+            "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list",
+            "git worktree list --porcelain -z",
+            "git worktree list --verbose",
+            "git worktree list --expire=now",
+            "git -C . --no-pager worktree list",
+            "git status --short",
+            "git diff",
+            "git log --oneline -5",
+            "git show HEAD",
+            "git blame -- src/lib.rs",
+            "git grep pattern",
+            "git ls-files",
+            "git rev-parse --show-toplevel",
+            "git branch --show-current",
+            "git branch --list",
+            "git ls-tree HEAD",
+            "git rev-list --all",
+            "git describe --always",
+            "git grep -- -Ohelper",
+            "git grep -n -- --help",
+            "git diff -- --help",
+            "git for-each-ref refs/heads/",
+            "git show-ref",
+        ] {
+            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+        }
+    }
+}
+
+#[test]
+fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
+    for step in ["plan", "questions", "plan-approval", "test-first", "review"] {
+        let ctx = context(step);
+        for command in [
+            "git worktree add other",
+            "git worktree remove other",
+            "git worktree move other next",
+            "git worktree prune",
+            "git worktree lock other",
+            "git worktree unlock other",
+            "git worktree repair other",
+            "git -C . worktree add other",
+            "git -C . worktree prune",
+            "git worktree",
+            "git worktree $ACTION",
+            "git worktree list > src/output",
+            "git worktree list; git worktree prune",
+            "git branch --list --delete old",
+            "git branch --delete old",
+        ] {
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn planning_git_reads_keep_program_and_directory_guards() {
+    for step in ["questions", "plan-approval"] {
+        let ctx = context(step);
+        for command in [
+            "HOME=. git status",
+            "git -c core.pager=helper status",
+            "git -C .adlc/changes/T-x status",
+            "git grep -Ohelper pattern",
+            "git grep -nOhelper pattern",
+            "git grep -e -- -Ohelper pattern",
+            "git grep --open-files-in-pager=helper pattern",
+            "git grep --open-files=helper pattern",
+            "git worktree list --help",
+            "git diff --ext-diff",
+            "git diff --out=src/output",
+            "git log --textconv",
+            "git grep $OPTIONS pattern",
+        ] {
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn command_help_passes_every_step() {
+    for step in [
+        "minimal",
+        "plan",
+        "questions",
+        "plan-approval",
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "pull-request",
+        "custom",
+    ] {
+        let ctx = context(step);
+        for command in [
+            "adlc-next confirm --help",
+            "adlc-next start --help",
+            "adlc-next stop --help",
+            "adlc-next approve --help",
+            "adlc-next update --help",
+            "adlc-next settings --help",
+        ] {
+            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+        }
+    }
+}
+
+#[test]
+fn command_help_cannot_hide_an_action() {
+    for step in ["plan", "questions", "plan-approval", "base-proof"] {
+        let ctx = context(step);
+        for command in [
+            "adlc-next confirm --help extra",
+            "adlc-next $VERB --help",
+            "adlc-next confirm --help > src/output",
+            "adlc-next approve --chat --help",
+            "adlc-next stop --help; adlc-next stop",
+            "adlc-next update --help; adlc-next update branch",
+        ] {
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
 fn other_cli_and_ref_forms_stay_guarded() {
     let ctx = context("plan");
     for command in [

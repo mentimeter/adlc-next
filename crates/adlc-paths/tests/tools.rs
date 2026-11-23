@@ -141,8 +141,8 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
             "cat .adlc/changes/T-x/spec.md && cargo test",
             "git diff | pytest",
             "sh -c 'cat spec.md'",
-            "git diff",
-            "cat .adlc/changes/T-x/spec.md && git diff",
+            "git diff && git worktree prune",
+            "cat .adlc/changes/T-x/spec.md && git worktree add other",
             "X=1 cat spec.md",
             "X='1' cat spec.md",
             "X=\"1\" cat spec.md",
@@ -160,6 +160,8 @@ fn planning_shell_requires_read_only_programs_in_every_command() {
             "cat .adlc/changes/T-x/spec.md",
             "/usr/bin/cat .adlc/changes/T-x/spec.md",
             "printf 'pytest cargo npm go'",
+            "git diff",
+            "cat .adlc/changes/T-x/spec.md && git diff",
         ] {
             assert_eq!(
                 decide(&ctx, "shell", &json!({"command":command})),

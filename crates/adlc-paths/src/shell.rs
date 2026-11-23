@@ -1584,6 +1584,10 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         }
         match name.as_str() {
             "adlc-next" => {
+                // The exact command-help form exits before any action or eval setup.
+                if adlc_command_help(args) {
+                    return false;
+                }
                 // Only the first verb can stop a run; a relayed handover answer
                 // stays allowed. Global options each consume one value.
                 let mut verb = args;
@@ -2220,8 +2224,8 @@ pub fn names_setting_only_as_data(command: &str) -> bool {
         })
 }
 
-/// Planning may inspect files, but may not execute code from the plan folder
-/// through git, assignments or a runner. Writes and redirects still go through targets.
+/// Planning may inspect files, but not use assignments or a runner.
+/// Git reads and redirects still pass the normal target checks.
 pub(crate) fn read_only_programs(command: &str) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
@@ -2238,7 +2242,68 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
             return false;
         };
         READ_ONLY.contains(&name)
+            || (name == "git" && planning_git_read(words))
+            || (name == "adlc-next" && adlc_help_or_version(&words[1..]))
     })
+}
+
+fn planning_git_read(words: &[Word]) -> bool {
+    if words.iter().any(|word| word.literal().is_err()) {
+        return false;
+    }
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        match word.text.as_str() {
+            "-P" | "--no-pager" | "--no-optional-locks" => i += 1,
+            "-C" if words
+                .get(i + 1)
+                .is_some_and(|dir| matches!(dir.text.as_str(), "" | ".")) =>
+            {
+                i += 2;
+            }
+            _ => break,
+        }
+    }
+    let args = &words[i..];
+    let Some(sub) = args.first().map(|word| word.text.as_str()) else {
+        return false;
+    };
+    if !(GIT_READ_ONLY.contains(&sub)
+        || (sub == "branch"
+            && args.len() == 2
+            && matches!(args[1].text.as_str(), "--show-current" | "--list"))
+        || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
+    {
+        return false;
+    }
+    for (index, word) in args[1..].iter().enumerate() {
+        let text = word.text.as_str();
+        // An earlier option might consume `--` as its value. Stop only when
+        // every preceding option is known not to take a value.
+        if text == "--"
+            && (index == 0
+                || (sub == "grep"
+                    && args[1..=index]
+                        .iter()
+                        .all(|word| matches!(word.text.as_str(), "-n" | "--line-number"))))
+        {
+            break;
+        }
+        if let Some(option) = text.strip_prefix("--") {
+            let name = option.split('=').next().unwrap_or(option);
+            if !name.is_empty()
+                && (["ext-diff", "textconv", "help", "output"]
+                    .iter()
+                    .any(|full| full.starts_with(name))
+                    || (sub == "grep" && "open-files-in-pager".starts_with(name)))
+            {
+                return false;
+            }
+        } else if sub == "grep" && text.starts_with('-') && text.contains('O') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Planning alone may stage and commit literal pathspecs. Keep this separate
@@ -2762,31 +2827,18 @@ fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
     Ok(commands)
 }
 
-/// The only shell reads admitted during test-config repair.
-pub(crate) fn repair_git_status(command: &str) -> bool {
-    if command.contains(['\0', '\r', '#']) {
+/// Test-config repair admits read-only commands, but no redirects or background jobs.
+pub(crate) fn repair_reads(command: &str) -> bool {
+    if command.contains(['\0', '\r']) {
         return false;
     }
     let Ok(tokens) = tokenise(command) else {
         return false;
     };
-    let Some(words) = tokens
+    !tokens
         .iter()
-        .map(|token| match token {
-            Token::Word(word) if word.plain && !word.assignment => word.literal().ok(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
-    matches!(
-        words.as_slice(),
-        ["git", "status"]
-            | ["git", "status", "--short"]
-            | ["git", "-C", ".", "status"]
-            | ["git", "-C", ".", "status", "--short"]
-    )
+        .any(|token| matches!(token, Token::Redirect(_) | Token::Sep(Sep::Background)))
+        && read_only_programs(command)
 }
 
 /// Read the words of one literal command, including its leading assignments.
@@ -6499,6 +6551,9 @@ const GIT_READ_ONLY: &[&str] = &[
     "rev-parse",
     "for-each-ref",
     "show-ref",
+    "ls-tree",
+    "rev-list",
+    "describe",
 ];
 
 #[cfg(test)]
@@ -6562,6 +6617,23 @@ mod gh_tests {
             ShellTargets::Unknown { .. }
         ));
     }
+}
+
+fn adlc_command_help(args: &[Word]) -> bool {
+    matches!(args, [verb, flag]
+        if verb.literal().is_ok_and(|text| !text.is_empty() && !text.starts_with('-'))
+            && flag.literal() == Ok("--help"))
+}
+
+fn adlc_help_or_version(args: &[Word]) -> bool {
+    args.iter().all(|word| word.literal().is_ok())
+        && (adlc_command_help(args)
+            || args.first().is_some_and(|word| {
+                matches!(
+                    word.text.as_str(),
+                    "help" | "--help" | "-h" | "--version" | "-V"
+                )
+            }))
 }
 
 /// What the program of a simple command writes, by its arguments.
@@ -6635,18 +6707,8 @@ fn program_targets(
             _ => Err("go with a command that is not test".into()),
         },
         "pytest" => Ok(Vec::new()),
-        // The CLI prints its usage or version and exits on a leading help or
-        // version word, before it reads any later word or any run state.
-        "adlc-next"
-            if args.first().is_some_and(|word| {
-                matches!(
-                    word.literal(),
-                    Ok("help" | "--help" | "-h" | "--version" | "-V")
-                )
-            }) && args.iter().all(|word| word.literal().is_ok()) =>
-        {
-            Ok(Vec::new())
-        }
+        // These forms exit before eval setup or any run action.
+        "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         other => Err(other.to_string()),
     }
@@ -7113,7 +7175,14 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err(format!("git {sub} with an output file"));
         }
         Ok(Vec::new())
-    } else if sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current" {
+    } else if (sub == "branch"
+        && rest.len() == 1
+        && matches!(rest[0].literal()?, "--show-current" | "--list"))
+        || (sub == "worktree"
+            && rest
+                .first()
+                .is_some_and(|word| word.literal() == Ok("list")))
+    {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)

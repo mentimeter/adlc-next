@@ -1156,13 +1156,14 @@ The repair guard applies while the committed config lacks a command, or while th
 
 - file tools for the normal test paths and the real `.adlc/config.json` path,
 - scoped staging and commits for those same paths,
-- `git status` or `git -C . status`, with optional `--short`, as one literal shell command from the repository root.
+- listed read-only shell commands from the repository root, including known Git reads. Git reads use the same literal
+  argument and global-option rules as `questions` and `plan-approval` (§8).
 
 The config path must not be a link, and no link may point to it. The guard refuses:
 
 - shell writes, such as redirects,
 - unscoped commits,
-- a status command with assignments, redirects, chaining, wrappers, other options or another Git folder.
+- read commands with assignments, redirects, background jobs, wrappers or another Git folder.
 
 Git config may run helpers. An inherited Git environment may select a different repository. This check is not a
 sandbox.
@@ -2538,6 +2539,9 @@ consequences. A confirmed stop has the same state, `sessions` and `notice` as th
 #### Agent verbs
 
 The agent uses these verbs on the command line or over the adapter. `approve` and `confirm` are adapter-only.
+
+The exact CLI form `adlc-next <verb> --help` prints usage and exits before eval setup or any action. For `confirm`,
+it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do not use this form.
 
 | Verb | Meaning |
 |---|---|
@@ -4782,7 +4786,8 @@ For governed tool calls in every step, the core makes a best-effort check. It de
   write `refs/adlc/`, glob destinations included;
 - `hash-object -w` for commit or tag objects, or with `--literally`.
 
-Plain blob writes stay allowed. The check also reads the forms below.
+Plain blob writes stay allowed. The exact literal form `adlc-next <verb> --help` is a read and may name a reserved
+verb. Extra or dynamic arguments do not get this exception. The check also reads the forms below.
 
 - **Names:**
   - Program names in any case, with Windows extensions, and with trailing dots or spaces.
@@ -4883,7 +4888,7 @@ Other guard rules may deny such commands on their own. The `tool-before.eval-*` 
 #### Stopping a run and the dashboard
 
 Agent tool calls cannot run `adlc-next stop`. This holds through the shell and environment wrappers of "The signing
-check" too.
+check" too. The exact `adlc-next stop --help` form prints usage and does not stop a run.
 
 - The denial says "Stopping a run is reserved for the person." Its next action names the `confirm` action.
 - Only the verb position is reserved. `answer handover-<step> stop` stays allowed.
@@ -5021,7 +5026,12 @@ In a linked worktree, `minimal` is broad and keeps the broad rule.
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
-- No git. Git can run configured helpers even for inspection. So read tools replace git inspection in these steps.
+- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
+  and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
+  sandbox.
+- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
+- Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
+  later argument that looks like an option can be denied when the core cannot prove that it is data.
 - No leading `NAME=value` assignments.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
