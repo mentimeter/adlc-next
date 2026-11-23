@@ -90,6 +90,17 @@ pub struct PlanningDirty {
     pub message: String,
 }
 
+/// Plan-rules problems seen at one step since the last `retry`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlanProblems {
+    /// Problem fingerprints: file and message, without the line number.
+    #[serde(default)]
+    pub seen: BTreeSet<String>,
+    /// Plan-rules refusals that added no try.
+    #[serde(default)]
+    pub free: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CountedRefusal {
     pub step: String,
@@ -191,6 +202,9 @@ pub struct RunState {
     /// Last dirty run-folder refusal at a planning step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planning_dirty: Option<PlanningDirty>,
+    /// Plan-rules problems seen, by step id, since the last `retry`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plan_problems: BTreeMap<String, PlanProblems>,
     /// Commit that introduced the command settling the test-command question, if found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_command_commit: Option<String>,
@@ -790,6 +804,7 @@ mod tests {
             waits: BTreeMap::new(),
             counted_refusal: None,
             planning_dirty: None,
+            plan_problems: BTreeMap::new(),
             test_command_commit: None,
             test_command_recovery: false,
             waiting_for: WaitingFor::Agent,

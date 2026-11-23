@@ -72,7 +72,7 @@ fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
                     !reply["refusal"]["next"]
                         .as_str()
                         .unwrap()
-                        .contains("Tell the owner"),
+                        .contains("answer handover-"),
                     "{reply}"
                 );
             } else {
@@ -89,10 +89,10 @@ fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
                     text.contains("needs schema adlc.mutation-notes/1"),
                     "{text}"
                 );
-                assert!(text.contains("\nTo fix it, the agent should: "), "{text}");
+                assert!(text.contains("\n  Fix: "), "{text}");
                 assert!(
                     text.contains(&format!(
-                        "\nReply retry to give the agent {FLAIL_LIMIT} more tries"
+                        "\n- `retry`: give the agent {FLAIL_LIMIT} more tries."
                     )),
                     "{text}"
                 );

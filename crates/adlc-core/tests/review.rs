@@ -111,7 +111,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     let spec = if case == "long-approved" {
         spec.replace(
             "Rename a check.\n\n## Done when",
-            &format!("{}.\n\n## Done when", vec!["word"; 26].join(" ")),
+            &format!("{}.\n\n## Done when", vec!["word"; 28].join(" ")),
         )
     } else {
         spec.to_string()

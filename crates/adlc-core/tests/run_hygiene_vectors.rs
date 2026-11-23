@@ -204,6 +204,13 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         }
         let head = repo.git(&["rev-parse", "HEAD"]);
         fs::write(dir.join(case.str("file")), case.str("content")).unwrap();
+        if let Some(also) = case.value.get("also") {
+            fs::write(
+                dir.join(also["file"].as_str().unwrap()),
+                also["content"].as_str().unwrap(),
+            )
+            .unwrap();
+        }
 
         let refusal = ask(&mut serve, "done");
         assert_eq!(refusal["ok"], false, "{}: {refusal}", case.at());
@@ -220,6 +227,19 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
             "{}: {refusal}",
             case.at()
         );
+        for expected in case
+            .value
+            .get("messageIncludesAll")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                message.contains(expected.as_str().unwrap()),
+                "{}: {refusal}",
+                case.at()
+            );
+        }
         for expected in case.get("nextIncludes").as_array().unwrap() {
             assert!(
                 next.to_lowercase()
@@ -343,6 +363,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
 #[test]
 fn start_ignore_vectors_execute_through_serve() {
     for case in cases("planning/start-ignore.jsonl") {
+        // The local-exclude kinds need a signal-driven table; signals.rs runs them.
+        if case.str("kind").starts_with("local-") {
+            continue;
+        }
         if case.str("kind") == "symlink" && !cfg!(unix) {
             eprintln!("{}: skipped, symlinks require Unix", case.at());
             continue;

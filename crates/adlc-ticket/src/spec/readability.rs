@@ -35,12 +35,12 @@ fn report(
 }
 
 fn check_block(problems: &mut Vec<Problem>, section: Section, words: &[Word<'_>], list: bool) {
-    if !list && words.len() > 50 {
+    if !list && words.len() > PARAGRAPH_WORDS.1 {
         report(
             problems,
             section,
             words,
-            "paragraph is over 50 words",
+            &format!("paragraph is over {} words", PARAGRAPH_WORDS.0),
             "Split the paragraph.",
         );
     }
@@ -57,24 +57,24 @@ fn check_block(problems: &mut Vec<Problem>, section: Section, words: &[Word<'_>]
                 })
             });
         if ends {
-            if i + 1 - start > 25 {
+            if i + 1 - start > SENTENCE_WORDS.1 {
                 report(
                     problems,
                     section,
                     &words[start..=i],
-                    "sentence is over 25 words",
+                    &format!("sentence is over {} words", SENTENCE_WORDS.0),
                     "Split the sentence.",
                 );
             }
             start = i + 1;
         }
     }
-    if words.len() - start > 25 {
+    if words.len() - start > SENTENCE_WORDS.1 {
         report(
             problems,
             section,
             &words[start..],
-            "sentence is over 25 words",
+            &format!("sentence is over {} words", SENTENCE_WORDS.0),
             "Split the sentence.",
         );
     }
@@ -125,12 +125,12 @@ struct Item<'a> {
 }
 
 fn finish_item(problems: &mut Vec<Problem>, section: Section, item: Item<'_>) {
-    if item.words.len() > 40 {
+    if item.words.len() > ITEM_WORDS.1 {
         report(
             problems,
             section,
             &item.words,
-            "list item is over 40 words",
+            &format!("list item is over {} words", ITEM_WORDS.0),
             "Split the list item.",
         );
         problems.last_mut().unwrap().line = Some(item.line);
@@ -143,6 +143,10 @@ pub const INTENT_WORDS: (usize, usize) = (100, 110);
 pub const OUTCOME_WORDS: (usize, usize) = (60, 66);
 pub const OUTCOMES: (usize, usize) = (10, 11);
 pub const APPROVED_WORDS: (usize, usize) = (600, 660);
+/// Scan limits. The refusal names the target and never the count.
+pub const SENTENCE_WORDS: (usize, usize) = (25, 27);
+pub const PARAGRAPH_WORDS: (usize, usize) = (50, 55);
+pub const ITEM_WORDS: (usize, usize) = (40, 44);
 
 fn over(
     problems: &mut Vec<Problem>,
