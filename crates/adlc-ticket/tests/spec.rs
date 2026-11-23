@@ -205,10 +205,11 @@ fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
     let text = fixture("good");
     let plan =
         |section: &str| text.replace("\n---", &format!("\n## Changed tests\n{section}\n\n---"));
-    let section = "- `tests/rows.rs`: Cover these cases.\n  - Empty rows.\n  - Long rows.\n\n\t- Escaped rows.\n- `tests/export.rs`: Cover output.\n  - Plain text.";
+    let section = "- `tests/rows.rs`: Cover these cases.\n  - Empty rows.\n  * Long rows.\n\n\t+ Escaped rows.\n    1. Ordered detail.\n  - `tests/nested.rs`: A detail, not a new entry.\n- `tests/export.rs`: Cover output.\n  - Plain text.";
     let valid = plan(section);
     let problems = check_run_spec(&valid, false);
     assert!(problems.is_empty(), "{problems:?}");
+    assert!(spec::parse(&valid.replace('\n', "\r\n")).is_ok());
     let covered = adlc_ticket::approval::covered(&spec::parse(&valid).unwrap(), &[]);
     assert_eq!(
         covered.changed_test_paths().collect::<Vec<_>>(),
@@ -221,8 +222,18 @@ fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
         adlc_ticket::approval::covered(&spec::parse(&changed).unwrap(), &[]).hash()
     );
 
+    let non_item = plan("- `tests/rows.rs`: Valid.\n  Not a list item.");
+    let problems = spec::parse(&non_item).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message == "## Changed tests needs a test path and a reason."),
+        "{problems:?}"
+    );
+
     for section in [
         "  - Orphan.",
+        "  - `tests/nested.rs`: Orphan.",
         "- `tests/rows.rs`:\n  - Orphan.",
         "- `tests/rows.rs`: Valid.\nInvalid entry.\n  - Orphan.",
     ] {
@@ -230,7 +241,7 @@ fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
         let problems = spec::parse(&plan).unwrap_err();
         let line = plan
             .lines()
-            .position(|line| line.contains("  - Orphan."))
+            .position(|line| line.contains("Orphan."))
             .unwrap()
             + 1;
         assert!(
