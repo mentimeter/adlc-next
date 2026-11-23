@@ -1327,4 +1327,61 @@ mod opencode_data {
             assert!(!String::from_utf8_lossy(output).contains(&secret()));
         }
     }
+
+    #[test]
+    fn session_title_comes_with_the_cost_in_one_request() {
+        let (port, heads) = fake(|path| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                "/api/session/s1" => reply(
+                    "200 OK",
+                    &json!({"data":{"cost":1.5,"title":"  Fix\u{1b}[2J the\nrows "}}),
+                ),
+                "/api/session/s2" => reply("200 OK", &json!({"data":{"title":"Only a name"}})),
+                "/api/session/s3" => reply("200 OK", &json!({"data":{"cost":2.0,"title":""}})),
+                "/api/session/s4" => reply("200 OK", &json!({"data":{"cost":3.0,"title":7}})),
+                "/api/session/s5" => reply("200 OK", &json!({"data":{}})),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let dir = support::scratch_repo("dashboard-opencode-title");
+        let file = register(&dir, port, pid(), None);
+        let ids: Vec<String> = (1..=6).map(|i| format!("s{i}")).collect();
+        let infos = opencode::load_info_at(&file, &ids).unwrap();
+        // Control characters become spaces, and the name is trimmed.
+        assert_eq!(
+            infos["s1"],
+            opencode::Info {
+                cost: Some(1.5),
+                title: Some("Fix [2J the rows".into())
+            }
+        );
+        assert_eq!(infos["s2"].title.as_deref(), Some("Only a name"));
+        assert_eq!(infos["s2"].cost, None);
+        // An empty or non-text title leaves the name unknown.
+        assert_eq!(infos["s3"].title, None);
+        assert_eq!(infos["s4"].title, None);
+        // A reply without cost or title, or a failed reply, gives nothing.
+        assert!(!infos.contains_key("s5") && !infos.contains_key("s6"));
+        assert_eq!(
+            opencode::titles(&infos).keys().collect::<Vec<_>>(),
+            ["s1", "s2"]
+        );
+        assert_eq!(
+            opencode::costs(&infos).keys().collect::<Vec<_>>(),
+            ["s1", "s3", "s4"]
+        );
+        // One info request, then one request per session.
+        assert_eq!(heads.lock().unwrap().len(), 1 + ids.len());
+    }
+
+    #[test]
+    fn session_title_is_unknown_without_a_matching_server() {
+        let dir = support::scratch_repo("dashboard-opencode-title-none");
+        let (port, _) = fake(healthy(1.0));
+        let other = register(&dir, port, pid() + 1, None);
+        assert_eq!(opencode::load_info_at(&other, &["s1".to_owned()]), None);
+        let missing = dir.join("missing/service.json");
+        assert_eq!(opencode::load_info_at(&missing, &["s1".to_owned()]), None);
+    }
 }
