@@ -90,6 +90,16 @@ pub fn cause(cause: &'static str) {
     });
 }
 
+/// True when the current request has noted `cause`.
+pub fn noted(cause: &str) -> bool {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .is_some_and(|trace| trace.causes.contains(&cause))
+    })
+}
+
 pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();

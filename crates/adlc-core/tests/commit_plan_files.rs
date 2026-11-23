@@ -274,9 +274,16 @@ fn planning_dirty_counted_try_resets_marker() {
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     std::fs::write(&spec, "# Incomplete\n").unwrap();
-    let invalid = ask(&mut serve, "done", json!({}));
-    assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
+    // The first plan refusal has only new problems, so it adds no try and
+    // keeps the marker. The repeat counts.
+    for count in [0, 1] {
+        let invalid = ask(&mut serve, "done", json!({}));
+        assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
+        assert_eq!(
+            ask(&mut serve, "status", json!({}))["flail"]["count"],
+            count
+        );
+    }
     std::fs::write(&spec, support::planning::SPEC).unwrap();
     let again = ask(&mut serve, "done", json!({}));
     assert_eq!(

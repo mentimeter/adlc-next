@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub mod adapter;
+pub(crate) mod handover;
 mod notifier;
 mod session_titles;
 
@@ -29,6 +30,8 @@ mod session_titles;
 pub const FLAIL_LIMIT: u32 = 3;
 /// How many consecutive `done` calls may wait for dispatched output without spending a try.
 const WAIT_LIMIT: u32 = 10;
+/// How many plan-rules refusals with only new problems may add no try at one step.
+const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
 pub const OPS: [&str; 8] = [
@@ -878,18 +881,31 @@ impl Engine {
             ));
         };
         state::find_run(&repo.common_dir, branch).ok_or_else(|| {
-            if crate::statements::require_clean(repo, "start", crate::statements::DONE_CLEAN_NEXT)
-                .is_ok()
-                && let Ok(work) = crate::existing_work::local::gather(repo)
-            {
-                return Refusal::new(
-                    "no-run",
-                    format!(
-                        "This branch already has {} commits that no run has checked.",
-                        work["commitCount"]
-                    ),
-                    "Call start with no request.",
+            if let Ok(work) = crate::existing_work::local::gather(repo) {
+                let message = format!(
+                    "This branch already has {} commits that no run has checked.",
+                    work["commitCount"]
                 );
+                let clean = crate::statements::require_clean(
+                    repo,
+                    "start",
+                    (
+                        crate::existing_work::entry::DIRTY_NEXT,
+                        crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                    ),
+                );
+                return match clean {
+                    Err(dirty) if dirty.code == "uncommitted-changes" => {
+                        let next = dirty
+                            .next
+                            .strip_suffix("Then call start again.")
+                            .map_or(dirty.next.clone(), |text| {
+                                format!("{text}Then call start with no request.")
+                            });
+                        Refusal::new("no-run", format!("{message} {}", dirty.message), next)
+                    }
+                    _ => Refusal::new("no-run", message, "Call start with no request."),
+                };
             }
             Refusal::new(
                 "no-run",
@@ -942,17 +958,10 @@ impl Engine {
                 format!("Call next to resume {}.", open.run),
             ));
         }
-        let clean_next = if request.is_none() {
-            (
-                crate::existing_work::entry::DIRTY_NEXT,
-                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, then commit or stash the changes and call start again.",
-            )
-        } else {
-            (
-                "Commit these changes, then call start again.",
-                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again.",
-            )
-        };
+        let clean_next = (
+            crate::existing_work::entry::DIRTY_NEXT,
+            crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+        );
         let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)?;
         let report_repair = |mut refusal: Refusal| {
             if let Some(notice) = &repair_notice {
@@ -1053,6 +1062,7 @@ impl Engine {
                 waits: BTreeMap::new(),
                 counted_refusal: None,
                 planning_dirty: None,
+                plan_problems: BTreeMap::new(),
                 test_command_commit: None,
                 test_command_recovery: false,
                 waiting_for: WaitingFor::Agent,
@@ -1684,6 +1694,7 @@ impl Engine {
                     _ => None,
                 };
                 st.setup_refusals.remove(open.id);
+                st.plan_problems.remove(open.id);
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;
@@ -2084,26 +2095,49 @@ impl Engine {
         } else {
             next
         };
+        let free = matches!(step, "plan" | "questions" | "plan-approval")
+            && adlc_packs::trace::noted("plan-rules")
+            && Self::free_plan_refusal(st, step, &message);
         let failure = state::CountedRefusal {
             step: step.into(),
             message: message.clone(),
             next: next.clone(),
             fingerprint: None,
         };
-        let handover = Self::count_refusal(st, failure, || {
+        let handover = Self::count_refusal_unless(st, failure, free, || {
             adlc_packs::changes::checkout_fingerprint(&repo.top)
         });
-        let next = handover.map_or(next, |(id, text)| {
-            format!(
-                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
-            )
-        });
+        let next = handover.map_or(next, |(id, text)| handover::agent_next(&id, &text));
         Refusal::new(code, message, next)
+    }
+
+    /// A plan-rules refusal adds no try when none of its problems was seen at
+    /// this step since the last `retry`. At most `FREE_PLAN_REFUSALS` per step.
+    fn free_plan_refusal(st: &mut RunState, step: &str, message: &str) -> bool {
+        let prints = handover::fingerprints(message);
+        let problems = st.plan_problems.entry(step.into()).or_default();
+        let new = !prints.is_empty() && prints.is_disjoint(&problems.seen);
+        problems.seen.extend(prints);
+        let free = new && problems.free < FREE_PLAN_REFUSALS;
+        if free {
+            problems.free += 1;
+        }
+        free
     }
 
     fn count_refusal(
         st: &mut RunState,
+        failure: state::CountedRefusal,
+        fingerprint: impl FnOnce() -> Option<String>,
+    ) -> Option<(String, String)> {
+        Self::count_refusal_unless(st, failure, false, fingerprint)
+    }
+
+    /// With `free`, the refusal is saved and starts new nudges, but adds no try.
+    fn count_refusal_unless(
+        st: &mut RunState,
         mut failure: state::CountedRefusal,
+        free: bool,
         fingerprint: impl FnOnce() -> Option<String>,
     ) -> Option<(String, String)> {
         let state::CountedRefusal {
@@ -2113,17 +2147,20 @@ impl Engine {
             ..
         } = &failure;
         // A counted try gives the agent a fresh set of nudges at this step.
-        if st
-            .planning_dirty
-            .as_ref()
-            .is_some_and(|dirty| &dirty.step == step && &dirty.message != message)
+        if !free
+            && st
+                .planning_dirty
+                .as_ref()
+                .is_some_and(|dirty| &dirty.step == step && &dirty.message != message)
         {
             st.planning_dirty = None;
         }
         st.nudges.remove(step);
         let count = st.flail.entry(step.clone()).or_insert(0);
-        *count += 1;
-        if *count < FLAIL_LIMIT {
+        if !free {
+            *count += 1;
+        }
+        if *count < FLAIL_LIMIT || free {
             if failure.fingerprint.is_none() {
                 failure.fingerprint = fingerprint();
             }
@@ -2143,8 +2180,11 @@ impl Engine {
                 "Files outside this step's commit scope are still changed after repeated tries: {paths}. If the agent made these changes, reply retry so it can remove them. If done or the test command creates them, commit them or add them to a committed .gitignore on the base branch, then reply stop and start a new run; retry will not help."
             )
         } else {
-            format!(
-                "The agent could not finish step `{step}` after {FLAIL_LIMIT} tries. The last problem: {message}\nTo fix it, the agent should: {next}\nReply retry to give the agent {FLAIL_LIMIT} more tries, or stop to end the run."
+            handover::owner_text(
+                &format!("The agent could not finish step `{step}` after {FLAIL_LIMIT} tries."),
+                message,
+                next,
+                &format!("give the agent {FLAIL_LIMIT} more tries."),
             )
         };
         if step == "test-first" && crate::test_command::missing(message) {
@@ -2159,13 +2199,14 @@ impl Engine {
         let next = if *count < FLAIL_LIMIT {
             next
         } else {
-            let text = format!(
-                "Step `{step}` is blocked by setup: {message}\n{next}\nReply retry once the setup is fixed, or stop to end the run."
+            let text = handover::owner_text(
+                &format!("Step `{step}` is blocked by setup. The agent cannot fix it."),
+                &message,
+                &next,
+                "try again after you fix the setup.",
             );
             let (id, text) = Self::open_handover(st, step, text);
-            format!(
-                "Tell the owner: {text} Submit their reply (retry or stop) with: answer {id} <text>."
-            )
+            handover::agent_next(&id, &text)
         };
         Refusal::new("setup", message, next)
     }
@@ -2307,6 +2348,7 @@ impl Engine {
                         st.planning_dirty = None;
                     }
                     st.setup_refusals.remove(step);
+                    st.plan_problems.remove(step);
                     st.waits.remove(step);
                 }
                 "stop" => st.status = RunStatus::Stopped,
@@ -3757,9 +3799,14 @@ mod tests {
                     assert_eq!(question["id"], "handover-custom");
                     assert_eq!(question["options"], json!(["retry", "stop"]));
                     let text = question["text"].as_str().unwrap();
-                    for expected in ["Install compiler", "Reply retry", "or stop"] {
-                        assert!(text.contains(expected), "{text}");
-                    }
+                    assert_eq!(
+                        text,
+                        "Step `custom` is blocked by setup. The agent cannot fix it.\n\n\
+                         - Tool `compiler` is missing.\n  Fix: Install compiler, then call done.\n\n\
+                         Reply with one choice:\n\n\
+                         - `retry`: try again after you fix the setup.\n\
+                         - `stop`: end the run."
+                    );
                     assert!(reply["refusal"]["next"].as_str().unwrap().contains(text));
                 }
             }
@@ -3799,11 +3846,20 @@ mod tests {
                     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
                     let text = packet["questions"][0]["text"].as_str().unwrap();
                     assert!(
-                        text.contains(&format!("{FLAIL_LIMIT} more tries")),
+                        text.starts_with(&format!(
+                            "The agent could not finish step `stub-one` after {FLAIL_LIMIT} tries.\n\n- "
+                        )),
                         "{text}"
                     );
-                    assert!(text.contains("\nTo fix it, the agent should: "), "{text}");
-                    assert!(text.contains("\nReply retry to give the agent "), "{text}");
+                    assert!(text.contains("\n  Fix: "), "{text}");
+                    assert!(
+                        text.ends_with(&format!(
+                            "\n\nReply with one choice:\n\n- `retry`: give the agent {FLAIL_LIMIT} more tries.\n- `stop`: end the run."
+                        )),
+                        "{text}"
+                    );
+                    assert!(!text.contains("Tell the owner"), "{text}");
+                    assert!(!text.contains("answer handover-"), "{text}");
                     assert!(
                         reply["refusal"]["next"].as_str().unwrap().contains(text),
                         "{reply}"

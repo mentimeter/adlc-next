@@ -597,7 +597,7 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
         assert!(message.contains("extra.md"), "{started}");
         assert_eq!(
             started["refusal"]["next"],
-            "Commit these changes, then call start again."
+            adlc_core::existing_work::entry::DIRTY_NEXT
         );
         assert!(!r.repo.join(".git/adlc-next/runs").exists());
         assert!(r.stub.requests().is_empty());
@@ -719,7 +719,7 @@ fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
             );
             assert_eq!(
                 started["refusal"]["next"],
-                "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit the changes, then call start again."
+                adlc_core::existing_work::entry::DIRTY_HIDDEN_NEXT
             );
             assert!(!r.repo.join(".git/adlc-next/runs").exists());
             assert!(r.stub.requests().is_empty());

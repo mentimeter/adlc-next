@@ -1883,7 +1883,8 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 Existing work is a qualifying branch with commits that no run has checked. On such a branch:
 
 - `/adlc-next <request>` starts a run for the existing work, with the request as intent.
-- `/adlc-next` with no text starts a run for the existing work.
+- `/adlc-next` with no text starts a run for the existing work. When the branch has no run, the `command` reply tells
+  the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
 
@@ -2816,21 +2817,22 @@ rules.
 
 - `start` first checks for detached HEAD and an open run.
 - Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
-- With a request, the next action is "Commit these changes, then call start again."
-- For hidden index flags, the next action also names clearing skip-worktree and assume-unchanged.
+- With or without a request, the next action is the text below.
+- For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
+  owner to commit or stash, and tells the agent not to move, delete or revert the files.
 - The core takes no working-tree snapshot.
 - With a request, fixed step tables may still start on a dirty tree.
 - Work brought back after start still counts as the run's change. Examples are a stash pop or a cherry-pick. The core
   cannot tell it apart.
 
-Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
+Without a request, `start` requires a clean tree even with a fixed step table. The next action for uncommitted
+changes is:
 
-> These changes are not committed, so a run cannot check them. Ask the owner. To include them:
-> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To leave them out: `git stash push -u`.
-> Then call start again.
+> These changes are not committed, so a run cannot start. Ask the owner to choose. To include them, the owner runs
+> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To set them aside, the owner runs
+> `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.
 
-For hidden index flags, the next action instead names clearing those flags, then committing or stashing. The core
-never commits for the owner.
+The core never commits for the owner. The agent never moves, deletes or reverts the owner's files to pass this check.
 
 The `minimal` path:
 
@@ -2907,8 +2909,11 @@ When the net diff from the merge-base holds only setup changes, the branch has n
 every commit ahead in the run, setup commits included. A normal run measures from its starting HEAD, so it does not
 review earlier setup commits.
 
-With no run, `next` still refuses `no-run`. When the branch qualifies, the refusal names the unchecked commit count
-and says "Call start with no request." The agent follows that next action.
+With no run, `next` still refuses `no-run`. When the branch qualifies, the refusal names the unchecked commit count.
+
+- On a clean tree, the next action is "Call start with no request." The agent follows that next action.
+- On a dirty tree, the message also names the uncommitted files. The next action is the start refusal's text below,
+  and ends with "Then call start with no request." It does not suggest a request.
 
 The entry decision reads local git only. Normal signal judgments and ref publication still apply.
 
@@ -3369,9 +3374,35 @@ A **refusal** always names the next action:
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
 `handover-<step>` and options `retry` and `stop`.
 
-- The question text and the refusal's next action keep the last refusal's own next action.
+- The question text keeps each line of the last refusal's message and each line of its next action.
+- The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
+
+A plan-rules refusal can add no try. A **plan-rules refusal** is a `not-ready` refusal in `plan`, `questions` or
+`plan-approval` that lists problems in the ticket or spec.
+
+- A **problem fingerprint** is a problem line's file and message, without its line number.
+- The refusal adds no try when none of its fingerprints was seen at this step since the last `retry`.
+- At most 3 such refusals for each step add no try. Later ones count as usual.
+- A refusal that adds no try still starts a new nudge count and is saved for the turn-end rule below.
+- `retry` and a passed step clear the fingerprints and the free count.
+
+The question text for a handover is for the owner. It holds no instructions for the agent and no word counts:
+
+1. One short sentence: the step and why it stopped.
+2. A Markdown list with one item for each problem and its fix, when the message and next action have the same number
+   of lines and no fix repeats.
+3. Otherwise, a list of the problems, then a list of each different fix once. One fix for a message of several lines,
+   such as a program's output, keeps the message whole in a text block.
+4. The choices as a list: `retry` and `stop`.
+
+The agent's instruction to show the text and submit the reply comes before the question text, in the refusal's next
+action.
+
+The pinning tests are `plan_refusals_with_only_new_problems_add_no_try`, `a_problem_seen_on_another_line_is_not_new`
+and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/planning.rs),
+and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -4317,6 +4348,9 @@ start" below. The adapter has these duties:
 
 #### The `command` reply
 
+- With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
+  as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
+  call `next` to resume.
 - A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
   whitespace-only arguments, for `bug-report`, and for settings.
 - `request` keeps the arguments word for word. The core does not trim them.

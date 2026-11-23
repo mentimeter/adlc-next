@@ -315,12 +315,17 @@ pub(crate) fn require_clean_for_approval(repo: &Repo, st: &RunState) -> Result<(
     Ok(())
 }
 
+/// A test-first handover for a missing test command, in the current or the
+/// earlier question text.
 pub(crate) fn is_legacy_handover(q: &Question) -> bool {
     q.id == "handover-test-first"
-        && q.text.contains(&format!(
+        && (crate::engine::handover::lists_problem(
+            &q.text,
+            adlc_packs::config::MISSING_TEST_COMMAND,
+        ) || q.text.contains(&format!(
             "The last problem: {}\n",
             adlc_packs::config::MISSING_TEST_COMMAND
-        ))
+        )))
 }
 
 pub(crate) fn repair_config_writable(top: &Path) -> bool {

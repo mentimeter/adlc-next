@@ -954,7 +954,8 @@ fn a_number_that_could_be_an_option_label_is_unclear() {
 #[test]
 fn a_number_never_answers_a_handover_or_an_approval() {
     let (mut model, _) = start("planning-numbered-handover");
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    // The first refusal has only new problems, so it adds no try.
+    for _ in 0..=adlc_core::engine::FLAIL_LIMIT {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
     assert_eq!(
@@ -1868,7 +1869,8 @@ fn broken_models_config_does_not_block_handover_stop_or_specific_refusals() {
     ));
     let run = reply["run"].as_str().unwrap().to_owned();
     // Missing plan files trip the normal flail counter; no state is planted.
-    for _ in 0..adlc_core::engine::FLAIL_LIMIT {
+    // The first refusal has only new problems, so it adds no try.
+    for _ in 0..=adlc_core::engine::FLAIL_LIMIT {
         assert_refusal(&model.one(Call::send("done")), "not-ready");
     }
     let reply = model.one(Call::send("next"));
@@ -2893,4 +2895,112 @@ fn change_answer_keeps_approval_open() {
         &SPEC.replace("Rows are exported.", "Rows are saved."),
     );
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
+}
+
+/// `done` with a spec that lacks the section `heading`.
+fn spec_without(model: &mut Model, run: &str, heading: &str) -> Value {
+    let start = SPEC.find(heading).unwrap();
+    let end = start + SPEC[start..].find("\n\n").unwrap() + 2;
+    write(
+        model,
+        run,
+        "spec.md",
+        &format!("{}{}", &SPEC[..start], &SPEC[end..]),
+    );
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    reply
+}
+
+fn flail_count(model: &mut Model) -> Value {
+    model.one(Call::send("status"))["flail"]["count"].clone()
+}
+
+#[test]
+fn plan_refusals_with_only_new_problems_add_no_try() {
+    let (mut model, run) = start("planning-new-problems-free");
+    valid_files(&mut model, &run);
+    for heading in ["## Intent", "## Out of scope", "## Done when"] {
+        let reply = spec_without(&mut model, &run, heading);
+        assert_eq!(
+            reply["refusal"]["message"],
+            format!("spec.md: Missing {heading}.")
+        );
+        assert_eq!(flail_count(&mut model), 0, "{reply}");
+        assert_eq!(model.one(Call::send("next"))["waitingFor"], "agent");
+    }
+    // A problem seen at this step since the last retry spends a try.
+    spec_without(&mut model, &run, "## Done when");
+    assert_eq!(flail_count(&mut model), 1);
+    // So does a refusal that mixes a seen problem with a new one.
+    let start = SPEC.find("## Intent").unwrap();
+    let end = SPEC.find("## Behavior choices").unwrap();
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &format!("{}{}", &SPEC[..start], &SPEC[end..]),
+    );
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert_eq!(flail_count(&mut model), 2, "{reply}");
+}
+
+#[test]
+fn a_problem_seen_on_another_line_is_not_new() {
+    let (mut model, run) = start("planning-problem-line-free");
+    valid_files(&mut model, &run);
+    let reply = spec_without(&mut model, &run, "# Export rows");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("spec.md:2: Content appears before the title.")
+            && message.contains("spec.md:5: Content appears before the title."),
+        "{reply}"
+    );
+    assert_eq!(flail_count(&mut model), 0);
+    let shifted =
+        SPEC.replacen("# Export rows\n\n", "", 1)
+            .replacen("## Intent\n", "## Intent\n\n", 1);
+    write(&mut model, &run, "spec.md", &shifted);
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert_ne!(reply["refusal"]["message"], message);
+    assert_eq!(flail_count(&mut model), 1, "{reply}");
+}
+
+#[test]
+fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
+    let (mut model, run) = start("planning-free-cap");
+    valid_files(&mut model, &run);
+    for heading in ["## Intent", "## Out of scope", "## Done when"] {
+        spec_without(&mut model, &run, heading);
+    }
+    assert_eq!(flail_count(&mut model), 0);
+    assert_eq!(run_state(&model, &run)["plan_problems"]["plan"]["free"], 3);
+    let first = spec_without(&mut model, &run, "---");
+    assert_eq!(flail_count(&mut model), 1, "{first}");
+    let mut reply = Value::Null;
+    for count in 2..=adlc_core::engine::FLAIL_LIMIT {
+        reply = spec_without(&mut model, &run, "---");
+        assert_eq!(flail_count(&mut model), count, "{reply}");
+    }
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "The agent could not finish step `plan` after 3 tries.\n\n- {}\n  Fix: {}\n\n\
+             Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run.",
+            first["refusal"]["message"].as_str().unwrap(),
+            first["refusal"]["next"].as_str().unwrap()
+        )
+    );
+    assert_eq!(reply["refusal"]["message"], first["refusal"]["message"]);
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains(text) && next.contains("answer handover-plan <text>"));
+    assert_eq!(answer(&mut model, "handover-plan", "retry")["ok"], true);
+    assert!(run_state(&model, &run).get("plan_problems").is_none());
+    spec_without(&mut model, &run, "## Intent");
+    assert_eq!(flail_count(&mut model), 0);
 }
