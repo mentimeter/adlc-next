@@ -3134,6 +3134,9 @@ The core finds the reference by these rules:
 The core reads the issue by these rules:
 
 - It calls `gh issue view` without prompts and caps the read.
+- It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
+  credential lookup.
+- When no trusted `gh` is found, the reason names installing `gh` in a trusted folder or setting `ADLC_NEXT_GH`.
 - It saves the title, URL, body and comments in `issue.md` beside `request.txt`. The file is not in the working tree.
 - A failed read does not stop `start`. The file gives a short reason instead.
 
@@ -4131,6 +4134,10 @@ The lookup applies these rules:
 - The lookup checks the resolved executable again after resolving links.
 - Path comparisons ignore case on macOS and Windows.
 - On Unix, the lookup also checks write access and ownership. Off Unix, it checks program location only.
+- On Unix, the file and each ancestor must be owned by the current user or root. Only the owner may write to them. A
+  sticky parent folder may have other writers.
+- On macOS, the `admin` group (gid 80) may also write. Its members can run `sudo` by default, so this access is no
+  wider than root's. Homebrew gives its folders to this group.
 - Off Unix, `verify` prints a note on stderr that the write-access check is Unix-only. Warn and enforce both stay
   available.
 - The lookup skips an excluded PATH folder. That is not a reason to refuse when another trusted program is available.
@@ -6700,8 +6707,9 @@ URL credentials:
   second can also escape the stat cache.
 - Absent skip-worktree entries pass when the clone enables `core.sparseCheckout`, which the clone controls. The
   committed tree still holds the file.
-- Publication PATH keeps only trusted-permission folders. Bare-name credential helpers in group-writable folders are
-  not found, for example a group-writable `/usr/local/bin`. Configure them by absolute path.
+- Publication PATH keeps only trusted-permission folders (§7.3, trusted programs). Bare-name credential helpers in
+  folders that another group can write are not found, for example a `/usr/local/bin` writable by `staff`. Configure
+  them by absolute path.
 - Scrub does not recognise call-wrapped values such as `Some("…")`, or types containing quotes.
 - Scrub misses unspaced typed assignments such as `password:string=value`. Telling a type from a padded value needs
   language knowledge.

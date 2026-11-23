@@ -160,7 +160,7 @@ This table lists the common variables.
 | `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
 | `ADLC_CURL` | The absolute path of curl, when the one on `PATH` is too old. |
 | `ADLC_NEXT_BIN` | The absolute path of the binary, when OpenCode cannot find it on `PATH`. |
-| `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH`. |
+| `ADLC_NEXT_GH` | The absolute path of `gh`, when OpenCode cannot find it on `PATH` or the core does not trust its folder. The core uses it to read named issues and your `gh` login. |
 | `GH_TOKEN`, `GITHUB_TOKEN` | A GitHub token for the core. `GH_TOKEN` wins. Without either, the core uses your `gh` login. |
 | `GITHUB_API_URL` | The API URL for GitHub Enterprise. |
 | `GH_CONFIG_DIR` | The folder of your `gh` login, when a custom `XDG_CONFIG_HOME` hides it. |

@@ -11,9 +11,48 @@ fn owner_trusted(uid: u32, user: u32) -> bool {
     uid == 0 || uid == user
 }
 
+/// The `admin` group on macOS. Its members can run sudo by default, so its write access is no wider
+/// than root's, which is already trusted. Homebrew makes its folders writable by this group.
+#[cfg(unix)]
+const MACOS_ADMIN_GID: u32 = 80;
+
+/// Only the owner may write, or on macOS also the `admin` group.
+#[cfg(unix)]
+fn writers_trusted(mode: u32, gid: u32) -> bool {
+    let group_trusted = cfg!(target_os = "macos") && gid == MACOS_ADMIN_GID;
+    mode & 0o002 == 0 && (mode & 0o020 == 0 || group_trusted)
+}
+
 #[cfg(all(unix, test))]
 mod tests {
-    use super::owner_trusted;
+    use super::{MACOS_ADMIN_GID, owner_trusted, writers_trusted};
+
+    #[test]
+    fn writers_trusted_accepts_owner_only_write() {
+        assert!(writers_trusted(0o755, 20));
+        assert!(writers_trusted(0o755, MACOS_ADMIN_GID));
+    }
+
+    #[test]
+    fn writers_trusted_accepts_admin_group_write_only_on_macos() {
+        assert_eq!(
+            writers_trusted(0o775, MACOS_ADMIN_GID),
+            cfg!(target_os = "macos")
+        );
+    }
+
+    #[test]
+    fn writers_trusted_rejects_other_group_write() {
+        assert!(!writers_trusted(0o775, 20));
+        assert!(!writers_trusted(0o775, 0));
+    }
+
+    #[test]
+    fn writers_trusted_rejects_other_write() {
+        assert!(!writers_trusted(0o757, 20));
+        assert!(!writers_trusted(0o777, MACOS_ADMIN_GID));
+        assert!(!writers_trusted(0o757, MACOS_ADMIN_GID));
+    }
 
     #[test]
     fn owner_trusted_accepts_current_user() {
@@ -254,7 +293,7 @@ fn trusted_permissions(path: &Path, user: u32) -> Result<(), PathBuf> {
             let metadata = part.metadata().map_err(|_| part.to_path_buf())?;
             let sticky_parent = index > 0 && metadata.is_dir() && metadata.mode() & 0o1000 != 0;
             if !owner_trusted(metadata.uid(), user)
-                || metadata.mode() & 0o022 != 0 && !sticky_parent
+                || !writers_trusted(metadata.mode(), metadata.gid()) && !sticky_parent
             {
                 return Err(part.to_path_buf());
             }
@@ -768,16 +807,18 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
 }
 
 /// Resolve the host CLI with the same checkout exclusions as other inspection tools.
-pub fn gh_read_command(repo: &Path) -> Result<Command, Error> {
-    let trusted = trusted_program("gh", repo)?;
-    let mut command = Command::new(&trusted.executable);
-    command.current_dir(repo).env("PATH", &trusted.path);
-    Ok(command)
+/// An explicit absolute executable is used as selected, without a PATH lookup.
+pub fn gh_read_command(repo: &Path, explicit: Option<&Path>) -> Result<Command, Error> {
+    gh_command(repo, explicit, false)
 }
 
 /// Build a gh authentication command with trusted helper directories on PATH.
 /// An explicit absolute executable is used as selected, without a PATH lookup.
 pub fn gh_auth_command(repo: &Path, explicit: Option<&Path>) -> Result<Command, Error> {
+    gh_command(repo, explicit, true)
+}
+
+fn gh_command(repo: &Path, explicit: Option<&Path>, keep_tools: bool) -> Result<Command, Error> {
     if explicit.is_some_and(|path| !path.is_absolute()) {
         return Err(Error::new(
             "The gh override is not an absolute path.",
@@ -788,7 +829,7 @@ pub fn gh_auth_command(repo: &Path, explicit: Option<&Path>) -> Result<Command, 
         "gh",
         repo,
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-        true,
+        keep_tools,
         explicit,
     )?;
     let mut command = Command::new(&trusted.executable);

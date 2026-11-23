@@ -259,6 +259,30 @@ fn git_resolution_skips_group_writable_path_entry() {
     );
 }
 
+/// Homebrew makes its folders writable by macOS's `admin` group, whose members can already sudo.
+#[cfg(target_os = "macos")]
+#[test]
+fn git_resolution_keeps_admin_group_writable_path_entry_on_macos() {
+    use std::os::unix::fs::PermissionsExt;
+    let name = "git_resolution_keeps_admin_group_writable_path_entry_on_macos";
+    if let Some(top) = child_repo(name) {
+        adlc_evidence::subject(&top, "HEAD", None).unwrap();
+        assert!(top.join("admin-group-used").exists());
+        return;
+    }
+    let repo = Repo::new();
+    let tools = Repo::empty();
+    if let Err(error) = std::os::unix::fs::chown(&tools.0, None, Some(80)) {
+        eprintln!("Not run: this user cannot give a folder to the admin group: {error}.");
+        return;
+    }
+    std::fs::set_permissions(&tools.0, std::fs::Permissions::from_mode(0o775)).unwrap();
+    fake_git(&tools.0, &repo.0.join("admin-group-used"), 0o755);
+    let actual = real_git();
+    let path = std::env::join_paths([tools.0.as_path(), actual.parent().unwrap()]).unwrap();
+    reexec(name, &repo.0, &repo.0, &path);
+}
+
 #[cfg(unix)]
 #[test]
 fn untrusted_git_names_skipped_directory_and_next_action() {
