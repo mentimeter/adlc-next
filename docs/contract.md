@@ -1007,8 +1007,10 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
-`no-test-report`. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line,
-if there is one. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
+`no-test-report`. Run A also recognizes a Jest report with failed test suites and failed tests, unless a suite failed
+to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
+one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
+showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
 the existing base-red fallback stays in force.
 
 Before freezing, the core checks that:

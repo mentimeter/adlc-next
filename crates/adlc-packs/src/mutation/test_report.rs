@@ -159,7 +159,7 @@ fn vitest_failed(lines: &[&str]) -> bool {
     headers == failed && !needs_assertion
 }
 
-fn strip_csi(line: &str) -> String {
+pub(crate) fn strip_csi(line: &str) -> String {
     let mut chars = line.chars().peekable();
     let mut plain = String::with_capacity(line.len());
     while let Some(ch) = chars.next() {

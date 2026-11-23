@@ -196,6 +196,31 @@ fn exit_code(exit: Exit) -> Option<i32> {
     }
 }
 
+// Jest can report failed tests separately from a suite that never loaded.
+fn jest_reports_failed_test(output: &str) -> bool {
+    let lines: Vec<_> = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .collect();
+    let failed_count = |prefix: &str| {
+        lines.iter().any(|line| {
+            line.trim().strip_prefix(prefix).is_some_and(|summary| {
+                let words: Vec<_> = summary.split_whitespace().collect();
+                words.windows(2).any(|pair| {
+                    pair[0].parse::<u64>().is_ok_and(|count| count > 0)
+                        && pair[1].trim_end_matches(',') == "failed"
+                })
+            })
+        })
+    };
+    lines.iter().any(|line| line.trim().starts_with("FAIL "))
+        && !lines
+            .iter()
+            .any(|line| line.contains("Test suite failed to run"))
+        && failed_count("Test Suites:")
+        && failed_count("Tests:")
+}
+
 fn run_in_tree(
     ctx: &Ctx,
     step: &str,
@@ -233,12 +258,14 @@ fn run_in_tree(
             "GIT_SHALLOW_FILE",
             "GIT_NAMESPACE",
             "GIT_CEILING_DIRECTORIES",
+            "GIT_GRAFT_FILE",
         ],
     )?;
     Ok((
         RunResult {
             exit: ran.exit,
-            reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
+            reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail)
+                || (id == "run-a" && jest_reports_failed_test(&ran.tail)),
         },
         first_stderr_line,
     ))
@@ -260,12 +287,25 @@ fn run_ab(
                 Decision::Refuse("base-proof-base-red").accepted()?;
             }
             let mut error = decision.accepted().unwrap_err();
-            if let Some(line) = first_stderr_line {
-                let line = adlc_evidence::scrub(&line, &[]);
+            let line = first_stderr_line
+                .map(|line| ("First error output", line))
+                .or_else(|| {
+                    let path = ctx.run_dir.join("output").join(step).join("run-a.log");
+                    let bytes = std::fs::read(path).ok()?;
+                    let output = String::from_utf8_lossy(&bytes);
+                    output
+                        .split_inclusive('\n')
+                        .filter(|line| line.ends_with('\n') || bytes.len() < command::LOG_BYTES)
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(|line| ("First output line", line.to_owned()))
+                });
+            if let Some((label, line)) = line {
+                let known = adlc_evidence::known_from_env();
+                let known: Vec<_> = known.iter().map(String::as_str).collect();
+                let line = adlc_evidence::scrub(&line, &known);
                 let line: String = line.chars().take(512).collect();
-                error
-                    .message
-                    .push_str(&format!(" First error output: {line}"));
+                error.message.push_str(&format!(" {label}: {line}"));
             }
             return Err(error);
         }

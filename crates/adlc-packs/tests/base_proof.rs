@@ -642,7 +642,7 @@ fn overlay_updates_index_and_uses_fresh_git_metadata() {
 #[test]
 fn test_git_ignores_checkout_and_inherited_configuration() {
     let mut s = scripted(
-        "test \"$(git rev-parse --git-dir)\" = .git || exit 9\nif git config --get fixture.danger >/dev/null; then exit 9; fi\ngit diff HEAD -- src/lib.rs >/dev/null || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+        "test \"$(git rev-parse --git-dir)\" = .git || exit 9\ntest -z \"${GIT_GRAFT_FILE+x}\" || exit 9\nif git config --get fixture.danger >/dev/null; then exit 9; fi\ngit diff HEAD -- src/lib.rs >/dev/null || exit 9\nif test -f tests/new.rs; then exit 1; fi",
     );
     write(&s.top, ".gitattributes", "*.rs filter=sentinel\n");
     support::commit(&s.top);
@@ -662,7 +662,7 @@ fn test_git_ignores_checkout_and_inherited_configuration() {
     write(
         &s.top,
         ".adlc/config.json",
-        &json!({"test":{"command":format!("GIT_CONFIG_GLOBAL='{}' GIT_COMMON_DIR='{}' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.danger GIT_CONFIG_VALUE_0=injected ./check", global.display(), s.top.join(".git").display())}}).to_string(),
+        &json!({"test":{"command":format!("GIT_CONFIG_GLOBAL='{}' GIT_COMMON_DIR='{}' GIT_GRAFT_FILE=synthetic-graft GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.danger GIT_CONFIG_VALUE_0=injected ./check", global.display(), s.top.join(".git").display())}}).to_string(),
     );
     support::commit(&s.top);
     support::git(&s.top, &["config", "fixture.danger", "checkout"]);
@@ -714,6 +714,73 @@ fn base_command_failure_without_test_report_quotes_first_stderr_line() {
     );
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
     assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_quotes_stdout_when_stderr_is_empty() {
+    let s = scripted("printf 'missing synthetic tool\\nmore detail\\n'\nexit 1");
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"));
+    assert!(
+        error
+            .message
+            .contains("First output line: missing synthetic tool"),
+        "{error}"
+    );
+    assert!(!error.message.contains("more detail"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn jest_reported_base_test_failure_is_red() {
+    let s = scripted(
+        "printf 'FAIL tests/example.test.js\\n  ● example\\nTest Suites: 1 failed, 1 total\\nTests: 1 failed, 1 total\\n' >&2\nexit 1",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn jest_suite_load_failure_is_not_called_a_red_test() {
+    let s = scripted(
+        "printf 'FAIL tests/example.test.js\\n  Test suite failed to run\\nTest Suites: 1 failed, 1 total\\nTests: 0 total\\n' >&2\nexit 1",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_scrubs_known_environment_values() {
+    let secret = ["synthetic", "unique", "value"].join("-");
+    if std::env::var("ADLC_PROOF_SCRUB_CHILD").as_deref() == Ok("1") {
+        let s = scripted("printf '%s\\n' \"$GITHUB_TOKEN\" >&2\nexit 1");
+        s.change();
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert!(!error.message.contains(&secret), "{error}");
+        assert!(error.message.contains("[redacted]"), "{error}");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "base_command_failure_scrubs_known_environment_values",
+            "--nocapture",
+        ])
+        .env("ADLC_PROOF_SCRUB_CHILD", "1")
+        .env("GITHUB_TOKEN", &secret)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[cfg(unix)]
