@@ -747,6 +747,18 @@ gets a `not-run` statement with its reason, and the run asks a person.
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
+#### The core's checks and the agent's own runs
+
+The check of a step is the core's own run. It is not a command that the agent runs.
+
+- Rules from the owner or the project about what the agent runs locally apply to the agent's shell commands. They do
+  not apply to the core's check, and they are no reason to delay `done`.
+- The instructions and the builder briefs of `test-first`, `build`, `static-checks` and `mutation` say so. The
+  end-of-turn nudge repeats the instruction (§7.2).
+- The pinning tests are `build_step_texts_say_the_done_checks_are_the_cores_own` in
+  [`build_steps.rs`](../crates/adlc-core/src/build_steps.rs) and `done_checks_note_contract` in
+  [`done_checks_note.rs`](../crates/adlc-conformance/tests/done_checks_note.rs).
+
 #### A named issue
 
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as

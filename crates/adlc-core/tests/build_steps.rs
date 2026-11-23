@@ -277,6 +277,20 @@ fn test_first_takes_no_machine_lock() {
 }
 
 #[test]
+fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
+    let mut s = Scenario::new("turn-end-done-checks-note", true, "");
+    let reply = s.ask("turn-ended", json!({}));
+    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
+    assert!(
+        nudge.contains(
+            "The checks at done are the core's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done."
+        ),
+        "{nudge}"
+    );
+}
+
+#[test]
 fn commit_packets_name_the_scoped_commit_forms() {
     let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
     let ctx = adlc_core::steps::CheckCtx {
