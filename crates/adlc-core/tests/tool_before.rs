@@ -473,9 +473,9 @@ fn shell_before(model: &mut Model, command: &str, workdir: &std::path::Path) -> 
 
 const SETTINGS_DIRECT_REASON: &str = "Agents must not write the personal settings file directly.";
 const SETTINGS_DIRECT_NEXT: &str =
-    "Use the `confirm` action for the setting, or ask the owner to change it in a terminal.";
+    "Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal.";
 const SETTINGS_UNPROVEN_REASON: &str = "The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.";
-const SETTINGS_UNPROVEN_NEXT: &str = "Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action.";
+const SETTINGS_UNPROVEN_NEXT: &str = "Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action with kind `setting`.";
 
 #[test]
 fn an_unproven_command_is_refused_without_claiming_a_settings_write() {

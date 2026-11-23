@@ -32,7 +32,7 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   spawn(bin(), ["serve"], opts); } catch { stop(); return; } c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); });
   child.once("error", done); }); lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop);
   child.stdin.on("error", stop); c.arm = () => { clearTimeout(timer); const [id, p] = pending.entries().next().value ?? []; if (p && late === undefined) timer
- = setTimeout(() => { late = id; stall = setTimeout(stop, 60000); if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(slow(p.op)), {
+ = setTimeout(()=>{late=id;stall=setTimeout(stop,60000);if(!/^(done|approve|confirm|turn-ended)$/.test(p.op))p.reject(Object.assign(new Error(slow(p.op)), {
   late:true })); },p.timeout); }; lines.on("line",line=>{ if(c!==core||c.failure)return; try { const r=JSON.parse(line),p=pending.get(r?.id),head=r?.id===
   pending.keys().next().value; if(!p||(late!=null&&r.id!==late))return stop(); if("replyTimeoutMs" in r||"phase" in r||"stage" in r){const ms=r.replyTimeoutMs,
   phase="phase" in r,stage="stage" in r; if(!head||!Number.isInteger(ms)||ms<=0||ms>2147483647||p.budgetPhase===2||(phase?(stage||r.phase!=="publication"||
