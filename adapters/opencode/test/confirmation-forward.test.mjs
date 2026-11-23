@@ -30,7 +30,7 @@ test("forwards confirmation and completed rendered page results without deciding
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
     const schema = await fake.drive({ kind: "tool-schema" });
     assert.ok(schema.properties.action.enum.includes("confirm"));
-    for (const field of ["kind", "params", "reason"]) assert.ok(schema.properties[field], field);
+    for (const field of ["kind", "params", "reason", "reply"]) assert.ok(schema.properties[field], field);
     const start = await fake.drive({ args: { action: "start", request: "Add a note" } });
     assert.equal(start.result.capabilities.confirmPrompt, true);
     assert.equal(start.result.capabilities.approvalPage, true);

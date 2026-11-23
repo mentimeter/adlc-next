@@ -2196,8 +2196,18 @@ impl Engine {
         ) else {
             return Err(bad_request(
                 "answer needs a `question` and a `text`.",
-                "Repeat answer with the question id and the owner's reply, word for word.",
+                "Repeat answer with the question id and the owner's answer.",
             ));
+        };
+        let owner_words = match obj.get("reply") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(words)) => Some(words.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "answer's `reply` must be a string.",
+                    "Repeat answer with the owner's own words as a string in reply, or leave reply out.",
+                ));
+            }
         };
         if id.starts_with("approval-") && text.trim().eq_ignore_ascii_case("approve") {
             return Err(Refusal::new(
@@ -2211,7 +2221,7 @@ impl Engine {
             .iter()
             .any(|a| a.question == id && a.by == AnswerBy::Away)
         {
-            let packet = self.replace_away_answer(st, repo, id, text)?;
+            let packet = self.replace_away_answer(st, repo, id, text, owner_words)?;
             st.counted_refusal = None;
             return Ok(packet);
         }
@@ -2223,7 +2233,8 @@ impl Engine {
             ));
         };
         let chosen = Self::check_answer_options(&st.questions[index], text)?;
-        self.record_answer(st, repo, index, &chosen.text, chosen.reply, AnswerBy::Owner)
+        let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
+        self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
     }
 
     /// The answer to record: the owner's text, or the option their number picked.
@@ -2670,7 +2681,7 @@ impl Engine {
         }
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
         if step == "questions" && !st.questions.is_empty() {
-            const REPLY: &str = "The owner may pick an option by its text or its number, and may answer several questions in one reply, such as `D1 2, D2 1`. Submit the owner's reply word for word with answer, once for each question it answers. Never pick an option for the owner: submit an unclear reply such as `yes` as written, and the core says what to ask. Then follow the next packet.";
+            const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
             const SURFACE: &str = "Use any available ask tool or form, or ask in chat. Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             instruction = if question_prompt.is_some() {
                 format!(

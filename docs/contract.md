@@ -71,7 +71,7 @@ published JSON Schema.
 - `steps` lists the steps that the signals switched on.
 - `size` is an internal summary for metrics: `small`, `standard` or `deep`. The core shows people the steps and the
   reasons, not the size.
-- `decisions` holds each owner question with the answer word for word.
+- `decisions` holds each owner question with the recorded answer, word for word.
   - Each decision names the spec section that the answer changed. Otherwise `specSection` is `null`, with
     `"noChange": true`. Planning cannot finish while an answer has neither.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
@@ -2445,7 +2445,7 @@ The agent uses these verbs on the command line or over the adapter. `confirm` is
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
-| `answer <question id> <text>` | Submit an owner's answer, word for word. |
+| `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip or archive. The request never acts. |
 
 When qualifying unchecked commits exist, `start <request>` selects existing work with intent source `request`. Its
@@ -2787,36 +2787,42 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
 
 #### Reading an answer
 
-For a question with options, `answer` accepts an option's text. It ignores surrounding whitespace and case. It records
-the text as sent.
+The owner may answer a planner question (`D<n>`) in their own words, in the harness form or in chat. The agent works
+out what they mean. It asks again only when it cannot tell.
 
-For a planner question (`D<n>`), `answer` also accepts an option's number:
+- Agreement, such as `yes` or `let's do it`, means the recommended answer.
+- A typed form answer follows the same rule. The agent does not ask again in chat about an answer it can read.
+- The agent submits `text`: the option the owner means, byte for byte. When the owner adds to an option, or no option
+  fits, `text` is their meaning in short words.
+- The agent submits `reply`: the owner's own words. The state keeps `reply` when it differs from the recorded answer.
+- The planner applies `text` to the plan. Plan approval shows the owner how each answer was read.
+
+For a planner question, `answer` records any non-empty `text` as sent. It also accepts an option's number:
 
 - Numbers count from 1, in the packet's order.
 - The accepted forms are `2`, `2.`, `2)`, `(2)`, `#2` and `option 2`.
 - One reply may number several questions, such as `D1 2, D2 1` or `Answers: D1: 2; D2: 1`.
 - Each item is `D<n>` and a number. Items are joined by `,`, `;`, `and` or a new line.
 - A lead-in that ends in `:` may come before the items.
-- The agent submits that reply word for word, once for each question it names.
-- A number records the option's text as the answer. The state keeps the owner's words as `reply`.
+- A number records the option's text as the answer. Without `reply`, the state keeps the submitted words as `reply`.
 
-The core refuses these replies and keeps the question open:
+The core refuses these replies to a planner question and keeps the question open:
 
 | Code | When |
 |---|---|
 | `unclear-answer` | Any option's text starts with a digit, so a number could be a label |
 | `unclear-answer` | The reply names the question twice with different numbers |
-| `unclear-answer` | The reply only agrees or disagrees, and names no option |
-| `not-an-answer` | A number with no option, a list that does not name this question, or any other reply |
-
-Replies that only agree or disagree include `yes`, `ok`, `no`, `sure`, `both` and the like.
-
-The next action of `unclear-answer` lists the options, numbered. It tells the agent not to choose for the owner.
+| `not-an-answer` | An empty reply, a number with no option, or a list of numbered items that does not name this question |
 
 Other questions keep their own rules:
 
-- Handovers, `not-run-*`, `pull-request-merged`, the test-command question and plan approval: a number never
-  retries, stops or approves.
+- Handovers, `not-run-*`, `pull-request-merged` and plan approval accept only an option's text. The core ignores
+  surrounding whitespace and case, and records the text as sent.
+  - A number never retries, stops or approves.
+  - A reply that only agrees or disagrees, such as `yes`, `ok`, `no`, `sure` or `both`, refuses `unclear-answer`.
+    Its next action lists the options, numbered, and tells the agent not to choose for the owner.
+  - Any other reply refuses `not-an-answer`.
+- The test-command question follows its own check.
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
 
@@ -3299,7 +3305,7 @@ Its shape is
 The instruction tells the agent to:
 
 - call the tool exactly;
-- submit each form answer for the question in its header;
+- submit each form answer for the question in its header, read as [Reading an answer](#reading-an-answer) says;
 - fall back to chat when the owner dismisses the form or replies there.
 
 Other rules:
@@ -7234,8 +7240,9 @@ config (§7.5). No repository strength or effort override applies to it.
 - Each answer holds `by` and `at`.
   - `by` is `owner`, `away`, `eval` or `express`. Older state without `by` defaults to `owner`.
   - `at` is in Unix milliseconds.
-- An answer whose number picked an option also has `reply`: the owner's words as submitted. Older state without
-  `reply` stays readable.
+- An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
+  picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays
+  readable.
 - `planning_questions` keeps each original planner question. This includes the options that the core checks for a
   late answer.
 
