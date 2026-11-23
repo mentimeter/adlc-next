@@ -37,6 +37,9 @@ Verbs:
   conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
   debug provider --role R <packet…>  try a packet-only role through the AI Gateway
   doctor                  install the OpenCode plugin and report skill; check signing, gateway key and gh
+  enable                  enable the OpenCode integration
+  disable                 disable the OpenCode integration
+  uninstall               remove the integration and optionally the binary
   init                    add missing repository test, signing and model settings
   settings [set <key> <value>]  show settings or change a personal choice
   update [v<version> | <branch>]
@@ -135,6 +138,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         // Update replaces the binary; it needs no repository, run or eval settings.
         return crate::update::main(&rest).map_err(usage);
+    }
+    if matches!(verb.as_str(), "enable" | "disable" | "uninstall") {
+        if explicit_session || run_id.is_some() || !rest.is_empty() {
+            return Err(usage(&format!(
+                "Use adlc-next {verb} without arguments, --session or --run."
+            )));
+        }
+        return Ok(crate::doctor::lifecycle(&verb, &mut io::stdout().lock()));
     }
     let eval = crate::eval::EvalMode::from_env(&cwd)
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;

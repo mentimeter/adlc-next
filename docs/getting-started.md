@@ -141,7 +141,8 @@ In your repository, run:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin and its skills. Then it checks your machine.
+Doctor installs or updates the OpenCode plugin and its skills, unless you disabled the integration. Then it checks your
+machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
@@ -240,6 +241,21 @@ sets a mode. To make sure the gate fails a pull request, set `"gate": {"mode": "
 It needs `GITHUB_TOKEN` with read access to the repository and write access to pull requests.
 It posts one status comment on the pull request.
 See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
+
+## Disable or uninstall
+
+Run `adlc-next disable` to remove the OpenCode plugin and the `adlc-next-report-issue` and `adlc-next-user-config`
+skills. It records that the integration is disabled; your settings and run data stay. Disabling is not `stop` and does
+not stop an existing run. Doctor and update leave the integration disabled. Run `adlc-next enable` to reinstall it.
+
+Run `adlc-next uninstall` to remove the integration and disabled marker. Your settings and run data stay. On a terminal,
+it asks whether to remove the binary: enter `y` or `yes` to remove it. The default is no.
+
+Without a terminal, uninstall keeps the binary. For a package-managed binary, it uses the package manager when safe,
+or gives removal instructions instead. These commands preserve unrelated files.
+
+Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
+until the restart. If OpenCode reads a different config folder from doctor's install folder, align the folders first.
 
 ## Useful commands
 

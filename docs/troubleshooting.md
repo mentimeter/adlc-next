@@ -48,6 +48,8 @@ every line.
 
 ## OpenCode does not load the plugin
 
+- If you disabled the integration, run `adlc-next enable` and restart OpenCode. Doctor will not reinstall it while it
+  is disabled.
 - Doctor installs the plugin in one OpenCode config folder. A server that reads another folder does not see it.
 - Unset `OPENCODE_CONFIG_DIR`, or point it at the folder that doctor names.
 - Use an absolute `HOME` or `XDG_CONFIG_HOME`, without `..`. Then run `adlc-next doctor` again and restart OpenCode.

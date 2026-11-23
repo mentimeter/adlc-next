@@ -359,6 +359,15 @@ fn install_plugin_files(
     pin: &str,
     temp_name: impl Fn(&Path) -> PathBuf,
 ) -> io::Result<PluginState> {
+    install_plugin_files_ordered(config_dir, pin, temp_name, false)
+}
+
+fn install_plugin_files_ordered(
+    config_dir: &Path,
+    pin: &str,
+    temp_name: impl Fn(&Path) -> PathBuf,
+    index_last: bool,
+) -> io::Result<PluginState> {
     if !safe_config(config_dir) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
@@ -366,11 +375,20 @@ fn install_plugin_files(
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
     std::fs::create_dir_all(&dir)?;
     let mut changed = false;
-    for (name, content) in [
-        ("index.ts", OPENCODE_PLUGIN),
-        ("package.json", PACKAGE),
-        ("binary.json", pin),
-    ] {
+    let files = if index_last {
+        [
+            ("package.json", PACKAGE),
+            ("binary.json", pin),
+            ("index.ts", OPENCODE_PLUGIN),
+        ]
+    } else {
+        [
+            ("index.ts", OPENCODE_PLUGIN),
+            ("package.json", PACKAGE),
+            ("binary.json", pin),
+        ]
+    };
+    for (name, content) in files {
         let target = dir.join(name);
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
             continue;
@@ -492,6 +510,251 @@ pub fn run(out: &mut impl Write) -> i32 {
     }
 }
 
+fn install_integration(config: &Path, pin: &Path, out: &mut impl Write) -> io::Result<bool> {
+    let pin_json = encode_pin(pin)?;
+    let state = install_plugin_files(config, &pin_json, temp_name).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the plugin in {}: {e}. Check that the folder is writable",
+            config.display()
+        ))
+    })?;
+    let mut current = state == PluginState::UpToDate;
+    writeln!(
+        out,
+        "plugin: {} ({})",
+        state.label(),
+        plugin_path(config).display()
+    )?;
+    writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
+    let skill = config.join("skills/adlc-next-report-issue/SKILL.md");
+    let state = install_report_skill(&skill).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the report skill at {}: {e}. Check that its folder is writable",
+            skill.display()
+        ))
+    })?;
+    current &= state == PluginState::UpToDate;
+    writeln!(out, "skill: {} ({})", state.label(), skill.display())?;
+    let skill = config.join("skills/adlc-next-user-config/SKILL.md");
+    let state = install_settings_skill(&skill, pin).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot install the settings skill at {}: {e}. Check that its folder is writable",
+            skill.display()
+        ))
+    })?;
+    current &= state == PluginState::UpToDate;
+    writeln!(
+        out,
+        "settings-skill: {} ({})",
+        state.label(),
+        skill.display()
+    )?;
+    Ok(current)
+}
+
+fn disabled(config: &Path) -> io::Result<bool> {
+    let marker = config.join("adlc-next.disabled");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(meta) if meta.file_type().is_file() => Ok(true),
+        Ok(_) => Err(io::Error::other(format!(
+            "{} is not a regular file. Remove or move it, then retry",
+            marker.display()
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+const INTEGRATION_FILES: [&str; 5] = [
+    "plugins/adlc-next/index.ts",
+    "plugins/adlc-next/package.json",
+    "plugins/adlc-next/binary.json",
+    "skills/adlc-next-report-issue/SKILL.md",
+    "skills/adlc-next-user-config/SKILL.md",
+];
+const INTEGRATION_DIRS: [&str; 3] = [
+    "plugins/adlc-next",
+    "skills/adlc-next-report-issue",
+    "skills/adlc-next-user-config",
+];
+
+// Only touch the files doctor owns. Never traverse a symlink in an integration folder.
+fn check_integration_paths(config: &Path) -> io::Result<()> {
+    for name in [
+        "plugins",
+        "plugins/adlc-next",
+        "skills",
+        "skills/adlc-next-report-issue",
+        "skills/adlc-next-user-config",
+    ] {
+        let path = config.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is not a directory or is a symlink. Move it, then retry",
+                    path.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    for name in INTEGRATION_FILES {
+        let path = config.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "{} is not a regular file. Move it, then retry",
+                    path.display()
+                )));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io::Error::other(format!(
+            "Cannot remove {}: {e}. Check its permissions, then retry",
+            path.display()
+        ))),
+    }
+}
+
+fn remove_integration(config: &Path) -> io::Result<()> {
+    for name in INTEGRATION_FILES {
+        remove_if_present(&config.join(name))?;
+    }
+    for name in INTEGRATION_DIRS {
+        let path = config.join(name);
+        match std::fs::remove_dir(&path) {
+            Ok(()) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                ) => {}
+            Err(e) => {
+                return Err(io::Error::other(format!(
+                    "Cannot remove {}: {e}. Check its permissions, then retry",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Change the user-level integration, without touching repositories or run data.
+pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
+    let result = (|| -> io::Result<()> {
+        let config = opencode_config_dir(|name| std::env::var_os(name))
+            .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
+        if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
+            && reads != config
+        {
+            let variable = opencode_reads_variable(&|name| std::env::var_os(name));
+            return Err(io::Error::other(format!(
+                "OpenCode reads {} ({variable}), not {}. Unset {variable} or align the config folders before retrying",
+                reads.display(),
+                config.display()
+            )));
+        }
+        check_integration_paths(&config)?;
+        let was_disabled = disabled(&config)?;
+        let marker = config.join("adlc-next.disabled");
+        match verb {
+            "disable" => {
+                if !was_disabled {
+                    std::fs::create_dir_all(&config)?;
+                    write_plugin_file(&marker, "disabled\n", &temp_name(&marker))?;
+                }
+                remove_integration(&config)?;
+                writeln!(out, "ADLC Next integration disabled.")?;
+            }
+            "enable" => {
+                let running = running_binary()?;
+                let path_check = check_binary(std::env::var_os("PATH"), &running);
+                let pin = match &path_check {
+                    BinaryCheck::Found(path) if path.is_absolute() => path,
+                    _ => &running,
+                };
+                // Do not make the plugin loadable until both skills are ready.
+                if was_disabled {
+                    remove_if_present(&plugin_path(&config).join("index.ts"))?;
+                }
+                let enable = (|| -> io::Result<PluginState> {
+                    let report = config.join("skills/adlc-next-report-issue/SKILL.md");
+                    let settings = config.join("skills/adlc-next-user-config/SKILL.md");
+                    install_report_skill(&report)?;
+                    install_settings_skill(&settings, pin)?;
+                    let state =
+                        install_plugin_files_ordered(&config, &encode_pin(pin)?, temp_name, true)?;
+                    if was_disabled {
+                        remove_if_present(&marker)?;
+                    }
+                    Ok(state)
+                })();
+                let state = match enable {
+                    Ok(state) => state,
+                    Err(error) => {
+                        if was_disabled && let Err(cleanup) = remove_integration(&config) {
+                            return Err(io::Error::other(format!(
+                                "Enable failed: {error}. Cleanup failed: {cleanup}. The integration may still be active; remove its files before restarting OpenCode"
+                            )));
+                        }
+                        return Err(error);
+                    }
+                };
+                writeln!(
+                    out,
+                    "plugin: {} ({})",
+                    state.label(),
+                    plugin_path(&config).display()
+                )?;
+                writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
+                writeln!(out, "ADLC Next integration enabled.")?;
+            }
+            "uninstall" => {
+                remove_integration(&config)?;
+                if was_disabled {
+                    remove_if_present(&marker)?;
+                }
+                writeln!(
+                    out,
+                    "ADLC Next integration uninstalled. Settings and run data were kept."
+                )?;
+            }
+            _ => unreachable!(),
+        }
+        writeln!(
+            out,
+            "Restart OpenCode for this change to take effect. Existing runs are not stopped."
+        )?;
+        if verb == "uninstall" {
+            crate::uninstall_binary::offer(out)?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(
+                out,
+                "{verb}: {error}. Check the paths and permissions, then retry or follow the instructions above."
+            );
+            1
+        }
+    }
+}
+
 fn checks(out: &mut impl Write) -> io::Result<()> {
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
@@ -501,41 +764,17 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         BinaryCheck::Found(path) if path.is_absolute() => path,
         _ => &running,
     };
-    let pin_json = encode_pin(pin)?;
-    let state = install_plugin_files(&config, &pin_json, temp_name).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot install the plugin in {}: {e}. Check that the folder is writable",
-            config.display()
-        ))
-    })?;
-    writeln!(
-        out,
-        "plugin: {} ({})",
-        state.label(),
-        plugin_path(&config).display()
-    )?;
-    writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
-    let skill = config.join("skills/adlc-next-report-issue/SKILL.md");
-    let skill_state = install_report_skill(&skill).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot install the report skill at {}: {e}. Check that its folder is writable",
-            skill.display()
-        ))
-    })?;
-    writeln!(out, "skill: {} ({})", skill_state.label(), skill.display())?;
-    let settings_skill = config.join("skills/adlc-next-user-config/SKILL.md");
-    let settings_state = install_settings_skill(&settings_skill, pin).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot install the settings skill at {}: {e}. Check that its folder is writable",
-            settings_skill.display()
-        ))
-    })?;
-    writeln!(
-        out,
-        "settings-skill: {} ({})",
-        settings_state.label(),
-        settings_skill.display()
-    )?;
+    let integration_disabled = disabled(&config)?;
+    let current = if integration_disabled {
+        writeln!(
+            out,
+            "plugin: disabled. Run adlc-next enable to restore the OpenCode integration."
+        )?;
+        false
+    } else {
+        check_integration_paths(&config)?;
+        install_integration(&config, pin, out)?
+    };
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -551,10 +790,12 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         const DESKTOP_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-        if !matches!(
-            check_binary(Some(DESKTOP_PATH.into()), &running),
-            BinaryCheck::Found(_)
-        ) {
+        if !integration_disabled
+            && !matches!(
+                check_binary(Some(DESKTOP_PATH.into()), &running),
+                BinaryCheck::Found(_)
+            )
+        {
             writeln!(
                 out,
                 "opencode-path: pinned; the default macOS desktop PATH ({DESKTOP_PATH}) would not find this adlc-next"
@@ -623,10 +864,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
-    if [state, skill_state, settings_state]
-        .iter()
-        .all(|state| *state == PluginState::UpToDate)
-    {
+    if current {
         writeln!(out, "OK")?;
     }
     Ok(())

@@ -53,7 +53,8 @@ Tests never install tools. A missing tool prints a named skip locally. When `CI`
 
 - **Node.** The binary-missing adapter check runs the [OpenCode shim](../adapters/opencode/index.ts). It uses a fake
   plugin context and a binary path that does not exist. It needs Node, not `ADLC_NEXT_BIN`. Without Node, it prints
-  `skipped: node not found (<test>)`.
+  `skipped: node not found (<test>)`. The npm uninstall detection test also needs Node.
+- **`/usr/bin/script`.** The lifecycle terminal check needs it on macOS and Linux.
 - **TypeScript fixture.** Install Node 24. Then install the fixture dependencies before the pack scenarios and the
   binary mutation vectors:
 
@@ -96,7 +97,7 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 | Review rounds | 6 | [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/harness.rs`](../crates/adlc-review/tests/harness.rs), [`adlc-core/tests/review.rs`](../crates/adlc-core/tests/review.rs) |
 | Certificate and run branch | 6, 9.3 | [`adlc-core/tests/certificate.rs`](../crates/adlc-core/tests/certificate.rs), [`adlc-core/tests/full_lifecycle.rs`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-evidence/tests/publication.rs`](../crates/adlc-evidence/tests/publication.rs) |
 | Patch id | 9.2 | [`adlc-evidence/tests/patch_id.rs`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs`](../crates/adlc-core/tests/review_statements.rs) |
-| Commands for people | 7.1, 12, 13 | [`adlc-core/tests/init.rs`](../crates/adlc-core/tests/init.rs), [`adlc-core/tests/doctor.rs`](../crates/adlc-core/tests/doctor.rs), [`adlc-core/tests/dashboard.rs`](../crates/adlc-core/tests/dashboard.rs), [`adlc-signals/tests/phases.rs`](../crates/adlc-signals/tests/phases.rs), [`adlc-core/tests/stop.rs`](../crates/adlc-core/tests/stop.rs), [`adlc-core/tests/cli.rs`](../crates/adlc-core/tests/cli.rs) |
+| Commands for people | 7.1, 12, 13 | [`adlc-core/tests/init.rs`](../crates/adlc-core/tests/init.rs), [`adlc-core/tests/doctor.rs`](../crates/adlc-core/tests/doctor.rs), [`adlc-core/tests/opencode_lifecycle.rs`](../crates/adlc-core/tests/opencode_lifecycle.rs), [`adlc-core/tests/dashboard.rs`](../crates/adlc-core/tests/dashboard.rs), [`adlc-signals/tests/phases.rs`](../crates/adlc-signals/tests/phases.rs), [`adlc-core/tests/stop.rs`](../crates/adlc-core/tests/stop.rs), [`adlc-core/tests/cli.rs`](../crates/adlc-core/tests/cli.rs) |
 | Adapter | 7.3, 8 | [`adlc-core/tests/opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs), [`adlc-core/tests/adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) |
 | Packs | 6, 11.1 | [`adlc-packs/tests`](../crates/adlc-packs/tests), [`adlc-core/tests/typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs) |
 | Lint size limits | 11.3 | [`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs), [real-Git lint-step tests](../crates/adlc-packs/tests/support/lint_step.rs) |

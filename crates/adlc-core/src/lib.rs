@@ -46,6 +46,7 @@ pub mod steps;
 pub mod stop;
 mod team_review;
 mod timing;
+mod uninstall_binary;
 pub mod update;
 
 mod statements;

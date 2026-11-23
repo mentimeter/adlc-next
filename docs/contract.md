@@ -1781,7 +1781,7 @@ command follows:
 - When the package manager settings changed, the default line says so.
 - Doctor reads the script definition. It never runs the script.
 
-**Plugin binary.** Doctor pins the core binary for the OpenCode plugin:
+**Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
 
 - When the PATH lookup selects the running executable, doctor pins that absolute PATH entry. It keeps any symlink.
 - Otherwise, doctor pins the canonical path of the executable.
@@ -1803,8 +1803,32 @@ Then doctor prints:
 Other desktop launches can also have a shorter PATH. The pin covers them too. This line does not fail doctor. It does
 not change the separate check of the PATH that doctor inherited.
 
-**Report skill.** Doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a `skill:` line.
-It prints `OK` only when the plugin and both skills are current.
+**Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
+`skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
+
+When the integration is disabled, doctor respects that state and does not reinstall the plugin or skills.
+
+#### Disable, enable or uninstall
+
+These commands take no arguments, `--session` or `--run`. Extra arguments are a usage error.
+
+`adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
+`adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
+preserves personal settings and run data. It leaves unrelated files alone. Disabling is not `stop`: it does not stop an
+existing run.
+
+`adlc-next enable` reinstalls the plugin and both skills and enables the integration. While disabled, neither doctor
+nor update reinstalls them.
+
+`adlc-next uninstall` removes the integration and disabled marker, without removing unrelated files, personal settings
+or run data. On a terminal it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a
+terminal it keeps the binary.
+For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
+
+Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
+until the restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder.
+Align the folders and retry. These commands and doctor refuse symlinks in the integration folders or managed files. Move
+the link and retry.
 
 #### Update the core: `adlc-next update`
 
@@ -1851,8 +1875,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - Without a terminal, update refuses and builds nothing. The agent's shell guard denies this form too (§8).
 
 **Replacement.** Update copies the new binary beside the installed one and renames it into place. The rename is
-atomic, and doctor's pin stays valid. Then update runs the new binary's `doctor`. When doctor fails, update exits one
-and says that the new binary is installed.
+atomic, and doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
+disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
 
 **Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
 
@@ -1918,9 +1942,9 @@ There is no separate `/adlc-next-settings` command.
 
 **The settings skill.** The skill `adlc-next-user-config` is the one entry point for the settings flow.
 
-- `adlc-next doctor` installs it next to the plugin, as `skills/adlc-next-user-config/SKILL.md`. It uses the same
-  OpenCode config folder.
-- Doctor refreshes it on every run, like `binary.json`.
+- When enabled, `adlc-next doctor` installs it next to the plugin, as `skills/adlc-next-user-config/SKILL.md`. It uses
+  the same OpenCode config folder.
+- Doctor refreshes it on every run while enabled, like `binary.json`.
 - The skill names the pinned core by its absolute path.
 - The skill holds no setting names, choices or defaults of its own.
 
@@ -3802,8 +3826,11 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
 | `adlc-next hook <event>` | Not built yet. One shot, JSON on stdin, for harnesses that run hooks as shell commands |
 | `adlc-next verify` | The pull request gate, in CI |
-| `adlc-next doctor` | Checks and repairs what the core needs on a machine, lists model choices, and names the signing-key limit of §8 |
+| `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
+| `adlc-next disable` | Removes the OpenCode integration and records the disabled state (§7.1) |
+| `adlc-next enable` | Reinstalls and enables the OpenCode integration (§7.1) |
+| `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
 `verify --chain` and full `verify` both accept the valueless `--allow-eval` flag (§7.5, §10). Without it, eval
