@@ -340,6 +340,28 @@ fn resume_confirmation_is_stale_when_session_ancestry_changes() {
 }
 
 #[test]
+fn relayed_owner_words_stop_the_pending_run() {
+    let mut model = Model::new("owner-confirm-relayed-stop").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    assert_eq!(current(&model, &run)["status"], "stopped");
+    let log = model.log(&run);
+    let entry = log.iter().find(|entry| entry["request"]["op"] == "stop").unwrap();
+    assert_eq!(entry["request"]["source"], "agent-relayed");
+    assert_eq!(entry["request"]["words"], "stop it");
+}
+
+#[test]
 fn requesting_stop_only_returns_a_confirmation_prompt() {
     let mut model = Model::new("owner-confirm-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
