@@ -72,7 +72,8 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
         repos.dedup();
         for repo in repos {
             let missing = missing_fixture_tools(&manifest, &vectors::repo_root().join(repo));
-            if !fixture_tools_ready("mutator vectors", repo, &missing, ci) {
+            if let Some(note) = missing_tools_skip("mutator vectors", repo, &missing, ci) {
+                core::say(&format!("skipped: {note}"));
                 return;
             }
         }
@@ -161,18 +162,18 @@ pub fn missing_fixture_tools(pack: &Value, fixture: &Path) -> Vec<String> {
         .map(str::to_string)
         .collect()
 }
-/// Whether the vectors can run. Outside CI, missing tools skip them with a note. In CI they fail.
-fn fixture_tools_ready(name: &str, repo: &str, missing: &[String], ci: bool) -> bool {
+/// The skip note when tools are missing, or `None` when the vectors can run.
+/// In CI a missing tool fails instead. The caller prints the note.
+fn missing_tools_skip(name: &str, repo: &str, missing: &[String], ci: bool) -> Option<String> {
     if missing.is_empty() {
-        return true;
+        return None;
     }
     let message = format!(
         "{} is missing in {repo}. Install the fixture dependencies there, as conformance/README.md says. ({name})",
         missing.join(", ")
     );
     assert!(!ci, "{message}");
-    core::say(&format!("skipped: {message}"));
-    false
+    Some(message)
 }
 fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     let Some(mutants) = reply["mutants"].as_array() else {
@@ -261,18 +262,19 @@ mod tests {
 
     #[test]
     fn missing_fixture_tools_skip_outside_ci() {
-        assert!(!fixture_tools_ready("test", "repo", &["x".into()], false));
+        let note = missing_tools_skip("test", "repo", &["x".into()], false).unwrap();
+        assert!(note.starts_with("x is missing in repo."), "{note}");
     }
 
     #[test]
     #[should_panic(expected = "is missing in")]
     fn missing_fixture_tools_fail_in_ci() {
-        fixture_tools_ready("test", "repo", &["x".into()], true);
+        missing_tools_skip("test", "repo", &["x".into()], true);
     }
 
     #[test]
     fn present_fixture_tools_run_everywhere() {
-        assert!(fixture_tools_ready("test", "repo", &[], true));
-        assert!(fixture_tools_ready("test", "repo", &[], false));
+        assert_eq!(missing_tools_skip("test", "repo", &[], true), None);
+        assert_eq!(missing_tools_skip("test", "repo", &[], false), None);
     }
 }
