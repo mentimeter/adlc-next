@@ -79,17 +79,17 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
  resolve=>setTimeout(resolve,0));for(;;){prune();if(![...calls.values()].some(c=>c.key===key)||Date.now()>=until)break;if(context.signal.aborted)throw new
  Error("The call was cancelled. Call next to resume.");await new Promise(resolve=>setTimeout(resolve,10));}}finally{for(const[id,c]of calls)if(c.key===key)calls
  .delete(id);}}
-  const finishStart=action === "start" ? undo.starting(sessionID) : ()=>{}; let startedRun; try { const captured=action === "start" ? await
-  undo.capture(context) : {}; if(["start","next"].includes(action)){
+  const resume=undo.resumes(action,args), finishStart=action === "start" || resume ? undo.starting(sessionID) : ()=>{}; let startedRun; try {
+  const captured=action === "start" ? await undo.capture(context) : {}; if(["start","next"].includes(action)){
   const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
   ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const r=await ask(sessionID,action,{...args,...captured});
   if(typeof r.forward==="string"){nonces.push(r.forward);if(nonces.length>64)nonces.shift()}delete r.forward;
-  if(action==="start"&&r.ok===true){startedRun=r.run;undo.started(sessionID,captured,r.run)}if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open"))
- requests.delete(sessionID);if(action!=="why")applyTitle(sessionID,r.sessionTitle,r.run);return{content:JSON.stringify(r)}}finally{finishStart(startedRun)}}}));
-  await ctx.command.transform(e=>e.add({name:"adlc-next",
+  if((action==="start"||resume)&&r.ok===true){startedRun=r.run;undo.started(sessionID,resume?{startMessage:true}:captured,r.run)}
+  if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open"))requests.delete(sessionID);if(action!=="why")applyTitle(sessionID,r.sessionTitle,r.run);
+  return{content:JSON.stringify(r)}}finally{finishStart(startedRun)}}}));await ctx.command.transform(e=>e.add({name:"adlc-next",
   description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
   if(r.request != null) requests.set(sessionID,r.request); else requests.delete(sessionID); if(!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
   await ctx.session.prompt({...prompt,sessionID,text:r.text,delivery}); } })); const wake=async(id,s=false,turnId,g)=>{try{const clear=()=>{clearTimeout(

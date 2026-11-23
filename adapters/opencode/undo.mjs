@@ -193,5 +193,7 @@ export function undoReports(ctx, ask, titles) {
     void job.finally(() => { group.delete(job); if (!group.size) events.delete(sessionID); }).catch(() => {});
     return job;
   };
-  return { capture, starting, started, before, event, current: sessionID => known.get(sessionID) };
+  const resumes = (action, args) => action === "answer" && typeof args.question === "string" &&
+    args.question.startsWith("existing-work-choice-");
+  return { capture, starting, started, before, event, resumes, current: sessionID => known.get(sessionID) };
 }

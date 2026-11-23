@@ -1576,6 +1576,18 @@ impl Engine {
                             let mut start = Map::new();
                             start.insert("request".into(), json!(text));
                             start.insert("capabilities".into(), json!(capabilities));
+                            if let Some(message) = &start_message {
+                                start.insert("startMessage".into(), json!(message));
+                            }
+                            if let Some(context) = &start_context {
+                                start.insert("startContext".into(), json!(context));
+                            }
+                            if let Some(compaction) = &start_compaction {
+                                start.insert("startCompaction".into(), compaction.clone());
+                            }
+                            if let Some(at) = started_at {
+                                start.insert("startedAt".into(), json!(at));
+                            }
                             if let Some(harness) = &harness {
                                 start.insert("harness".into(), harness.clone());
                             }

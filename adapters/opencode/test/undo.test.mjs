@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { sessionTitles, undoReports } from "../undo.mjs";
+import { fakeContext } from "./fake-context.mjs";
+import { loadPlugin } from "./load-plugin.mjs";
 
 function fixture() {
   const storage = new Map(), requests = [], updates = [], notes = [];
@@ -121,6 +127,50 @@ test("an event during start waits for and names the admitted run", async () => {
   finish("run-a");
   await handled;
   assert.equal(f.requests[0].run, "run-a");
+});
+
+test("an undo during an existing-work answer follows the admitted run", async t => {
+  const fake = fakeContext(process.cwd()), requests = [];
+  fake.ctx.session.context = async () => [{ type: "user", id: "start" }, { type: "assistant", id: "m-1" }];
+  let child, readyAnswer;
+  const answering = new Promise(resolve => { readyAnswer = resolve; });
+  const run = "T-00000000000000000000000001";
+  const mock = t.mock.method(childProcess, "spawn", () => {
+    child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stdin = new Writable({ write(chunk, _encoding, done) {
+      const request = JSON.parse(chunk.toString());
+      requests.push(request);
+      if (request.op === "answer") readyAnswer(request);
+      else {
+        const reply = { id: request.id, ok: true, decision: "allow" };
+        if (request.op === "start") reply.questions = [{ id: "existing-work-choice-example" }];
+        child.stdout.write(`${JSON.stringify(reply)}\n`);
+      }
+      done();
+    } });
+    child.kill = () => { child.emit("exit", 0); child.stdout.end(); child.stdin.end(); };
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const cleanup = await (await loadPlugin()).setup(fake.ctx);
+  try {
+    await fake.drive({ args: { action: "start", request: "Synthetic request" } });
+    const answer = fake.drive({ args: { action: "answer", question: "existing-work-choice-example", text: "These commits" } });
+    const request = await answering;
+    await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1,
+      data: { sessionID: "s-1", revert: { messageID: "start" } } } });
+    assert.equal(requests.some(item => item.op === "session-reverted"), false);
+    child.stdout.write(`${JSON.stringify({ id: request.id, ok: true, run })}\n`);
+    await answer;
+    await fake.drive({ tool: "read" });
+    const reported = requests.find(item => item.op === "session-reverted" && item.event);
+    assert.equal(reported?.run, run);
+    assert.equal(reported?.message, "start");
+  } finally {
+    fake.stop(); await cleanup(); mock.mock.restore(); syncBuiltinESMExports();
+  }
 });
 
 test("a delayed release cannot overwrite a newer run title or tracking", async () => {
