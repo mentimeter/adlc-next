@@ -68,7 +68,7 @@ fn confirm<W: Write>(
     }
 }
 
-// Match update's platform-package layout, not just any executable in node_modules.
+// Match update's platform-package layout, not just any executable in an npm folder.
 fn npm_package(path: &Path) -> Option<&Path> {
     let bin = path.parent()?;
     let package = bin.parent()?;
@@ -83,15 +83,12 @@ fn npm_package(path: &Path) -> Option<&Path> {
 
 // A package at the global root may also be independently installed. Only a
 // platform package nested inside the main package is safe to remove with it.
+// The caller checks the outer folder against `npm root -g`, and Node resolution
+// checks the inner one, so this only checks the shape.
 #[cfg(unix)]
 fn npm_nested_main(package: &Path) -> Option<&Path> {
-    let modules = package.parent()?.parent()?;
-    let main = modules.parent()?;
-    let scope = main.parent()?;
-    (modules.file_name()? == "node_modules"
-        && main.file_name()? == "adlc-next"
-        && scope.file_name()? == "@mentimeter"
-        && scope.parent()?.file_name()? == "node_modules")
+    let main = package.parent()?.parent()?.parent()?;
+    (main.file_name()? == "adlc-next" && main.parent()?.file_name()? == "@mentimeter")
         .then_some(main)
 }
 
@@ -361,8 +358,7 @@ fn remove(out: &mut impl Write, path: &Path, original: &std::fs::Metadata) -> io
         matches!(
             part.as_os_str().to_str(),
             Some(
-                "node_modules"
-                    | ".pnpm"
+                ".pnpm"
                     | ".yarn"
                     | ".nix-profile"
                     | "Cellar"
@@ -575,19 +571,20 @@ mod tests {
         }
     }
 
+    // Real npm folder layouts and Node resolution are covered in tests/opencode_lifecycle.rs.
     #[test]
     fn detects_npm_platform_package_layout() {
-        let path = Path::new("/some/node_modules/@mentimeter/adlc-next-linux-x64/bin/adlc-next");
+        let path = Path::new("/some/modules/@mentimeter/adlc-next-linux-x64/bin/adlc-next");
         assert_eq!(npm_package(path), path.parent().and_then(Path::parent));
         assert!(
             npm_package(Path::new(
-                "/some/node_modules/@other/adlc-next-linux-x64/bin/adlc-next"
+                "/some/modules/@other/adlc-next-linux-x64/bin/adlc-next"
             ))
             .is_none()
         );
         assert!(
             npm_package(Path::new(
-                "/some/node_modules/@mentimeter/adlc-next/bin/adlc-next"
+                "/some/modules/@mentimeter/adlc-next/bin/adlc-next"
             ))
             .is_none()
         );
@@ -598,59 +595,14 @@ mod tests {
     #[test]
     fn npm_only_automatically_removes_a_nested_platform_package() {
         let nested = Path::new(
-            "/global/node_modules/@mentimeter/adlc-next/node_modules/@mentimeter/adlc-next-linux-x64",
+            "/global/modules/@mentimeter/adlc-next/modules/@mentimeter/adlc-next-linux-x64",
         );
         assert_eq!(
             npm_nested_main(nested),
-            Some(Path::new("/global/node_modules/@mentimeter/adlc-next"))
+            Some(Path::new("/global/modules/@mentimeter/adlc-next"))
         );
-        let independent = Path::new("/global/node_modules/@mentimeter/adlc-next-linux-x64");
+        let independent = Path::new("/global/modules/@mentimeter/adlc-next-linux-x64");
         assert!(npm_nested_main(independent).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn npm_binary_must_be_the_main_packages_resolved_dependency() {
-        if std::process::Command::new("node")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            if std::env::var_os("CI").is_some() {
-                panic!("Install Node to test npm uninstall detection");
-            }
-            eprintln!("skipped: node not found (npm uninstall detection)");
-            return;
-        }
-        let fixture = Fixture::new();
-        let scope = fixture.0.join("node_modules/@mentimeter");
-        let main = scope.join("adlc-next");
-        let platform = scope.join("adlc-next-linux-x64");
-        let binary = platform.join("bin/adlc-next");
-        let nested = main.join("node_modules/@mentimeter/adlc-next-linux-x64/bin/adlc-next");
-        fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        fs::create_dir_all(nested.parent().unwrap()).unwrap();
-        fs::write(&binary, "global binary").unwrap();
-        fs::write(&nested, "nested binary").unwrap();
-        fs::write(
-            main.join("package.json"),
-            serde_json::json!({
-                "name": "@mentimeter/adlc-next",
-                "optionalDependencies": { "@mentimeter/adlc-next-linux-x64": "1.0.0" }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let binary = binary.canonicalize().unwrap();
-        assert!(!npm_owns_binary(&main, &platform, &binary));
-        fs::remove_file(nested).unwrap();
-        assert!(npm_owns_binary(&main, &platform, &binary));
-        fs::write(
-            main.join("package.json"),
-            r#"{"name":"@mentimeter/adlc-next"}"#,
-        )
-        .unwrap();
-        assert!(!npm_owns_binary(&main, &platform, &binary));
     }
 
     #[test]
