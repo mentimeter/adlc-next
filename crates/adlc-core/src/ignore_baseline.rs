@@ -6,6 +6,12 @@
 //! every file it hides, with a content hash. A later clean check exempts a saved ignore
 //! file only while its bytes are unchanged, and still counts each file it hides that is
 //! new or changed since start.
+//!
+//! The owner can also hide files with clone-local sources: `.git/info/exclude` or
+//! `core.excludesFile`. These sources cannot exempt a change either. So `start` also saves
+//! each untracked file that only such a source hides, with its hash. A later clean check
+//! exempts it only while its hash is unchanged. It never reads the local sources again, so
+//! a rule added after start hides nothing. Run files under `.adlc/changes/` are never saved.
 
 use crate::{git::Repo, refusal::Refusal, state};
 use adlc_evidence::GitReader;
@@ -27,7 +33,27 @@ pub(crate) struct Baseline {
     schema: String,
     ignore_files: BTreeMap<String, String>,
     hidden: BTreeMap<String, String>,
+    /// Untracked files that only a clone-local source hides. A core that does not know
+    /// this field cannot read the file, and so uses the strict rule.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    local_ignored: BTreeMap<String, LocalFile>,
+    /// Locally hidden paths that `start` does not accept, with their source. Only a
+    /// refusal message uses them.
+    #[serde(skip)]
+    refused_local: BTreeMap<String, String>,
 }
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LocalFile {
+    /// `.git/info/exclude` or `core.excludesFile`.
+    source: String,
+    hash: String,
+}
+
+const INFO_EXCLUDE: &str = ".git/info/exclude";
+const EXCLUDES_FILE: &str = "core.excludesFile";
+const RUN_FILES: &str = ".adlc/changes/";
 
 fn failure(error: adlc_evidence::Error) -> Refusal {
     Refusal::new("evidence", error.message, error.next)
@@ -37,6 +63,12 @@ fn is_ignore_file(path: &str) -> bool {
     path.rsplit('/')
         .next()
         .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+}
+
+/// Run files under `.adlc/changes/` are never exempt (§9.2).
+fn is_run_file(path: &str) -> bool {
+    path.get(..RUN_FILES.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(RUN_FILES))
 }
 
 /// The baseline a clean check uses: the current files at `start`, the saved file of
@@ -61,10 +93,10 @@ pub(crate) fn for_step(repo: &Repo, step: &str) -> Result<Option<Baseline>, Refu
         .filter(|baseline| baseline.schema == SCHEMA))
 }
 
-/// Saves the baseline in a new run folder. A tree without untracked ignore files
-/// writes nothing.
+/// Saves the baseline in a new run folder. A tree without untracked ignore files and
+/// without locally hidden files writes nothing.
 pub(crate) fn save(dir: &Path, baseline: &Baseline) -> Result<(), Refusal> {
-    if baseline.ignore_files.is_empty() {
+    if baseline.ignore_files.is_empty() && baseline.local_ignored.is_empty() {
         return Ok(());
     }
     let path = dir.join(FILE);
@@ -84,18 +116,120 @@ pub(crate) fn save(dir: &Path, baseline: &Baseline) -> Result<(), Refusal> {
 pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
     let reader = GitReader::open(&repo.top).map_err(failure)?;
     let mut ignore_files = BTreeMap::new();
+    let mut others = Vec::new();
     for path in reader.untracked().map_err(failure)? {
         if is_ignore_file(&path) {
             let digest = digest(&repo.top, &path)?;
             ignore_files.insert(path, digest);
+        } else {
+            others.push(path);
         }
     }
-    let sources = ignore_files.keys().cloned().collect();
+    let sources: BTreeSet<String> = ignore_files.keys().cloned().collect();
+    let hidden = hidden(&reader, &repo.top, &sources)?;
+    let mut accepted = BTreeMap::new();
+    let mut refused_local = BTreeMap::new();
+    for (path, source) in local_sources(repo, &others)? {
+        // A folder entry is a nested repository; its contents cannot be hashed here.
+        if is_run_file(&path) || path.ends_with('/') {
+            refused_local.insert(path, source);
+        } else {
+            accepted.insert(path, source);
+        }
+    }
+    if hidden.len() + accepted.len() > LIMIT {
+        let mut names: Vec<String> = sources.into_iter().collect();
+        names.extend(accepted.values().cloned().collect::<BTreeSet<_>>());
+        return Err(Refusal::new(
+            "uncommitted-changes",
+            format!(
+                "Ignore sources hide more than {LIMIT} untracked files, too many to check: {}.",
+                names.join(", ")
+            ),
+            "Ask the owner to move these ignore rules to a committed .gitignore, or to remove the hidden files, then retry.",
+        ));
+    }
+    let mut local_ignored = BTreeMap::new();
+    for (path, source) in accepted {
+        let hash = digest(&repo.top, &path)?;
+        local_ignored.insert(path, LocalFile { source, hash });
+    }
     Ok(Baseline {
         schema: SCHEMA.to_owned(),
-        hidden: hidden(&reader, &repo.top, &sources)?,
+        hidden,
         ignore_files,
+        local_ignored,
+        refused_local,
     })
+}
+
+/// The `paths` that only a clone-local source hides, with that source's name. This
+/// uses the owner's own git settings, like the run-documents check.
+fn local_sources(repo: &Repo, paths: &[String]) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut out = BTreeMap::new();
+    if paths.is_empty() {
+        return Ok(out);
+    }
+    let input: Vec<u8> = paths
+        .iter()
+        .flat_map(|path| path.bytes().chain([0]))
+        .collect();
+    let output = crate::git::git_input(
+        &repo.top,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "check-ignore",
+            "--no-index",
+            "-v",
+            "-z",
+            "--stdin",
+        ],
+        &input,
+    )?;
+    // check-ignore exits 1 when it matched nothing.
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(out),
+        _ => {
+            return Err(Refusal::new(
+                "evidence",
+                format!(
+                    "Cannot check the local ignore rules: {}.",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                "Fix the git error, then retry.",
+            ));
+        }
+    }
+    let info_exclude = repo.common_dir.join("info").join("exclude");
+    let info_exclude = info_exclude.canonicalize().unwrap_or(info_exclude);
+    let mut records = fields(&output.stdout)?;
+    records.pop();
+    for record in records.chunks_exact(4) {
+        let (source, pattern, path) = (&record[0], &record[2], &record[3]);
+        // A matching negation means git does not hide the path.
+        if source.is_empty() || pattern.starts_with('!') {
+            continue;
+        }
+        let file = repo.top.join(source);
+        let label = if source == INFO_EXCLUDE
+            || file.canonicalize().is_ok_and(|file| file == info_exclude)
+        {
+            INFO_EXCLUDE
+        } else if Path::new(source).is_relative()
+            && is_ignore_file(source)
+            && !source.split('/').any(|part| part == "..")
+        {
+            // A per-directory ignore file would already hide the path from the
+            // untracked listing. Stay strict.
+            continue;
+        } else {
+            EXCLUDES_FILE
+        };
+        out.insert(path.clone(), label.to_owned());
+    }
+    Ok(out)
 }
 
 impl Baseline {
@@ -104,8 +238,44 @@ impl Baseline {
         self.ignore_files.remove(".gitignore");
     }
 
-    /// Drops saved, unchanged ignore files from `untracked`. Adds to `changed` each
-    /// file they hide that is new or changed since start.
+    /// The notice for the start reply that names the locally hidden files `start`
+    /// accepted, or `None` when there are none.
+    pub(crate) fn local_notice(&self) -> Option<String> {
+        if self.local_ignored.is_empty() {
+            return None;
+        }
+        let sources: Vec<&str> = self
+            .local_ignored
+            .values()
+            .map(|file| file.source.as_str())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let paths: Vec<&str> = self.local_ignored.keys().map(String::as_str).collect();
+        Some(format!(
+            "Start accepted untracked files that only {} hides: {}. A later step counts each of them that changes.",
+            sources.join(" or "),
+            crate::statements::list_paths(&paths)
+        ))
+    }
+
+    /// Says why a listed path is a change when only a local source hides it.
+    pub(crate) fn explain(&self, path: &str) -> String {
+        if let Some(file) = self.local_ignored.get(path) {
+            format!(
+                "{path} (changed since start; ignored only by {})",
+                file.source
+            )
+        } else if let Some(source) = self.refused_local.get(path) {
+            format!("{path} (ignored only by {source})")
+        } else {
+            path.to_owned()
+        }
+    }
+
+    /// Drops saved, unchanged ignore files and locally hidden files from `untracked`.
+    /// Adds to `changed` each file the ignore files hide that is new or changed since
+    /// start.
     pub(crate) fn apply(
         &self,
         reader: &GitReader,
@@ -114,18 +284,25 @@ impl Baseline {
         changed: &mut Vec<String>,
     ) -> Result<(), Refusal> {
         let mut exempt = BTreeSet::new();
+        let mut local = BTreeSet::new();
         for path in untracked.iter() {
-            if is_ignore_file(path)
-                && let Some(saved) = self.ignore_files.get(path)
-                && *saved == digest(top, path)?
+            if is_ignore_file(path) {
+                if let Some(saved) = self.ignore_files.get(path)
+                    && *saved == digest(top, path)?
+                {
+                    exempt.insert(path.clone());
+                }
+            } else if let Some(saved) = self.local_ignored.get(path)
+                && !is_run_file(path)
+                && saved.hash == digest(top, path)?
             {
-                exempt.insert(path.clone());
+                local.insert(path.clone());
             }
         }
+        untracked.retain(|path| !exempt.contains(path) && !local.contains(path));
         if exempt.is_empty() {
             return Ok(());
         }
-        untracked.retain(|path| !exempt.contains(path));
         for (path, now) in hidden(reader, top, &exempt)? {
             if self.hidden.get(&path) != Some(&now) {
                 changed.push(path);
@@ -520,6 +697,95 @@ mod tests {
                 format!("{:x}", expected.finalize())
             );
         }
+    }
+
+    #[test]
+    fn start_saves_files_that_only_a_local_source_hides_and_later_checks_count_changes() {
+        let (_tmp, repo) = repo();
+        write(&repo.top, ".git/info/exclude", "bin/x.mjs\n");
+        write(&repo.top, "bin/x.mjs", "owner tool\n");
+        let baseline = current(&repo).unwrap();
+        assert_eq!(
+            baseline.local_ignored.get("bin/x.mjs").map(|f| &f.source),
+            Some(&INFO_EXCLUDE.to_owned())
+        );
+        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+        assert!(
+            baseline
+                .local_notice()
+                .unwrap()
+                .contains(".git/info/exclude hides: bin/x.mjs."),
+            "{:?}",
+            baseline.local_notice()
+        );
+        // A rule added after start hides nothing.
+        write(&repo.top, ".git/info/exclude", "bin/x.mjs\nbin/y.mjs\n");
+        write(&repo.top, "bin/y.mjs", "agent file\n");
+        assert_eq!(changes(&repo, &baseline), ["bin/y.mjs"]);
+        std::fs::remove_file(repo.top.join("bin/y.mjs")).unwrap();
+        write(&repo.top, "bin/x.mjs", "edited\n");
+        assert_eq!(changes(&repo, &baseline), ["bin/x.mjs"]);
+        assert_eq!(
+            baseline.explain("bin/x.mjs"),
+            "bin/x.mjs (changed since start; ignored only by .git/info/exclude)"
+        );
+    }
+
+    #[test]
+    fn a_configured_excludes_file_is_named_as_the_source() {
+        let (_tmp, repo) = repo();
+        write(&repo.top, ".git/local-ignore", "scratch.txt\n");
+        git_in(
+            &repo.top,
+            &["config", "core.excludesFile", ".git/local-ignore"],
+        );
+        write(&repo.top, "scratch.txt", "owner notes\n");
+        let baseline = current(&repo).unwrap();
+        assert_eq!(
+            baseline.local_ignored.get("scratch.txt").map(|f| &f.source),
+            Some(&EXCLUDES_FILE.to_owned())
+        );
+        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+    }
+
+    #[test]
+    fn run_files_and_negated_paths_are_never_saved() {
+        let (_tmp, repo) = repo();
+        write(&repo.top, ".git/info/exclude", ".adlc/\nkept.txt\n");
+        write(&repo.top, ".adlc/changes/old/spec.md", "old run\n");
+        write(&repo.top, "src/.gitignore", "!kept.txt\n.gitignore\n");
+        write(&repo.top, "src/kept.txt", "visible\n");
+        let baseline = current(&repo).unwrap();
+        assert!(baseline.local_ignored.is_empty(), "{baseline:?}");
+        assert_eq!(
+            baseline.explain(".adlc/changes/old/spec.md"),
+            ".adlc/changes/old/spec.md (ignored only by .git/info/exclude)"
+        );
+        assert!(
+            changes(&repo, &baseline)
+                .iter()
+                .any(|path| path == ".adlc/changes/old/spec.md"),
+            "{:?}",
+            changes(&repo, &baseline)
+        );
+    }
+
+    #[test]
+    fn a_saved_baseline_keeps_local_files_and_reads_older_files() {
+        let (_tmp, repo) = repo();
+        std::fs::remove_file(repo.top.join(".opencode/.gitignore")).unwrap();
+        write(&repo.top, ".git/info/exclude", ".opencode/\n");
+        let baseline = current(&repo).unwrap();
+        assert!(baseline.ignore_files.is_empty());
+        let dir = repo.top.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        save(&dir, &baseline).unwrap();
+        let saved: Baseline =
+            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(saved, baseline);
+        let older = format!(r#"{{"schema":"{SCHEMA}","ignoreFiles":{{}},"hidden":{{}}}}"#);
+        let older: Baseline = serde_json::from_str(&older).unwrap();
+        assert!(older.local_ignored.is_empty());
     }
 
     #[test]

@@ -61,22 +61,64 @@ fn io_problem(file: &'static str, error: impl std::fmt::Display) -> Vec<Problem>
 }
 
 pub fn check_plan(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Vec<Problem>> {
+    draft(top, run, lookup).map_err(|refused| refused.problems)
+}
+
+/// A plan that failed its checks, with what the readability rule still can read.
+struct Refused {
+    problems: Vec<Problem>,
+    ticket: Option<Value>,
+    spec: Option<Spec>,
+    existing_work: bool,
+}
+
+/// Collects the ticket, structure and spec problems together, so that one refusal shows all of them.
+fn draft(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Box<Refused>> {
     let change_dir = top.join(".adlc").join("changes").join(run);
-    let ticket = ticket::load(&change_dir.join("ticket.json"), run)?;
-    let text = std::fs::read_to_string(change_dir.join("spec.md"))
-        .map_err(|e| io_problem("spec.md", e))?;
-    let spec = spec::parse(&text)?;
-    let mut problems = spec.check(lookup);
-    problems.extend(spec.check_existing_work(ticket.get("existingWork").is_some()));
-    problems.extend(spec.check_absence_only());
-    if problems.is_empty() {
-        Ok(Plan {
+    let ticket_path = change_dir.join("ticket.json");
+    let mut problems = Vec::new();
+    let ticket = ticket::load(&ticket_path, run)
+        .map_err(|p| problems.extend(p))
+        .ok();
+    // The run kind only selects an exemption. A broken ticket still tells it.
+    let existing_work = ticket.as_ref().map_or_else(
+        || {
+            std::fs::read(&ticket_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|value| value.get("existingWork").is_some())
+        },
+        |ticket| ticket.get("existingWork").is_some(),
+    );
+    let spec = match std::fs::read_to_string(change_dir.join("spec.md")) {
+        Ok(text) => {
+            let (spec, errors) = spec::parse_partial(&text);
+            // Other spec checks on a broken structure only repeat its problems.
+            if errors.is_empty() {
+                problems.extend(spec.check(lookup));
+                problems.extend(spec.check_existing_work(existing_work));
+                problems.extend(spec.check_absence_only());
+            }
+            problems.extend(errors);
+            Some(spec)
+        }
+        Err(e) => {
+            problems.extend(io_problem("spec.md", e));
+            None
+        }
+    };
+    match (ticket, spec) {
+        (Some(ticket), Some(spec)) if problems.is_empty() => Ok(Plan {
             ticket,
             spec,
             change_dir,
-        })
-    } else {
-        Err(problems)
+        }),
+        (ticket, spec) => Err(Box::new(Refused {
+            problems,
+            ticket,
+            spec,
+            existing_work,
+        })),
     }
 }
 
@@ -370,13 +412,26 @@ pub fn check_step_with_coverage(
     (stage, approved_digest): (Stage, Option<&str>),
     ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Result<Progress, CheckError> {
-    let mut plan = check_plan(top, run, lookup)?;
-    let approved = approved_digest
-        == Some(
-            approval::covered_ticket(&plan.spec, &plan.ticket)
-                .hash()
-                .as_str(),
-        );
+    let covers = |spec: &Spec, ticket: &Value| {
+        approved_digest == Some(approval::covered_ticket(spec, ticket).hash().as_str())
+    };
+    let mut plan = match draft(top, run, lookup) {
+        Ok(plan) => plan,
+        Err(mut refused) => {
+            // An approval that cannot be matched to a broken plan still keeps its text exempt.
+            let approved = match (&refused.spec, &refused.ticket) {
+                (Some(spec), Some(ticket)) => covers(spec, ticket),
+                _ => approved_digest.is_some(),
+            };
+            if !approved && let Some(spec) = &refused.spec {
+                refused
+                    .problems
+                    .extend(spec.check_readability(refused.existing_work));
+            }
+            return Err(refused.problems.into());
+        }
+    };
+    let approved = covers(&plan.spec, &plan.ticket);
     if !approved {
         let problems = plan
             .spec

@@ -1154,9 +1154,9 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
                 .clone(),
         );
     }
-    if st.existing_work.is_none()
-        && let Some(issue) = &st.named_issue
-    {
+    if st.existing_work.is_some() {
+        ticket["request"]["source"]["kind"] = json!("existing-work");
+    } else if let Some(issue) = &st.named_issue {
         ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
         ticket["links"]["issue"] = json!(issue.url);
     }

@@ -279,7 +279,7 @@ pub(crate) fn require_clean_in_scope(
         &mut changed,
     )?;
     if !hidden.is_empty() {
-        return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT);
+        return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref());
     }
     let outside: Vec<_> = changed
         .iter()
@@ -293,19 +293,19 @@ pub(crate) fn require_clean_in_scope(
                     repair,
                 )
         })
-        .map(String::as_str)
+        .map(|path| explain(baseline.as_ref(), path))
         .collect();
     if !outside.is_empty() {
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
                 "Cannot record `{step}`: changes outside this step's commit scope: {}.",
-                list_paths(&outside)
+                list_paths(&outside.iter().map(String::as_str).collect::<Vec<_>>())
             ),
             OUT_OF_SCOPE_NEXT,
         ));
     }
-    clean_paths(step, hidden, changed, DONE_CLEAN_NEXT)
+    clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref())
 }
 
 /// Also returns the untracked-ignore baseline the check used; `start` saves it (#509).
@@ -347,7 +347,7 @@ fn check_clean_with_baseline(
         &mut hidden,
         &mut changed,
     )?;
-    clean_paths(step, hidden, changed, next)?;
+    clean_paths(step, hidden, changed, next, baseline.as_ref())?;
     Ok(baseline)
 }
 
@@ -382,7 +382,18 @@ pub fn require_clean_under(
     let hidden_next = format!(
         "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {next}"
     );
-    clean_paths(step, hidden, changed, (next, &hidden_next))
+    clean_paths(
+        step,
+        hidden,
+        changed,
+        (next, &hidden_next),
+        baseline.as_ref(),
+    )
+}
+
+/// A listed path, with a note when only a clone-local source hides it.
+fn explain(baseline: Option<&crate::ignore_baseline::Baseline>, path: &str) -> String {
+    baseline.map_or_else(|| path.to_owned(), |baseline| baseline.explain(path))
 }
 
 fn clean_paths(
@@ -390,6 +401,7 @@ fn clean_paths(
     hidden: Vec<String>,
     changed: Vec<String>,
     (next, hidden_next): (&str, &str),
+    baseline: Option<&crate::ignore_baseline::Baseline>,
 ) -> Result<(), Refusal> {
     let action = if step == "start" {
         "start".to_owned()
@@ -409,6 +421,7 @@ fn clean_paths(
     if changed.is_empty() {
         return Ok(());
     }
+    let changed: Vec<String> = changed.iter().map(|path| explain(baseline, path)).collect();
     Err(Refusal::new(
         "uncommitted-changes",
         format!(
@@ -683,7 +696,7 @@ fn byte_path(top: &Path, bytes: &[u8]) -> Result<std::path::PathBuf, Refusal> {
     Ok(top.join(name))
 }
 
-fn list_paths(paths: &[&str]) -> String {
+pub(crate) fn list_paths(paths: &[&str]) -> String {
     let mut listed = paths.iter().take(5).copied().collect::<Vec<_>>().join(", ");
     if paths.len() > 5 {
         listed.push_str(&format!(" +{} more", paths.len() - 5));

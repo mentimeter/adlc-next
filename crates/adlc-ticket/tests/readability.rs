@@ -71,7 +71,7 @@ fn words(n: usize) -> String {
 #[test]
 fn each_covered_section_reports_its_own_line() {
     let base = include_str!("fixtures/specs/good.md");
-    let long = format!("{}.", words(26));
+    let long = format!("{}.", words(28));
     let cases = [
         (
             "Done when",
@@ -119,16 +119,24 @@ fn each_covered_section_reports_its_own_line() {
 
 #[test]
 fn sentence_limit_and_abbreviations() {
-    assert!(check(&format!("{}.", words(25)), false).is_empty());
-    let problems = check(&format!("{}.", words(26)), false);
+    // The target is 25 words; the core refuses only above 27.
+    for count in [25, 26, 27] {
+        assert!(
+            check(&format!("{}.", words(count)), false).is_empty(),
+            "{count}"
+        );
+    }
+    let problems = check(&format!("{}.", words(28)), false);
     assert!(
         problems.iter().any(|p| p.line == Some(4)
             && p.message.contains("Intent")
             && p.message.contains("word word word word word word…")
+            && p.message.contains("over 25 words")
+            && !p.message.contains("28")
             && p.next.contains("sentence")),
         "{problems:?}"
     );
-    assert!(!check(&format!("e.g. {}.", words(25)), false).is_empty());
+    assert!(!check(&format!("e.g. {}.", words(27)), false).is_empty());
 }
 
 #[test]
@@ -141,8 +149,8 @@ fn abbreviation_suffix_inside_another_word_still_ends_a_sentence() {
 #[test]
 fn paragraph_limit() {
     let paragraph = |count| format!("{}. {}. {}.", words(20), words(20), words(count));
-    assert!(check(&paragraph(10), false).is_empty());
-    let problems = check(&paragraph(11), false);
+    assert!(check(&paragraph(15), false).is_empty());
+    let problems = check(&paragraph(16), false);
     assert!(
         problems.iter().any(|p| p.next.contains("paragraph")),
         "{problems:?}"
@@ -156,7 +164,7 @@ fn markers_do_not_count_as_words_in_items_or_sentences() {
         assert!(check(&sentence, false).is_empty(), "{marker}");
         let item = format!("{marker} {}.\n  {}.", words(20), words(20));
         assert!(check(&item, false).is_empty(), "{marker}");
-        let over = format!("{marker} {}.\n  {}.", words(20), words(21));
+        let over = format!("{marker} {}.\n  {}.", words(20), words(25));
         assert!(
             check(&over, false)
                 .iter()
@@ -168,7 +176,7 @@ fn markers_do_not_count_as_words_in_items_or_sentences() {
 
 #[test]
 fn parent_continuation_after_nested_item_counts_toward_parent() {
-    let text = format!("- {}.\n  - Small item.\n  {}.", words(20), words(21));
+    let text = format!("- {}.\n  - Small item.\n  {}.", words(20), words(25));
     let problems = check(&text, false);
     assert!(
         problems
@@ -180,7 +188,7 @@ fn parent_continuation_after_nested_item_counts_toward_parent() {
 
 #[test]
 fn quoted_refusal_does_not_break_code_formatting() {
-    let text = format!("- `sample` {}.\n  {}.", words(20), words(20));
+    let text = format!("- `sample` {}.\n  {}.", words(20), words(24));
     let problems = check(&text, false);
     let item = problems
         .iter()
@@ -193,8 +201,8 @@ fn quoted_refusal_does_not_break_code_formatting() {
 #[test]
 fn list_item_limit_includes_indented_continuations() {
     let item = |count| format!("- {}.\n  {}.", words(20), words(count));
-    assert!(check(&item(20), false).is_empty());
-    let problems = check(&item(21), false);
+    assert!(check(&item(24), false).is_empty());
+    let problems = check(&item(25), false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
         "{problems:?}"
@@ -203,7 +211,7 @@ fn list_item_limit_includes_indented_continuations() {
 
 #[test]
 fn hash_prefixed_prose_is_not_a_heading() {
-    let problems = check(&format!("#tag {}.", words(25)), false);
+    let problems = check(&format!("#tag {}.", words(27)), false);
     assert!(
         problems.iter().any(|p| p.next.contains("sentence")),
         "{problems:?}"
@@ -212,7 +220,7 @@ fn hash_prefixed_prose_is_not_a_heading() {
 
 #[test]
 fn empty_marker_starts_a_list_item() {
-    let item = format!("-\n  {}.\n  {}.", words(20), words(21));
+    let item = format!("-\n  {}.\n  {}.", words(20), words(25));
     let problems = check(&item, false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
@@ -222,7 +230,7 @@ fn empty_marker_starts_a_list_item() {
 
 #[test]
 fn list_item_includes_continuation_after_blank_line() {
-    let item = format!("- {}.\n\n  {}.", words(20), words(21));
+    let item = format!("- {}.\n\n  {}.", words(20), words(25));
     let problems = check(&item, false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
@@ -248,11 +256,11 @@ fn existing_work_quote_exemption_does_not_apply_to_normal_runs() {
 
 #[test]
 fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
-    let content = format!("{} `two words` [three words](path).", words(22));
+    let content = format!("{} `two words` [three words](path).", words(24));
     assert!(!check(&content, false).is_empty());
     let ignored = format!("```\n{}\n```\n| {} |\n\nShort.", words(60), words(60));
     assert!(check(&ignored, false).is_empty());
-    assert!(!check(&format!("{}.", words(26)), false).is_empty());
+    assert!(!check(&format!("{}.", words(28)), false).is_empty());
 }
 
 #[test]
@@ -267,7 +275,7 @@ fn stale_approved_digest_does_not_exempt_changed_spec() {
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let original = include_str!("fixtures/specs/good.md");
     let digest = approval::covered_ticket(&spec::parse(original).unwrap(), &ticket).hash();
-    let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(26)));
+    let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), changed).unwrap();
     let result = plan::check_step_with_coverage(
         &top,
@@ -299,7 +307,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let text = include_str!("fixtures/specs/good.md")
-        .replace("Keep exported rows readable.", &format!("{}.", words(26)));
+        .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
     let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
@@ -334,7 +342,7 @@ fn all_planning_stages_refuse_long_text() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let text = include_str!("fixtures/specs/good.md")
-        .replace("Keep exported rows readable.", &format!("{}.", words(26)));
+        .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     assert!(plan::check_plan(&top, run, &Lookup::from_env(&top)).is_ok());
     for stage in [Stage::Plan, Stage::Questions, Stage::Approval] {
@@ -349,6 +357,52 @@ fn all_planning_stages_refuse_long_text() {
         );
         assert!(matches!(result, Err(CheckError::Problems(_))));
     }
+    std::fs::remove_dir_all(top).unwrap();
+}
+
+#[test]
+fn one_refusal_lists_ticket_structure_and_readability_problems() {
+    let top = std::env::temp_dir().join(format!("readability-all-{}", std::process::id()));
+    let mut ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    let run = ticket["id"].as_str().unwrap().to_string();
+    ticket["links"]["pr"] = serde_json::json!(null);
+    let dir = top.join(".adlc/changes").join(&run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let text = include_str!("fixtures/specs/good.md")
+        .replace("Keep exported rows readable.", &format!("{}.", words(28)))
+        .replace("## Out of scope", "## Bogus\n\n## Out of scope");
+    std::fs::write(dir.join("spec.md"), &text).unwrap();
+    let result = plan::check_step(
+        &top,
+        &run,
+        &dir,
+        &[],
+        &Lookup::from_env(&top),
+        Stage::Plan,
+        &mut |_| Ok(None),
+    );
+    let Err(CheckError::Problems(problems)) = result else {
+        panic!("a broken plan must refuse");
+    };
+    let kinds = [
+        problems.iter().position(|p| {
+            p.file == "ticket.json"
+                && p.message.contains("/links/pr")
+                && p.message.contains("Allowed fields: issue, stack.")
+        }),
+        problems
+            .iter()
+            .position(|p| p.file == "spec.md" && p.message.contains("## Bogus")),
+        problems
+            .iter()
+            .position(|p| p.file == "spec.md" && p.next == "Split the sentence."),
+    ];
+    assert!(
+        kinds.iter().all(Option::is_some) && kinds.is_sorted(),
+        "{problems:?}"
+    );
     std::fs::remove_dir_all(top).unwrap();
 }
 

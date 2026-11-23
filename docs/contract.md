@@ -275,12 +275,17 @@ In `## Done when`, the core finds outcomes this way:
 
 #### Readability of the approved text
 
-The text above `---` must be easy to scan. At `plan`, `questions` and `plan-approval`, the core refuses it when:
+The text above `---` must be easy to scan. At `plan`, `questions` and `plan-approval`, the core refuses it when a part
+is longer than its refusal limit. Each limit is the target plus a margin of about 10%:
 
-- a sentence has more than 25 words;
-- a paragraph has more than 50 words;
-- a list item, with its indented continuation lines, has more than 40 words;
-- a parenthetical lists three or more items, separated by commas or semicolons. Write them as a sub-list instead.
+| Part | Target | Refused above |
+|---|---|---|
+| A sentence | 25 words | 27 words |
+| A paragraph | 50 words | 55 words |
+| A list item, with its indented continuation lines | 40 words | 44 words |
+
+The core also refuses a parenthetical that lists three or more items, separated by commas or semicolons. Write them as
+a sub-list instead.
 
 The core counts this way:
 
@@ -291,8 +296,8 @@ The core counts this way:
 - Code fences, tables and headings are not counted.
 - In a run for existing work, quoted owner text in `## Intent` is exempt. Quoted text is lines that start with `>`.
 
-The refusal names the section and line, and quotes the first words. It names the fix: split the sentence, the
-paragraph or the list item, or move the items into a sub-list.
+The refusal names the section and line, and quotes the first words. It names the target, not the word count. It
+names the fix: split the sentence, the paragraph or the list item, or move the items into a sub-list.
 
 The rule runs only at those three steps. It does not run for a covered plan that the owner's approval already covers.
 Later steps, approval digests and the gate do not apply it, so existing approvals stay valid.
@@ -301,10 +306,15 @@ Later steps, approval digests and the gate do not apply it, so existing approval
 
 The planner brief asks for:
 
-- an Intent shaped as an outcome sentence with the issue link;
+- an Intent shaped as an outcome sentence with the issue link, if any;
 - the reason as 2 to 4 bullets;
 - one boundary line;
 - Done-when outcomes whose first line reads alone.
+
+Each planner brief states the targets of the table above, not the refusal limits. The briefs that write a new plan
+also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
+`### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
+`existing-work`.
 
 #### Length of the approved text
 
@@ -1883,7 +1893,8 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 Existing work is a qualifying branch with commits that no run has checked. On such a branch:
 
 - `/adlc-next <request>` starts a run for the existing work, with the request as intent.
-- `/adlc-next` with no text starts a run for the existing work.
+- `/adlc-next` with no text starts a run for the existing work. When the branch has no run, the `command` reply tells
+  the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
 
@@ -2833,21 +2844,22 @@ rules.
 
 - `start` first checks for detached HEAD and an open run.
 - Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
-- With a request, the next action is "Commit these changes, then call start again."
-- For hidden index flags, the next action also names clearing skip-worktree and assume-unchanged.
+- With or without a request, the next action is the text below.
+- For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
+  owner to commit or stash, and tells the agent not to move, delete or revert the files.
 - The core takes no working-tree snapshot.
 - With a request, fixed step tables may still start on a dirty tree.
 - Work brought back after start still counts as the run's change. Examples are a stash pop or a cherry-pick. The core
   cannot tell it apart.
 
-Without a request, `start` requires a clean tree even with a fixed step table. Its next action is:
+Without a request, `start` requires a clean tree even with a fixed step table. The next action for uncommitted
+changes is:
 
-> These changes are not committed, so a run cannot check them. Ask the owner. To include them:
-> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To leave them out: `git stash push -u`.
-> Then call start again.
+> These changes are not committed, so a run cannot start. Ask the owner to choose. To include them, the owner runs
+> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To set them aside, the owner runs
+> `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.
 
-For hidden index flags, the next action instead names clearing those flags, then committing or stashing. The core
-never commits for the owner.
+The core never commits for the owner. The agent never moves, deletes or reverts the owner's files to pass this check.
 
 The `minimal` path:
 
@@ -2924,8 +2936,11 @@ When the net diff from the merge-base holds only setup changes, the branch has n
 every commit ahead in the run, setup commits included. A normal run measures from its starting HEAD, so it does not
 review earlier setup commits.
 
-With no run, `next` still refuses `no-run`. When the branch qualifies, the refusal names the unchecked commit count
-and says "Call start with no request." The agent follows that next action.
+With no run, `next` still refuses `no-run`. When the branch qualifies, the refusal names the unchecked commit count.
+
+- On a clean tree, the next action is "Call start with no request." The agent follows that next action.
+- On a dirty tree, the message also names the uncommitted files. The next action is the start refusal's text below,
+  and ends with "Then call start with no request." It does not suggest a request.
 
 The entry decision reads local git only. Normal signal judgments and ref publication still apply.
 
@@ -3386,9 +3401,35 @@ A **refusal** always names the next action:
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
 `handover-<step>` and options `retry` and `stop`.
 
-- The question text and the refusal's next action keep the last refusal's own next action.
+- The question text keeps each line of the last refusal's message and each line of its next action.
+- The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
+
+A plan-rules refusal can add no try. A **plan-rules refusal** is a `not-ready` refusal in `plan`, `questions` or
+`plan-approval` that lists problems in the ticket or spec.
+
+- A **problem fingerprint** is a problem line's file and message, without its line number.
+- The refusal adds no try when none of its fingerprints was seen at this step since the last `retry`.
+- At most 3 such refusals for each step add no try. Later ones count as usual.
+- A refusal that adds no try still starts a new nudge count and is saved for the turn-end rule below.
+- `retry` and a passed step clear the fingerprints and the free count.
+
+The question text for a handover is for the owner. It holds no instructions for the agent and no word counts:
+
+1. One short sentence: the step and why it stopped.
+2. A Markdown list with one item for each problem and its fix, when the message and next action have the same number
+   of lines and no fix repeats.
+3. Otherwise, a list of the problems, then a list of each different fix once. One fix for a message of several lines,
+   such as a program's output, keeps the message whole in a text block.
+4. The choices as a list: `retry` and `stop`.
+
+The agent's instruction to show the text and submit the reply comes before the question text, in the refusal's next
+action.
+
+The pinning tests are `plan_refusals_with_only_new_problems_add_no_try`, `a_problem_seen_on_another_line_is_not_new`
+and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/planning.rs),
+and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -3570,6 +3611,13 @@ In `plan`, `questions` and `plan-approval`, `done` does these in order:
 2. It updates and seals the ticket's run fields.
 3. It saves signals.
 4. It requires `.adlc/changes/<run>/` to be clean.
+
+The step check refuses once with all the problems it finds: `ticket.json` problems, `spec.md` structure problems, then
+readability problems. The core runs the other `spec.md` checks only when the structure is valid.
+
+- The refusal shows each next action once.
+- The refusal lists at most 20 problems and counts the rest.
+- A problem about an unknown `ticket.json` field names the fields allowed at that place.
 
 A dirty folder refuses `uncommitted-changes` and leaves the step open.
 
@@ -4334,6 +4382,9 @@ start" below. The adapter has these duties:
 
 #### The `command` reply
 
+- With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
+  as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
+  call `next` to resume.
 - A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
   whitespace-only arguments, for `bug-report`, and for settings.
 - `request` keeps the arguments word for word. The core does not trim them.
@@ -5791,6 +5842,8 @@ the same rules as the statement check below.
   cannot tell it apart.
 - Run files left untracked by a stopped run count as changes, for example under `.adlc/changes/<run>/`. Commit or
   remove them before start.
+- `start` accepts untracked files that the [ignore baseline](#the-ignore-baseline) saves. These include files that
+  only `.git/info/exclude` or `core.excludesFile` hides.
 
 #### A clean tree for statements
 
@@ -5809,7 +5862,8 @@ What counts as a change:
 - Files under `.adlc/changes/<run>/` are not exempt.
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
-  changes.
+  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, while their bytes
+  stay the same.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
@@ -5833,25 +5887,43 @@ filter blanks.
 
 #### The ignore baseline
 
-A harness can write a self-ignoring ignore file before any run, for example OpenCode's `.opencode/.gitignore`. So
-`start` saves a baseline in the run folder, as `ignore-baseline.json`.
+Files can exist before a run that git hides but the clean check counts. Two kinds are common:
 
-- The baseline holds each untracked ignore file at the top level. It also holds each untracked file that those files
-  hide.
-- For each file, it holds a hash of the file's kind, execute bit and bytes.
-- `start` accepts what it saves.
-- A later check of the run's branch exempts a saved ignore file only while its hash is unchanged.
+- A self-ignoring ignore file that a harness writes, for example OpenCode's `.opencode/.gitignore`.
+- An owner's file that only a clone-local source hides: `.git/info/exclude` or `core.excludesFile`.
+
+So `start` saves a baseline in the run folder, as `ignore-baseline.json`. It holds:
+
+- each untracked ignore file at the top level, and each untracked file that those files hide;
+- each untracked file that only a clone-local source hides, with the name of that source. The core asks git with the
+  owner's own settings, as the run-documents check does.
+
+Rules:
+
+- For each file, the baseline holds a hash of the file's kind, execute bit and bytes.
+- `start` accepts what it saves. The start reply's `notice` names the accepted files that only a clone-local source
+  hides.
+- A later check of the run's branch exempts a saved file only while its hash is unchanged.
 - Each file that a saved ignore file hides still counts when it is new or its hash changed.
 - A new or changed untracked ignore file counts as a change.
+- After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
+  clone-local rule hides it.
+- Files under `.adlc/changes/` are never saved. An untracked folder that holds its own repository is not saved either.
+- A refusal names the clone-local source next to a listed path that only that source hides, for example
+  `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
   decides, so a deeper untracked file can still claim it.
-- More than 20,000 hidden files refuse `uncommitted-changes`. The refusal names the ignore files.
+- More than 20,000 saved files in total refuse `uncommitted-changes`. The refusal names the ignore files and the
+  clone-local sources. Its next action asks the owner to move the rules to a committed `.gitignore` or to remove the
+  files.
 - A path or ignore rule that cannot be represented as UTF-8 refuses. The core does not check it under a different name.
 - The core streams file hashes without loading whole files.
-- A run without the baseline file, or with an unreadable one, exempts nothing.
+- A run without the baseline file, or with an unreadable one, exempts nothing. A core that does not know a field of the
+  file cannot read it, so it uses the strict rule.
 - Submodules keep the strict rule.
 
-Known limit: any ignore file that exists before `start` passes. This includes one an agent wrote before the run began.
+Known limit: any file that exists before `start` and that an ignore file or a clone-local source hides passes. This
+includes a file or a rule that an agent wrote before the run began.
 
 #### Git settings for the clean check
 
