@@ -729,15 +729,21 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if crate::settings::configured_path()
+        match crate::settings::configured_path()
             .and_then(|path| std::path::absolute(path).ok())
-            .is_some_and(|path| {
-                adlc_paths::decide::writes_protected_file(&repo.top, &path, tool, args)
-            })
+            .and_then(|path| adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args))
         {
-            return Ok(
-                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action for the setting, or ask the owner to change it in a terminal."}),
-            );
+            Some(adlc_paths::decide::ProtectedWrite::Named) => {
+                return Ok(
+                    json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action for the setting, or ask the owner to change it in a terminal."}),
+                );
+            }
+            Some(adlc_paths::decide::ProtectedWrite::Unproven) => {
+                return Ok(
+                    json!({"ok":true,"decision":"deny","reason":"The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.","next":"Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action."}),
+                );
+            }
+            None => {}
         }
         let setting = match crate::settings::literal_command(tool, args) {
             Some(crate::settings::LiteralCommand::List) => {
