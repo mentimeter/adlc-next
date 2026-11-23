@@ -530,6 +530,38 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "evidence/refreeze.jsonl",
+        id_prefix: "refreeze.",
+        fields: &[
+            req("evidence", Ty::Obj),
+            req("expect", Ty::OneOf(&["valid", "invalid"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "evidence/refreeze-digest.jsonl",
+        id_prefix: "refreeze-digest.",
+        fields: &[req("blobs", Ty::List), req("digest", Ty::NonEmptyStr)],
+        check: |v| {
+            for blob in v["blobs"].as_array().unwrap() {
+                let parts = blob.as_array().filter(|parts| parts.len() == 3);
+                if !parts.is_some_and(|parts| parts.iter().all(|part| part.is_string())) {
+                    return Err("each blobs[] entry is [path, before, after]".into());
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "test-first/fixture-marker.jsonl",
+        id_prefix: "fixture-marker.",
+        fields: &[
+            req("output", Ty::StrList),
+            req("expect", Ty::OneOf(&["refuse", "pass"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "evidence/scrub.jsonl",
         id_prefix: "scrub.",
         fields: &[

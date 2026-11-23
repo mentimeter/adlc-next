@@ -63,12 +63,17 @@ impl ExistingWork {
 
 /// Names are untrusted data, not Markdown or GitHub mentions.
 pub(crate) fn name(value: &str) -> String {
+    quoted(value, 80)
+}
+
+/// Untrusted text as one code span of at most `limit` characters.
+pub(crate) fn quoted(value: &str, limit: usize) -> String {
     let mut chars = value
         .chars()
         .filter(|c| !c.is_control() && !['\u{2028}', '\u{2029}'].contains(c));
     let text: String = chars
         .by_ref()
-        .take(80)
+        .take(limit)
         .map(|c| match c {
             '`' => '\'',
             '@' => '＠',

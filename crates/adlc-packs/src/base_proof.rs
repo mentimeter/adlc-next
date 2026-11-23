@@ -189,6 +189,77 @@ pub(crate) fn test_first(
     })
 }
 
+/// Freeze the tests again at build, after the owner accepted a change to `allowed`.
+/// The tests at HEAD, overlaid on the tree that `test-first` froze at `previous`, must
+/// still fail. Nothing is saved unless they do and the pre-freeze checks pass.
+pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), PackError> {
+    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    let record = freeze::Frozen::load(ctx.run_dir)?.ok_or_else(|| {
+        error("This run has no frozen tests to freeze again.").with_cause("refreeze-state")
+    })?;
+    let packs = manifest::builtin()?;
+    let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
+    for path in freeze::drift(ctx.top, &record) {
+        let test = packs.iter().any(|pack| pack.is_test(&path));
+        if !test || path == ticket_path || !allowed.contains(&path) {
+            return Err(PackError::new(
+                format!("Frozen `{path}` changed, but the owner allowed changes only to {}.", allowed.join(", ")),
+                "Restore that file to its frozen content, commit, then call done. To change another frozen test, ask the owner again with the `confirm` action, kind `refreeze-tests`.",
+            )
+            .with_cause("frozen-changed"));
+        }
+        if !ctx.top.join(&path).is_file() {
+            return Err(PackError::new(
+                format!("Frozen test `{path}` was deleted; a re-freeze may change a frozen test but not remove it."),
+                "Restore the test file, commit, then call done.",
+            )
+            .with_cause("frozen-changed"));
+        }
+    }
+    let files = crate::changes::changed_files(ctx.top, &crate::changes::base(ctx.run_dir)?)?;
+    let tests: Vec<_> = files
+        .iter()
+        .filter(|path| ctx.top.join(path).is_file() && packs.iter().any(|p| p.is_test(path)))
+        .cloned()
+        .collect();
+    let selected = steps::selected_test(ctx.top, &files)?;
+    let mut frozen_paths = tests.clone();
+    frozen_paths.extend(steps::config_freeze(ctx));
+    frozen_paths.push(ticket_path);
+    let frozen = freeze::freeze(ctx.top, &frozen_paths)?;
+    let previous = tree::resolve(ctx.top, previous)?;
+    let head = tree::resolve(ctx.top, "HEAD")?;
+    let tree = tree::Tree::new(ctx.top, &previous, &head, &tests)?;
+    tree.validate_tests(&tests)?;
+    tree.overlay(&tests)?;
+    let (ran, _) = run_in_tree(ctx, "build", &tree, "test-refreeze", &selected.command)?;
+    tree.verify_tree(&tests, true)?;
+    match ran.exit {
+        Exit::Code(0) => {
+            return Err(PackError::new(
+                format!("The test command `{}` passes with the changed tests on the code frozen at test-first, so they no longer show the missing behaviour.", selected.command),
+                "Make the tests fail without the change again, commit them, ask the owner to accept the new change with the `confirm` action, kind `refreeze-tests`, then call done.",
+            )
+            .with_cause("refreeze-passes"));
+        }
+        Exit::Code(_) => {}
+        _ => {
+            return Err(PackError::new(
+                "The re-freeze test run timed out or was stopped by a signal; this is not proof.",
+                "Fix the test command or reduce its runtime, then call done.",
+            ));
+        }
+    }
+    if !freeze::drift(ctx.top, &frozen).is_empty() {
+        return Err(
+            error("Frozen tests or config changed while the re-freeze ran.")
+                .with_cause("frozen-changed"),
+        );
+    }
+    steps::test_file_checks(ctx, packs, &tests, &frozen)?;
+    frozen.save(ctx.top, ctx.run_dir)
+}
+
 fn exit_code(exit: Exit) -> Option<i32> {
     match exit {
         Exit::Code(code) => Some(code),
@@ -260,6 +331,11 @@ fn run_in_tree(
             "GIT_CEILING_DIRECTORIES",
             "GIT_GRAFT_FILE",
         ],
+    )?;
+    crate::setup::fixture_not_run(
+        &ran,
+        &limits,
+        &format!("The test command `{command}` ({id})"),
     )?;
     Ok((
         RunResult {

@@ -2780,3 +2780,25 @@ fn turn_ended_outside_a_repository_is_silent() {
     let e = Engine::new(scratch.path.clone(), steps::builtin());
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));
 }
+#[test]
+fn a_fake_trusted_tool_inside_the_checkout_refuses_with_the_fixture_marker() {
+    // Cargo's target folder is inside the checkout, where the trusted lookup skips tools.
+    let inside = support::scratch_repo("fake-tool-inside");
+    for tool in support::TRUSTED_TOOLS {
+        let path = inside.join(tool);
+        let panic = std::panic::catch_unwind(|| {
+            support::write_executable(&path, "#!/bin/sh\nexit 0\n", 0o755);
+        })
+        .expect_err("a trusted tool inside the checkout must refuse");
+        let text = panic.downcast_ref::<String>().unwrap();
+        assert!(text.starts_with(adlc_packs::FIXTURE_NOT_RUN), "{text}");
+        assert!(text.contains("support::tool_dir()"), "{text}");
+        assert!(!path.exists(), "{tool}");
+    }
+    support::write_executable(&inside.join("make-dirt"), "#!/bin/sh\nexit 0\n", 0o755);
+    assert!(inside.join("make-dirt").is_file());
+    let tools = support::tool_dir("fake-tool-outside");
+    assert_eq!(support::enclosing_checkout(&tools.path), None);
+    support::write_executable(&tools.path.join("git"), "#!/bin/sh\nexit 0\n", 0o755);
+    assert!(tools.path.join("git").is_file());
+}

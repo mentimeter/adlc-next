@@ -130,6 +130,9 @@ const ARCHIVE: &str = "Yes, archive this run";
 const KEEP_ARCHIVE: &str = "Keep the run folder";
 const SKIP_TEAM: &str = "Yes, skip this team review";
 const KEEP_TEAM: &str = "Wait for the team review";
+const UNLOCK_TESTS: &str = "Yes, allow changing these frozen tests";
+const REFREEZE: &str = "Yes, freeze the changed tests";
+const KEEP_FROZEN: &str = "Keep the frozen tests";
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next)
@@ -658,7 +661,7 @@ pub(crate) fn request(
                 "Pass a short reason.",
             )
         })?;
-    let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
+    let mut params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
     if !params.is_object() {
         return Err(refused(
             "bad-request",
@@ -670,6 +673,8 @@ pub(crate) fn request(
     let snapshot;
     let mut plan_digest = None;
     let mut review_digest = None;
+    // A shorter detail to show when the first one cannot be shown safely.
+    let mut fallback = None;
     let (detail, yes, no) = match kind {
         "resume-run" => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -698,6 +703,33 @@ pub(crate) fn request(
             run = Some(st.run.clone());
             snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
             (detail, "Yes, resume this run", "Do not resume")
+        }
+        crate::refreeze::KIND => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session cannot request a change to frozen tests for the run.",
+                    "Ask in the session that holds the open run.",
+                ));
+            }
+            let (detail, yes) = if params.get("files").is_some() {
+                let (detail, _) = crate::refreeze::unlock(repo, &st, &params, reason)?;
+                // The confirmed unlock records the reason the owner saw.
+                params["reason"] = json!(reason);
+                (detail, UNLOCK_TESTS)
+            } else {
+                let (detail, short, digest) = crate::refreeze::accept(repo, &st, reason)?;
+                plan_digest = Some(digest);
+                fallback = Some(short);
+                (detail, REFREEZE)
+            };
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (detail, yes, KEEP_FROZEN)
         }
         "stop" => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -912,9 +944,6 @@ pub(crate) fn request(
     let nonce = crate::ids::new_ticket_id()
         .trim_start_matches("T-")
         .to_string();
-    let text = format!("Confirmation C-{nonce}\n\n{detail}");
-    let question = json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]});
-    let rendered = page(&text, yes, no);
     let ctx = adlc_paths::decide::StepContext {
         harness: "opencode".into(),
         root: repo.top.to_string_lossy().into(),
@@ -923,9 +952,19 @@ pub(crate) fn request(
         frozen: vec![],
         harness_owned: vec![],
     };
-    if adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
-        != adlc_paths::decide::Decision::Allow
-    {
+    let shown = |detail: &str| {
+        let text = format!("Confirmation C-{nonce}\n\n{detail}");
+        let rendered = page(&text, yes, no);
+        let safe = adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
+            == adlc_paths::decide::Decision::Allow;
+        (text, rendered, safe)
+    };
+    let (mut text, mut rendered, mut safe) = shown(&detail);
+    if !safe && let Some(fallback) = &fallback {
+        (text, rendered, safe) = shown(fallback);
+    }
+    let question = json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]});
+    if !safe {
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
@@ -1284,6 +1323,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
+        Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer)?,
         Some("archive") => archive(repo, &pending, answerer)?,
         _ => return Err(io_error("unknown confirmation kind")),
     };
@@ -1368,6 +1408,37 @@ fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Valu
         &dir,
         &st,
         &json!({"op":"confirm","kind":"skip-team-review","session":answerer,"source":"chat"}),
+        &reply,
+        None,
+    )?;
+    Ok(reply)
+}
+
+fn refreeze_tests(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    away_off()?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status != RunStatus::Open
+        || !allowed_session(repo, pending, answerer)
+        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The run changed after the confirmation was shown.",
+            "Request a new confirmation.",
+        ));
+    }
+    let reply = crate::refreeze::confirmed(repo, &mut st, pending)?;
+    check_generation(repo, pending)?;
+    crate::engine::persist(
+        &dir,
+        &st,
+        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"session":answerer,"source":"chat"}),
         &reply,
         None,
     )?;

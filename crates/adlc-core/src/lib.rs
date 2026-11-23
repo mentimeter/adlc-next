@@ -31,6 +31,7 @@ mod plan_hygiene_tests;
 pub mod planning;
 mod publication;
 pub mod pull_request_step;
+pub mod refreeze;
 pub mod refusal;
 mod report;
 mod restart;

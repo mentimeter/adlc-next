@@ -207,18 +207,23 @@ impl Record {
             changed.dedup();
         }
         if !changed.is_empty() {
+            let step = boundary(run_dir);
+            let mut next = "Restore the frozen files (see git diff) and change the code instead, then call done.".to_owned();
+            if step == "test-first" {
+                next.push_str(" If a frozen test itself is wrong, ask the owner at build to allow a fix with the `confirm` action, kind `refreeze-tests`.");
+            }
             return Err(PackError::new(
                 format!(
-                    "Frozen test or config {} changed after {}.",
+                    "Frozen test or config {} changed after {step}.",
                     changed
                         .iter()
                         .map(|p| format!("`{p}`"))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    boundary(run_dir)
                 ),
-                "Restore the frozen files (see git diff) and change the code instead, then call done.",
-            ).with_cause("frozen-changed"));
+                next,
+            )
+            .with_cause("frozen-changed"));
         }
         if std::fs::read(run_dir.join("frozen.json")).ok().as_ref() != Some(&self.bytes) {
             return Err(

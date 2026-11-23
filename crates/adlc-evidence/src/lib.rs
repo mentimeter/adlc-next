@@ -14,6 +14,7 @@ mod identity;
 mod memo;
 mod not_run;
 mod program;
+mod refreeze;
 pub mod run_data;
 mod scrub;
 mod settings;
@@ -49,6 +50,9 @@ pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
     GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command, local_url,
     publication_programs,
+};
+pub use refreeze::{
+    REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, scrub, scrub_wrapped};

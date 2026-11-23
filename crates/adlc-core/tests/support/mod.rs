@@ -15,7 +15,58 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
+/// inside a checkout, including Cargo's target folder, so a fake one there never runs.
+pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];
+
+/// The enclosing checkout of `path`, if any: a folder above it holds a `.git` entry.
+pub fn enclosing_checkout(path: &std::path::Path) -> Option<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap().join(path)
+    };
+    path.ancestors()
+        .find(|folder| folder.join(".git").symlink_metadata().is_ok())
+        .map(std::path::Path::to_path_buf)
+}
+
+/// A folder for fake tools, outside every checkout, so the core's trusted lookup keeps them.
+/// The folder is removed when the returned guard drops.
+pub fn tool_dir(label: &str) -> adlc_conformance::fixture::Scratch {
+    let scratch = adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), label)
+        .expect("cannot make a tool folder in the temporary directory");
+    if let Some(checkout) = enclosing_checkout(&scratch.path) {
+        panic!(
+            "{} the tool folder {} is inside the checkout at {}. Set TMPDIR to a folder outside every checkout.",
+            adlc_packs::FIXTURE_NOT_RUN,
+            scratch.path.display(),
+            checkout.display()
+        );
+    }
+    scratch
+}
+
+/// Write an executable script. A trusted tool name inside a checkout refuses, because
+/// the core would skip it: use [`tool_dir`], or [`write_executable_in_checkout`] when
+/// the test means to plant it there or the code under test reads plain PATH.
 pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
+    let name = path.file_stem().and_then(|name| name.to_str());
+    if let Some(name) = name.filter(|name| TRUSTED_TOOLS.contains(name))
+        && let Some(checkout) = enclosing_checkout(path)
+    {
+        panic!(
+            "{} the fake {name} at {} is inside the checkout at {}, so the core's trusted lookup skips it. Write it in support::tool_dir() instead.",
+            adlc_packs::FIXTURE_NOT_RUN,
+            path.display(),
+            checkout.display()
+        );
+    }
+    write_executable_in_checkout(path, contents, mode);
+}
+
+/// Write an executable script anywhere, including a trusted tool name inside a checkout.
+pub fn write_executable_in_checkout(path: &std::path::Path, contents: &str, mode: u32) {
     #[cfg(unix)]
     {
         use std::io::Write;

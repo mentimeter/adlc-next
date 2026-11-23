@@ -831,6 +831,66 @@ fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
 }
 
 #[test]
+fn fixture_marker_vectors_pass() {
+    const FILE: &str = "test-first/fixture-marker.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../conformance/vectors/test-first/fixture-marker.jsonl"),
+    )
+    .expect("read fixture-marker vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let output: Vec<&str> = case
+            .get("output")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        let refuses = adlc_packs::fixture_not_run_line(&output.join("\n")).is_some();
+        if refuses != (case.str("expect") == "refuse") {
+            failures.push(format!("{}: refuses = {refuses}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_fixture_that_did_not_run_without_freezing() {
+    let s = Scenario::new("fixture-not-run", true, "./check");
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let marker = adlc_packs::FIXTURE_NOT_RUN;
+    s.script(&format!(
+        "echo 'running 1 test'\necho '  {marker} the fake tool sits inside the checkout'\nexit 101"
+    ));
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a fixture that did not run must refuse");
+    };
+    assert!(
+        message.contains("a test fixture did not run")
+            && message.contains("the fake tool sits inside the checkout"),
+        "{message}"
+    );
+    assert!(next.contains("Fix the fixture"), "{next}");
+    assert!(
+        !s.state.join("frozen.json").exists(),
+        "a fixture that did not run cannot freeze the tests"
+    );
+    // The marker counts only at the start of a line, so quoted source text does not refuse.
+    s.script(&format!(
+        "echo 'let marker = \"{marker} quoted\";'\necho 'missing behaviour'\nexit 101"
+    ));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
 fn static_checks_retest_code_changed_after_build() {
     if !support::isolate_cargo("static_checks_retest_code_changed_after_build") {
         return;

@@ -257,6 +257,9 @@ pub struct RunState {
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
+    /// The owner's confirmed change to frozen tests at build, until the core freezes them again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refreeze: Option<crate::refreeze::Refreeze>,
     /// First presentation time, in Unix milliseconds, by planning question id.
     #[serde(default)]
     pub asked: BTreeMap<String, u64>,
@@ -874,6 +877,7 @@ mod tests {
                 at: 0,
             }],
             team_review_skip: None,
+            refreeze: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),

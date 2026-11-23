@@ -1039,6 +1039,23 @@ pub(crate) fn record(
             &bytes,
         )?);
     }
+    // Only the core's re-freeze at build writes this file, right before it records test-first.
+    if step == "test-first" {
+        let path = state::run_dir(&repo.common_dir, &st.run).join(crate::refreeze::EVIDENCE_FILE);
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                evidence.push(structured_evidence(&repo.top, &st.run, "refreeze", &bytes)?);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(Refusal::new(
+                    "evidence",
+                    format!("Cannot read the re-freeze evidence: {error}."),
+                    "Make the run folder readable, then call done.",
+                ));
+            }
+        }
+    }
     if step == "base-proof" {
         evidence.extend(existing_work_evidence(repo, st)?);
     }

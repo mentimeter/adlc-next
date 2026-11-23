@@ -321,6 +321,7 @@ fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
     let ran = command::run(ctx.top, command, &limits)
         .map_err(|error| setup::program(error, None, "Test command", false))?;
     setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
+    setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
@@ -343,7 +344,7 @@ fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
     Ok(())
 }
 
-fn test_file_checks(
+pub(crate) fn test_file_checks(
     ctx: &Ctx,
     packs: &[manifest::Pack],
     tests: &[String],

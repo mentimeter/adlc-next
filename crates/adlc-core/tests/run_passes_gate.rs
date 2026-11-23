@@ -447,6 +447,73 @@ impl Run {
         }
         reply
     }
+    /// The evidence `name` of the last `step` statement that has it.
+    fn evidence(&self, step: &str, name: &str) -> Value {
+        let chain = self.chain();
+        let entry = chain
+            .iter()
+            .rev()
+            .filter(|(_, st)| st.predicate.step == step)
+            .find_map(|(_, st)| st.predicate.evidence.iter().find(|e| e.name == name))
+            .unwrap_or_else(|| panic!("no {name} evidence on {step}"));
+        let digest = entry.digest.strip_prefix("sha256:").unwrap();
+        serde_json::from_str(&git(
+            &self.repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                    adlc_evidence::shard(&self.id),
+                    self.id
+                ),
+            ],
+        ))
+        .unwrap()
+    }
+    /// One request over `serve`, which carries the forward nonce a confirmation page needs.
+    fn serve(&self, mut request: Value) -> Value {
+        use std::io::Write;
+        request["session"] = json!("cli");
+        let mut child = self.command();
+        child
+            .arg("serve")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str(text.lines().last().unwrap()).unwrap()
+    }
+    /// The owner clicks `button` on the confirmation page of `prompt`.
+    fn click(&self, prompt: &Value, button: &str) -> Value {
+        use std::io::Write;
+        let mut child = self.command();
+        child
+            .args(["approve", "--chat"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut child = child.spawn().unwrap();
+        let click = json!({"session":"cli","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(click.to_string().as_bytes())
+            .unwrap();
+        serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+    }
+    fn command(&self) -> std::process::Command {
+        let mut command = support::command();
+        command
+            .current_dir(&self.repo.0)
+            .env_remove("CARGO_TARGET_DIR")
+            .env("ADLC_NEXT_SESSION", "statement-test")
+            .env("ADLC_NEXT_STEP_TABLE", "builtin")
+            .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
+            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
+        command
+    }
     fn commit_all(&self) {
         git(&self.repo.0, &["add", "."]);
         git(
@@ -1034,6 +1101,161 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     );
     assert!(dir.join("frozen.json").is_file());
     assert!(!dir.join("output/test-first/run-a.log").exists());
+}
+
+const WRONG_TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 41); }\n";
+const REFREEZE_REASON: &str = "The frozen test expects 41, but the approved plan says 42.";
+
+/// A run at build whose frozen test is wrong: it expects 41, the plan and the code say 42.
+fn wrong_frozen_test() -> Run {
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let stuck = run.call(&["done"]);
+    assert_eq!(stuck["refusal"]["code"], "not-ready", "{stuck}");
+    run
+}
+
+fn allow_test_change(run: &Run) {
+    let prompt = run.serve(json!({"op":"confirm","kind":"refreeze-tests","params":{"files":["tests/expected.rs"]},"reason":REFREEZE_REASON}));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(
+        shown.contains("Frozen tests to change:\n- tests/expected.rs")
+            && shown.contains(REFREEZE_REASON),
+        "{shown}"
+    );
+    let reply = run.click(&prompt, "Yes, allow changing these frozen tests");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+fn accept_test_change(run: &Run, shows: &str) {
+    let prompt = run.serve(
+        json!({"op":"confirm","kind":"refreeze-tests","reason":"The new assertion matches the plan."}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("Change digest: sha256:"), "{shown}");
+    assert!(
+        shown.contains(shows),
+        "the page must show the diff: {shown}"
+    );
+    let reply = run.click(&prompt, "Yes, freeze the changed tests");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
+    if fixture::isolated("owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate") {
+        return;
+    }
+    let run = wrong_frozen_test();
+    // Without the owner's confirmations, a frozen test change still refuses.
+    let accept_first = run.serve(
+        json!({"op":"confirm","kind":"refreeze-tests","reason":"The new assertion matches the plan."}),
+    );
+    assert_eq!(
+        accept_first["refusal"]["code"], "refreeze-not-unlocked",
+        "{accept_first}"
+    );
+    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+    let denied = run.serve(edit.clone());
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    allow_test_change(&run);
+    let allowed = run.serve(edit);
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    let other = run.serve(json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join(".adlc/config.json")}}));
+    assert_eq!(
+        other["decision"], "deny",
+        "the config stays frozen: {other}"
+    );
+    let fixed = WRONG_TEST.replace("41", "42");
+    run.repo.commit("tests/expected.rs", &fixed);
+    let pending = run.call(&["done"]);
+    assert_eq!(pending["refusal"]["code"], "refreeze-pending", "{pending}");
+    accept_test_change(
+        &run,
+        "+fn expected() { assert_eq!(synthetic_answer::answer(), 42); }",
+    );
+    let previous = run
+        .chain()
+        .iter()
+        .rfind(|(_, st)| st.predicate.step == "test-first")
+        .unwrap()
+        .1
+        .subject[0]
+        .digest
+        .git_commit
+        .clone();
+    let refrozen = run.call(&["done"]);
+    assert!(
+        refrozen["refusal"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("froze them again")),
+        "{refrozen}"
+    );
+    let chain = run.chain();
+    let statement = &chain.last().unwrap().1;
+    assert_eq!(statement.predicate.step, "test-first");
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(statement.subject[0].digest.git_commit, head);
+    let evidence = run.evidence("test-first", "refreeze");
+    assert_eq!(evidence["schema"], "adlc.refreeze/1");
+    assert_eq!(evidence["reason"], REFREEZE_REASON);
+    assert_eq!(evidence["previous"], previous);
+    assert_eq!(evidence["head"], head);
+    assert_eq!(evidence["files"], json!(["tests/expected.rs"]));
+    run.finish(true);
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains(&format!(
+            "Frozen tests changed at build with the owner's confirmation. Reason: `{REFREEZE_REASON}`"
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first() {
+    if fixture::isolated("refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first") {
+        return;
+    }
+    let run = wrong_frozen_test();
+    allow_test_change(&run);
+    // A weaker assertion also passes on the code that test-first froze.
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
+    );
+    accept_test_change(&run, "assert!(synthetic_answer::answer() <= 42)");
+    let refused = run.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("no longer show the missing behaviour")),
+        "{refused}"
+    );
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "test-first")
+            .count(),
+        1,
+        "a refused re-freeze records no statement"
+    );
 }
 
 #[test]
