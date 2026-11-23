@@ -1387,6 +1387,41 @@ fn refused_unrelated_start_does_not_adopt_on_next() {
 }
 
 #[test]
+fn refused_same_request_can_still_resume_from_a_new_session() {
+    let mut model = Model::new("lifecycle-same-request-resume");
+    let run = start(&mut model);
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":" Keep line breaks "}),
+    ));
+    assert_refusal(&reply, "run-open");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_packet(&next, "stub-one", [1, 3]);
+    assert_eq!(next["run"], run);
+}
+
+#[test]
+fn blocked_session_descendants_cannot_adopt_but_holder_can_continue() {
+    let mut model = Model::new("lifecycle-blocked-descendant");
+    start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let recorded = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-2","tool":"read","args":{}}),
+    ));
+    assert_eq!(recorded["decision"], "allow", "{recorded}");
+    for op in ["next", "done", "answer"] {
+        let reply = model.one(Call::send_with(op, json!({"session":"child"})));
+        assert_refusal(&reply, "resume-confirmation-required");
+    }
+    let holder = model.one(Call::send_with("next", json!({"session":"s-1"})));
+    assert_packet(&holder, "stub-one", [1, 3]);
+}
+
+#[test]
 fn done_before_write_is_not_ready_then_accepted() {
     let mut model = Model::new("lifecycle-not-ready");
     let run = start(&mut model);

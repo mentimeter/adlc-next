@@ -398,7 +398,7 @@ impl Engine {
                     st.run
                 ),
                 format!(
-                    "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run` and params containing that run id.",
+                    "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run`, params containing that run id, and a reason.",
                     st.run
                 ),
             ));
@@ -1027,7 +1027,7 @@ impl Engine {
                         open.run
                     ),
                     format!(
-                        "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run` and params containing that run id.",
+                        "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run`, params containing that run id, and a reason.",
                         open.run
                     ),
                 ));

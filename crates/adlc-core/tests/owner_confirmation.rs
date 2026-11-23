@@ -124,6 +124,45 @@ fn blocked_resume_needs_the_owner_to_confirm_the_current_page() {
 }
 
 #[test]
+fn blocked_resume_rejects_a_stale_page_and_keeps_the_block() {
+    let mut model = Model::new("owner-confirm-resume-stale").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix a chart"}),
+    ));
+    let request =
+        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"});
+    let prompt = model.one(Call::send_with("confirm", request.clone()));
+    let turn = model.one(Call::send_with("turn-ended", json!({"session":"s-1"})));
+    assert!(turn["nudge"].is_string(), "{turn}");
+    let stale = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+    let fresh = model.one(Call::send_with("confirm", request));
+    let declined = page_from(&model, "s-2", &fresh["confirmPage"], "Do not resume");
+    assert_eq!(
+        declined["refusal"]["code"], "confirmation-cancelled",
+        "{declined}"
+    );
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+}
+
+#[test]
 fn requesting_stop_only_returns_a_confirmation_prompt() {
     let mut model = Model::new("owner-confirm-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
