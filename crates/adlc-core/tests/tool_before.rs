@@ -377,7 +377,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
         "action approve",
         "id of the plan they approved as question",
         "words verbatim as reply",
-        "If the id is stale, ask for approval of the current plan",
+        "If the id is stale or you cannot identify the plan, ask for approval of the current plan",
     ] {
         assert!(next.contains(part), "{next}");
     }
