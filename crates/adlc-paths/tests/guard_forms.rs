@@ -90,6 +90,63 @@ fn issue_command_passes_at_plan() {
 }
 
 #[test]
+fn read_only_git_passes_every_step() {
+    for step in [
+        "minimal",
+        "plan",
+        "questions",
+        "plan-approval",
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "second-opinion",
+        "pull-request",
+        "custom",
+    ] {
+        let ctx = context(step);
+        for command in [
+            "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list",
+            "git worktree list --porcelain -z",
+            "git worktree list --verbose",
+            "git worktree list --expire=now",
+            "git -C . --no-pager worktree list",
+            "git for-each-ref refs/heads/",
+            "git show-ref",
+        ] {
+            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+        }
+    }
+}
+
+#[test]
+fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
+    for step in ["plan", "questions", "plan-approval", "test-first", "review"] {
+        let ctx = context(step);
+        for command in [
+            "git worktree add other",
+            "git worktree remove other",
+            "git worktree move other next",
+            "git worktree prune",
+            "git worktree lock other",
+            "git worktree unlock other",
+            "git worktree repair other",
+            "git worktree",
+            "git worktree $ACTION",
+            "git worktree list > src/output",
+            "git worktree list; git worktree prune",
+        ] {
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
 fn other_cli_and_ref_forms_stay_guarded() {
     let ctx = context("plan");
     for command in [

@@ -7115,6 +7115,8 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     } else if sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current" {
         Ok(Vec::new())
+    } else if sub == "worktree" && rest.first().is_some_and(|word| word.literal() == Ok("list")) {
+        Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)
     } else if sub == "rm" {
