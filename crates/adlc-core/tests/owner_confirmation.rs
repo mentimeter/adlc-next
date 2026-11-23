@@ -230,6 +230,16 @@ fn confirming_one_blocked_sibling_allows_its_resume() {
         blocked["refusal"]["code"], "resume-confirmation-required",
         "{blocked}"
     );
+    let linked = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child-c","parentSession":"other-root","tool":"read","args":{}}),
+    ));
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    let sibling = model.one(Call::send_with("next", json!({"session":"child-c"})));
+    assert_eq!(
+        sibling["refusal"]["code"], "resume-confirmation-required",
+        "{sibling}"
+    );
     let other_guard = model.one(Call::send_with(
         "tool-before",
         json!({"session":"child-b","parentSession":"other-root","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),

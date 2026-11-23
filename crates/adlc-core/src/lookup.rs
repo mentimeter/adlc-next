@@ -57,16 +57,32 @@ impl<'a> StoreLookup<'a> {
             let mut seen = BTreeSet::new();
             let mut runs = Vec::new();
             for run in state::open_runs(&repo.common_dir) {
+                let members = run.session_members(&mut parent_of);
                 let dir = state::run_dir(&repo.common_dir, &run.run);
+                if chain.is_disjoint(&members) {
+                    // A damaged policy must not hide a session it previously named.
+                    let indexed = crate::adoption::mentions_any(&dir, &chain).map_err(|error| {
+                        Decision::Deny {
+                            reason: error.message,
+                            next: error.next,
+                        }
+                    })?;
+                    if indexed {
+                        crate::adoption::Policy::load(&dir).map_err(|error| Decision::Deny {
+                            reason: error.message,
+                            next: error.next,
+                        })?;
+                    }
+                    continue;
+                }
+                if !seen.insert(run.run.clone()) {
+                    continue;
+                }
                 let policy =
                     crate::adoption::Policy::load(&dir).map_err(|error| Decision::Deny {
                         reason: error.message,
                         next: error.next,
                     })?;
-                let members = run.session_members(&mut parent_of);
-                if chain.is_disjoint(&members) || !seen.insert(run.run.clone()) {
-                    continue;
-                }
                 // A blocked subtree retains coverage from holders known before its
                 // refused start, but not coverage created solely by a later adoption.
                 let mut prior: Option<BTreeSet<String>> = None;

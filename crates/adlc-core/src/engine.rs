@@ -1037,10 +1037,25 @@ impl Engine {
             let different = request
                 .as_deref()
                 .is_some_and(|text| text.trim() != open.request.trim());
-            if different && !crate::adoption::related(&repo.common_dir, &open, session)? {
-                crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
-                policy.record(&open, session)?;
-                policy.save(&dir)?;
+            if different {
+                let related = match crate::adoption::related(&repo.common_dir, &open, session) {
+                    Ok(related) => related,
+                    Err(error) => {
+                        // An unreadable chain cannot establish that this session
+                        // belongs to the run. Keep the conflict across a retry.
+                        if session != open.session && !open.sessions.contains(session) {
+                            crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
+                            policy.record(&open, session)?;
+                            policy.save(&dir)?;
+                        }
+                        return Err(error);
+                    }
+                };
+                if !related {
+                    crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
+                    policy.record(&open, session)?;
+                    policy.save(&dir)?;
+                }
             }
             let blocked = policy.blocks_session(&repo.common_dir, &open, session)?;
             if state::load(&repo.common_dir, &open.run)?.status != RunStatus::Open {

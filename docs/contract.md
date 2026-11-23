@@ -4762,10 +4762,12 @@ differs from the run's request after trimming, the core records a block for that
 comparison, not a judgment of the requests' meaning.
 
 - The core saves the block under a separate policy lock. It does not wait for a long operation holding the run lock.
+- If ancestry cannot be read, the core records the block for a session not already known to hold the run, then refuses.
 - The refusal asks the owner whether to resume the existing run, not the agent to call `next`.
 - Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from a blocked session or its descendants
-  refuse `resume-confirmation-required`. An unconfirmed session with intersecting ancestry also refuses. An existing
-  holder and a separately confirmed session can continue.
+  refuse `resume-confirmation-required`. An unconfirmed session with intersecting ancestry also refuses unless an
+  earlier run member already covered it. A separately confirmed session can continue.
+- A blocked session stays blocked even if a call admitted before the refusal made it the holder.
 - The block survives a core restart. It belongs only to that run. A same-text request, a holder or a session in the
   run's tree creates no new block. An existing block still applies.
 - A blocked session keeps the guard coverage from run members known when its block was recorded. Another session's
@@ -7687,8 +7689,10 @@ does not read it.
   - At lookup, the recorded ancestors of every member count too.
   - A parent walk stops at 32 links or at a repeated session.
 - `adoption-policy.json` in the run state folder holds blocked sessions, their prior members, grants and a revision (§8).
-  A separate `adoption-policy.lock` serializes its updates. A missing policy has no blocks or grants. A damaged or
-  unreadable policy refuses rather than allowing adoption.
+  A separate `adoption-policy.lock` serializes its updates. `adoption-sessions` keeps a hash-named record for each
+  session named by the policy. The records must match the policy. A missing policy has no blocks or grants only when
+  those records are absent. A damaged or unreadable policy refuses adoption and cannot hide a recorded session from
+  the guard.
 - `tool-before` does not save run state.
 - `root_session` is the title owner. The core sets it at start. On `next`, the core moves it when the call comes from
   outside the run's session tree. Adopting a child does not change it.
