@@ -353,6 +353,20 @@ fn change_planner_brief_for_existing_work_says_checks_may_quote() {
     );
 }
 #[test]
+fn start_for_explicitly_unrelated_new_work_keeps_the_commits() {
+    let mut f = Fixture::new("existing-unrelated-request", "Add CSV export for invoices");
+    let reply = f.ask(
+        "start",
+        json!({"request":"Start new unrelated work: add a payment retry"}),
+    );
+    refused(&reply, "existing-work-unrelated-request");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("worktree"), "{reply}");
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.head);
+    assert_eq!(f.ask("next", json!({}))["refusal"]["code"], "no-run");
+}
+
+#[test]
 fn start_without_request_asks_nothing() {
     let mut f = Fixture::new("existing-start", "Add CSV export for invoices");
     let reply = f.ask("start", json!({"request":"  "}));
