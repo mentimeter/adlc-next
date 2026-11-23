@@ -671,6 +671,32 @@ pub(crate) fn request(
     let mut plan_digest = None;
     let mut review_digest = None;
     let (detail, yes, no) = match kind {
+        "resume-run" => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status != RunStatus::Open || !st.blocked_adoptions.contains(session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session has no blocked resume for the open run.",
+                    "Request confirmation in the session whose start was refused.",
+                ));
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
+            let detail = format!(
+                "Run: {}\nBranch: {}\nStep: {}\nRequest: {}\nReason: {}\nResuming makes this session follow the existing run and its rules.",
+                st.run,
+                st.branch.as_deref().unwrap_or("detached"),
+                step,
+                st.request,
+                reason
+            );
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (detail, "Yes, resume this run", "Do not resume")
+        }
         "stop" => {
             let st = get_run(repo, run_id(obj, &params))?;
             if st.eval {
@@ -983,6 +1009,15 @@ fn allowed_session_with_state(
         let Ok(st) = state::load(&repo.common_dir, run) else {
             return false;
         };
+        if pending["kind"] == "resume-run" {
+            return st.status == RunStatus::Open
+                && st.blocked_adoptions.contains(requester)
+                && if child {
+                    ancestor(repo, requester, answerer)
+                } else {
+                    answerer == requester
+                };
+        }
         return ancestor(repo, &st.session, answerer);
     }
     if child {
@@ -1244,12 +1279,38 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             crate::settings::set(&repo.top, key, &value)?
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer)?,
+        Some("resume-run") => resume_run(repo, &pending, answerer)?,
         Some("archive") => archive(repo, &pending, answerer)?,
         _ => return Err(io_error("unknown confirmation kind")),
     };
     let mut reply = result;
     reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
     Ok(Some(reply))
+}
+
+fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    let requester = pending["session"]
+        .as_str()
+        .ok_or_else(|| io_error("missing session"))?;
+    if !allowed_session(repo, pending, answerer)
+        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
+        || !st.blocked_adoptions.contains(requester)
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The run or session changed after the confirmation was shown.",
+            "Request a new confirmation.",
+        ));
+    }
+    check_generation(repo, pending)?;
+    st.blocked_adoptions.remove(requester);
+    state::save_atomic(&dir, &st).map_err(io_error)?;
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":requester,"by":answerer})).map_err(io_error)?;
+    Ok(json!({"ok":true,"run":run}))
 }
 
 fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {

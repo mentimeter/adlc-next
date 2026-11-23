@@ -1362,9 +1362,19 @@ fn refused_unrelated_start_does_not_adopt_on_next() {
     ));
     assert_refusal(&refusal, "run-open");
 
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_eq!(next["ok"], false, "{next}");
-    assert!(next.get("sessionTitle").is_none(), "{next}");
+    model.replay(vec![
+        Call::Kill,
+        Call::Restart {
+            session: "s-2".into(),
+        },
+    ]);
+    for op in ["next", "done", "answer"] {
+        let reply = model.one(Call::send(op));
+        assert_refusal(&reply, "resume-confirmation-required");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+    let ended = model.one(Call::send("turn-ended"));
+    assert!(ended.get("nudge").is_none_or(Value::is_null), "{ended}");
     let status = model.one(Call::send_with("status", json!({"session":"s-1"})));
     assert_eq!(status["session"], "s-1", "{status}");
     assert!(

@@ -67,6 +67,63 @@ fn current(model: &Model, run: &str) -> Value {
 }
 
 #[test]
+fn blocked_resume_needs_the_owner_to_confirm_the_current_page() {
+    let mut model = Model::new("owner-confirm-resume").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let refused = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix an unrelated view"}),
+    ));
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let prompt = model.one(Call::send_with("confirm", json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume the existing work"})));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let form = chat_from(
+        &model,
+        "s-2",
+        &prompt["confirmPrompt"]["args"],
+        "Yes, resume this run",
+    );
+    assert!(
+        form["text"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was confirmed"),
+        "{form}"
+    );
+    let other = page_from(
+        &model,
+        "s-3",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(other["ok"], false, "{other}");
+    let refused = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        refused["refusal"]["code"], "resume-confirmation-required",
+        "{refused}"
+    );
+    let accepted = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["run"], run, "{next}");
+    assert_eq!(current(&model, &run)["session"], "s-2");
+    let replay = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+}
+
+#[test]
 fn requesting_stop_only_returns_a_confirmation_prompt() {
     let mut model = Model::new("owner-confirm-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));

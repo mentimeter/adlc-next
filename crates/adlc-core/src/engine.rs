@@ -387,6 +387,22 @@ impl Engine {
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        if st.status == RunStatus::Open
+            && matches!(op, "next" | "done" | "answer")
+            && st.adoption_blocked(&repo.common_dir, &session)
+        {
+            return Err(Refusal::new(
+                "resume-confirmation-required",
+                format!(
+                    "This session tried to start different work while run {} was open.",
+                    st.run
+                ),
+                format!(
+                    "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run` and params containing that run id.",
+                    st.run
+                ),
+            ));
+        }
         if op == "answer" && st.eval {
             return Err(Refusal::new(
                 "eval-owner-answers",
@@ -992,8 +1008,30 @@ impl Engine {
         if let Some(open) = state::find_run(&repo.common_dir, branch)
             && open.status == RunStatus::Open
         {
-            self.table
-                .check_binding(&state::run_dir(&repo.common_dir, &open.run))?;
+            let dir = state::run_dir(&repo.common_dir, &open.run);
+            let _lock = state::lock(&dir)?;
+            let mut open = state::load(&repo.common_dir, &open.run)?;
+            self.table.check_binding(&dir)?;
+            let different = request
+                .as_deref()
+                .is_some_and(|text| text.trim() != open.request.trim());
+            let outside = !open.includes_session(&repo.common_dir, session)
+                && !open.has_recorded_ancestor(&repo.common_dir, session);
+            if open.status == RunStatus::Open && different && outside {
+                open.blocked_adoptions.insert(session.to_owned());
+                state::save_atomic(&dir, &open).map_err(|error| state_io(&dir, &error))?;
+                return Err(Refusal::new(
+                    "run-open",
+                    format!(
+                        "Branch `{branch}` already has an open run, {} for a different request.",
+                        open.run
+                    ),
+                    format!(
+                        "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run` and params containing that run id.",
+                        open.run
+                    ),
+                ));
+            }
             return Err(Refusal::new(
                 "run-open",
                 format!("Branch `{branch}` already has an open run, {}.", open.run),
@@ -1095,6 +1133,7 @@ impl Engine {
                 builder: None,
                 builder_step: None,
                 sessions: Default::default(),
+                blocked_adoptions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
                 close: None,
