@@ -193,6 +193,40 @@ fn planning_git_reads_keep_program_and_directory_guards() {
 }
 
 #[test]
+fn command_help_passes_every_step() {
+    for step in ["plan", "questions", "plan-approval", "test-first", "base-proof", "review"] {
+        let ctx = context(step);
+        for command in [
+            "adlc-next confirm --help",
+            "adlc-next start --help",
+            "adlc-next stop --help",
+            "adlc-next approve --help",
+            "adlc-next update --help",
+            "adlc-next settings --help",
+        ] {
+            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+        }
+    }
+}
+
+#[test]
+fn command_help_cannot_hide_an_action() {
+    for step in ["plan", "questions", "plan-approval", "base-proof"] {
+        let ctx = context(step);
+        for command in [
+            "adlc-next confirm --help extra",
+            "adlc-next $VERB --help",
+            "adlc-next confirm --help > src/output",
+            "adlc-next approve --chat --help",
+            "adlc-next stop --help; adlc-next stop",
+            "adlc-next update --help; adlc-next update branch",
+        ] {
+            assert!(matches!(run(&ctx, command), Decision::Deny { .. }), "{step}: {command}");
+        }
+    }
+}
+
+#[test]
 fn other_cli_and_ref_forms_stay_guarded() {
     let ctx = context("plan");
     for command in [

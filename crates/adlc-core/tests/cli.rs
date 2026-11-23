@@ -211,6 +211,32 @@ fn usage_errors_exit_2() {
 }
 
 #[test]
+fn verb_help_exits_before_eval_or_any_action() {
+    let repo = scratch_repo("cli-verb-help");
+    for verb in ["confirm", "start", "stop", "approve", "update", "settings"] {
+        let output = support::command()
+            .args([verb, "--help"])
+            .env("ADLC_NEXT_EVAL", repo.join("missing-eval.json"))
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{verb}: {output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("Usage: adlc-next"), "{verb}: {text}");
+        if verb == "confirm" {
+            assert!(text.contains("confirm") && text.contains("tool"), "{text}");
+        }
+    }
+    let output = support::command()
+        .args(["confirm", "--help", "extra"])
+        .env("ADLC_NEXT_EVAL", repo.join("missing-eval.json"))
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+}
+
+#[test]
 fn settings_usage_and_missing_value() {
     let out = support::command().arg("--help").output().unwrap();
     assert!(String::from_utf8_lossy(&out.stdout).contains("settings"));
@@ -1100,14 +1126,17 @@ esac
         let bed = Bed::new("usage");
         for args in [
             vec!["update", "a", "b"],
-            vec!["update", "--help"],
             vec!["update", ""],
             vec!["--session", "s", "update"],
             vec!["--run", "T", "update", "main"],
         ] {
             assert_eq!(bed.run(&args).status.code(), Some(2), "{args:?}");
         }
+        let help = bed.run(&["update", "--help"]);
+        assert!(help.status.success(), "{help:?}");
+        assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: adlc-next"));
         assert!(bed.log().is_empty());
+        assert!(bed.unchanged());
     }
 
     #[test]
