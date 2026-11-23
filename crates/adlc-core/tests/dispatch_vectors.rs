@@ -34,6 +34,8 @@ fn dispatch_packets_require_the_exact_model_without_search_or_substitution() {
         for fragment in [
             "Pass dispatch.model",
             "exactly as given",
+            "explicit model request",
+            "do not ask the owner to confirm it",
             "Never search the model list",
             "substitute another model or variant",
             "if the harness refuses",
