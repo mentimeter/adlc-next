@@ -194,6 +194,54 @@ fn status_without_run_reports_unchecked_commits_without_starting() {
 }
 
 #[test]
+fn status_without_run_on_a_dirty_tree_keeps_the_file_details() {
+    let mut f = Fixture::new("existing-status-dirty", "Add CSV export for invoices");
+    std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
+    std::fs::write(f.repo.join("notes.txt"), "local notes").unwrap();
+    let reply = f.ask("status", json!({}));
+    refused(&reply, "no-run");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "This branch already has 1 commits that no run has checked. Cannot start with uncommitted changes: README.md, notes.txt."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Start a run only when the owner asks for /adlc-next."
+    );
+}
+
+#[test]
+fn status_without_run_or_unchecked_commits_waits_for_the_owner() {
+    let mut f = Fixture::new("status-no-existing-work", "Add CSV export for invoices");
+    git(&f.repo, &["reset", "--hard", &f.base]);
+    let reply = f.ask("status", json!({}));
+    refused(&reply, "no-run");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "There is no run on branch `topic`."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Start a run only when the owner asks for /adlc-next."
+    );
+}
+
+#[test]
+fn status_with_an_unknown_run_does_not_offer_to_start_one() {
+    let mut f = Fixture::new("status-unknown-run", "Add CSV export for invoices");
+    let reply = f.ask("status", json!({"run":"T-00000000000000000000000000"}));
+    refused(&reply, "unknown-run");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "There is no run T-00000000000000000000000000 in this repository."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Check the run id or branch. Start a run only when the owner asks for /adlc-next."
+    );
+}
+
+#[test]
 fn next_without_run_counts_unchecked_commits() {
     let mut f = Fixture::new("existing-next", "Add CSV export for invoices");
     let reply = f.ask("next", json!({}));

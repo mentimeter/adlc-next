@@ -2634,8 +2634,13 @@ is unclear, the core asks the owner. Otherwise `start <request>` begins a normal
 
 Two more verbs read state:
 
-- `status` says where the run is and who is waiting.
+- `status` says where the run is and who is waiting. If there is no run on the branch and no pending request question,
+  it reports what it sees and says to start a run only when the owner asks for `/adlc-next`. An unknown run id asks the
+  agent to check the id or branch and gives the same start condition.
 - `why` says why a signal, a step or a reviewer applies.
+
+The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
+that session. It keeps the relay rule for owner questions and refusals.
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
 
@@ -3174,6 +3179,10 @@ names the unchecked commit count.
 - On a clean tree, the next action is "Call start with no request." The agent follows that next action.
 - On a dirty tree, the message also names the uncommitted files. The next action is the start refusal's text below,
   and ends with "Then call start with no request." It does not suggest a request.
+
+With no run and no pending request question, `status` keeps the same message, including unchecked commit and dirty-file
+details. Its next action says "Start a run only when the owner asks for /adlc-next." It does not direct the agent to
+call `start`.
 
 The entry decision reads local Git only. The request-to-commit check can use the judge. Normal signal judgments and ref
 publication still apply.
