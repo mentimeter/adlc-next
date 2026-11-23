@@ -193,7 +193,7 @@ Say what to change and how you will know it is done. For example:
 While the run works:
 
 - The session title shows the request and the current step. `⏳` means the run waits for you.
-- Answer questions in the prompt that the chat shows. A plain chat message is not an answer.
+- Answer questions in the prompt that the chat shows. For plan approval, you can also reply in chat.
 - If the chat stops, or you close OpenCode, type `/adlc-next` on the same branch to continue.
 
 ## 6. Approve the plan
@@ -208,7 +208,8 @@ For these, OpenCode shows an approval prompt with the plan.
    - **Behavior choices**: the choices you can see, if any.
    - **Out of scope**: what the run does not change.
    - **Known gaps**, **Changed tests** and **Outside states**, when the plan has them.
-2. Pick **Approve** to sign the plan with your git key, or **Change** to ask for edits.
+2. Pick **Approve** or tell the agent in chat that you approve. The core signs the plan with your git key.
+   Pick **Change** or ask for edits in chat to change the plan.
 
 You can also approve in a terminal. The command shows the plan and asks you to type `approve`:
 
@@ -216,7 +217,7 @@ You can also approve in a terminal. The command shows the plan and asks you to t
 adlc-next approve
 ```
 
-The agent cannot approve for you. The part of `spec.md` below the `---` line is for engineers.
+The agent relays your approval; it does not decide for you. The part of `spec.md` below the `---` line is for engineers.
 Your approval does not cover it.
 
 ## 7. Review the pull request
