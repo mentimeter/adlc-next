@@ -413,7 +413,8 @@ impl Engine {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
-            }) && crate::existing_work::pending::exists(&repo, &session)? {
+            }) && crate::existing_work::pending::exists(&repo, &session)?
+            {
                 return Err(pending_existing_work_conflict());
             }
             if op == "next"

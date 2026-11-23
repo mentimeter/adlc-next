@@ -817,11 +817,17 @@ fn a_moved_run_cannot_turn_a_pending_start_into_a_resume() {
     for (op, fields) in [
         ("next", json!({})),
         ("start", json!({"request": AMBIGUOUS})),
-        ("answer", json!({"question": question, "text": "These commits"})),
+        (
+            "answer",
+            json!({"question": question, "text": "These commits"}),
+        ),
         ("next", json!({})),
     ] {
         let reply = f.ask(op, fields);
-        assert_eq!(reply["refusal"]["code"], "existing-work-choice-run-open", "{reply}");
+        assert_eq!(
+            reply["refusal"]["code"], "existing-work-choice-run-open",
+            "{reply}"
+        );
     }
     assert_eq!(f.state(&run), original);
 }
