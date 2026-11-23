@@ -1353,6 +1353,346 @@ fn start_with_an_open_run_is_refused() {
 }
 
 #[test]
+fn refused_unrelated_start_does_not_adopt_on_next() {
+    let mut model = Model::new("lifecycle-refused-start-adoption");
+    let run = start(&mut model);
+    let refusal = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    assert_refusal(&refusal, "run-open");
+
+    model.replay(vec![
+        Call::Kill,
+        Call::Restart {
+            session: "s-2".into(),
+        },
+    ]);
+    for op in ["next", "done", "answer"] {
+        let reply = model.one(Call::send(op));
+        assert_refusal(&reply, "resume-confirmation-required");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+    let ended = model.one(Call::send("turn-ended"));
+    assert!(ended.get("nudge").is_none_or(Value::is_null), "{ended}");
+    let status = model.one(Call::send_with("status", json!({"session":"s-1"})));
+    assert_eq!(status["session"], "s-1", "{status}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted"),
+        "the refused start must not adopt the run"
+    );
+}
+
+#[test]
+fn refused_same_request_can_still_resume_from_a_new_session() {
+    let mut model = Model::new("lifecycle-same-request-resume");
+    let run = start(&mut model);
+    let reply = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":" Keep line breaks "}),
+    ));
+    assert_refusal(&reply, "run-open");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_packet(&next, "stub-one", [1, 3]);
+    assert_eq!(next["run"], run);
+}
+
+#[test]
+fn blocked_session_descendants_cannot_adopt_but_holder_can_continue() {
+    let mut model = Model::new("lifecycle-blocked-descendant");
+    start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let recorded = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-2","tool":"read","args":{}}),
+    ));
+    assert_eq!(recorded["decision"], "allow", "{recorded}");
+    for op in ["next", "done", "answer"] {
+        let reply = model.one(Call::send_with(op, json!({"session":"child"})));
+        assert_refusal(&reply, "resume-confirmation-required");
+    }
+    let holder = model.one(Call::send_with("next", json!({"session":"s-1"})));
+    assert_packet(&holder, "stub-one", [1, 3]);
+}
+
+#[test]
+fn sibling_cannot_adopt_through_a_blocked_sessions_parent() {
+    let mut model = Model::new("lifecycle-blocked-sibling");
+    start(&mut model);
+    for session in ["s-2", "sibling"] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":"other-root","tool":"read","args":{}}),
+        ));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let next = model.one(Call::send_with("next", json!({"session":"sibling"})));
+    assert_refusal(&next, "resume-confirmation-required");
+    assert!(
+        next["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("session whose start was refused"),
+        "{next}"
+    );
+    let guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-2","parentSession":"other-root","tool":"bash","args":{"command":"git fetch"}}),
+    ));
+    assert_eq!(guard["decision"], "allow", "{guard}");
+}
+
+#[test]
+fn unreadable_blocked_session_ancestry_cannot_allow_sibling_adoption() {
+    let mut model = Model::new("lifecycle-blocked-unreadable-parent");
+    let run = start(&mut model);
+    for session in ["s-2", "sibling"] {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":"other-root","tool":"read","args":{}}),
+        ));
+    }
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let name: String = "s-2".bytes().map(|byte| format!("{byte:02x}")).collect();
+    let path = model.repo.join(".git/adlc-next/sessions").join(name);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"sibling"})));
+    assert_eq!(next["ok"], false, "{next}");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+}
+
+#[test]
+fn later_calls_stay_blocked_if_an_inflight_call_adopted_first() {
+    let mut model = Model::new("lifecycle-blocked-inflight-adoption");
+    let run = start(&mut model);
+    let refused = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    assert_refusal(&refused, "run-open");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // The earlier call may finish after the conflict was recorded.
+    state["session"] = json!("s-2");
+    state["root_session"] = json!("s-2");
+    state["sessions"] = json!(["s-1", "s-2"]);
+    std::fs::write(path, state.to_string()).unwrap();
+    for op in ["next", "done", "answer"] {
+        let reply = model.one(Call::send_with(op, json!({"session":"s-2"})));
+        assert_refusal(&reply, "resume-confirmation-required");
+        assert!(reply.get("sessionTitle").is_none(), "{reply}");
+    }
+}
+
+#[test]
+fn unreadable_ancestry_during_start_does_not_allow_a_later_adoption() {
+    let mut model = Model::new("lifecycle-start-unreadable-parent");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-2","parentSession":"outside","tool":"read","args":{}}),
+    ));
+    let name: String = "s-2".bytes().map(|byte| format!("{byte:02x}")).collect();
+    let path = model.repo.join(".git/adlc-next/sessions").join(name);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let refused = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(next["ok"], false, "{next}");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, "outside").unwrap();
+    model.replay(vec![Call::Restart {
+        session: "s-2".into(),
+    }]);
+    let next = model.one(Call::send("next"));
+    assert_refusal(&next, "resume-confirmation-required");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+}
+
+#[test]
+fn cyclic_and_overlong_ancestry_keep_a_block_after_repair() {
+    for kind in ["cycle", "depth"] {
+        let mut model = Model::new(&format!("lifecycle-start-{kind}"));
+        let run = start(&mut model);
+        let common = model.repo.join(".git");
+        if kind == "cycle" {
+            adlc_core::state::record_parent(&common, "s-2", "link").unwrap();
+            adlc_core::state::record_parent(&common, "link", "s-2").unwrap();
+        } else {
+            adlc_core::state::record_parent(&common, "s-2", "parent-0").unwrap();
+            for index in 0..34 {
+                adlc_core::state::record_parent(
+                    &common,
+                    &format!("parent-{index}"),
+                    &format!("parent-{}", index + 1),
+                )
+                .unwrap();
+            }
+        }
+        let refused = model.one(Call::send_with(
+            "start",
+            json!({"session":"s-2", "request":"Change a different feature"}),
+        ));
+        assert_eq!(refused["ok"], false, "{kind}: {refused}");
+        let name: String = "s-2".bytes().map(|byte| format!("{byte:02x}")).collect();
+        std::fs::remove_file(common.join("adlc-next/sessions").join(name)).unwrap();
+        model.replay(vec![Call::Restart {
+            session: "s-2".into(),
+        }]);
+        let next = model.one(Call::send("next"));
+        assert_refusal(&next, "resume-confirmation-required");
+        assert!(
+            model
+                .log(&run)
+                .iter()
+                .all(|entry| entry["event"] != "session-adopted")
+        );
+    }
+}
+
+#[test]
+fn damaged_adoption_policy_never_allows_a_resume() {
+    let mut model = Model::new("lifecycle-damaged-adoption-policy");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/adoption-policy.json"));
+    let original = std::fs::read(&path).unwrap();
+    for invalid in ["{}", "not-json"] {
+        std::fs::write(&path, invalid).unwrap();
+        let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+        assert_eq!(next["ok"], false, "{next}");
+        assert!(next.get("sessionTitle").is_none(), "{next}");
+        let guard = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":"s-2","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
+        ));
+        assert_eq!(guard["decision"], "deny", "{guard}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(next["ok"], false, "{next}");
+    let guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-2","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
+    ));
+    assert_eq!(guard["decision"], "deny", "{guard}");
+    std::fs::write(path, original).unwrap();
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+}
+
+#[test]
+fn interrupted_adoption_policy_update_never_allows_resume() {
+    let mut model = Model::new("lifecycle-interrupted-adoption-policy");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let index = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/adoption-sessions"));
+    let orphan = index.join("orphan");
+    std::fs::write(&orphan, "").unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(next["ok"], false, "{next}");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    std::fs::remove_file(orphan).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_refusal(&next, "resume-confirmation-required");
+}
+
+#[test]
+fn damaged_policy_does_not_block_a_proven_unrelated_session() {
+    let mut model = Model::new("lifecycle-damaged-policy-unrelated");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/adoption-policy.json"));
+    std::fs::write(path, "not-json").unwrap();
+    for (tool, args) in [
+        ("read", json!({"filePath":"README.md"})),
+        ("write", json!({"filePath":"src/new.txt","content":"note"})),
+    ] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":"unrelated","tool":tool,"args":args}),
+        ));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+}
+
+#[test]
+fn blocked_resume_does_not_adopt_a_closed_run() {
+    let mut model = Model::new("lifecycle-blocked-closed");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["status"] = json!("stopped");
+    std::fs::write(&path, state.to_string()).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_refusal(&next, "run-closed");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+}
+
+#[test]
 fn done_before_write_is_not_ready_then_accepted() {
     let mut model = Model::new("lifecycle-not-ready");
     let run = start(&mut model);
