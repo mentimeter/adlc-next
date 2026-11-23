@@ -344,10 +344,9 @@ fn run_one_in_tree(
 ) -> Result<(RunResult, Option<String>), PackError> {
     let limits = steps::limits(ctx, step, id)?;
     let target = tree.cargo_target()?;
-    let (ran, first_stderr_line) = command::run_with_env(
+    let (ran, first_stderr_line) = command::run_test_with_env(
         &tree.path(),
         command,
-        None,
         &limits,
         &[
             ("CARGO_TARGET_DIR", target.as_os_str()),

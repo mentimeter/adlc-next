@@ -59,12 +59,17 @@ pub struct Listed {
     pub words: Vec<ListedWord>,
     /// The number of leading environment assignments, before the program.
     pub assignments: usize,
+    /// Words to remove before applying runner path checks to a wrapped command.
+    pub runner_prefix: usize,
+    /// A direct form that must use the configured wrapper instead.
+    pub requires_wrapper: bool,
 }
 
 /// A literal command word or a placeholder for one or more file arguments.
 pub enum ListedWord {
     Fixed(String),
     Files,
+    Cargo,
 }
 
 /// The answer to a tool call.
@@ -281,6 +286,26 @@ pub(crate) fn decide_guarded(
             "Run this change in opencode; only opencode is supported.".into(),
         );
     }
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && listed.iter().any(|entry| entry.requires_wrapper)
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+        && (shell::has_cargo_command(command)
+            || shell::simple_runner(command).is_some_and(|runner| {
+                listed
+                    .iter()
+                    .any(|entry| entry.requires_wrapper && entry.matches(ctx, &runner))
+            }))
+        && !shell::simple_runner(command).is_some_and(|runner| {
+            listed
+                .iter()
+                .any(|entry| entry.runner_prefix > 0 && entry.matches(ctx, &runner))
+        })
+    {
+        return deny(
+            "Direct Cargo commands are blocked while the test wrapper is active.".into(),
+            "Run configured Cargo tests through the exact listed wrapper command. Use the step's configured checks for other Cargo work.".into(),
+        );
+    }
     if crate::tools::check_command_arguments(tool) {
         // Planning steps allow one literal session call; it still passes the
         // signing scan below (#503).
@@ -429,13 +454,61 @@ pub(crate) fn decide_guarded(
                 );
             }
             if !listed.is_empty()
-                && matches!(ctx.step.as_str(), "review" | "second-opinion")
+                && matches!(
+                    ctx.step.as_str(),
+                    "test-first" | "build" | "mutation" | "review" | "second-opinion"
+                )
                 && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && root_workdir(&ctx.root, args)
-                && let Some(runner) = args["command"].as_str().and_then(shell::simple_runner)
-                && listed.iter().any(|entry| entry.matches(ctx, &runner))
+                && let Some(command) = args["command"].as_str()
+                && let Some(runner) = shell::simple_runner(command)
+                && let Some(entry) = listed.iter().find(|entry| entry.matches(ctx, &runner))
             {
-                return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
+                if entry.runner_prefix == 0 {
+                    return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
+                }
+                let Some(inner) = shell::simple_command_after(command, entry.runner_prefix) else {
+                    return deny(
+                        "Cannot check the configured Cargo test wrapper command.".into(),
+                        "Use the exact wrapper command from the repository test configuration."
+                            .into(),
+                    );
+                };
+                let line = match shell::read_checked_for_step(
+                    &inner,
+                    args["workdir"].as_str(),
+                    Some(&ctx.root),
+                    pull_request,
+                ) {
+                    Ok(line) => line,
+                    Err(error) => {
+                        return match error {
+                            shell::ReadError::Link(why) => unreadable_link(&why),
+                            shell::ReadError::Directory(why) => uncertain_directory(&why),
+                            shell::ReadError::LogicalDirectory(why) => {
+                                uncertain_logical_directory(&why)
+                            }
+                            shell::ReadError::GitEnvironment => git_environment_denial(),
+                            shell::ReadError::Unknown(why) => deny(
+                                format!("Cannot check the configured Cargo command: {why}."),
+                                "Use a literal Cargo test command with paths inside the worktree."
+                                    .into(),
+                            ),
+                        };
+                    }
+                };
+                let runners = line
+                    .commands
+                    .iter()
+                    .filter_map(|command| command.runner.as_ref())
+                    .collect::<Vec<_>>();
+                if runners.is_empty() {
+                    return deny(
+                        "The configured wrapper did not contain a checked Cargo command.".into(),
+                        "Use the exact configured Cargo test command through its wrapper.".into(),
+                    );
+                }
+                return check_runners(ctx, runners).unwrap_or(Decision::Allow);
             }
             decide_unknown(ctx, tool, &why, args)
         }
@@ -917,7 +990,18 @@ fn root_workdir(root: &str, args: &Value) -> bool {
 
 impl Listed {
     fn matches(&self, ctx: &StepContext, runner: &shell::Runner) -> bool {
-        if self.assignments != runner.program_word || self.words.len() > runner.words.len() {
+        let offset = if self.requires_wrapper {
+            let Some(offset) = runner.program_word.checked_sub(self.assignments) else {
+                return false;
+            };
+            offset
+        } else {
+            if self.assignments != runner.program_word {
+                return false;
+            }
+            0
+        };
+        if offset > runner.words.len() || self.words.len() > runner.words.len() - offset {
             return false;
         }
         if !self
@@ -925,10 +1009,18 @@ impl Listed {
             .iter()
             .any(|word| matches!(word, ListedWord::Files))
         {
-            return self.words.len() == runner.words.len()
-                && self.words.iter().zip(&runner.words).all(|(pattern, word)| {
-                    matches!(pattern, ListedWord::Fixed(expected) if expected == word)
-                });
+            let words = &runner.words[offset..];
+            return (self.requires_wrapper || self.words.len() == words.len())
+                && self
+                    .words
+                    .iter()
+                    .zip(words)
+                    .enumerate()
+                    .all(|(index, (pattern, word))| match pattern {
+                        ListedWord::Fixed(expected) => expected == word,
+                        ListedWord::Cargo => index == self.assignments && cargo_program_word(word),
+                        ListedWord::Files => false,
+                    });
         }
         let Ok(root) = std::fs::canonicalize(&ctx.root) else {
             return false;
@@ -956,10 +1048,18 @@ impl Listed {
                         previous = std::mem::replace(&mut prefixes[i + 1], matches);
                     }
                 }
+                ListedWord::Cargo => return false,
             }
         }
         prefixes[runner.words.len()]
     }
+}
+
+fn cargo_program_word(word: &str) -> bool {
+    std::path::Path::new(word)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(shell::cargo_program_name)
 }
 
 fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], word: &str) -> bool {

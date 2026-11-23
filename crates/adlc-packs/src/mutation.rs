@@ -124,7 +124,7 @@ fn run_tests(
         log,
         tail_bytes: 64 * 1024,
     };
-    let ran = command::run(top, command, &limits)
+    let ran = command::run_test(top, command, &limits)
         .map_err(|error| crate::setup::program(error, None, "Test command", false))?;
     if kind == Kind::Baseline {
         crate::setup::failed_output(top, &ran, &limits, "Test command", false)?;
@@ -406,7 +406,7 @@ pub fn run_tests_reply(input: &Value) -> Value {
     reply(input, || {
         let top = Path::new(field(input, "repo")?);
         let command = field(input, "testCommand")?;
-        let ran = command::run(top, command, &Limits::default())?;
+        let ran = command::run_test(top, command, &Limits::default())?;
         Ok(json!({"passed":ran.passed()}))
     })
 }

@@ -2864,7 +2864,14 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
         .collect::<Option<Vec<_>>>()?;
     let program_words = skip_assignments(&words);
     let program = program_words.first()?;
-    let name = program_name(program).unwrap_or(&program.text);
+    let raw_name = match program_name(program) {
+        Ok(name) => name,
+        Err(_) => std::path::Path::new(&program.text)
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(&program.text),
+    };
+    let name = normalized_program_name(raw_name);
     // The write parser keeps shell control words in its word list.
     if name == "cd"
         || (program.plain
@@ -2901,6 +2908,145 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
         ansi_escape: false,
         folders: vec![None],
     })
+}
+
+/// Return the listed inner runner after an exact one-word wrapper.
+pub(crate) fn simple_runner_after(command: &str, prefix_words: usize) -> Option<Runner> {
+    let mut runner = simple_runner(command)?;
+    let assignments = runner.program_word;
+    if prefix_words != assignments + 1 || prefix_words >= runner.words.len() {
+        return None;
+    }
+    let program = std::path::Path::new(&runner.words[prefix_words])
+        .file_name()?
+        .to_str()?;
+    runner.program = normalized_program_name(program).to_owned();
+    runner.words.drain(assignments..prefix_words);
+    runner.glob_words.drain(assignments..prefix_words);
+    Some(runner)
+}
+
+pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option<String> {
+    let runner = simple_runner_after(command, prefix_words)?;
+    let mut words = Vec::with_capacity(runner.words.len());
+    for (index, word) in runner.words.iter().enumerate() {
+        if index < runner.program_word {
+            let (name, value) = word.split_once('=')?;
+            words.push(format!("{name}={}", shell_quote(value)));
+        } else if index == runner.program_word {
+            words.push(runner.program.clone());
+        } else {
+            words.push(shell_quote(word));
+        }
+    }
+    Some(words.join(" "))
+}
+
+fn shell_quote(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// True when a shell line invokes Cargo directly or through a command wrapper.
+pub(crate) fn has_cargo_command(command: &str) -> bool {
+    if command.contains(['\0', '\r']) {
+        return false;
+    }
+    let Ok(commands) =
+        tokenise(command.strip_suffix('\n').unwrap_or(command)).and_then(split_commands)
+    else {
+        return false;
+    };
+    commands
+        .iter()
+        .any(|command| cargo_command_words(skip_assignments(&command.words)))
+}
+
+fn cargo_command_words(words: &[Word]) -> bool {
+    let Some(program) = words.first() else {
+        return false;
+    };
+    let name = program_name(program)
+        .ok()
+        .or_else(|| {
+            std::path::Path::new(&program.text)
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+        })
+        .unwrap_or(&program.text);
+    let name = normalized_program_name(name);
+    let args = &words[1..];
+    if name == "cargo" {
+        return true;
+    }
+    if name == "time" {
+        let mut index = 0;
+        while args
+            .get(index)
+            .is_some_and(|word| matches!(word.text.as_str(), "-p" | "--"))
+        {
+            index += 1;
+        }
+        return cargo_command_words(&args[index..]);
+    }
+    if name == "xcrun" {
+        let mut index = 0;
+        while args.get(index).is_some_and(|word| {
+            matches!(
+                word.text.as_str(),
+                "-sdk" | "--sdk" | "-toolchain" | "--toolchain"
+            )
+        }) {
+            if args.get(index + 1).is_none() {
+                return false;
+            }
+            index += 2;
+        }
+        return cargo_command_words(&args[index..]);
+    }
+    if matches!(
+        name,
+        "env"
+            | "command"
+            | "exec"
+            | "sudo"
+            | "nice"
+            | "timeout"
+            | "nohup"
+            | "xargs"
+            | "script"
+            | "stdbuf"
+            | "arch"
+            | "caffeinate"
+            | "time"
+            | "xcrun"
+    ) {
+        if name == "env" {
+            let options = wrapper_options("env", args, false);
+            if options
+                .code
+                .iter()
+                .any(|word| word.literal().is_ok_and(has_cargo_command))
+            {
+                return true;
+            }
+        }
+        return cargo_command_words(wrapped_program(name, args));
+    }
+    if matches!(name, "find" | "gfind" | "bfs") {
+        for (index, word) in args.iter().enumerate() {
+            if !matches!(word.text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                continue;
+            }
+            let action = args[index + 1..]
+                .iter()
+                .take_while(|word| !matches!(word.text.as_str(), ";" | "+"));
+            let action = action.cloned().collect::<Vec<_>>();
+            if cargo_command_words(&action) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The working directories a command may run in: `None` is the root.
@@ -3251,7 +3397,7 @@ fn read_checked_inner(
         );
         if let Some(program) = words.first() {
             let name = match program_name(program) {
-                Ok(name) => name,
+                Ok(name) => normalized_program_name(name),
                 Err(why) => {
                     unknown.get_or_insert(why);
                     if keep_known {
@@ -6398,6 +6544,25 @@ fn program_name(word: &Word) -> Result<&str, String> {
     }
 }
 
+pub(crate) fn cargo_program_name(name: &str) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        name.eq_ignore_ascii_case("cargo") || name.eq_ignore_ascii_case("cargo.exe")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        name == "cargo" || name == "cargo.exe"
+    }
+}
+
+fn normalized_program_name(name: &str) -> &str {
+    if cargo_program_name(name) {
+        "cargo"
+    } else {
+        name
+    }
+}
+
 /// The directories after `cd arg`, from each of the directories before it.
 fn change_directory(
     now: &Directories,
@@ -6551,7 +6716,46 @@ fn cargo_subcommand(args: &[Word]) -> Option<&str> {
 
 #[cfg(test)]
 mod runner_tests {
-    use super::read_checked;
+    use super::{has_cargo_command, read_checked};
+
+    #[test]
+    fn unwrapped_cargo_commands_include_shell_segments_and_wrappers() {
+        for command in [
+            "cargo test --offline",
+            "cargo test --offline && true",
+            "cargo test --offline | tail -3",
+            "RUST_BACKTRACE=1 cargo test --offline",
+            "'/toolchain/bin/cargo' test --offline",
+            "env RUST_BACKTRACE=1 cargo test --offline",
+            "nice -n 10 cargo --color auto test",
+            "time -p cargo test --offline",
+            "xcrun --sdk macosx cargo test --offline",
+            "cargo check",
+            "cargo fmt",
+            "cargo --config alias.t=\"test\" t --offline",
+        ] {
+            assert!(has_cargo_command(command), "{command}");
+        }
+        for command in [
+            "echo cargo test",
+            "cargo-wrapper /toolchain/bin/cargo test --offline",
+        ] {
+            assert!(!has_cargo_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn cargo_exe_wrapper_keeps_cargo_config_path_checks() {
+        let wrapped = r#"'/wrapper/cargo-test' '/toolchain/bin/cargo.exe' --config 'build.target-dir="build\u002f..\u002f..\u002foutside"' test"#;
+        let inner = super::simple_command_after(wrapped, 1).unwrap();
+        assert!(inner.starts_with("cargo '--config' "), "{inner}");
+        let line = read_checked(&inner, None, None).unwrap();
+        assert_eq!(line.commands[0].runner.as_ref().unwrap().program, "cargo");
+        let direct =
+            r#"cargo.exe --config 'build.target-dir="build\u002f..\u002f..\u002foutside"' test"#;
+        let line = read_checked(direct, None, None).unwrap();
+        assert_eq!(line.commands[0].runner.as_ref().unwrap().program, "cargo");
+    }
 
     #[test]
     fn cargo_subcommands_follow_toolchains_and_leading_option_values() {
@@ -6980,7 +7184,7 @@ fn program_targets(
     words: &[Word],
     pull_request: Option<PullRequest>,
 ) -> Result<Vec<String>, String> {
-    let program = program_name(&words[0])?;
+    let program = normalized_program_name(program_name(&words[0])?);
     let args = &words[1..];
     match program {
         "tee" => operands(args, &[]),
