@@ -2247,8 +2247,8 @@ approval form:
 - The core then applies every page rule above, including the nonce.
 - Any other message is not an answer and returns `null`. An answer to a form that is shaped as the approval form but
   shows another plan signs nothing.
-- Confirmation pages accept only their completed render-tool result. A later answer holds the page's text, not its
-  HTML, so the core cannot match it to the exact page.
+- These messages never confirm an owner action. A later answer holds a confirmation page's text, not its HTML, so the
+  core cannot match it to the exact page. The confirmation page's own render result and the agent relay still apply.
 
 #### Dashboard
 
