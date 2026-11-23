@@ -1141,6 +1141,7 @@ fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
     );
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["refusal"]["code"], "approval-page-content", "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");
     assert!(reply.get("approvalPage").is_none(), "{reply}");
 }
