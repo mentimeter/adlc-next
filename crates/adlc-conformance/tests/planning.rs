@@ -174,8 +174,13 @@ fn nudge_handover_question_contract() {
         return;
     };
     let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
     let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "stubs")]).unwrap();
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
     let mut id = 0;
     let started = ask(
         &mut serve,
@@ -183,18 +188,15 @@ fn nudge_handover_question_contract() {
         "start",
         json!({"request":"Add a note"}),
     );
-    assert_eq!(started["step"], "stub-one", "{started}");
+    assert_eq!(started["step"], "plan", "{started}");
     for _ in 0..4 {
         ask(&mut serve, &mut id, "turn-ended", json!({}));
     }
     let packet = ask(&mut serve, &mut id, "next", json!({}));
-    assert_eq!(
-        packet["questions"][0]["id"], "handover-stub-one",
-        "{packet}"
-    );
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
     assert_eq!(
         packet["questions"][0]["text"],
-        "The agent ended its turn at step `stub-one` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
+        "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
     );
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
