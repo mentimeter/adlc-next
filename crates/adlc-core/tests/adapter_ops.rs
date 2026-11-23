@@ -1078,7 +1078,7 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
     assert_eq!(
         answer["refusal"]["next"],
         format!(
-            "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
             dir.display()
         ),
         "{answer}"

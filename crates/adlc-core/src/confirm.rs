@@ -32,7 +32,7 @@ fn link_error(path: &Path, kind: &str) -> Refusal {
     refused(
         "confirmation-io",
         format!("{} is not a {kind} (links are refused).", path.display()),
-        "Replace the link with a real folder, then request a new confirmation.",
+        "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
     )
 }
 
@@ -122,6 +122,7 @@ fn archive_paths(repo: &Repo, run: &str) -> Result<ArchivePaths, Refusal> {
 const CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const CONFIRMATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const HEADER: &str = "Owner confirmation";
+const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.";
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
 const CHANGE: &str = "Yes, change this setting";
@@ -142,7 +143,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     refused(
         "confirmation-io",
         format!("Cannot read or save the confirmation: {error}."),
-        "Check the common Git directory, then request a new confirmation.",
+        "Check the common Git directory, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
     )
 }
 
@@ -372,7 +373,7 @@ fn expired_refusal() -> Refusal {
     refused(
         "confirmation-expired",
         "This confirmation expired before it was answered.",
-        "Request a new confirmation.",
+        RETRY,
     )
 }
 
@@ -380,7 +381,7 @@ fn damaged_refusal() -> Refusal {
     refused(
         "confirmation-invalid",
         "This confirmation record is damaged.",
-        "Request a new confirmation.",
+        RETRY,
     )
 }
 
@@ -647,7 +648,7 @@ pub(crate) fn request(
         refused(
             "bad-request",
             "A confirmation needs a kind.",
-            "Pass the action kind.",
+            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
         )
     })?;
     let reason = obj
@@ -688,7 +689,7 @@ pub(crate) fn request(
                 return Err(refused(
                     "confirmation-session",
                     "This session has no blocked resume for the open run.",
-                    "Request confirmation in the session whose start was refused.",
+                    "Call confirm with kind resume-run in the session whose start was refused.",
                 ));
             }
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
@@ -968,7 +969,7 @@ pub(crate) fn request(
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Use a terminal, or request confirmation without reserved command text in the run details or reason.",
+            "Use a terminal, or call confirm with the appropriate kind (stop, archive, skip-team-review, setting, resume-run or refreeze-tests) without reserved command text in the run details or reason.",
         ));
     }
     let dir = folder(repo)?;
@@ -983,8 +984,17 @@ pub(crate) fn request(
     save_confirmation(&dir, &generation_name(session), &generation)?;
     let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
+    let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+        format!(
+            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
+        )
+    } else {
+        format!(
+            "Show confirmPage unchanged for kind {kind:?}. A question form does not confirm the action."
+        )
+    };
     Ok(
-        json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"]}),
+        json!({"ok":true,"confirmPrompt":{"tool":"question","args":pending["question"]},"confirmPage":pending["page"],"instruction":instruction}),
     )
 }
 
@@ -1005,7 +1015,7 @@ pub(crate) fn issue_forward(
         return Err(refused(
             "confirmation-stale",
             "This confirmation is no longer current.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     pending["forwardHash"] = json!(hash);
@@ -1087,6 +1097,79 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
     }
 }
 
+enum Answer<'a> {
+    Page {
+        input: &'a Value,
+        request: &'a Value,
+        choice: Option<&'a str>,
+    },
+    Relay {
+        kind: &'a str,
+        run: Option<&'a str>,
+        words: &'a str,
+    },
+}
+
+pub(crate) fn relay(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+) -> Result<Value, Refusal> {
+    let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
+        refused(
+            "bad-request",
+            "A confirmation needs a kind.",
+            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
+        )
+    })?;
+    if !matches!(kind, "stop" | "archive" | "skip-team-review") {
+        return Err(refused(
+            "confirmation-kind",
+            "This confirmation kind does not accept relayed words.",
+            "Use the current confirmation page.",
+        ));
+    }
+    let reply = obj
+        .get("reply")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            refused(
+                "bad-request",
+                "A relayed confirmation needs the owner's words.",
+                "Pass their go-ahead verbatim in reply.",
+            )
+        })?;
+    let params = obj.get("params").unwrap_or(&Value::Null);
+    if !params.is_null() && !params.is_object() {
+        return Err(refused(
+            "bad-request",
+            "Confirmation params must be an object.",
+            "Pass an object as params.",
+        ));
+    }
+    let run = run_id(obj, params);
+    if (obj.contains_key("run") || params.get("run").is_some())
+        && run.is_none_or(|id| !crate::ids::is_ticket_id(id))
+    {
+        return Err(refused(
+            "bad-request",
+            "The confirmation run id is invalid.",
+            "Pass the run id of the pending confirmation.",
+        ));
+    }
+    let words = crate::approve::relay_words(reply);
+    consume(
+        repo,
+        session,
+        Answer::Relay {
+            kind,
+            run,
+            words: &words,
+        },
+    )
+}
+
 fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     let input = &request["input"];
     let question = input["questions"]
@@ -1126,14 +1209,14 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             refused(
                 "confirmation-session",
                 "The confirmation has no session.",
-                "Request a new confirmation.",
+                RETRY,
             )
         })?;
     let (data, answer_note) = crate::approve::page_answer(request).map_err(|()| {
         refused(
             "confirmation-invalid",
             "The confirmation has no readable answer.",
-            "Request a new confirmation.",
+            RETRY,
         )
     })?;
     if !data
@@ -1144,7 +1227,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             "confirmation-note",
             "A page note does not confirm an action.",
-            "Request a new confirmation without a note.",
+            "Call confirm without a note, with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
         ));
     }
     let answer = match data {
@@ -1154,10 +1237,24 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             return Err(refused(
                 "confirmation-invalid",
                 "The confirmation has no readable choice.",
-                "Request a new confirmation.",
+                RETRY,
             ));
         }
     };
+    consume(
+        repo,
+        answerer,
+        Answer::Page {
+            input,
+            request,
+            choice: answer,
+        },
+    )
+    .map(Some)
+}
+
+fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Refusal> {
+    away_off()?;
     let dir = folder(repo)?;
     let lock = state::lock(&dir)?;
     let mut found = None;
@@ -1171,7 +1268,16 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             continue;
         }
         let (pending, identity) = read_pending(&path)?;
-        let same = pending["page"] == *input;
+        let same = match &answer {
+            Answer::Page { input, .. } => pending["page"] == **input,
+            Answer::Relay { kind, run, .. } => {
+                pending["kind"] == *kind
+                    && run.is_none_or(|run| pending["run"] == run)
+                    && pending["session"].as_str().is_some_and(|requester| {
+                        requester == answerer || ancestor(repo, requester, answerer)
+                    })
+            }
+        };
         if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
             expired_match |= same;
             continue;
@@ -1182,7 +1288,11 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         }
         if same {
             if found.is_some() {
-                return Err(io_error("ambiguous pending confirmations"));
+                return Err(refused(
+                    "confirmation-ambiguous",
+                    "More than one pending confirmation matches.",
+                    "Pass the run id in params, or request one confirmation at a time.",
+                ));
             }
             found = Some((path, pending, identity));
         }
@@ -1194,7 +1304,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             "confirmation-stale",
             "This confirmation is no longer current.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     };
     let time = pending["time"].as_u64().ok_or_else(damaged_refusal)?;
@@ -1251,22 +1361,28 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(crate::approve::eval_refusal());
     }
     away_off()?;
-    if answer.is_some_and(|answer| answer != pending["yes"] && answer != pending["no"]) {
-        return Err(refused(
-            "confirmation-invalid",
-            "That answer does not confirm the action.",
-            "Choose an exact option on the current prompt.",
-        ));
-    }
-    if !crate::forward::matches(pending["forwardHash"].as_str(), request) {
-        return Ok(Some(json!({"ok":true,"text":crate::forward::REFUSAL})));
+    if let Answer::Page {
+        request, choice, ..
+    } = &answer
+    {
+        if choice.is_some_and(|choice| choice != pending["yes"] && choice != pending["no"]) {
+            return Err(refused(
+                "confirmation-invalid",
+                "That answer does not confirm the action.",
+                "Choose an exact option on the current prompt.",
+            ));
+        }
+        if !crate::forward::matches(pending["forwardHash"].as_str(), request) {
+            return Ok(json!({"ok":true,"text":crate::forward::REFUSAL}));
+        }
     }
     remove_confirmation(&dir, &path, identity, &paths)?;
     state::sync_dir(&dir);
     drop(lock);
     #[cfg(test)]
     run_after_consume_hook();
-    if answer.is_none_or(|answer| answer == pending["no"]) {
+    if matches!(&answer, Answer::Page { choice, .. } if choice.is_none_or(|choice| choice == pending["no"]))
+    {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
         } else {
@@ -1275,9 +1391,13 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             code,
             "The action was not performed.",
-            "Request another confirmation if needed.",
+            "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
         ));
     }
+    let words = match answer {
+        Answer::Relay { words, .. } => Some(words),
+        Answer::Page { .. } => None,
+    };
     let result = match pending["kind"].as_str() {
         Some("stop") => {
             let run = pending_run(&pending)?.ok_or_else(|| io_error("missing run"))?;
@@ -1292,6 +1412,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                         .as_str()
                         .ok_or_else(|| io_error("missing snapshot"))?,
                     pending: &pending,
+                    words,
                 },
             )?
         }
@@ -1300,7 +1421,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                 return Err(refused(
                     "confirmation-session",
                     "The session can no longer confirm this setting.",
-                    "Request a new confirmation.",
+                    RETRY,
                 ));
             }
             away_off()?;
@@ -1323,21 +1444,21 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                 return Err(refused(
                     "confirmation-stale",
                     "The setting changed after the confirmation was shown.",
-                    "Request a new confirmation.",
+                    RETRY,
                 ));
             }
             check_generation(repo, &pending)?;
             crate::settings::set(&repo.top, key, &value)?
         }
-        Some("skip-team-review") => skip_team_review(repo, &pending, answerer)?,
+        Some("skip-team-review") => skip_team_review(repo, &pending, answerer, words)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
         Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer)?,
-        Some("archive") => archive(repo, &pending, answerer)?,
+        Some("archive") => archive(repo, &pending, answerer, words)?,
         _ => return Err(io_error("unknown confirmation kind")),
     };
     let mut reply = result;
     reply["text"] = json!("The confirmed action completed. Call next if the run remains open.");
-    Ok(Some(reply))
+    Ok(reply)
 }
 
 fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
@@ -1359,7 +1480,7 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
         return Err(refused(
             "confirmation-stale",
             "The run or session changed after the confirmation was shown.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     check_generation(repo, pending)?;
@@ -1369,7 +1490,12 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
     Ok(json!({"ok":true,"run":run}))
 }
 
-fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+fn skip_team_review(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    words: Option<&str>,
+) -> Result<Value, Refusal> {
     let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
@@ -1386,7 +1512,7 @@ fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Valu
         return Err(refused(
             "confirmation-stale",
             "The run changed after the confirmation was shown.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     let covered = crate::planning::covered_plan(&repo.top, run)?;
@@ -1406,19 +1532,17 @@ fn skip_team_review(repo: &Repo, pending: &Value, answerer: &str) -> Result<Valu
         return Err(refused(
             "confirmation-stale",
             "The plan or team review changed after confirmation was shown.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     st.team_review_skip = Some(digest.clone());
     let reply = json!({"ok":true,"run":run,"teamReviewSkip":digest});
     check_generation(repo, pending)?;
-    crate::engine::persist(
-        &dir,
-        &st,
-        &json!({"op":"confirm","kind":"skip-team-review","session":answerer,"source":"chat"}),
-        &reply,
-        None,
-    )?;
+    let mut request = json!({"op":"confirm","kind":"skip-team-review","session":answerer,"source":if words.is_some() { "agent-relayed" } else { "chat" }});
+    if let Some(words) = words {
+        request["words"] = json!(words);
+    }
+    crate::engine::persist(&dir, &st, &request, &reply, None)?;
     Ok(reply)
 }
 
@@ -1438,7 +1562,7 @@ fn refreeze_tests(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value,
         return Err(refused(
             "confirmation-stale",
             "The run changed after the confirmation was shown.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     let reply = crate::refreeze::confirmed(repo, &mut st, pending)?;
@@ -1501,7 +1625,37 @@ fn recover_archive_move(
     )
 }
 
-fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+fn append_archive_log(dir: &Path, entry: &Value) -> Result<(), Refusal> {
+    let path = dir.join("log.jsonl");
+    let before = regular_file(&path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(&path).map_err(io_error)?;
+    let opened = file.metadata().map_err(io_error)?;
+    if !opened.is_file()
+        || before.is_some_and(|meta| directory_identity(&meta) != directory_identity(&opened))
+    {
+        return Err(io_error("archive log changed while opening"));
+    }
+    let current = regular_file(&path)?.ok_or_else(|| io_error("archive log disappeared"))?;
+    if directory_identity(&current) != directory_identity(&opened) {
+        return Err(io_error("archive log changed while opening"));
+    }
+    writeln!(file, "{entry}").map_err(io_error)?;
+    file.sync_all().map_err(io_error)
+}
+
+fn archive(
+    repo: &Repo,
+    pending: &Value,
+    answerer: &str,
+    words: Option<&str>,
+) -> Result<Value, Refusal> {
     let run = pending_run(pending)?.ok_or_else(|| io_error("invalid run"))?;
     let source = state::run_dir(&repo.common_dir, run);
     let paths = archive_paths(repo, run)?;
@@ -1514,7 +1668,7 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         return Err(refused(
             "confirmation-session",
             "The session no longer may archive this run.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     refuse_eval_marker(&source)?;
@@ -1532,7 +1686,7 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
         return Err(refused(
             "confirmation-stale",
             "The run changed after the confirmation was shown.",
-            "Request a new confirmation.",
+            RETRY,
         ));
     }
     check_generation(repo, pending)?;
@@ -1598,7 +1752,15 @@ fn archive(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusa
             paths.source,
         ));
     }
-    Ok(json!({"ok":true,"run":run,"archive":destination}))
+    let reply = json!({"ok":true,"run":run,"archive":destination});
+    if let Some(words) = words {
+        append_archive_log(&destination, &json!({"ts":crate::engine::now_millis(),"request":{"op":"confirm","kind":"archive","session":answerer,"source":"agent-relayed","words":words},"reply":reply})).map_err(|error| refused(
+            "archive-log",
+            format!("The run was archived, but its confirmation could not be logged: {}", error.message),
+            format!("Inspect {} before taking further action.", destination.display()),
+        ))?;
+    }
+    Ok(reply)
 }
 
 #[cfg(test)]

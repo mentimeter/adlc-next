@@ -426,10 +426,7 @@ pub(crate) fn approve_relayed(
             true
         }
     }
-    let known = adlc_evidence::known_from_env();
-    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
-    let cleaned = clean_chat_text(&adlc_evidence::scrub_wrapped(reply, &known), &known);
-    let words = chat_quote(&cleaned);
+    let words = relay_words(reply);
     approve_from(
         repo,
         run,
@@ -802,10 +799,17 @@ impl Confirm for ChatConfirm<'_> {
             Err(Refusal::new(
                 "forward-mismatch",
                 "Nothing was signed or confirmed.",
-                "Call adlc_next with action next for the current request, or request a new confirmation.",
+                "Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.",
             ))
         }
     }
+}
+
+pub(crate) fn relay_words(reply: &str) -> String {
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
+    let cleaned = clean_chat_text(&adlc_evidence::scrub_wrapped(reply, &known), &known);
+    chat_quote(&cleaned)
 }
 
 fn clean_chat_text(scrubbed: &str, known: &[&str]) -> String {

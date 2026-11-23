@@ -253,7 +253,7 @@ impl StepTable {
                     "table-unknown",
                     "This run has no recorded step table. It may have been started by an older binary.",
                     format!(
-                        "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Do not guess its step table.",
+                        "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Do not guess its step table.",
                         run_dir.display()
                     ),
                 ));
@@ -313,7 +313,7 @@ pub(crate) fn is_fixture_table(name: &str) -> bool {
 
 fn fixture_table_next(name: &str, run_dir: &Path) -> String {
     format!(
-        "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+        "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
         run_dir.display()
     )
 }
@@ -491,7 +491,7 @@ mod tests {
             assert_eq!(
                 next,
                 format!(
-                    "If the run state is readable and open, ask the owner to stop it with `confirm` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
+                    "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
                     run_dir.display()
                 )
             );
@@ -511,7 +511,7 @@ mod tests {
         assert_eq!(
             refusal.next,
             format!(
-                "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+                "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
                 dir.display()
             )
         );
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(
             refusal.next,
             format!(
-                "Ask the owner to stop this readable open run with the `confirm` action `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+                "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
                 dir.display()
             )
         );

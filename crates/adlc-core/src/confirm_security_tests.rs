@@ -342,7 +342,7 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
                 reply["refusal"]["next"]
                     .as_str()
                     .unwrap()
-                    .contains("request a new confirmation"),
+                    .contains("call confirm with the appropriate kind"),
                 "{reply}"
             );
             assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
@@ -368,7 +368,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
         let before =
             std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
         let pending = json!({"session":"owner", "run":invalid});
-        let refusal = skip_team_review(&repo, &pending, "owner")
+        let refusal = skip_team_review(&repo, &pending, "owner", None)
             .unwrap_err()
             .to_json();
         assert_eq!(
@@ -452,7 +452,10 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
         reply["refusal"]["message"],
         "This confirmation expired before it was answered."
     );
-    assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+    );
     assert!(!path.exists());
     assert_eq!(
         std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap(),
@@ -570,7 +573,10 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
         reply["refusal"]["message"],
         "This confirmation record is damaged."
     );
-    assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
     assert_eq!(std::fs::read(state_path).unwrap(), before);
 }

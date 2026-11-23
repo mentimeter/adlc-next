@@ -505,7 +505,7 @@ fn archive_link_refusal(path: &Path) -> Refusal {
             "{} is not a regular file (links are refused).",
             path.display()
         ),
-        "Replace the link with a real folder, then request a new confirmation.",
+        "Replace the link with a real folder, then request a new confirmation with the `confirm` action, kind `archive`.",
     )
 }
 

@@ -546,7 +546,7 @@ impl Engine {
                     if existing.as_deref() != Some(parent.as_str()) {
                         return Err(bad_request(
                             "The parent is not recorded for this session.",
-                            "Use the harness's recorded session ancestry, then request confirmation again.",
+                            "Use the harness's recorded session ancestry, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
                         ));
                     }
                 }
@@ -557,7 +557,11 @@ impl Engine {
                     ));
                 }
             }
-            return crate::confirm::request(&repo, obj, &session);
+            return if obj.contains_key("reply") {
+                crate::confirm::relay(&repo, obj, &session)
+            } else {
+                crate::confirm::request(&repo, obj, &session)
+            };
         }
         if !explicit_holder
             && matches!(
@@ -1140,12 +1144,12 @@ impl Engine {
         {
             Some(adlc_paths::decide::ProtectedWrite::Named) => {
                 return Ok(
-                    json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action for the setting, or ask the owner to change it in a terminal."}),
+                    json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal."}),
                 );
             }
             Some(adlc_paths::decide::ProtectedWrite::Unproven) => {
                 return Ok(
-                    json!({"ok":true,"decision":"deny","reason":"The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.","next":"Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action."}),
+                    json!({"ok":true,"decision":"deny","reason":"The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.","next":"Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action with kind `setting`."}),
                 );
             }
             None => {}
@@ -1227,7 +1231,7 @@ impl Engine {
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal.")})
+            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner with the `confirm` action and kind `setting`, or to run `{command}` in their terminal.")})
         } else if let Some((guarded, _, safe, action)) = &guarded_setting
             && setting
                 .as_ref()
@@ -1237,7 +1241,7 @@ impl Engine {
             let safe = safe
                 .as_str()
                 .map_or_else(|| safe.to_string(), str::to_owned);
-            json!({"decision":"deny", "reason":format!("Only the owner can {action}."), "next":format!("Ask the owner with the `confirm` action, or to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
+            json!({"decision":"deny", "reason":format!("Only the owner can {action}."), "next":format!("Ask the owner with the `confirm` action and kind `setting`, or to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
         } else if let Some((key, value)) = setting {
             match runs.runs_for_session(session) {
                 Err(denial) => denial.to_json(),
@@ -1252,7 +1256,7 @@ impl Engine {
                     ) && !open.is_empty() =>
                 {
                     let command = crate::settings::terminal_set_command(key, &value);
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action, ask them to run `{command}` in their terminal, or retry when no run is open.")})
+                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action and kind `setting`, ask them to run `{command}` in their terminal, or retry when no run is open.")})
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }

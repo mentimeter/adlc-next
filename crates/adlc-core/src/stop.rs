@@ -120,6 +120,7 @@ pub(crate) enum StopSource<'a> {
         session: &'a str,
         snapshot: &'a str,
         pending: &'a Value,
+        words: Option<&'a str>,
     },
 }
 
@@ -150,12 +151,13 @@ pub(crate) fn stop_confirmed(
     let mut st = state::load(&repo.common_dir, run)?;
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
-    let (source, session, confirmation) = match source {
-        StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None),
+    let (source, session, confirmation, words) = match source {
+        StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
         StopSource::Chat {
             session,
             snapshot,
             pending,
+            words,
         } => {
             crate::confirm::away_off()?;
             if crate::confirm::state_digest(&st) != snapshot
@@ -164,10 +166,19 @@ pub(crate) fn stop_confirmed(
                 return Err(Refusal::new(
                     "confirmation-stale",
                     "The run or session changed after the confirmation was shown.",
-                    "Request a new confirmation.",
+                    "Call confirm again with kind stop.",
                 ));
             }
-            ("chat", session, Some(pending))
+            (
+                if words.is_some() {
+                    "agent-relayed"
+                } else {
+                    "chat"
+                },
+                session,
+                Some(pending),
+                words,
+            )
         }
     };
     let step = state::step_id(dir, st.open);
@@ -179,7 +190,10 @@ pub(crate) fn stop_confirmed(
     st.questions.clear();
     let notice = crate::restart::stop_notice(repo, run);
     let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
-    let request = json!({"op":"stop","session":session,"run":st.run,"source":source});
+    let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
+    if let Some(words) = words {
+        request["words"] = json!(words);
+    }
     if let Some(pending) = confirmation {
         crate::confirm::check_generation(repo, pending)?;
     }

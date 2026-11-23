@@ -198,6 +198,7 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
     };
     let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
     assert!(error.contains("after second-opinion passed"), "{error}");
+    assert!(error.contains("`confirm` action, kind `stop`"), "{error}");
     let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
         .unwrap()
         .unwrap();
@@ -205,6 +206,7 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
     adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
     let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
     assert!(error.contains("during second-opinion"), "{error}");
+    assert!(error.contains("`confirm` action, kind `stop`"), "{error}");
 }
 
 #[test]

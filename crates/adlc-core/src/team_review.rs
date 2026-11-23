@@ -124,9 +124,9 @@ impl Review {
             (None, _) => format!("Team review is not open on GitHub.{detail}"),
         };
         let next = if self.state == State::Failed {
-            "Call next to see the recorded failure again. To continue without team review, ask the owner with the `confirm` action `skip-team-review`."
+            "Call next to see the recorded failure again. To continue without team review, ask the owner with the `confirm` action, kind `skip-team-review`."
         } else {
-            "Call next to check again. To continue without team review, ask the owner with the `confirm` action `skip-team-review`."
+            "Call next to check again. To continue without team review, ask the owner with the `confirm` action, kind `skip-team-review`."
         };
         Refusal::new("team-review-pending", message, next)
     }

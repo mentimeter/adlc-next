@@ -402,6 +402,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         next.contains("confirm") && next.contains("skip-team-review"),
         "{next}"
     );
+    assert!(next.contains("kind `skip-team-review`"), "{next}");
     assert!(!next.to_lowercase().contains("terminal"), "{next}");
     host.respond_path(
         REVIEWS,
@@ -813,6 +814,63 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
             .is_some_and(|text| text.contains("approved the plan")),
         "{approval}"
     );
+}
+
+#[test]
+fn relayed_team_review_skip_preserves_plan_approval() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","reply":"continue without review"}),
+    ));
+    assert_eq!(reply["teamReviewSkip"], covered.hash(), "{reply}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
+    let log = model.log(run);
+    let entry = log
+        .iter()
+        .find(|entry| entry["request"]["kind"] == "skip-team-review")
+        .unwrap();
+    assert_eq!(entry["request"]["source"], "agent-relayed");
+    assert_eq!(entry["request"]["words"], "continue without review");
+    let next = model.one(Call::send("next"));
+    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
+    assert!(next["approvalPrompt"].is_object(), "{next}");
+}
+
+#[test]
+fn relayed_team_review_skip_refuses_a_changed_plan() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let old = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        old.replace("Rows are exported.", "Rows are exported safely."),
+    )
+    .unwrap();
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}/spec.md"));
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","reply":"continue without review"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
 }
 
 #[test]

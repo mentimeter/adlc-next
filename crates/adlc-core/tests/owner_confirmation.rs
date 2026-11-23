@@ -356,9 +356,261 @@ fn relayed_owner_words_stop_the_pending_run() {
     assert_eq!(reply["status"], "stopped", "{reply}");
     assert_eq!(current(&model, &run)["status"], "stopped");
     let log = model.log(&run);
-    let entry = log.iter().find(|entry| entry["request"]["op"] == "stop").unwrap();
+    let entry = log
+        .iter()
+        .find(|entry| entry["request"]["op"] == "stop")
+        .unwrap();
     assert_eq!(entry["request"]["source"], "agent-relayed");
     assert_eq!(entry["request"]["words"], "stop it");
+}
+
+#[test]
+fn relay_requires_a_current_matching_request_and_eligible_session() {
+    let mut model = Model::new("owner-confirm-relayed-checks").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    for args in [
+        json!({"kind":"stop","reply":" "}),
+        json!({"kind":"archive","reply":"yes"}),
+        json!({"kind":"setting","reply":"yes"}),
+        json!({"session":"other","kind":"stop","reply":"yes"}),
+        json!({"kind":"stop","reply":"yes","params":{"run":"invalid"}}),
+    ] {
+        let reply = model.one(Call::send_with("confirm", args));
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(current(&model, &run)["status"], "open");
+    }
+    let accepted = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(accepted["status"], "stopped", "{accepted}");
+    let replay = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(replay["ok"], false, "{replay}");
+}
+
+#[test]
+fn relay_scrubs_and_caps_words_and_archive_records_them_after_the_move() {
+    let mut model = Model::new("owner-confirm-relayed-archive").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let secret = ["gh", "p", "_", &"x".repeat(36)].concat();
+    let words = format!("Archive {secret} {}", "å".repeat(400));
+    let archived = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":words}),
+    ));
+    assert_eq!(archived["ok"], true, "{archived}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/archive/{run}/state/log.jsonl"));
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(!log.contains(&secret));
+    let entry = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["request"]["kind"] == "archive")
+        .unwrap();
+    assert_eq!(entry["request"]["source"], "agent-relayed");
+    let saved = entry["request"]["words"].as_str().unwrap();
+    assert_eq!(saved.chars().count(), 300);
+    assert!(saved.ends_with('…'));
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}"))
+            .exists()
+    );
+}
+
+#[test]
+fn relay_reports_an_archive_log_failure_without_hiding_the_move() {
+    let mut model = Model::new("owner-confirm-relayed-archive-log").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let stop = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(stop["ok"], true, "{stop}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::rename(dir.join("log.jsonl"), dir.join("saved-log")).unwrap();
+    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":"archive it"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("was archived")
+    );
+    assert!(
+        model
+            .repo
+            .join(format!(".git/adlc-next/archive/{run}/state/state.json"))
+            .exists()
+    );
+    assert!(!dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn relayed_archive_never_appends_to_a_linked_log() {
+    let mut model = Model::new("owner-confirm-relayed-archive-link").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let outside = model.repo.join("outside-log");
+    std::fs::write(&outside, "untouched").unwrap();
+    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":"archive it"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
+}
+
+#[test]
+fn relay_rechecks_ancestry_away_and_run_snapshot() {
+    let mut model = Model::new("owner-confirm-relayed-stale").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child","kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let child = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child","kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(child["ok"], false, "{child}");
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"5m"}}"#,
+    )]);
+    let away = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(away["refusal"]["code"], "confirmation-away", "{away}");
+    model.replay(vec![Call::write(
+        ".git/personal/settings.json",
+        r#"{"owner":{"away":"off"}}"#,
+    )]);
+    let state_path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state = current(&model, &run);
+    state["request"] = json!("A different request");
+    std::fs::write(state_path, state.to_string()).unwrap();
+    let stale = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    assert_eq!(current(&model, &run)["status"], "open");
+}
+
+#[test]
+fn relay_and_click_compete_for_the_same_confirmation() {
+    let mut model = Model::new("owner-confirm-relayed-race").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    let mut child = support::command()
+        .current_dir(&model.repo)
+        .env(
+            "ADLC_NEXT_SETTINGS",
+            model.repo.join(".git/personal/settings.json"),
+        )
+        .args(["approve", "--chat"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]}).to_string().as_bytes()).unwrap();
+    let relay = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    let click: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(
+        [relay["status"] == "stopped", click["status"] == "stopped"]
+            .into_iter()
+            .filter(|v| *v)
+            .count(),
+        1,
+        "{relay} {click}"
+    );
+    assert_eq!(
+        model
+            .log(&run)
+            .iter()
+            .filter(|entry| entry["request"]["op"] == "stop")
+            .count(),
+        1
+    );
 }
 
 #[test]

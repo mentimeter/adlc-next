@@ -2213,9 +2213,10 @@ The adapter sends only the answer text for a prompt. So the core treats the exac
 plan. The agent tells the owner that nothing was signed. If the owner approves in chat outside the prompt, the agent
 relays that approval with `approve`. Otherwise it can show the prompt again or use the change flow.
 
-**Owner confirmations.** Owner confirmations are stricter than approval. A question form cannot prove a click, so no
-answer to a question form confirms an action. Only the exact button on the current core-rendered confirmation page
-confirms. Eval runs and eval processes cannot use chat approval or confirmations.
+**Owner confirmations.** A question form cannot prove a click, so an answer to a question form does not itself
+confirm an action. The exact button on the current core-rendered confirmation page confirms it. The agent can also
+relay the owner's go-ahead in chat for `stop`, `archive` and `skip-team-review` (§7.2). Eval runs and eval processes
+cannot use chat approval or confirmations.
 
 **Rendered pages.** While the approval question of the current covered plan is open, the rules are:
 
@@ -2626,7 +2627,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive or blocked resume. The request never acts. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive or blocked resume. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -2876,8 +2877,20 @@ there.
 
 #### `confirm`
 
-`confirm` asks the owner to approve a stop, setting change, team-review skip, change to frozen tests, run archive
-or blocked resume. It never acts on the request.
+To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
+setting change, team-review skip, change to frozen tests, run archive or blocked resume. The request does not act.
+
+For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
+call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
+a run when more than one pending confirmation might match.
+
+The core acts only when there is one unambiguous, eligible pending confirmation of that kind and, when supplied, run.
+A missing, wrong or ambiguous match refuses. The agent must relay a go-ahead for the current pending action, not an
+answer to an earlier request or a different action. A question form selection is not a chat go-ahead.
+
+The relay uses no judge or nonce. The core trusts the agent to relay an actual go-ahead; it does not independently judge
+the words. It scrubs the words and caps them at 300 Unicode characters, including an ellipsis when shortened. The run
+log records `source: agent-relayed` and the scrubbed `words`. The other confirmation kinds require the page path.
 
 Prompts and records:
 
@@ -2887,9 +2900,11 @@ Prompts and records:
 - Cleanup can stop early on an error or at the scan limit.
 - An expired page refuses `confirmation-expired`. Once the core removes the record, the page refuses
   `confirmation-stale`.
-- Only the exact current page can confirm, and only once. Its result must name the render tool.
-- An answered question form confirms nothing.
-- Away answers must be off.
+- A page confirmation requires the exact current page, and its result must name the render tool.
+- An answered question form confirms nothing by itself. For the supported kinds, the agent can relay the owner's
+  go-ahead received in chat.
+- Both paths require a current, unexpired confirmation and can act only once. They check session ancestry and action
+  freshness before acting. Away answers must be off, and eval runs and eval processes cannot confirm.
 
 Nonces:
 
@@ -2898,7 +2913,7 @@ Nonces:
 - For an approval prompt or page, the core checks the nonce before it evaluates the answer.
 - For an approval prompt or page, the core consumes the nonce under the run lock, immediately before signing.
 - Prompt and page answers that do not sign leave the nonce available. The agent-relayed `approve` action uses no nonce.
-- Confirmation consumes its nonce before it acts.
+- A confirmation page consumes its nonce before it acts. A relayed confirmation uses no nonce.
 - Directory sync after consuming is best effort.
 - Without a match, the prompt or page signs nothing and confirms nothing.
 - Replies of CLI verbs other than `serve` never carry `forward`.
@@ -2933,6 +2948,8 @@ Archive:
 - A concurrent writer in the Git directory can still race the rename.
 - Archive checks each path component, and the state and lock files, for links. It checks before and after locking.
 - Unix identity checks detect some swaps during path-based opens or the move. The move is not openat-based.
+- For a relayed archive, the core records the confirmation in the archived run log after it verifies the move. If the log
+  write fails, the refusal says that the move completed and asks the owner to inspect the archive.
 
 Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
 
@@ -8014,8 +8031,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 `{"ts":…, "request":{"op":"stop","session":"cli","run":"T-…","source":"terminal"}, "reply":{…}}`
 
 - A cancelled or refused stop leaves state and log unchanged.
-- A chat stop records the answering session and `source: chat`.
-- A team-review skip records its covered digest and the chat source.
+- A page-confirmed stop records the answering session and `source: chat`. A relayed stop records
+  `source: agent-relayed` and the scrubbed, capped `words`.
+- A team-review skip records its covered digest and the corresponding source and, for a relay, the words.
 - A confirmed change to frozen tests records its stage, `unlock` or `accept`, and the chat source.
 
 #### Frozen and built state

@@ -63,7 +63,7 @@ fn at_build(repo: &Repo, st: &RunState) -> Result<std::path::PathBuf, Refusal> {
         return Err(refused(
             "refreeze-unavailable",
             "Only a run that froze its tests at test-first can change them at build.",
-            "Ask the owner to stop this run with the `confirm` action and start a new one.",
+            "Ask the owner to stop this run with the `confirm` action, kind `stop`, and start a new one.",
         ));
     }
     Ok(dir)
@@ -229,7 +229,7 @@ pub(crate) fn accept(
         return Err(refused(
             "refreeze-no-change",
             "No frozen test has a committed change yet.",
-            "Ask the builder to change and commit the allowed tests, then call confirm again without params.files.",
+            "Ask the builder to change and commit the allowed tests, then call confirm with kind `refreeze-tests` again without params.files.",
         ));
     }
     let files: Vec<String> = change.iter().map(|(path, _, _)| path.clone()).collect();
@@ -241,7 +241,7 @@ pub(crate) fn accept(
                 refreeze.files.join(", ")
             ),
             format!(
-                "Restore `{file}`, commit, then call confirm again. To change it too, ask the owner to allow it with params.files."
+                "Restore `{file}`, commit, then call confirm again with kind `refreeze-tests` without params.files. To change it too, ask the owner to allow it with kind `refreeze-tests` and params.files."
             ),
         ));
     }
@@ -289,7 +289,7 @@ pub(crate) fn confirmed(repo: &Repo, st: &mut RunState, pending: &Value) -> Resu
         refused(
             "confirmation-stale",
             "The run or its tests changed after the confirmation was shown.",
-            "Request a new confirmation.",
+            "Request a new confirmation with the `confirm` action, kind `refreeze-tests`.",
         )
     };
     let params = &pending["params"];

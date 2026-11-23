@@ -57,12 +57,12 @@ fn plain_text_stop_denials_name_stopping_not_approval() {
         let (expected_reason, expected_next) = if command == "x=stop; adlc-next $x" {
             (
                 "Cannot establish that this adlc-next command avoids a reserved action.",
-                "Write the verb and reserved arguments literally; use the `confirm` action for owner decisions.",
+                "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.",
             )
         } else {
             (
                 "Stopping a run is reserved for the person.",
-                "Ask the owner to use the `confirm` action to stop the run.",
+                "Ask the owner to use the `confirm` action with kind `stop` to stop the run.",
             )
         };
         match decision {
