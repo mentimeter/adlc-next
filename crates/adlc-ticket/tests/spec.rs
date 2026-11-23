@@ -39,6 +39,77 @@ fn good_spec_passes() {
 }
 
 #[test]
+fn check_lines_accept_plain_and_bulleted_forms() {
+    for (first, second) in [
+        ("Check 1: `cargo test`", "Check 2: `cargo test`"),
+        ("- Check 1: `cargo test`", "- Check 2: `cargo test`"),
+        ("Check 1: `cargo test`", "- Check 2: `cargo test`"),
+        ("- Check 1: `cargo test`", "Check 2: `cargo test`"),
+    ] {
+        let text = fixture("good")
+            .replace("Check 1: `cargo test`", first)
+            .replace("Check 2: `cargo test`", second);
+        let spec = spec::parse(&text).unwrap();
+        let checks = spec.checks();
+        assert_eq!(checks.len(), 2, "{first}, {second}: {checks:?}");
+        assert_eq!((checks[0].number, checks[0].line), (1, 30));
+        assert_eq!((checks[1].number, checks[1].line), (2, 31));
+        assert_eq!(checks[0].command, "cargo test");
+        assert_eq!(checks[1].command, "cargo test");
+        let problems = spec.check(&lookup(Path::new(".")));
+        assert!(problems.is_empty(), "{first}, {second}: {problems:?}");
+    }
+}
+
+#[test]
+fn check_lines_keep_scope_and_validate_bulleted_commands() {
+    let text = format!(
+        "{HUMAN}\n---\n\n## Appendix\n### Test plan\n- Check 1: `cargo test`\n### Checks\n```\n- Check 1: `cargo test`\n```\n- Check 1: `checker | other`\n"
+    );
+    let spec = spec::parse(&text).unwrap();
+    let checks = spec.checks();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0].command, "checker | other");
+    let problems = spec.check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(checks[0].line));
+    assert!(problems[0].message.contains("shell character '|'"));
+}
+
+#[test]
+fn check_lines_refuse_duplicates_and_show_the_form() {
+    let text = fixture("good").replace(
+        "Check 2: `cargo test`",
+        "Check 2: `cargo test`\n- Check 2: `cargo test`",
+    );
+    let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(8));
+    assert!(problems[0].message.contains("needs exactly one check."));
+    assert!(problems[0].message.contains("Check 2: `<command>`"));
+    assert!(problems[0].next.contains("exactly one"));
+}
+
+#[test]
+fn missing_check_refusal_shows_the_form_for_each_outcome() {
+    let text = fixture("good")
+        .replace("Check 1: `cargo test`\n", "")
+        .replace("Check 2: `cargo test`\n", "");
+    let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    for (index, problem) in problems.iter().enumerate() {
+        assert!(problem.message.contains("needs exactly one check."));
+        assert!(
+            problem
+                .message
+                .contains(&format!("Check {}: `<command>`", index + 1)),
+            "{problem:?}"
+        );
+        assert!(problem.next.contains("exactly one"));
+    }
+}
+
+#[test]
 fn invalid_decision_section_suggests_changed_tests() {
     let top = scratch();
     let ticket: serde_json::Value =
@@ -198,6 +269,58 @@ fn changed_tests_requires_a_covered_path_and_reason() {
         digest(&valid),
         digest(&valid.replace("selected", "default"))
     );
+}
+
+#[test]
+fn changed_tests_accepts_sublists_only_after_a_valid_entry() {
+    let text = fixture("good");
+    let plan =
+        |section: &str| text.replace("\n---", &format!("\n## Changed tests\n{section}\n\n---"));
+    let section = "- `tests/rows.rs`: Cover these cases.\n  - Empty rows.\n  * Long rows.\n\n\t+ Escaped rows.\n    1. Ordered detail.\n  - `tests/nested.rs`: A detail, not a new entry.\n- `tests/export.rs`: Cover output.\n  - Plain text.";
+    let valid = plan(section);
+    let problems = check_run_spec(&valid, false);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(spec::parse(&valid.replace('\n', "\r\n")).is_ok());
+    let covered = adlc_ticket::approval::covered(&spec::parse(&valid).unwrap(), &[]);
+    assert_eq!(
+        covered.changed_test_paths().collect::<Vec<_>>(),
+        ["tests/rows.rs", "tests/export.rs"]
+    );
+    assert!(covered.text().contains("  - Empty rows."));
+    let changed = plan(&section.replace("Empty rows.", "Missing rows."));
+    assert_ne!(
+        covered.hash(),
+        adlc_ticket::approval::covered(&spec::parse(&changed).unwrap(), &[]).hash()
+    );
+
+    let non_item = plan("- `tests/rows.rs`: Valid.\n  Not a list item.");
+    let problems = spec::parse(&non_item).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message == "## Changed tests needs a test path and a reason."),
+        "{problems:?}"
+    );
+
+    for section in [
+        "  - Orphan.",
+        "  - `tests/nested.rs`: Orphan.",
+        "- `tests/rows.rs`:\n  - Orphan.",
+        "- `tests/rows.rs`: Valid.\nInvalid entry.\n  - Orphan.",
+    ] {
+        let plan = plan(section);
+        let problems = spec::parse(&plan).unwrap_err();
+        let line = plan
+            .lines()
+            .position(|line| line.contains("Orphan."))
+            .unwrap()
+            + 1;
+        assert!(
+            problems.iter().any(|p| p.line == Some(line)
+                && p.message == "## Changed tests needs a test path and a reason."),
+            "{section}: {problems:?}"
+        );
+    }
 }
 
 #[test]
@@ -643,7 +766,7 @@ fn missing_check_quotes_the_whole_wrapped_item_at_its_first_line() {
     assert_eq!(problems[0].line, Some(8));
     assert_eq!(
         problems[0].message,
-        "Done-when line 2 (`2. Empty input works with the same message as an empty file.`) needs exactly one check."
+        "Done-when line 2 (`2. Empty input works with the same message as an empty file.`) needs exactly one check. Under ### Checks, use Check 2: `<command>`."
     );
     assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
 }
@@ -657,7 +780,7 @@ fn unindented_second_line_is_its_own_item() {
     assert_eq!(problems[0].line, Some(8));
     assert_eq!(
         problems[0].message,
-        "Done-when line 2 (`B`) needs exactly one check."
+        "Done-when line 2 (`B`) needs exactly one check. Under ### Checks, use Check 2: `<command>`."
     );
     assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
 }
