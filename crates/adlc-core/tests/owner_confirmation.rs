@@ -197,6 +197,37 @@ fn resume_log_failure_keeps_the_session_blocked() {
 }
 
 #[test]
+fn confirming_one_blocked_sibling_allows_its_resume() {
+    let mut model = Model::new("owner-confirm-resume-siblings").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    for session in ["child-a", "child-b"] {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":"other-root","tool":"read","args":{}}),
+        ));
+        let refused = model.one(Call::send_with(
+            "start",
+            json!({"session":session,"request":"Fix a chart"}),
+        ));
+        assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    }
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child-a","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
+    ));
+    let confirmed = page_from(
+        &model,
+        "other-root",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(confirmed["ok"], true, "{confirmed}");
+    let next = model.one(Call::send_with("next", json!({"session":"child-a"})));
+    assert_eq!(next["ok"], true, "{next}");
+}
+
+#[test]
 fn requesting_stop_only_returns_a_confirmation_prompt() {
     let mut model = Model::new("owner-confirm-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
