@@ -167,6 +167,38 @@ fn duplicate_ticket_keys_are_refused_before_sealing() {
     }
 }
 
+/// Contract 7.2: the ordinary nudge handover separates the step from the choices.
+#[test]
+fn nudge_handover_question_contract() {
+    let Some(bin) = core::bin_or_skip("nudge_handover_question_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "stubs")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    assert_eq!(started["step"], "stub-one", "{started}");
+    for _ in 0..4 {
+        ask(&mut serve, &mut id, "turn-ended", json!({}));
+    }
+    let packet = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(
+        packet["questions"][0]["id"], "handover-stub-one",
+        "{packet}"
+    );
+    assert_eq!(
+        packet["questions"][0]["text"],
+        "The agent ended its turn at step `stub-one` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
+    );
+    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+}
+
 /// Contract 7.2: repeated identical dirty planning refusals reach the owner.
 #[test]
 fn planning_dirty_handover_contract() {
@@ -206,6 +238,7 @@ fn planning_dirty_handover_contract() {
     std::fs::write(change.join("questions.json"), "[]").unwrap();
     let first = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
+    assert_eq!(first["refusal"]["audience"], "agent", "{first}");
     let message = first["refusal"]["message"].as_str().unwrap();
     let next = first["refusal"]["next"].as_str().unwrap();
     assert_eq!(
@@ -238,6 +271,21 @@ fn planning_dirty_handover_contract() {
         ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
         0
     );
+    for _ in 0..3 {
+        ask(&mut serve, &mut id, "done", json!({}));
+    }
+    let answer = ask(
+        &mut serve,
+        &mut id,
+        "answer",
+        json!({"question":"handover-plan","reply":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["answers"][1]["text"], "retry", "{state}");
 }
 
 /// Contract 7.2: a plan-rules refusal with only new problems adds no try, at

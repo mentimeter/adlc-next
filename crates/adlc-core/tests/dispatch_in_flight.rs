@@ -937,7 +937,7 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
 
 fn plain_handover(step: &str) -> String {
     format!(
-        "The agent ended its turn at step `{step}` after 3 reminders without calling done. Reply retry to give the agent 3 more reminders, or stop to end the run."
+        "The agent ended its turn at step `{step}` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
     )
 }
 

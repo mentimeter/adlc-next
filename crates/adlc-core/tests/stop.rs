@@ -84,6 +84,7 @@ fn confirmation_receives_structured_fields_without_parsing_text() {
     let error = stop::stop(&repo, Some(&run), &mut confirm).unwrap_err();
     assert!(confirm.called);
     assert_eq!(error.code, "stop-cancelled");
+    assert_eq!(error.to_json()["refusal"]["audience"], "owner");
     assert_eq!(
         state::load(&repo.common_dir, &run).unwrap().status,
         RunStatus::Open

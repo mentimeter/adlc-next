@@ -106,7 +106,8 @@ fn stop_from(
             "stop-cancelled",
             "The run was not stopped.",
             "Run adlc-next stop again and type stop to confirm.",
-        ));
+        )
+        .for_owner());
     }
     // Time only the core's work, not the person's confirmation.
     crate::timing::scope(|| stop_confirmed(repo, &dir, &st.run, eval, source))

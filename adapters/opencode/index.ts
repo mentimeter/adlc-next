@@ -75,8 +75,8 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
   }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
-  transform(editor=>editor.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay questions and refusals "+
-"word for word.",input:{type:"object",properties:{action:{...s(),enum:["start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),
+transform(editor=>editor.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay owner questions/refusals; fix agent "+
+"ones privately.",input:{type:"object",properties:{action:{...s(),enum:["start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),
   step:s(),question:s(),text:s(),reply:s(),kind:s(),params:{type:"object"},reason:s()},required:["action"],additionalProperties:false},execute:async ({action,
   ...args},context) => { const {sessionID}=context; if(action==="start" && requests.has(sessionID)) args.request=requests.get(sessionID); if(action==="done") {
   const key=scope(context), until=Date.now()+120000; try { await new Promise(resolve=>setTimeout(resolve,0)); for (;;) { prune(); if(![...calls.values()]

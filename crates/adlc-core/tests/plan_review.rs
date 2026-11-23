@@ -395,6 +395,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         refused["refusal"]["code"], "team-review-pending",
         "{refused}"
     );
+    assert_eq!(refused["refusal"]["audience"], "owner", "{refused}");
     assert!(refused.to_string().contains(PR));
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(

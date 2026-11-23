@@ -471,7 +471,7 @@ impl Engine {
                 let text = match expired_flight {
                     Some(flight) => expired_spent_nudges_text(step.id, &flight.role),
                     None => format!(
-                        "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                        "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
                         step.id
                     ),
                 };

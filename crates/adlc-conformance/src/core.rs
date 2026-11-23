@@ -274,9 +274,13 @@ impl Drop for Serve {
 }
 
 /// True when `reply` is a refusal of contract section 7.2: `ok` is false and
-/// `refusal` holds a non-empty `code`, `message` and `next`.
+/// `refusal` holds a non-empty `code`, `message` and `next`, and an audience.
 pub fn is_refusal(reply: &Value) -> bool {
     reply["ok"] == Value::Bool(false)
+        && matches!(
+            reply["refusal"]["audience"].as_str(),
+            Some("agent" | "owner")
+        )
         && ["code", "message", "next"].iter().all(|k| {
             reply["refusal"][k]
                 .as_str()

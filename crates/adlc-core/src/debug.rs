@@ -26,7 +26,9 @@ pub fn provider(args: &[String], run_id: Option<&str>) -> Result<i32, String> {
         };
         let dir = run.map(|run| state::run_dir(&repo.common_dir, &run.run));
         let spend = dir.as_ref().map(|dir| dir.join("spend.jsonl"));
-        let (reply, mut event) = call.invoke(&config, &provider, spend.as_deref());
+        let (mut reply, mut event) = call.invoke(&config, &provider, spend.as_deref());
+        crate::refusal::Refusal::mark_agent(&mut reply);
+        crate::refusal::Refusal::mark_agent(&mut event["reply"]);
         if let Some(dir) = dir {
             // Match the engine's epoch-millisecond timestamps; its helper is private.
             event["ts"] = json!(
@@ -40,7 +42,15 @@ pub fn provider(args: &[String], run_id: Option<&str>) -> Result<i32, String> {
         }
         Ok(reply)
     })();
-    let reply = result.unwrap_or_else(|message| json!({"ok":false,"refusal":{"code":"provider","message":message,"next":"Fix the named setting or file. Do not repeat a provider call that already completed."}}));
+    let mut reply = result.unwrap_or_else(|message| {
+        crate::refusal::Refusal::new(
+            "provider",
+            message,
+            "Fix the named setting or file. Do not repeat a provider call that already completed.",
+        )
+        .to_json()
+    });
+    crate::refusal::Refusal::mark_agent(&mut reply);
     println!("{reply}");
     Ok(if reply["ok"] == true { 0 } else { 1 })
 }
