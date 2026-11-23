@@ -122,7 +122,18 @@ impl Run {
                 "Document verified answer behavior for callers",
             ],
         );
-        let mut responses = vec![Response::json(
+        let mut responses = Vec::new();
+        if request.is_some() {
+            // Keep the existing signal verdict for the signal judge after the relation question.
+            responses.push(Response::json(
+                200,
+                json!({
+                    "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
+                    "choices":[{"message":{"content":json!({"relation":"unclear"}).to_string()}}]
+                }),
+            ));
+        }
+        responses.push(Response::json(
             200,
             json!({
                 "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
@@ -130,7 +141,7 @@ impl Run {
                     {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
                 ]}).to_string()}}]
             }),
-        )];
+        ));
         responses.extend((0..8).map(|_| {
             Response::json(
                 200,
@@ -221,9 +232,21 @@ impl Run {
             // A named builder gets the brief without a fallback role preamble.
             packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});
         }
-        let reply = serve
+        let mut reply = serve
             .ask(&packet.to_string(), std::time::Duration::from_secs(30))
             .unwrap();
+        if args == ["start"]
+            && reply["questions"][0]["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+        {
+            reply = serve
+                .ask(
+                    &json!({"op":"answer","session":"existing-steps","id":"1","question":reply["questions"][0]["id"],"text":"These commits"}).to_string(),
+                    std::time::Duration::from_secs(30),
+                )
+                .unwrap();
+        }
         if args == ["done"] && support::planning::commit_after_refusal(&self.repo.0, &reply) {
             return self.call(args);
         }

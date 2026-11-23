@@ -148,7 +148,19 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
         &["commit", "-m", "Remove stopped plan", "--", &folder],
     );
 
-    let reply = f.start(Some("Check the earlier work and extend the note"));
+    let mut reply = f.start(Some("Check the earlier work and extend the note"));
+    if reply["questions"][0]["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("existing-work-choice-"))
+    {
+        reply = f
+            .serve
+            .ask(
+                &json!({"id":"answer","op":"answer","session":"holder","question":reply["questions"][0]["id"],"text":"These commits"}).to_string(),
+                Duration::from_secs(30),
+            )
+            .unwrap();
+    }
     assert_eq!(reply["ok"], true, "{reply}");
     let new = reply["run"].as_str().unwrap();
     let st = state::load(&f.repo.common_dir, new).unwrap();

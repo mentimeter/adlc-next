@@ -390,7 +390,7 @@ fn check_paid_existing_work_start(block_archive: bool) {
         judge_completion(json!([{"signal":"behavior-change","verdict":"none","reason":"copy"}])),
         Response::stall(std::time::Duration::from_secs(1)),
     ]);
-    let reply = short_gateway_deadline(&r, &["start", "Edit README.md"]);
+    let reply = short_gateway_deadline(&r, &["start", "Check these commits"]);
     assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
     assert_eq!(
         r.stub.requests().len(),

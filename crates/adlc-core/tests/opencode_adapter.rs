@@ -2336,7 +2336,7 @@ fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit guide.txt"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+            json!({"args":{"action":"start","request":"Check these commits"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
         ],
     ) else {
         return;

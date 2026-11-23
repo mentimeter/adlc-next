@@ -82,6 +82,22 @@ pub(crate) enum ReplyBudget {
     Publication(Duration),
 }
 
+fn unrelated_existing_work() -> Refusal {
+    Refusal::new(
+        "existing-work-unrelated-request",
+        "The request is for different work from the unchecked commits on this branch.",
+        "Move to a new worktree from origin's default branch, then call start with the request there. Leave these commits untouched.",
+    )
+}
+
+fn stale_existing_work_choice() -> Refusal {
+    Refusal::new(
+        "existing-work-choice-stale",
+        "The branch or its unchecked commits changed during the start decision.",
+        "Call start again to check the request against the current commits.",
+    )
+}
+
 fn start_git_timeout() -> Refusal {
     Refusal::new(
         "start-git-timeout",
@@ -175,7 +191,11 @@ impl Engine {
         // Refs are resolved again on every read.
         timing::scope(|| {
             adlc_evidence::reuse_object_reads(|| {
-                let phased = req["op"] == "start"
+                let phased = (req["op"] == "start"
+                    || (req["op"] == "answer"
+                        && req["question"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("existing-work-choice-"))))
                     && req["replyBudget"] == true
                     && req["replyPhases"] == true;
                 let run =
@@ -318,7 +338,7 @@ impl Engine {
             None
         };
         if op == "start" {
-            return self.start(&repo, obj, &session, announce, phased);
+            return self.start(&repo, obj, &session, announce, phased, None);
         }
         if op == "tool-before" {
             return self.tool_before(&repo, obj, &session);
@@ -349,6 +369,67 @@ impl Engine {
                 }
             }
             return crate::confirm::request(&repo, obj, &session);
+        }
+        if op == "next"
+            && obj.get("run").is_none_or(Value::is_null)
+            && !repo.branch.as_deref().is_some_and(|branch| {
+                state::find_run(&repo.common_dir, branch)
+                    .is_some_and(|run| run.status == RunStatus::Open)
+            })
+            && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
+        {
+            return Ok(reply);
+        }
+        if op == "answer"
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+        {
+            if repo.branch.as_deref().is_some_and(|branch| {
+                state::find_run(&repo.common_dir, branch)
+                    .is_some_and(|run| run.status == RunStatus::Open)
+            }) {
+                return Err(Refusal::new(
+                    "run-open",
+                    "This branch now has an open run.",
+                    "Call next to resume it.",
+                ));
+            }
+            if self.table.signal_driven() {
+                crate::statements::require_clean_with_baseline(
+                    &repo,
+                    "start",
+                    (
+                        crate::existing_work::entry::DIRTY_NEXT,
+                        crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                    ),
+                )?;
+            }
+            use crate::existing_work::pending::PendingAnswer;
+            if let Some(answer) = crate::existing_work::pending::take(&repo, &session, obj)? {
+                return match answer {
+                    PendingAnswer::Existing {
+                        start,
+                        work,
+                        branch,
+                    } => {
+                        if repo.branch.as_deref() != Some(&branch) {
+                            return Err(stale_existing_work_choice());
+                        }
+                        self.start(&repo, &start, &session, announce, phased, Some(&work))
+                    }
+                    PendingAnswer::NewWork { work, branch, .. } => {
+                        if repo.branch.as_deref() != Some(&branch)
+                            || crate::existing_work::local::gather(&repo).ok().as_ref()
+                                != Some(&work)
+                        {
+                            return Err(stale_existing_work_choice());
+                        }
+                        Err(unrelated_existing_work())
+                    }
+                };
+            }
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -1000,13 +1081,20 @@ impl Engine {
         session: &str,
         announce: &mut dyn FnMut(ReplyBudget),
         phased: bool,
+        approved_work: Option<&Value>,
     ) -> Result<Value, Refusal> {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
         }
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?;
-        let harness_base_gateway = harness.as_ref().is_some_and(adapter::harness_base_gateway);
+        let harness_base_gateway = if approved_work.is_some() {
+            obj.get("_pendingHarnessBaseGateway")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        } else {
+            harness.as_ref().is_some_and(adapter::harness_base_gateway)
+        };
         let harness = harness.map(|report| report.to_value());
         let request = match obj.get("request") {
             None | Some(Value::Null) => None,
@@ -1089,10 +1177,101 @@ impl Engine {
                 next,
             ));
         }
+        if approved_work.is_none()
+            && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
+        {
+            if request.as_deref() == pending["request"].as_str() {
+                return Ok(pending);
+            }
+            return Err(Refusal::new(
+                "existing-work-choice-pending",
+                "This session already has a pending question about unchecked commits.",
+                "Call next and answer that question, or start the other request in a new session.",
+            ));
+        }
         let clean_next = (
             crate::existing_work::entry::DIRTY_NEXT,
             crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
         );
+        // Decide before the ignore-file repair can commit anything. A refusal or
+        // owner question must leave the branch and its unchecked work alone.
+        let mut screened_work = None;
+        if let Some(text) = request.as_deref() {
+            match crate::existing_work::local::gather(repo) {
+                Ok(work) => {
+                    if self.table.signal_driven() {
+                        crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                    }
+                    let relation = if let Some(approved) = approved_work {
+                        if approved != &work {
+                            return Err(stale_existing_work_choice());
+                        }
+                        crate::existing_work::relation::Relation::Related
+                    } else {
+                        crate::existing_work::relation::classify(
+                            repo, text, &work, announce, phased,
+                        )?
+                    };
+                    if git::discover(&repo.top)?.branch != repo.branch
+                        || crate::existing_work::local::gather(repo).ok().as_ref() != Some(&work)
+                    {
+                        return Err(stale_existing_work_choice());
+                    }
+                    if state::find_run(&repo.common_dir, branch)
+                        .is_some_and(|run| run.status == RunStatus::Open)
+                    {
+                        return Err(Refusal::new(
+                            "run-open",
+                            format!("Branch `{branch}` already has an open run."),
+                            "Call next to resume it.",
+                        ));
+                    }
+                    match relation {
+                        crate::existing_work::relation::Relation::Related => {
+                            screened_work = Some(work);
+                        }
+                        crate::existing_work::relation::Relation::Unrelated => {
+                            return Err(unrelated_existing_work());
+                        }
+                        crate::existing_work::relation::Relation::Unclear => {
+                            if self.eval.is_some() {
+                                return Err(Refusal::new(
+                                    "eval-existing-work-unclear",
+                                    "The eval request cannot be matched to the unchecked commits.",
+                                    "Use an unambiguous request or start on a branch without unchecked commits.",
+                                ));
+                            }
+                            let mut start = Map::new();
+                            start.insert("request".into(), json!(text));
+                            start.insert("capabilities".into(), json!(capabilities));
+                            if let Some(harness) = &harness {
+                                start.insert("harness".into(), harness.clone());
+                            }
+                            start.insert(
+                                "_pendingHarnessBaseGateway".into(),
+                                json!(harness_base_gateway),
+                            );
+                            return crate::existing_work::pending::ask(
+                                repo, session, &start, &work,
+                            );
+                        }
+                    }
+                }
+                Err(_) if approved_work.is_some() => return Err(stale_existing_work_choice()),
+                Err(error)
+                    if matches!(
+                        error.code,
+                        "no-existing-work"
+                            | "existing-work-has-ticket"
+                            | "existing-work-no-base"
+                            | "existing-work-many-bases"
+                            | "existing-work-on-default-branch"
+                    ) => {}
+                Err(error) => return Err(error),
+            }
+        } else if approved_work.is_some() {
+            return Err(stale_existing_work_choice());
+        }
         let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)?;
         let report_repair = |mut refusal: Refusal| {
             if let Some(notice) = &repair_notice {
@@ -1131,6 +1310,40 @@ impl Engine {
             }
             Err(error) => return Err(report_repair(error)),
         };
+        if request.is_some() && screened_work.is_some() && existing_work.is_none() {
+            return Err(report_repair(stale_existing_work_choice()));
+        }
+        if request.is_some()
+            && let Some(work) = &existing_work
+        {
+            let Some(screened) = &screened_work else {
+                return Err(report_repair(stale_existing_work_choice()));
+            };
+            let same_work = if repair_notice.is_none() {
+                screened == work
+            } else {
+                let old = screened["head"].as_str().unwrap_or("");
+                let new = work["head"].as_str().unwrap_or("");
+                screened["base"] == work["base"]
+                    && crate::existing_work::local::read(
+                        &repo.top,
+                        &["rev-list", "--count", &format!("{old}..{new}")],
+                    )? == "1"
+                    && crate::existing_work::local::read(
+                        &repo.top,
+                        &["diff", "--name-only", old, new, "--"],
+                    )? == ".gitignore"
+                    && crate::existing_work::local::output(
+                        &repo.top,
+                        &["merge-base", "--is-ancestor", old, new],
+                    )?
+                    .status
+                    .success()
+            };
+            if !same_work {
+                return Err(report_repair(stale_existing_work_choice()));
+            }
+        }
         if request.is_some()
             && let Some(work) = &mut existing_work
         {

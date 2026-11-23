@@ -1,0 +1,671 @@
+//! Starting on unchecked commits with a request that may describe other work.
+mod support;
+
+use adlc_conformance::core::{Serve, is_refusal};
+use adlc_models::stub::{Response, Stub};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+const SESSION: &str = "request-owner";
+const QUESTION_PREFIX: &str = "existing-work-choice-";
+const AMBIGUOUS: &str = "Add a payment retry";
+
+fn question_id(packet: &Value) -> String {
+    let id = packet["questions"][0]["id"].as_str().expect("question id");
+    assert!(
+        id.strip_prefix(QUESTION_PREFIX)
+            .is_some_and(|suffix| !suffix.is_empty()),
+        "{packet}"
+    );
+    id.to_owned()
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Snapshot {
+    head: String,
+    tree: String,
+    commits: String,
+    status: String,
+    origin_head: String,
+}
+
+struct Fixture {
+    repo: PathBuf,
+    serve: Option<Serve>,
+    base: String,
+    head: String,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let repo = support::scratch_repo(label);
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        )
+        .unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "Base"]);
+        let base = git(&repo, &["rev-parse", "HEAD"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&repo, &["checkout", "-b", "topic"]);
+        std::fs::write(repo.join("invoices.txt"), "Synthetic invoice export\n").unwrap();
+        git(&repo, &["add", "invoices.txt"]);
+        git(&repo, &["commit", "-m", "Add invoice export"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+
+        // Serve clears inherited provider variables. Use private settings and no
+        // remote URL, so neither personal judge configuration nor a host read can
+        // reach a live service.
+        let personal = repo.join(".git/personal");
+        std::fs::create_dir_all(&personal).unwrap();
+        let settings = personal.join("settings.json");
+        std::fs::write(&settings, "{}\n").unwrap();
+        let empty_git_config = personal.join("gitconfig");
+        std::fs::write(&empty_git_config, "").unwrap();
+        let serve = Self::serve(&repo, &[]);
+        Self {
+            repo,
+            serve: Some(serve),
+            base,
+            head,
+        }
+    }
+
+    fn serve(repo: &Path, extra: &[(&str, &str)]) -> Serve {
+        let personal = repo.join(".git/personal");
+        let settings = personal.join("settings.json");
+        let git_config = personal.join("gitconfig");
+        let mut env = vec![
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("HOME", personal.to_str().unwrap()),
+            ("USERPROFILE", personal.to_str().unwrap()),
+            ("XDG_CONFIG_HOME", personal.to_str().unwrap()),
+            ("GIT_CONFIG_GLOBAL", git_config.to_str().unwrap()),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", ""),
+        ];
+        env.extend_from_slice(extra);
+        Serve::start_with_env(Path::new(support::BIN), repo, &env).unwrap()
+    }
+
+    fn restart(&mut self, extra: &[(&str, &str)]) {
+        drop(self.serve.take());
+        self.serve = Some(Self::serve(&self.repo, extra));
+    }
+
+    fn ask_from(&mut self, session: &str, op: &str, mut extra: Value) -> Value {
+        extra["id"] = json!("1");
+        extra["session"] = json!(session);
+        extra["op"] = json!(op);
+        self.serve
+            .as_mut()
+            .unwrap()
+            .ask(&extra.to_string(), Duration::from_secs(30))
+            .unwrap()
+    }
+
+    fn ask(&mut self, op: &str, extra: Value) -> Value {
+        self.ask_from(SESSION, op, extra)
+    }
+
+    fn start_ambiguous(&mut self) -> Value {
+        let packet = self.ask("start", json!({"request": AMBIGUOUS}));
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert!(packet["run"].is_null(), "{packet}");
+        let questions = packet["questions"].as_array().expect("one question");
+        assert_eq!(questions.len(), 1, "{packet}");
+        question_id(&packet);
+        assert_eq!(
+            questions[0]["options"],
+            json!(["These commits", "New work"])
+        );
+        self.assert_no_run();
+        packet
+    }
+
+    fn answer(&mut self, question: &str, text: &str) -> Value {
+        self.ask("answer", json!({"question": question, "text": text}))
+    }
+
+    fn assert_no_run(&self) {
+        let runs = self.repo.join(".git/adlc-next/runs");
+        if runs.exists() {
+            assert_eq!(std::fs::read_dir(runs).unwrap().count(), 0);
+        }
+    }
+
+    fn state(&self, run: &str) -> Value {
+        let path = self
+            .repo
+            .join(".git/adlc-next/runs")
+            .join(run)
+            .join("state.json");
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            head: git(&self.repo, &["rev-parse", "HEAD"]),
+            tree: git(&self.repo, &["rev-parse", "HEAD^{tree}"]),
+            commits: git(&self.repo, &["rev-list", "--parents", "HEAD"]),
+            status: git(
+                &self.repo,
+                &["status", "--porcelain=v1", "--untracked-files=all"],
+            ),
+            origin_head: git(&self.repo, &["rev-parse", "refs/remotes/origin/HEAD"]),
+        }
+    }
+
+    fn assert_existing_run(&self, packet: &Value, request: &str) -> String {
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert_eq!(packet["step"], "plan", "{packet}");
+        let run = packet["run"].as_str().expect("run id").to_owned();
+        let state = self.state(&run);
+        assert_eq!(state["request"], request, "{state}");
+        assert_eq!(state["existingWork"]["base"], self.base, "{state}");
+        assert_eq!(state["existingWork"]["head"], self.head, "{state}");
+        assert_eq!(state["existingWork"]["commitCount"], 1, "{state}");
+        assert_eq!(
+            state["existingWork"]["intent"]["source"], "request",
+            "{state}"
+        );
+        run
+    }
+}
+
+fn assert_no_relation_question(packet: &Value) {
+    assert!(
+        packet["questions"]
+            .as_array()
+            .is_none_or(|questions| questions.iter().all(|q| {
+                q["id"]
+                    .as_str()
+                    .is_none_or(|id| !id.starts_with(QUESTION_PREFIX))
+            })),
+        "{packet}"
+    );
+}
+
+fn system_one_response(answers: Value) -> Response {
+    Response::json(
+        200,
+        json!({
+            "id": "fixture-id",
+            "model": "acme/endpoint",
+            "provider": "fixture",
+            "answers": answers,
+            "usage": {"input_tokens": 17, "output_tokens": 3}
+        }),
+    )
+}
+
+fn start_with_judge(f: &mut Fixture, judge: &Stub, planning_only: bool) {
+    let url = judge.url();
+    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
+    let mut env = vec![
+        ("ADLC_JUDGE_URL", url.as_str()),
+        ("ADLC_JUDGE_API_KEY", key.as_str()),
+    ];
+    // The planning fixture isolates relation judging from later signal judging.
+    if planning_only {
+        env.push(("ADLC_NEXT_STEP_TABLE", "planning"));
+    }
+    f.restart(&env);
+}
+
+fn assert_relation_call(judge: &Stub, request: &str) {
+    let calls = judge.requests();
+    let relation_calls: Vec<_> = calls
+        .iter()
+        .filter_map(|call| {
+            let body: Value = serde_json::from_str(&call.body).unwrap();
+            (body["questions"]["related"].is_object() && body["questions"]["unrelated"].is_object())
+                .then_some((call, body))
+        })
+        .collect();
+    assert_eq!(relation_calls.len(), 1, "expected one relation judge call");
+    let (call, body) = &relation_calls[0];
+    assert_eq!(call.path, "/v1/systemone");
+    let state = body["state"].as_str().unwrap();
+    for part in [request, "Add invoice export", "invoices.txt"] {
+        assert!(state.contains(part), "{part}: {state}");
+    }
+}
+
+#[test]
+fn system_one_related_starts_existing_work_after_one_judge_call() {
+    let request = "Document the invoice export format";
+    let judge = Stub::start(vec![system_one_response(json!({
+        "related": {"type":"noul", "noul":0.95},
+        "unrelated": {"type":"noul", "noul":0.05}
+    }))]);
+    let mut f = Fixture::new("relation-judge-related");
+    start_with_judge(&mut f, &judge, true);
+
+    let packet = f.ask("start", json!({"request": request}));
+    f.assert_existing_run(&packet, request);
+    assert_no_relation_question(&packet);
+    assert_eq!(judge.requests().len(), 1);
+    assert_relation_call(&judge, request);
+}
+
+#[test]
+fn system_one_related_also_starts_in_the_builtin_workflow() {
+    let request = "Document the invoice export format";
+    let judge = Stub::start(vec![
+        system_one_response(json!({
+            "related": {"type":"noul", "noul":0.95},
+            "unrelated": {"type":"noul", "noul":0.05}
+        })),
+        // The built-in workflow separately judges the request's signals.
+        system_one_response(json!({
+            "s0": {"type":"noul", "noul":0.1},
+            "s1": {"type":"noul", "noul":0.1}
+        })),
+    ]);
+    let mut f = Fixture::new("relation-judge-builtin");
+    start_with_judge(&mut f, &judge, false);
+
+    let packet = f.ask("start", json!({"request": request}));
+    f.assert_existing_run(&packet, request);
+    assert_no_relation_question(&packet);
+    assert_relation_call(&judge, request);
+}
+
+#[test]
+fn system_one_unrelated_refuses_after_one_judge_call_without_git_changes() {
+    let request = "Add a payment retry";
+    let judge = Stub::start(vec![system_one_response(json!({
+        "related": {"type":"noul", "noul":0.05},
+        "unrelated": {"type":"noul", "noul":0.95}
+    }))]);
+    let mut f = Fixture::new("relation-judge-unrelated");
+    start_with_judge(&mut f, &judge, false);
+    let before = f.snapshot();
+
+    let packet = f.ask("start", json!({"request": request}));
+    assert!(is_refusal(&packet), "{packet}");
+    assert_eq!(
+        packet["refusal"]["code"], "existing-work-unrelated-request",
+        "{packet}"
+    );
+    assert!(packet["run"].is_null(), "{packet}");
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), before);
+    assert_eq!(judge.requests().len(), 1);
+    assert_relation_call(&judge, request);
+}
+
+#[test]
+fn malformed_or_failed_system_one_reply_asks_the_owner() {
+    let malformed = system_one_response(json!({
+        "related": {"type":"noul", "noul":1.4},
+        "unrelated": {"type":"noul", "noul":0.05}
+    }));
+    let failed = Response::text(503, "Synthetic judge unavailable".into());
+    for response in [malformed, failed] {
+        let judge = Stub::start(vec![response]);
+        let mut f = Fixture::new("relation-judge-unclear");
+        start_with_judge(&mut f, &judge, false);
+        let before = f.snapshot();
+        let packet = f.start_ambiguous();
+        assert_eq!(f.snapshot(), before);
+        assert_eq!(judge.requests().len(), 1);
+        assert_relation_call(&judge, AMBIGUOUS);
+        let next = f.ask("next", json!({}));
+        assert_eq!(next["questions"], packet["questions"], "{next}");
+        f.assert_no_run();
+        assert_eq!(judge.requests().len(), 1);
+    }
+}
+
+#[test]
+fn explicit_these_commits_request_starts_existing_work_with_request_intent() {
+    let mut f = Fixture::new("relation-explicit");
+    let request = "Check these commits";
+    let packet = f.ask("start", json!({"request": request}));
+    let run = f.assert_existing_run(&packet, request);
+    assert_no_relation_question(&packet);
+    let done = f.ask("done", json!({}));
+    assert_eq!(done["ok"], true, "{done}");
+    assert_no_relation_question(&done);
+    assert_eq!(f.state(&run)["existingWork"]["intent"]["source"], "request");
+}
+
+#[test]
+fn ambiguous_request_can_select_these_commits_once() {
+    let mut f = Fixture::new("relation-existing");
+    let before = f.snapshot();
+    let question = question_id(&f.start_ambiguous());
+    assert_eq!(f.snapshot(), before);
+
+    let packet = f.answer(&question, "These commits");
+    let run = f.assert_existing_run(&packet, AMBIGUOUS);
+    assert_no_relation_question(&packet);
+    let next = f.ask("next", json!({}));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_no_relation_question(&next);
+    let replay = f.answer(&question, "These commits");
+    assert!(is_refusal(&replay), "{replay}");
+    assert_eq!(f.state(&run)["request"], AMBIGUOUS);
+    assert_eq!(f.state(&run)["existingWork"]["head"], f.head);
+}
+
+#[test]
+fn ambiguous_request_can_select_new_work_without_touching_the_branch() {
+    let mut f = Fixture::new("relation-new");
+    let before = f.snapshot();
+    let question = question_id(&f.start_ambiguous());
+    let packet = f.answer(&question, "New work");
+    assert!(is_refusal(&packet), "{packet}");
+    assert_eq!(
+        packet["refusal"]["code"], "existing-work-unrelated-request",
+        "{packet}"
+    );
+    let next = packet["refusal"]["next"].as_str().unwrap().to_lowercase();
+    assert!(next.contains("worktree"), "{packet}");
+    assert!(
+        next.contains("origin") && next.contains("default"),
+        "{packet}"
+    );
+    assert!(packet["run"].is_null(), "{packet}");
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), before);
+
+    let replay = f.answer(&question, "These commits");
+    assert!(is_refusal(&replay), "{replay}");
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), before);
+}
+
+#[test]
+fn delayed_answer_cannot_settle_a_later_question() {
+    let mut f = Fixture::new("relation-delayed-answer");
+    let before = f.snapshot();
+    let first = question_id(&f.start_ambiguous());
+    let declined = f.answer(&first, "New work");
+    assert_eq!(
+        declined["refusal"]["code"], "existing-work-unrelated-request",
+        "{declined}"
+    );
+    f.assert_no_run();
+
+    let second_packet = f.start_ambiguous();
+    let second = question_id(&second_packet);
+    assert_ne!(first, second, "{second_packet}");
+    for text in ["These commits", "New work"] {
+        let delayed = f.answer(&first, text);
+        assert!(is_refusal(&delayed), "{delayed}");
+        assert_eq!(delayed["refusal"]["code"], "unknown-question", "{delayed}");
+        f.assert_no_run();
+        assert_eq!(f.snapshot(), before);
+        let current = f.ask("next", json!({}));
+        assert_eq!(current["ok"], true, "{current}");
+        assert_eq!(
+            current["questions"], second_packet["questions"],
+            "{current}"
+        );
+    }
+
+    let started = f.answer(&second, "These commits");
+    f.assert_existing_run(&started, AMBIGUOUS);
+    assert_no_relation_question(&started);
+}
+
+#[test]
+fn wrong_session_and_invalid_answer_cannot_consume_the_question() {
+    let mut f = Fixture::new("relation-invalid");
+    let before = f.snapshot();
+    let question = question_id(&f.start_ambiguous());
+    let wrong_session = f.ask_from(
+        "different-session",
+        "answer",
+        json!({"question": &question, "text": "These commits"}),
+    );
+    assert!(is_refusal(&wrong_session), "{wrong_session}");
+    f.assert_no_run();
+    for text in ["", "both", "something else"] {
+        let invalid = f.answer(&question, text);
+        assert!(is_refusal(&invalid), "{invalid}");
+        f.assert_no_run();
+    }
+    assert_eq!(f.snapshot(), before);
+    let packet = f.answer(&question, "These commits");
+    f.assert_existing_run(&packet, AMBIGUOUS);
+    assert_no_relation_question(&packet);
+}
+
+#[test]
+fn answer_cannot_adopt_a_changed_head() {
+    let mut f = Fixture::new("relation-head-moved");
+    let question = question_id(&f.start_ambiguous());
+    std::fs::write(f.repo.join("later.txt"), "A later synthetic change\n").unwrap();
+    git(&f.repo, &["add", "later.txt"]);
+    git(&f.repo, &["commit", "-m", "Later change"]);
+    let moved = f.snapshot();
+    assert_ne!(moved.head, f.head);
+
+    let packet = f.answer(&question, "These commits");
+    assert!(is_refusal(&packet), "{packet}");
+    assert!(packet["run"].is_null(), "{packet}");
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), moved);
+}
+
+#[test]
+fn answer_cannot_use_a_stale_base_snapshot() {
+    let mut f = Fixture::new("relation-base-moved");
+    let question = question_id(&f.start_ambiguous());
+    git(
+        &f.repo,
+        &["update-ref", "refs/remotes/origin/main", &f.head],
+    );
+    let moved = f.snapshot();
+    assert_ne!(moved.origin_head, f.base);
+
+    let packet = f.answer(&question, "These commits");
+    assert!(is_refusal(&packet), "{packet}");
+    assert!(packet["run"].is_null(), "{packet}");
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), moved);
+}
+
+#[test]
+fn pending_next_survives_a_serve_restart_without_calling_the_judge_again() {
+    let mut f = Fixture::new("relation-pending-restart");
+    let judge = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "id": "fixture-id",
+            "model": "acme/endpoint",
+            "provider": "fixture",
+            "answers": {
+                "related": {"type": "noul", "noul": 0.5},
+                "unrelated": {"type": "noul", "noul": 0.5}
+            },
+            "usage": {"input_tokens": 17, "output_tokens": 3}
+        }),
+    )]);
+    let url = judge.url();
+    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
+    let env = [
+        ("ADLC_JUDGE_URL", url.as_str()),
+        ("ADLC_JUDGE_API_KEY", key.as_str()),
+    ];
+    f.restart(&env);
+    let before = f.snapshot();
+    let first = f.start_ambiguous();
+    let question = question_id(&first);
+    assert_eq!(judge.requests().len(), 1);
+
+    let repeated = f.ask("start", json!({"request": AMBIGUOUS}));
+    assert_eq!(repeated["questions"], first["questions"], "{repeated}");
+    assert_eq!(judge.requests().len(), 1);
+
+    let next = f.ask("next", json!({}));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["questions"], first["questions"], "{next}");
+    assert_eq!(next["request"], first["request"], "{next}");
+    assert_eq!(next["existingWork"], first["existingWork"], "{next}");
+    f.assert_no_run();
+    assert_eq!(judge.requests().len(), 1);
+
+    f.restart(&env);
+    let resumed = f.ask("next", json!({}));
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["questions"], first["questions"], "{resumed}");
+    assert_eq!(resumed["request"], first["request"], "{resumed}");
+    assert_eq!(resumed["existingWork"], first["existingWork"], "{resumed}");
+    f.assert_no_run();
+    assert_eq!(judge.requests().len(), 1);
+
+    let declined = f.answer(&question, "New work");
+    assert_eq!(
+        declined["refusal"]["code"], "existing-work-unrelated-request",
+        "{declined}"
+    );
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), before);
+    assert_eq!(judge.requests().len(), 1);
+}
+
+#[test]
+fn ignored_run_documents_are_not_repaired_for_ambiguous_or_unrelated_work() {
+    for request in [AMBIGUOUS, "New unrelated work"] {
+        let mut f = Fixture::new("relation-ignore-repair");
+        let ignore = ".adlc/*\n";
+        std::fs::write(f.repo.join(".gitignore"), ignore).unwrap();
+        git(&f.repo, &["add", ".gitignore"]);
+        git(&f.repo, &["commit", "-m", "Ignore run documents"]);
+        assert_eq!(
+            git(
+                &f.repo,
+                &["check-ignore", ".adlc/changes/probe/ticket.json"]
+            ),
+            ".adlc/changes/probe/ticket.json"
+        );
+        let before = f.snapshot();
+        let packet = f.ask("start", json!({"request": request}));
+        if request == AMBIGUOUS {
+            assert_eq!(packet["ok"], true, "{packet}");
+            let question = question_id(&packet);
+            assert!(packet["run"].is_null(), "{packet}");
+            f.assert_no_run();
+            assert_eq!(f.snapshot(), before);
+            assert_eq!(
+                std::fs::read_to_string(f.repo.join(".gitignore")).unwrap(),
+                ignore
+            );
+            let declined = f.answer(&question, "New work");
+            assert_eq!(
+                declined["refusal"]["code"], "existing-work-unrelated-request",
+                "{declined}"
+            );
+        } else {
+            assert_eq!(
+                packet["refusal"]["code"], "existing-work-unrelated-request",
+                "{packet}"
+            );
+        }
+        f.assert_no_run();
+        assert_eq!(f.snapshot(), before);
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join(".gitignore")).unwrap(),
+            ignore
+        );
+    }
+}
+
+#[test]
+fn changing_branch_while_the_question_is_pending_never_starts_a_run() {
+    for choice in ["These commits", "New work"] {
+        let mut f = Fixture::new("relation-branch-moved");
+        let question = question_id(&f.start_ambiguous());
+        git(&f.repo, &["checkout", "-b", "other"]);
+        let moved = f.snapshot();
+        assert_eq!(moved.head, f.head);
+        let packet = f.answer(&question, choice);
+        assert!(is_refusal(&packet), "{packet}");
+        assert!(packet["run"].is_null(), "{packet}");
+        f.assert_no_run();
+        assert_eq!(f.snapshot(), moved);
+        assert_eq!(git(&f.repo, &["branch", "--show-current"]), "other");
+    }
+}
+
+#[test]
+fn a_dirty_tree_while_the_question_is_pending_never_starts_a_run() {
+    for choice in ["These commits", "New work"] {
+        let mut f = Fixture::new("relation-dirty");
+        let question = question_id(&f.start_ambiguous());
+        let content = "Uncommitted synthetic change\n";
+        std::fs::write(f.repo.join("invoices.txt"), content).unwrap();
+        std::fs::write(f.repo.join("local.txt"), "Untracked synthetic note\n").unwrap();
+        let dirty = f.snapshot();
+        assert!(!dirty.status.is_empty());
+        let packet = f.answer(&question, choice);
+        assert!(is_refusal(&packet), "{packet}");
+        assert!(packet["run"].is_null(), "{packet}");
+        f.assert_no_run();
+        assert_eq!(f.snapshot(), dirty);
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join("invoices.txt")).unwrap(),
+            content
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join("local.txt")).unwrap(),
+            "Untracked synthetic note\n"
+        );
+    }
+}
+
+#[test]
+fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
+    let mut f = Fixture::new("relation-run-open");
+    let question = question_id(&f.start_ambiguous());
+    let opened = f.ask_from(
+        "another-session",
+        "start",
+        json!({"request": "Check these commits"}),
+    );
+    let run = f.assert_existing_run(&opened, "Check these commits");
+    let original = f.state(&run);
+    let before = f.snapshot();
+
+    let packet = f.answer(&question, "These commits");
+    assert!(is_refusal(&packet), "{packet}");
+    let runs = f.repo.join(".git/adlc-next/runs");
+    assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
+    assert_eq!(f.state(&run), original);
+    assert_eq!(f.snapshot(), before);
+}

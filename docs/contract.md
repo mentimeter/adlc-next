@@ -96,8 +96,8 @@ published JSON Schema.
 
 A run for existing work uses `request.source.kind: "existing-work"`.
 
-- With `start <request>`, the core keeps the owner's request and selects intent source `request`. It asks no intent
-  question.
+- With `start <request>`, the core first checks whether the request is about the commits (§7.2). For related work,
+  it keeps the owner's request and selects intent source `request`. It asks no later intent question.
 - Without a request, the core writes this request text: "Check the `<N>` commits on this branch that no run has
   checked."
 - `D1` is reserved for the intent answer, with `specSection: "Intent"`. Planner questions start at `D2`.
@@ -2007,7 +2007,7 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 
 Existing work is a qualifying branch with commits that no run has checked. On such a branch:
 
-- `/adlc-next <request>` starts a run for the existing work, with the request as intent.
+- `/adlc-next <request>` checks whether the request is about the existing work before it starts a run (§7.2).
 - `/adlc-next` with no text starts a run for the existing work. When the branch has no run, the `command` reply tells
   the agent to call `start` with no request, then follow each packet.
 
@@ -2625,8 +2625,9 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive or blocked resume. The request never acts. |
 
-When qualifying unchecked commits exist, `start <request>` selects existing work with intent source `request`. Its
-reply then holds `plan` and an instruction to call `done`. Otherwise `start <request>` begins a normal run.
+When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
+related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
+is unclear, the core asks the owner. Otherwise `start <request>` begins a normal run.
 
 Two more verbs read state:
 
@@ -2748,7 +2749,9 @@ this margin.
 
 For `start`:
 
-- `start` allows for two judgments: one for the request and one for an existing diff. They share one deadline.
+- `start` allows for two signal judgments: one for the request and one for an existing diff. They share one deadline.
+- A request-to-commit relation judgment can run before them. It gets its own window, capped at 180 s. A phased start
+  sends a new Git frame after that judgment.
 - The deadline allows for one catalogue lookup, a preferred attempt and the resolved fallback. For a pin, it allows
   one call only.
 - `start` caps that deadline at 180 s. This limits how long tool hooks wait behind it. Then `start` adds 10 s for
@@ -2779,6 +2782,7 @@ refusal and cleanup.
 | Issue | Only when `start` fetches a named issue, before `gh` | 25 s | 20 s |
 | Git reads after the issue | Only when `start` fetches a named issue | 20 s | 15 s |
 | Judge | Only when a judge runs | Judge window plus 10 s | Judge window plus 5 s |
+| Git reads after a relation judgment | Only after that judgment | 20 s | 15 s |
 
 - Reads disable optional Git locks.
 - A timeout refuses `start-git-timeout`. The refusal names the step and the limit. It asks for `git status` and
@@ -3094,12 +3098,30 @@ The core cleans the text in this order:
 
 An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
 
-With non-blank text, a successful entry decision also selects existing work.
+With non-blank text and a successful entry decision, the core checks whether the request is about those commits.
 
-- The owner's words are the intent.
-- The five-word rule (see intent below) does not apply, and there is no intent question.
-- The owner read still happens on the first `done` of `plan`.
-- The planner may plan extra work that the request asks for (§4).
+- **Related:** Select existing work. The owner's words are the intent. The five-word rule (see intent below) does not
+  apply, and there is no later intent question. The owner read still happens on the first `done` of `plan`. The planner
+  may plan extra work that the request asks for (§4).
+- **Unrelated:** Refuse without creating a run. Tell the agent to move to a new worktree from origin's default branch
+  and start there. Do not change the commits.
+- **Unclear:** Ask the owner once whether the request is for these commits or new work. The answer selects the matching
+  path above.
+
+The core recognizes explicit directions about these commits or new, unrelated work. For other requests it asks the
+configured judge using the request, commit subjects and changed paths. It treats those inputs as data. Missing, partial
+or unusable context, a missing judge or an unusable judgment leaves the relation unclear.
+
+A relation judgment records paid usage under `adlc-next/relation-spend/` in the Git common directory. That usage is
+not in a run's usage total. If the core cannot save a billed reply, it refuses and tells the agent not to repeat the
+call before reconciling usage.
+
+The check happens before a run folder, evidence or an ignore-file repair commit is created. The question is not a run.
+The core binds it to the session, worktree, branch, request and committed work. `next` or a repeated start with the same
+request returns it again in that session, without a new judgment. A different start in that session waits for the
+pending answer. The core refuses an answer if the branch or committed work changed, or if a run opened on the branch. Each question has
+a new id, so an old answer cannot settle a later question. In eval mode, an unclear relation refuses without asking a
+person.
 
 `start <request>` falls back to a normal run for any of these entry results:
 
@@ -3125,13 +3147,15 @@ When the net diff from the merge-base holds only setup changes, the branch has n
 every commit ahead in the run, setup commits included. A normal run measures from its starting HEAD, so it does not
 review earlier setup commits.
 
-With no run, `next` still refuses `no-run`. When the branch qualifies, the refusal names the unchecked commit count.
+With no run and no pending request question, `next` still refuses `no-run`. When the branch qualifies, the refusal
+names the unchecked commit count.
 
 - On a clean tree, the next action is "Call start with no request." The agent follows that next action.
 - On a dirty tree, the message also names the uncommitted files. The next action is the start refusal's text below,
   and ends with "Then call start with no request." It does not suggest a request.
 
-The entry decision reads local git only. Normal signal judgments and ref publication still apply.
+The entry decision reads local Git only. The request-to-commit check can use the judge. Normal signal judgments and ref
+publication still apply.
 
 #### Existing work: entry refusals
 
