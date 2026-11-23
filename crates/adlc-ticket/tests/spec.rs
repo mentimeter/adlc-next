@@ -39,6 +39,28 @@ fn good_spec_passes() {
 }
 
 #[test]
+fn check_lines_accept_plain_and_bulleted_forms() {
+    for (first, second) in [
+        ("Check 1: `cargo test`", "Check 2: `cargo test`"),
+        ("- Check 1: `cargo test`", "- Check 2: `cargo test`"),
+        ("Check 1: `cargo test`", "- Check 2: `cargo test`"),
+    ] {
+        let text = fixture("good")
+            .replace("Check 1: `cargo test`", first)
+            .replace("Check 2: `cargo test`", second);
+        let spec = spec::parse(&text).unwrap();
+        let checks = spec.checks();
+        assert_eq!(checks.len(), 2, "{first}, {second}: {checks:?}");
+        assert_eq!((checks[0].number, checks[0].line), (1, 30));
+        assert_eq!((checks[1].number, checks[1].line), (2, 31));
+        assert_eq!(checks[0].command, "cargo test");
+        assert_eq!(checks[1].command, "cargo test");
+        let problems = spec.check(&lookup(Path::new(".")));
+        assert!(problems.is_empty(), "{first}, {second}: {problems:?}");
+    }
+}
+
+#[test]
 fn invalid_decision_section_suggests_changed_tests() {
     let top = scratch();
     let ticket: serde_json::Value =
