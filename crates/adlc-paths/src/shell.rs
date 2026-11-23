@@ -2270,9 +2270,6 @@ fn planning_git_read(words: &[Word]) -> bool {
     }
     for word in &args[1..] {
         let text = word.text.as_str();
-        if text == "--" {
-            break;
-        }
         if let Some(option) = text.strip_prefix("--") {
             let name = option.split('=').next().unwrap_or(option);
             if !name.is_empty()

@@ -167,6 +167,7 @@ fn planning_git_reads_keep_program_and_directory_guards() {
             "git -C .adlc/changes/T-x status",
             "git grep -Ohelper pattern",
             "git grep -nOhelper pattern",
+            "git grep -e -- -Ohelper pattern",
             "git grep --open-files-in-pager=helper pattern",
             "git grep --open-files=helper pattern",
             "git worktree list --help",
