@@ -43,6 +43,7 @@ fn done_refuses_committed_untracked_and_ignored_extras_then_can_resume() {
     assert_eq!(next["step"], "plan", "{next}");
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["refusal"]["code"], "plan-extra-files", "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
     let message = reply["refusal"]["message"].as_str().unwrap();
     for name in [
         "ignored-dir/nested/ignored.txt",

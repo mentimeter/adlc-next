@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 pub fn question(count: &Value) -> String {
     format!(
-        "This branch already has {count} commits that no run has checked. Their messages and the pull request do not say what the work was for. What was it for? Reply `stop` to leave these commits alone."
+        "This branch already has {count} commits that no run has checked.\nTheir messages and the pull request do not say what the work was for.\nWhat was it for? Reply `stop` to leave these commits alone."
     )
 }
 fn io_error(error: impl std::fmt::Display) -> Refusal {

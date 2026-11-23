@@ -170,6 +170,7 @@ fn start_does_not_repair_or_commit_dirty_work() {
             let mut serve = repo.serve(table);
             let reply = ask(&mut serve, "start");
             assert_refusal(&reply, "uncommitted-changes");
+            assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
             assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
             assert_eq!(repo.git(&["status", "--porcelain"]), status);
             assert_eq!(std::fs::read(repo.0.join(".gitignore")).unwrap(), ignore);
@@ -1136,7 +1137,8 @@ fn refusal_cause_is_logged_and_the_reply_is_unchanged() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, ["code", "message", "next"]);
+    assert_eq!(keys, ["audience", "code", "message", "next"]);
+    assert_eq!(reply["refusal"]["audience"], "agent");
     let log = model.log(&run);
     assert_eq!(log.last().unwrap()["cause"], "unclassified");
     let reply = model.one(Call::send_with("done", json!({"step":"stub-three"})));
@@ -1804,7 +1806,35 @@ fn flail_counter_hands_over_to_owner() {
     assert_eq!(status["flail"], json!({ "count": 3, "limit": 3 }));
     assert!(status["handover"].is_string(), "{status}");
 
-    assert_refusal(&model.one(Call::send("done")), "waiting-for-owner");
+    let waiting = model.one(Call::send("done"));
+    assert_refusal(&waiting, "waiting-for-owner");
+    assert_eq!(waiting["refusal"]["audience"], "agent", "{waiting}");
+}
+
+#[test]
+fn answer_uses_reply_when_text_is_missing() {
+    let mut model = Model::new("lifecycle-answer-reply");
+    let run = start(&mut model);
+    for _ in 0..3 {
+        model.one(Call::send("done"));
+    }
+    for text in [Value::Null, json!(["retry"])] {
+        let invalid = model.one(Call::send_with(
+            "answer",
+            json!({ "question": "handover-stub-one", "text": text, "reply": "retry" }),
+        ));
+        assert_refusal(&invalid, "bad-request");
+    }
+    let answer = model.one(Call::send_with(
+        "answer",
+        json!({ "question": "handover-stub-one", "reply": "retry" }),
+    ));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["answers"][0]["text"], "retry", "{state}");
 }
 
 #[test]

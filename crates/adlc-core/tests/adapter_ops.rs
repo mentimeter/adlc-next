@@ -1242,7 +1242,7 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert_eq!(state.questions[0].id, "handover-plan");
     assert_eq!(
         state.questions[0].text,
-        "The agent ended its turn at step `plan` after 3 reminders without calling done. Reply retry to give the agent 3 more reminders, or stop to end the run."
+        "The agent ended its turn at step `plan` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
     );
     assert_eq!(state.questions[0].options, ["retry", "stop"]);
     assert!(state.flail.is_empty());

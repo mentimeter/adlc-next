@@ -904,6 +904,28 @@ fn a_numbered_answer_records_the_option_and_keeps_the_owner_words() {
 }
 
 #[test]
+fn reply_only_resolves_a_numbered_planner_answer() {
+    let (mut model, run) = start("planning-reply-only-number");
+    option_questions(&mut model, &run, two_formats());
+    let result = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","reply":"2"}),
+    ));
+    assert_eq!(result["ok"], true, "{result}");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][0]["reply"], "2");
+    let result = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D2","text":"No header row","reply":"1"}),
+    ));
+    assert_eq!(result["ok"], true, "{result}");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][1]["text"], "No header row");
+    assert_eq!(state["answers"][1]["reply"], "1");
+}
+
+#[test]
 fn one_reply_answers_each_question_it_numbers() {
     let (mut model, run) = start("planning-numbered-list");
     option_questions(&mut model, &run, two_formats());
@@ -1552,12 +1574,9 @@ fn approval_request_lists_away_answers() {
         }
     }
     let repo = adlc_core::git::discover(&model.repo).unwrap();
-    assert_eq!(
-        adlc_core::approve::approve(&repo, &run, &mut Read)
-            .unwrap_err()
-            .code,
-        "approval-cancelled"
-    );
+    let cancelled = adlc_core::approve::approve(&repo, &run, &mut Read).unwrap_err();
+    assert_eq!(cancelled.code, "approval-cancelled");
+    assert_eq!(cancelled.to_json()["refusal"]["audience"], "owner");
     let stripped = prompt.replace(
         &adlc_core::away::notice(&adlc_core::state::load(&repo.common_dir, &run).unwrap()),
         "",
@@ -3002,6 +3021,7 @@ fn plan_refusals_with_only_new_problems_add_no_try() {
     valid_files(&mut model, &run);
     for heading in ["## Intent", "## Out of scope", "## Done when"] {
         let reply = spec_without(&mut model, &run, heading);
+        assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
         assert_eq!(
             reply["refusal"]["message"],
             format!("spec.md: Missing {heading}.")

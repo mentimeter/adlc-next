@@ -131,6 +131,7 @@ fn settings_refusal_codes_and_locked_questions() {
         let reply = run(&["settings", "set", key, value], empty);
         assert!(core::is_refusal(&reply), "{reply}");
         assert_eq!(reply["refusal"]["code"], code);
+        assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::write(
@@ -146,6 +147,7 @@ fn settings_refusal_codes_and_locked_questions() {
     let reply = run(&["settings", "set", "worktree.mode", "new"], false);
     assert!(core::is_refusal(&reply));
     assert_eq!(reply["refusal"]["code"], "setting-locked");
+    assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
     let reply = run(&["settings"], false);
     assert!(reply["settings"][1]["lockedBy"].is_object());
     assert!(reply["questions"]["ask"].get("worktree.mode").is_none());

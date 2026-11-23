@@ -2560,7 +2560,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
-| `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. |
+| `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive or blocked resume. The request never acts. |
 
@@ -2922,6 +2922,7 @@ out what they mean. It asks again only when it cannot tell.
 - The agent submits `text`: the option the owner means, byte for byte. When the owner adds to an option, or no option
   fits, `text` is their meaning in short words.
 - The agent submits `reply`: the owner's own words. The state keeps `reply` when it differs from the recorded answer.
+- If `text` is absent, the core uses `reply` as the answer text. A present `text` must still be a string.
 - The planner applies `text` to the plan. Plan approval shows the owner how each answer was read.
 
 For a planner question, `answer` records any non-empty `text` as sent. It also accepts an option's number:
@@ -3409,6 +3410,8 @@ At any other step, with open questions, or while the run waits for the owner, th
 - With `options: []`, the recommendation is a suggested free-text answer.
 - The core refuses invalid recommendations to the planner. The refusal names the question and the fix.
 - Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
+- Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
+  plan text, diagnostics, paths and commands stay intact.
 
 The agent shows each recommendation and reason. It submits answers with `answer`, except for plan approval, which it
 relays with `approve` (§7.1).
@@ -3504,11 +3507,19 @@ While `state` is `waiting` or `failed`, `approvalPrompt` is absent. The instruct
 
 #### Refusals
 
-A **refusal** always names the next action:
+A **refusal** always names the next action and its audience:
 
 ```json
-{ "ok": false, "refusal": { "code": "not-ready", "message": "The test command passed; it must fail first.", "next": "Change the test so it fails, then call done." } }
+{ "ok": false, "refusal": { "code": "not-ready", "message": "The test command passed; it must fail first.", "next": "Change the test so it fails, then call done.", "audience": "agent" } }
 ```
+
+- `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
+  owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
+- `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
+- Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
+  dashboard stop refusals are also for the owner.
+- A team-review refusal returned by the approval chat or the agent's `approve` action is for the owner. Other refusals
+  are for the agent.
 
 #### Rules for `done`: order of tool calls
 
@@ -3620,8 +3631,8 @@ Other rules:
   builder for the step made no tool call for 10 minutes and may still be running, and the two choices on their own
   lines. Every line is at most 120 characters. `retry` gives the agent 3 more reminders, and the next packet can offer
   to dispatch that role again. `stop` ends the run, and the core does not stop a child that is still running. The
-  options are still `retry` and `stop`. Without such a record the question keeps its usual one-line text, unchanged.
-  The answer rules and the dispatch record stay the same.
+  options are still `retry` and `stop`. Without such a record the question separates the stopped step and the choices
+  into two paragraphs. The answer rules and the dispatch record stay the same.
 - A handover that a saved counted refusal opens at a turn end (§7.2, turn end with a saved refusal) keeps its usual
   text. When the same condition holds, a note follows it. The note has short lines. It says that the child may still be
   running, that a `retry` reply lets the next packet offer to dispatch that role again, and that a `stop` reply ends the

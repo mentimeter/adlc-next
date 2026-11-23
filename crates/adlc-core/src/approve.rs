@@ -332,7 +332,8 @@ fn approve_person(
                 "approval-cancelled",
                 "The plan was not approved.",
                 "Run adlc-next approve when the covered plan is ready.",
-            ),
+            )
+            .for_owner(),
             ApprovalSource::Chat => prompt_mismatch(),
         });
     }
@@ -1019,6 +1020,7 @@ fn chat_question(
         }
         Err(refusal) if refusal.code == "forward-mismatch" => text(crate::forward::REFUSAL.into()),
         Err(refusal) if refusal.code == "team-review-pending" => {
+            let refusal = refusal.for_owner();
             let mut reply = refusal.to_json();
             reply["text"] = json!(format!(
                 "The core did not sign the plan: {} {} Tell the owner this message word for word, without rewording it.",

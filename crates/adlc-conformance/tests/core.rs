@@ -11,6 +11,18 @@ use std::time::Duration;
 
 const QUICK: Duration = Duration::from_secs(60);
 
+#[test]
+fn refusal_requires_a_known_audience() {
+    let mut reply = json!({"ok":false,"refusal":{"code":"not-ready","message":"Fix the plan.","next":"Call done.","audience":"agent"}});
+    assert!(core::is_refusal(&reply));
+    reply["refusal"]["audience"] = json!("owner");
+    assert!(core::is_refusal(&reply));
+    reply["refusal"]["audience"] = json!("other");
+    assert!(!core::is_refusal(&reply));
+    reply["refusal"].as_object_mut().unwrap().remove("audience");
+    assert!(!core::is_refusal(&reply));
+}
+
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod scheduling_repo;
 

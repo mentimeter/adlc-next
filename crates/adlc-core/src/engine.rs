@@ -377,7 +377,14 @@ impl Engine {
                     question,
                     reply,
                     &self.table,
-                )?;
+                )
+                .map_err(|error| {
+                    if error.code == "team-review-pending" {
+                        error.for_owner()
+                    } else {
+                        error
+                    }
+                })?;
                 Ok(
                     json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
                 )
@@ -2373,7 +2380,9 @@ impl Engine {
     ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
-            obj.get("text").and_then(Value::as_str),
+            obj.get("text")
+                .or_else(|| obj.get("reply"))
+                .and_then(Value::as_str),
         ) else {
             return Err(bad_request(
                 "answer needs a `question` and a `text`.",
@@ -3951,7 +3960,8 @@ mod tests {
                 json!({
                     "code":"not-ready",
                     "message":"Ran 2 of 9 mutants; call done to continue.",
-                    "next":"Call done to continue the saved mutation run."
+                    "next":"Call done to continue the saved mutation run.",
+                    "audience":"agent"
                 })
             );
             let status = ask(&engine, "status", json!({}));

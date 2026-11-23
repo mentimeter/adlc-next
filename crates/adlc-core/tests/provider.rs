@@ -155,6 +155,7 @@ fn paid_reply_survives_evidence_failure(file: &str) {
     );
     assert_eq!(out.status.code(), Some(1));
     let output: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(output["refusal"]["audience"], "agent", "{output}");
     if file == "spend.jsonl" {
         let cause = std::fs::OpenOptions::new()
             .create(true)
@@ -317,6 +318,8 @@ fn debug_provider_without_key_names_the_fix() {
         );
         assert_eq!(out.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&out.stdout).contains(ApiKey::ENV));
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
     }
     assert!(stub.requests().is_empty());
 }
@@ -378,6 +381,7 @@ fn key_never_appears_in_run_log() {
     assert_eq!(events[0]["request"]["packet"], "ping");
     assert!(events[0]["reply"]["answer"].is_object());
     assert!(events[1]["reply"]["refusal"]["message"].is_string());
+    assert_eq!(events[1]["reply"]["refusal"]["audience"], "agent");
     assert_eq!(
         std::fs::read_to_string(dir.join("spend.jsonl"))
             .unwrap()
