@@ -53,6 +53,31 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
     {
         return;
     }
+    if op == "mutate" {
+        let manifest = vectors::repo_root()
+            .join("packs")
+            .join(pack)
+            .join("pack.json");
+        let manifest: Value = serde_json::from_slice(
+            &std::fs::read(&manifest)
+                .unwrap_or_else(|e| panic!("cannot read {}: {e}", manifest.display())),
+        )
+        .unwrap_or_else(|e| panic!("cannot parse the {pack} pack manifest: {e}"));
+        let fix = manifest["setup"]["fix"].as_str().unwrap_or("");
+        let ci = std::env::var_os("CI").is_some();
+        let mut repos = cases
+            .iter()
+            .map(|case| case.str("repo"))
+            .collect::<Vec<_>>();
+        repos.sort_unstable();
+        repos.dedup();
+        for repo in repos {
+            let missing = missing_fixture_tools(&manifest, &vectors::repo_root().join(repo));
+            if !fixture_tools_ready("mutator vectors", repo, &missing, fix, ci) {
+                return;
+            }
+        }
+    }
     let start = Instant::now();
     std::thread::scope(|scope| {
         // Each worker owns one fixture copy. The two whole-file cases run together.
@@ -126,6 +151,30 @@ pub fn needs_node(name: &str) -> bool {
     eprintln!("skipped: node not found ({name}); install Node 24");
     false
 }
+/// The `setup.tools` of a pack manifest that are missing from the fixture repository.
+pub fn missing_fixture_tools(pack: &Value, fixture: &Path) -> Vec<String> {
+    pack["setup"]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|tool| !fixture.join(tool).is_file())
+        .map(str::to_string)
+        .collect()
+}
+/// Whether the vectors can run. Outside CI, missing tools skip them with a note. In CI they fail.
+fn fixture_tools_ready(name: &str, repo: &str, missing: &[String], fix: &str, ci: bool) -> bool {
+    if missing.is_empty() {
+        return true;
+    }
+    let message = format!(
+        "{} is missing in {repo}. {fix} Run the install in {repo}. ({name})",
+        missing.join(", ")
+    );
+    assert!(!ci, "{message}");
+    core::say(&format!("skipped: {message}"));
+    false
+}
 fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
     let Some(mutants) = reply["mutants"].as_array() else {
         return Some("the reply needs a mutants list".into());
@@ -196,4 +245,41 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
         }
     }
     None
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_fixture_tools_lists_only_absent_tools() {
+        let scratch = Scratch::new(&std::env::temp_dir(), "fixture-tools").unwrap();
+        std::fs::create_dir_all(scratch.path.join("a")).unwrap();
+        std::fs::write(scratch.path.join("a/tool"), "").unwrap();
+        let pack = json!({"setup": {"tools": ["a/tool", "b/tool"]}});
+        assert_eq!(missing_fixture_tools(&pack, &scratch.path), ["b/tool"]);
+        assert!(missing_fixture_tools(&json!({}), &scratch.path).is_empty());
+    }
+
+    #[test]
+    fn missing_fixture_tools_skip_outside_ci() {
+        assert!(!fixture_tools_ready(
+            "test",
+            "repo",
+            &["x".into()],
+            "fix",
+            false
+        ));
+    }
+
+    #[test]
+    #[should_panic(expected = "is missing in")]
+    fn missing_fixture_tools_fail_in_ci() {
+        fixture_tools_ready("test", "repo", &["x".into()], "fix", true);
+    }
+
+    #[test]
+    fn present_fixture_tools_run_everywhere() {
+        assert!(fixture_tools_ready("test", "repo", &[], "fix", true));
+        assert!(fixture_tools_ready("test", "repo", &[], "fix", false));
+    }
 }

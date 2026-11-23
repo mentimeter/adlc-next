@@ -65,6 +65,8 @@ cd packs/typescript/test-repo
 npm ci --ignore-scripts --no-audit --no-fund
 ```
 
+Without them, the TypeScript mutation vectors print `skipped: … is missing in …` locally and fail when `CI` is set.
+
 ## What is here
 
 | Folder | What it holds | Contract |
