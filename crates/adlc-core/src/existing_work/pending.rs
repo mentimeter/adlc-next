@@ -84,7 +84,7 @@ fn stale() -> Refusal {
     Refusal::new(
         "existing-work-choice-stale",
         "The pending question no longer matches this branch's committed work.",
-        "Do not use this answer. Start again in a new session after checking the branch and commits.",
+        "Do not use this answer. Check the branch and commits, then call start again.",
     )
 }
 
@@ -395,9 +395,9 @@ pub(crate) fn peek(repo: &Repo, session: &str) -> Result<Option<Value>, Refusal>
     Ok(Some(packet(&pending)))
 }
 
-/// Take only an answer with this question's prefix and exact saved ID. Invalid,
-/// superseded or stale answers leave it pending. A successful take removes it
-/// under the same lock used by ask and peek.
+/// Validate and return an answer with this question's prefix and exact saved ID.
+/// The question remains pending until finish. The caller must hold the branch-wide
+/// lock across take, the start attempt, and finish to serialize that sequence.
 pub(crate) fn take(
     repo: &Repo,
     session: &str,
@@ -462,8 +462,6 @@ pub(crate) fn take(
     }
     let choice = answer_choice::resolve(&pending.question, text)?;
     check_snapshot(repo, &pending)?;
-    fs::remove_file(dir.join(FILE)).map_err(io_error)?;
-    sync_dir(&dir)?;
     let Pending {
         start,
         work,
@@ -483,6 +481,65 @@ pub(crate) fn take(
             branch,
         }))
     }
+}
+
+/// Remove only the question that was acted on. A missing question is already
+/// finished; a different or invalid question must never be removed.
+/// The caller holds the branch-wide lock across take, start and finish.
+pub(crate) fn finish(repo: &Repo, session: &str, question_id: &str) -> Result<(), Refusal> {
+    let Some((dir, tree)) = find_folder(repo, session)? else {
+        return Ok(());
+    };
+    let _lock = state::archive_lock(&dir)?;
+    let Some(pending) = read(&dir)? else {
+        return Ok(());
+    };
+    validate(&pending, session, &tree)?;
+    if pending.question.id != question_id {
+        return Err(Refusal::new(
+            "unknown-question",
+            "The question to finish does not match the pending existing-work question.",
+            "Leave the current question pending and use its id only after acting on its answer.",
+        ));
+    }
+    fs::remove_file(dir.join(FILE)).map_err(io_error)?;
+    sync_dir(&dir)
+}
+
+/// On an explicit new start only, discard a valid question whose branch, HEAD,
+/// or merge-base has changed. Never apply its answer. The caller must serialize
+/// this with take/start/finish and other starts using the branch-wide lock.
+/// Read failures and invalid records refuse without discarding the question.
+pub(crate) fn discard_stale_on_start(repo: &Repo, session: &str) -> Result<bool, Refusal> {
+    let Some((dir, tree)) = find_folder(repo, session)? else {
+        return Ok(false);
+    };
+    let _lock = state::archive_lock(&dir)?;
+    let Some(pending) = read(&dir)? else {
+        return Ok(false);
+    };
+    validate(&pending, session, &tree)?;
+    let oid = |key: &str| {
+        pending.work.get(key).and_then(Value::as_str).filter(|oid| {
+            matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    };
+    let head = oid("head").ok_or_else(invalid_record)?;
+    let base = oid("base").ok_or_else(invalid_record)?;
+    let branch = local::read(&repo.top, &["symbolic-ref", "--short", "-q", "HEAD"])?;
+    if repo.branch.as_deref() != Some(&branch) {
+        return Err(stale());
+    }
+    let current_head = local::read(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+    let stale = branch != pending.branch
+        || current_head != head
+        || local::merge_bases(&repo.top, &current_head)? != [base];
+    if !stale {
+        return Ok(false);
+    }
+    fs::remove_file(dir.join(FILE)).map_err(io_error)?;
+    sync_dir(&dir)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -555,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn question_survives_invalid_answers_and_is_consumed_once() {
+    fn question_survives_invalid_answers_and_retries_until_finished() {
         let (repo, start, work) = fixture();
         let asked = ask(&repo, "s", &start, &work).unwrap();
         let first_id = id(&asked);
@@ -583,6 +640,18 @@ mod tests {
                 branch: "topic".into(),
             })
         );
+        // A recoverable start failure leaves the same answer available for retry.
+        assert_eq!(peek(&repo, "s").unwrap(), Some(asked));
+        assert_eq!(
+            take(&repo, "s", &answer(&first_id, EXISTING)).unwrap(),
+            Some(PendingAnswer::Existing {
+                start: start.clone(),
+                work: work.clone(),
+                branch: "topic".into(),
+            })
+        );
+        finish(&repo, "s", &first_id).unwrap();
+        finish(&repo, "s", &first_id).unwrap();
         assert_eq!(peek(&repo, "s").unwrap(), None);
         assert_eq!(
             take(&repo, "s", &answer(&first_id, EXISTING))
@@ -609,6 +678,10 @@ mod tests {
         assert_ne!(first_id, second_id);
         assert_eq!(
             take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
+            "unknown-question"
+        );
+        assert_eq!(
+            finish(&repo, "s", &first_id).unwrap_err().code,
             "unknown-question"
         );
         assert_eq!(peek(&repo, "s").unwrap(), Some(second));
@@ -717,6 +790,116 @@ mod tests {
     }
 
     #[test]
+    fn finish_does_not_require_the_old_snapshot() {
+        let (repo, start, work) = fixture();
+        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        assert!(
+            take(&repo, "s", &answer(&question_id, EXISTING))
+                .unwrap()
+                .is_some()
+        );
+        // A successful start may itself move HEAD before finishing the question.
+        run(&repo.top, &["commit", "--allow-empty", "-qm", "Started"]);
+        finish(&repo, "s", &question_id).unwrap();
+        assert_eq!(peek(&repo, "s").unwrap(), None);
+    }
+
+    #[test]
+    fn explicit_start_discards_stale_head_and_rejects_old_answers() {
+        let (repo, start, work) = fixture();
+        let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        assert!(!discard_stale_on_start(&repo, "s").unwrap());
+        run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
+        assert_eq!(
+            peek(&repo, "s").unwrap_err().code,
+            "existing-work-choice-stale"
+        );
+        // Read-only next/peek and a failed answer do not silently discard.
+        assert_eq!(
+            take(&repo, "s", &answer(&first_id, EXISTING))
+                .unwrap_err()
+                .code,
+            "existing-work-choice-stale"
+        );
+        let (dir, _) = folder(&repo, "s").unwrap();
+        assert!(dir.join(FILE).exists());
+        assert!(discard_stale_on_start(&repo, "s").unwrap());
+        assert!(!discard_stale_on_start(&repo, "s").unwrap());
+        let updated = local::gather(&repo).unwrap();
+        let second = ask(&repo, "s", &start, &updated).unwrap();
+        let second_id = id(&second);
+        assert_ne!(first_id, second_id);
+        assert_eq!(
+            take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
+            "unknown-question"
+        );
+        assert_eq!(
+            finish(&repo, "s", &first_id).unwrap_err().code,
+            "unknown-question"
+        );
+        assert_eq!(peek(&repo, "s").unwrap(), Some(second));
+    }
+
+    #[test]
+    fn explicit_start_discards_changed_branch_or_base() {
+        let (repo, start, work) = fixture();
+        let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        run(&repo.top, &["switch", "-qc", "other"]);
+        // A stale Repo must not cause deletion based on outdated branch data.
+        assert_eq!(
+            discard_stale_on_start(&repo, "s").unwrap_err().code,
+            "existing-work-choice-stale"
+        );
+        let other = git::discover(&repo.top).unwrap();
+        assert!(discard_stale_on_start(&other, "s").unwrap());
+        let second = ask(&other, "s", &start, &local::gather(&other).unwrap()).unwrap();
+        assert_ne!(first_id, id(&second));
+        run(
+            &repo.top,
+            &[
+                "update-ref",
+                "refs/remotes/origin/main",
+                work["head"].as_str().unwrap(),
+            ],
+        );
+        assert!(discard_stale_on_start(&other, "s").unwrap());
+        assert_eq!(peek(&other, "s").unwrap(), None);
+    }
+
+    #[test]
+    fn explicit_start_refuses_invalid_records_and_unreadable_base() {
+        let (repo, start, work) = fixture();
+        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        let (dir, _) = folder(&repo, "s").unwrap();
+        let mut pending = read(&dir).unwrap().unwrap();
+        pending.question.options.reverse();
+        save(&dir, &pending).unwrap();
+        assert_eq!(
+            discard_stale_on_start(&repo, "s").unwrap_err().code,
+            "existing-work-pending-invalid"
+        );
+        assert_eq!(
+            finish(&repo, "s", &question_id).unwrap_err().code,
+            "existing-work-pending-invalid"
+        );
+        assert!(dir.join(FILE).exists());
+        pending.question.options.reverse();
+        save(&dir, &pending).unwrap();
+        run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(discard_stale_on_start(&repo, "s").is_err());
+        assert!(dir.join(FILE).exists());
+        run(
+            &repo.top,
+            &[
+                "update-ref",
+                "refs/remotes/origin/main",
+                work["base"].as_str().unwrap(),
+            ],
+        );
+        assert!(peek(&repo, "s").unwrap().is_some());
+    }
+
+    #[test]
     fn pending_is_isolated_by_worktree() {
         let (repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
@@ -779,7 +962,40 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_takes_only_consume_once() {
+    fn serialized_take_start_finish_acts_only_once() {
+        let (repo, start, work) = fixture();
+        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        let branch_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let repo = repo.clone();
+                let question_id = question_id.clone();
+                let branch_lock = branch_lock.clone();
+                std::thread::spawn(move || {
+                    let _lock = branch_lock.lock().unwrap();
+                    let answer = take(&repo, "s", &answer(&question_id, EXISTING))?;
+                    // The engine performs its start while holding the same lock.
+                    finish(&repo, "s", &question_id)?;
+                    Ok::<_, Refusal>(answer)
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|r| matches!(r, Ok(Some(_)))).count(),
+            1
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| r.as_ref().is_err_and(|e| e.code == "unknown-question"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn concurrent_takes_are_non_consuming_and_finishes_are_idempotent() {
         let (repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let handles: Vec<_> = (0..2)
@@ -789,25 +1005,20 @@ mod tests {
                 std::thread::spawn(move || take(&repo, "s", &answer(&question_id, EXISTING)))
             })
             .collect();
-        let results: Vec<_> = handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
+        for handle in handles {
+            assert!(handle.join().unwrap().unwrap().is_some());
+        }
+        assert!(peek(&repo, "s").unwrap().is_some());
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let repo = repo.clone();
+                let question_id = question_id.clone();
+                std::thread::spawn(move || finish(&repo, "s", &question_id))
+            })
             .collect();
-        assert_eq!(
-            results
-                .iter()
-                .filter(|result| matches!(result, Ok(Some(_))))
-                .count(),
-            1
-        );
-        assert_eq!(
-            results
-                .iter()
-                .filter(|result| result
-                    .as_ref()
-                    .is_err_and(|error| error.code == "unknown-question"))
-                .count(),
-            1
-        );
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+        assert_eq!(peek(&repo, "s").unwrap(), None);
     }
 }

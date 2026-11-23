@@ -409,6 +409,21 @@ fn ambiguous_request_can_select_new_work_without_touching_the_branch() {
 }
 
 #[test]
+fn failed_start_keeps_the_answer_available_for_retry() {
+    let mut f = Fixture::new("relation-retry-start");
+    let question = question_id(&f.start_ambiguous());
+    let runs = f.repo.join(".git/adlc-next/runs");
+    std::fs::write(&runs, "not a directory").unwrap();
+    let refused = f.answer(&question, "These commits");
+    assert!(is_refusal(&refused), "{refused}");
+    std::fs::remove_file(runs).unwrap();
+    let pending = f.ask("next", json!({}));
+    assert_eq!(question_id(&pending), question);
+    let started = f.answer(&question, "These commits");
+    f.assert_existing_run(&started, AMBIGUOUS);
+}
+
+#[test]
 fn delayed_answer_cannot_settle_a_later_question() {
     let mut f = Fixture::new("relation-delayed-answer");
     let before = f.snapshot();
@@ -480,6 +495,25 @@ fn answer_cannot_adopt_a_changed_head() {
     assert!(packet["run"].is_null(), "{packet}");
     f.assert_no_run();
     assert_eq!(f.snapshot(), moved);
+}
+
+#[test]
+fn a_new_start_replaces_a_stale_question_without_reusing_its_answer() {
+    let mut f = Fixture::new("relation-stale-restart");
+    let old = question_id(&f.start_ambiguous());
+    std::fs::write(f.repo.join("later.txt"), "A later synthetic change\n").unwrap();
+    git(&f.repo, &["add", "later.txt"]);
+    git(&f.repo, &["commit", "-m", "Later change"]);
+    let new = question_id(&f.start_ambiguous());
+    assert_ne!(old, new);
+    let replay = f.answer(&old, "These commits");
+    assert_eq!(replay["refusal"]["code"], "unknown-question", "{replay}");
+    f.assert_no_run();
+    let refused = f.answer(&new, "New work");
+    assert_eq!(
+        refused["refusal"]["code"], "existing-work-unrelated-request",
+        "{refused}"
+    );
 }
 
 #[test]
@@ -650,6 +684,123 @@ fn a_dirty_tree_while_the_question_is_pending_never_starts_a_run() {
 }
 
 #[test]
+fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::{Ipv4Addr, TcpListener},
+        sync::mpsc,
+        thread,
+    };
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request_line = line.trim().to_owned();
+        let mut length = None;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut bytes = vec![0; length.expect("Content-Length")];
+        reader.read_exact(&mut bytes).unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        arrived_tx.send((request_line, request)).unwrap();
+        if release_rx.recv_timeout(Duration::from_secs(90)).is_err() {
+            return;
+        }
+        let body = json!({
+            "id":"fixture-id", "model":"acme/endpoint", "provider":"fixture",
+            "answers": {
+                "related":{"type":"noul","noul":0.95},
+                "unrelated":{"type":"noul","noul":0.05}
+            },
+            "usage":{"input_tokens":17,"output_tokens":3}
+        })
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        ).unwrap();
+    });
+
+    let mut f = Fixture::new("relation-start-lock");
+    // This fixed table avoids a separate signal judge after the relation judge.
+    f.restart(&[("ADLC_NEXT_STEP_TABLE", "planning")]);
+    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
+    let mut first = Fixture::serve(
+        &f.repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "planning"),
+            ("ADLC_JUDGE_URL", &url),
+            ("ADLC_JUDGE_API_KEY", &key),
+        ],
+    );
+    let request = "Document the invoice export format";
+    let worker = thread::spawn(move || {
+        first
+            .ask(
+                &json!({"id":"first", "session":"first-session", "op":"start", "request":request})
+                    .to_string(),
+                Duration::from_secs(120),
+            )
+            .unwrap()
+    });
+
+    let (line, sent) = arrived_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert_eq!(line, "POST /v1/systemone HTTP/1.1");
+    assert!(sent["questions"]["related"].is_object(), "{sent}");
+    assert!(sent["questions"]["unrelated"].is_object(), "{sent}");
+    f.assert_no_run();
+    let second = f.ask_from(
+        "second-session",
+        "start",
+        json!({"request":"Check these commits"}),
+    );
+    assert!(is_refusal(&second), "{second}");
+    assert_eq!(second["refusal"]["code"], "start-busy", "{second}");
+    f.assert_no_run();
+
+    release_tx.send(()).unwrap();
+    server.join().unwrap();
+    let started = worker.join().unwrap();
+    let run = f.assert_existing_run(&started, request);
+    assert_eq!(f.state(&run)["session"], "first-session");
+    let runs = f.repo.join(".git/adlc-next/runs");
+    assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
+    let after = f.ask_from(
+        "second-session",
+        "start",
+        json!({"request":"Check these commits"}),
+    );
+    assert_eq!(after["refusal"]["code"], "run-open", "{after}");
+    assert_eq!(
+        std::fs::read_dir(f.repo.join(".git/adlc-next/runs"))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
     let mut f = Fixture::new("relation-run-open");
     let question = question_id(&f.start_ambiguous());
@@ -660,10 +811,40 @@ fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
     );
     let run = f.assert_existing_run(&opened, "Check these commits");
     let original = f.state(&run);
+    assert_eq!(original["session"], "another-session");
     let before = f.snapshot();
 
     let packet = f.answer(&question, "These commits");
     assert!(is_refusal(&packet), "{packet}");
+    assert_eq!(packet["refusal"]["code"], "existing-work-choice-run-open");
+    assert_eq!(f.state(&run), original);
+    for op in ["next", "done", "approve", "status", "why"] {
+        let reply = f.ask(op, json!({}));
+        assert_eq!(
+            reply["refusal"]["code"], "existing-work-choice-run-open",
+            "{reply}"
+        );
+        assert_eq!(f.state(&run), original, "{op}: {reply}");
+    }
+    // Even an explicit run ID must not turn this session into the run holder.
+    for (op, extra) in [
+        ("next", json!({"run":&run})),
+        ("done", json!({"run":&run})),
+        ("status", json!({"run":&run})),
+        ("why", json!({"run":&run,"step":"plan"})),
+        (
+            "answer",
+            json!({"run":&run,"question":&question,"text":"New work"}),
+        ),
+    ] {
+        let reply = f.ask(op, extra);
+        assert!(is_refusal(&reply), "{reply}");
+        assert_eq!(
+            reply["refusal"]["code"], "existing-work-choice-run-open",
+            "{reply}"
+        );
+        assert_eq!(f.state(&run), original, "{op}: {reply}");
+    }
     let runs = f.repo.join(".git/adlc-next/runs");
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
     assert_eq!(f.state(&run), original);

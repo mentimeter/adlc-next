@@ -16,6 +16,7 @@ use adlc_paths::decide::{
     Decision, RunLookup, decide_for_session, eval_question_denial, rendered_page_asks_for_answer,
 };
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -82,11 +83,39 @@ pub(crate) enum ReplyBudget {
     Publication(Duration),
 }
 
+fn lock_start(repo: &Repo) -> Result<Option<state::RunLock>, Refusal> {
+    let Some(branch) = &repo.branch else {
+        return Ok(None);
+    };
+    let digest = format!("{:x}", Sha256::digest(branch.as_bytes()));
+    let dir = repo.common_dir.join("adlc-next/start-locks").join(digest);
+    std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
+    state::try_lock(&dir).map(Some).map_err(|error| {
+        if error.code == "run-busy" {
+            Refusal::new(
+                "start-busy",
+                "Another start is checking this branch.",
+                "Wait for it to finish, then repeat the request.",
+            )
+        } else {
+            error
+        }
+    })
+}
+
 fn unrelated_existing_work() -> Refusal {
     Refusal::new(
         "existing-work-unrelated-request",
         "The request is for different work from the unchecked commits on this branch.",
         "Move to a new worktree from origin's default branch, then call start with the request there. Leave these commits untouched.",
+    )
+}
+
+fn pending_existing_work_conflict() -> Refusal {
+    Refusal::new(
+        "existing-work-choice-run-open",
+        "Another run opened on this branch while the request question was pending.",
+        "Do not resume that run for this request. Move to a new worktree from origin's default branch and start there, or ask the owner how to proceed.",
     )
 }
 
@@ -332,6 +361,17 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
+        let _start_lock = if op == "start"
+            || (op == "answer"
+                && obj
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("existing-work-choice-")))
+        {
+            lock_start(&repo)?
+        } else {
+            None
+        };
         let harness = if op == "next" {
             adapter::parse_harness(obj.get("harness"))?
         } else {
@@ -370,15 +410,20 @@ impl Engine {
             }
             return crate::confirm::request(&repo, obj, &session);
         }
-        if op == "next"
-            && obj.get("run").is_none_or(Value::is_null)
-            && !repo.branch.as_deref().is_some_and(|branch| {
+        if matches!(
+            op,
+            "next" | "done" | "answer" | "approve" | "status" | "why"
+        ) && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
+        {
+            if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
-            })
-            && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
-        {
-            return Ok(reply);
+            }) {
+                return Err(pending_existing_work_conflict());
+            }
+            if op == "next" {
+                return Ok(reply);
+            }
         }
         if op == "answer"
             && obj
@@ -390,11 +435,7 @@ impl Engine {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
             }) {
-                return Err(Refusal::new(
-                    "run-open",
-                    "This branch now has an open run.",
-                    "Call next to resume it.",
-                ));
+                return Err(pending_existing_work_conflict());
             }
             if self.table.signal_driven() {
                 crate::statements::require_clean_with_baseline(
@@ -408,6 +449,7 @@ impl Engine {
             }
             use crate::existing_work::pending::PendingAnswer;
             if let Some(answer) = crate::existing_work::pending::take(&repo, &session, obj)? {
+                let question_id = obj["question"].as_str().unwrap();
                 return match answer {
                     PendingAnswer::Existing {
                         start,
@@ -417,7 +459,34 @@ impl Engine {
                         if repo.branch.as_deref() != Some(&branch) {
                             return Err(stale_existing_work_choice());
                         }
-                        self.start(&repo, &start, &session, announce, phased, Some(&work))
+                        let result =
+                            if !phased && obj.get("replyBudget") == Some(&Value::Bool(true)) {
+                                // Older adapters cannot accept publication frames on answer.
+                                // One unmarked frame covers the resumed start and publication.
+                                announce(ReplyBudget::Work(
+                                    HOST_REPLY_LIMIT
+                                        + crate::signals::START_JUDGE_LIMIT
+                                        + crate::named_issue::TIMEOUT
+                                        + Duration::from_secs(20),
+                                ));
+                                self.start(&repo, &start, &session, &mut |_| {}, false, Some(&work))
+                            } else {
+                                self.start(&repo, &start, &session, announce, phased, Some(&work))
+                            };
+                        if let Ok(reply) = &result
+                            && let Err(error) =
+                                crate::existing_work::pending::finish(&repo, &session, question_id)
+                        {
+                            return Err(Refusal::new(
+                                "existing-work-pending-io",
+                                format!(
+                                    "Run {} started, but the pending question could not be cleared: {}",
+                                    reply["run"], error.message
+                                ),
+                                "Do not start again. Restore access to the pending state in the Git common directory, then resume the existing run.",
+                            ));
+                        }
+                        result
                     }
                     PendingAnswer::NewWork { work, branch, .. } => {
                         if repo.branch.as_deref() != Some(&branch)
@@ -426,6 +495,7 @@ impl Engine {
                         {
                             return Err(stale_existing_work_choice());
                         }
+                        crate::existing_work::pending::finish(&repo, &session, question_id)?;
                         Err(unrelated_existing_work())
                     }
                 };
@@ -1113,6 +1183,26 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
+        if approved_work.is_none() {
+            crate::existing_work::pending::discard_stale_on_start(repo, session)?;
+        }
+        if approved_work.is_none()
+            && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
+        {
+            if state::find_run(&repo.common_dir, branch)
+                .is_some_and(|run| run.status == RunStatus::Open)
+            {
+                return Err(pending_existing_work_conflict());
+            }
+            if request.as_deref() == pending["request"].as_str() {
+                return Ok(pending);
+            }
+            return Err(Refusal::new(
+                "existing-work-choice-pending",
+                "This session already has a pending question about unchecked commits.",
+                "Call next and answer that question, or start the other request in a new session.",
+            ));
+        }
         if let Some(open) = state::find_run(&repo.common_dir, branch)
             && open.status == RunStatus::Open
         {
@@ -1177,18 +1267,6 @@ impl Engine {
                 next,
             ));
         }
-        if approved_work.is_none()
-            && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
-        {
-            if request.as_deref() == pending["request"].as_str() {
-                return Ok(pending);
-            }
-            return Err(Refusal::new(
-                "existing-work-choice-pending",
-                "This session already has a pending question about unchecked commits.",
-                "Call next and answer that question, or start the other request in a new session.",
-            ));
-        }
         let clean_next = (
             crate::existing_work::entry::DIRTY_NEXT,
             crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
@@ -1196,6 +1274,7 @@ impl Engine {
         // Decide before the ignore-file repair can commit anything. A refusal or
         // owner question must leave the branch and its unchecked work alone.
         let mut screened_work = None;
+        let mut relation_work_frame = false;
         if let Some(text) = request.as_deref() {
             match crate::existing_work::local::gather(repo) {
                 Ok(work) => {
@@ -1209,7 +1288,21 @@ impl Engine {
                         crate::existing_work::relation::Relation::Related
                     } else {
                         crate::existing_work::relation::classify(
-                            repo, text, &work, announce, phased,
+                            repo,
+                            text,
+                            &work,
+                            &mut |budget| match budget {
+                                ReplyBudget::Work(limit) if !phased => {
+                                    relation_work_frame = true;
+                                    announce(ReplyBudget::Work(
+                                        limit
+                                            + crate::signals::START_JUDGE_LIMIT
+                                            + crate::named_issue::TIMEOUT,
+                                    ));
+                                }
+                                other => announce(other),
+                            },
+                            phased,
                         )?
                     };
                     if git::discover(&repo.top)?.branch != repo.branch
@@ -1451,7 +1544,7 @@ impl Engine {
                             crate::named_issue::TIMEOUT + Duration::from_secs(5),
                             "issue",
                         ));
-                    } else {
+                    } else if !relation_work_frame {
                         // Legacy adapters accept one work frame per request.
                         announce(ReplyBudget::Work(
                             crate::named_issue::TIMEOUT
@@ -1481,7 +1574,9 @@ impl Engine {
                             }
                             other => announce(other),
                         }
-                    } else if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
+                    } else if !(issue_budget || relation_work_frame)
+                        || !matches!(budget, ReplyBudget::Work(_))
+                    {
                         announce(budget);
                     }
                 },
