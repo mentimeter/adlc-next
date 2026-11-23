@@ -382,12 +382,13 @@ mod unix {
             if let Some(receiver) = &loading {
                 match receiver.try_recv() {
                     Ok(result) => {
-                        // No server clears the costs; a missed reply keeps the last known one.
+                        // No server clears costs and names; a missed reply keeps the last known one.
                         match result {
-                            Some(costs) => known.extend(costs),
+                            Some(infos) => known.extend(infos),
                             None => known.clear(),
                         }
-                        opencode::apply(&mut view.dashboard.runs, &known);
+                        opencode::apply(&mut view.dashboard.runs, &opencode::costs(&known));
+                        view.set_titles(opencode::titles(&known));
                         loading = None;
                         redraw = true;
                     }
@@ -432,7 +433,7 @@ mod unix {
             if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
                 match super::super::collect(cwd, list, view.all, now()) {
                     Ok(mut snapshot) => {
-                        opencode::apply(&mut snapshot.runs, &known);
+                        opencode::apply(&mut snapshot.runs, &opencode::costs(&known));
                         view.refresh(snapshot);
                         loading = loading.or_else(|| start_loading(&view.dashboard.runs));
                     }

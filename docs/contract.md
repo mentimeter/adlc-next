@@ -2152,17 +2152,34 @@ it scrolls, waiting runs stay at the top when space permits.
   never ends on a title or a header without a row below it.
 - The live view ends with these lines, from top to bottom:
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
-  2. The keys: `<N> runs | Enter to open | w wait | / find | a all | x stop | q quit`.
+  2. The keys: `<N> runs | o open | w wait | / find | a all | x stop | q quit`.
 - A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
   of two rows or fewer shows only the question.
+
+**Expanded rows.** Each live row takes one line and starts with a mark: `▸` when collapsed, `▾` when expanded. In
+ASCII mode the marks are `>` and `v`.
+
+- An expanded row shows two bullets below its line. The first holds the full request, wrapped to the screen width.
+  URLs in it follow the rules for Request in table output.
+- A nested bullet below the request holds the full path of the run's folder. On a capable Unix terminal, it is an
+  OSC 8 hyperlink to a `file://` URL of that path. A run without a folder has no path bullet.
+- Many rows can be expanded. A row stays expanded when the selection moves and across refreshes, until it is
+  collapsed or leaves the list.
+- An expanded row takes at most the lines that fit beside its group title, its column header and the two control
+  lines. Text past them is dropped, and the last line ends with the shortening mark. A URL is never cut short.
 
 | Key | Effect |
 |---|---|
 | Up and down | Select a row. `j` and `k` also work. The footer does not list them. |
-| Enter | Opens the session of the selected row. |
-| A number, then Enter | Opens that numbered row. |
+| Right | Expands the selected row. |
+| Left | Collapses the selected row. |
+| `e` | Expands or collapses the selected row. |
+| `E` | Expands every visible row when any is collapsed. Otherwise it collapses them all. Filters limit it. |
+| Enter | Expands the selected row when it is collapsed. Opens its session when it is expanded. |
+| `o` | Opens the session of the selected row, expanded or not. |
+| A number, then Enter or `o` | Opens that numbered row. |
 | `w` | Filters to runs waiting for a person. |
-| `/` | Filters the repository, branch and request as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
+| `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
 | Escape | Clears a typed row number. Without one, it clears the search and waiting filters. The footer shows `Esc clear` while a filter is active. |
 | `a` | Shows all runs. |
 | `x` | Asks below the table to stop the selected open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
@@ -2190,6 +2207,10 @@ operation holds the run, the stop is refused at once instead of waiting, and the
 **Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Step, In step and Cost. Headers are
 capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
 
+In the live view, the expand mark and a space come before the state symbol, and Session replaces Request. Session
+shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
+cut at the end with the shortening mark. The width rules for Request apply to Session.
+
 **Width.**
 
 - Table rows take column widths from `COLUMNS`, when it is a positive integer. Else they use `tput cols` on a
@@ -2212,8 +2233,8 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
   - The mark for dropped text never replaces part of a URL. It follows the URL, or takes a line of its own.
   - On a capable Unix terminal, each part of a URL is an OSC 8 hyperlink to the whole URL. Trailing punctuation stays
     outside the link. A URL with characters other than printable ASCII stays plain text.
-- In the live view, the selected row shows all its lines, or none. When the view scrolls, it never shows only part of
-  a wrapped row.
+- In table output, a long Request wraps as above. In the live view, the selected row shows all its lines, or none.
+  When the view scrolls, it never shows only part of an expanded or wrapped row.
 - The state symbol and Branch are never dropped or cut. When the symbol, the separator and the full branch cannot fit
   together, the row can exceed the terminal width and wrap.
 - Cuts keep zero-width marks with their base.
@@ -2375,7 +2396,8 @@ The fields follow these rules:
 - `cost` comes from a running OpenCode server. Without one, it is null. `gone` and `busy` are always null: the
   dashboard does not read them.
 
-**OpenCode session cost.** Every failure leaves `cost` null, and the dashboard works as without a server.
+**OpenCode session cost and name.** Every failure leaves `cost` null and the name unknown. The dashboard then works
+as without a server.
 
 - The dashboard reads only `$XDG_STATE_HOME/opencode/service.json`, or `$HOME/.local/state/opencode/service.json`
   when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME` gives no file.
@@ -2388,6 +2410,8 @@ The fields follow these rules:
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
 - `cost` is `data.cost` of a 200 reply when that is a finite number of zero or more. Any other reply sets nothing.
+- The session name is `data.title` of the same reply when it is text. Control characters become spaces, and the
+  ends are trimmed. An empty name counts as unknown. Only the live view shows the name. JSON does not include it.
 - It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
   a 1.5 s limit. A reply over 1 MiB counts as no reply.
 
@@ -2395,7 +2419,8 @@ When to read:
 
 - `--once` and `--json` read the server before they print. `--open` does not read it.
 - The live view reads the server in the background, once per refresh at most. Keys and redraws do not wait for it.
-  It keeps the last known cost of a session when a later reply has none. It clears all costs when it finds no server.
+  It keeps the last known cost and name of a session when a later reply has none. It clears all costs and names
+  when it finds no server.
 
 Paths follow these rules:
 

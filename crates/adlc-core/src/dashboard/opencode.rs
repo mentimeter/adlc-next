@@ -1,4 +1,4 @@
-//! Session cost from a running OpenCode server, for the dashboard. Best effort:
+//! Session cost and name from a running OpenCode server, for the dashboard. Best effort:
 //! every failure means "unknown" and never stops the dashboard.
 use super::Row;
 use serde_json::Value;
@@ -33,6 +33,13 @@ pub fn session_ids(rows: &[Row]) -> Vec<String> {
     ids
 }
 
+/// What one session reply gives: its cost and its name, each when known.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    pub cost: Option<f64>,
+    pub title: Option<String>,
+}
+
 pub fn apply(rows: &mut [Row], costs: &BTreeMap<String, f64>) {
     for row in rows {
         if let Some(cost) = costs.get(&row.session.open) {
@@ -41,20 +48,45 @@ pub fn apply(rows: &mut [Row], costs: &BTreeMap<String, f64>) {
     }
 }
 
-/// Costs of the sessions the server answered for. `None` means no usable server.
-pub fn load(ids: &[String]) -> Option<BTreeMap<String, f64>> {
+/// The costs in `infos`, for `apply`.
+pub fn costs(infos: &BTreeMap<String, Info>) -> BTreeMap<String, f64> {
+    infos
+        .iter()
+        .filter_map(|(id, info)| Some((id.clone(), info.cost?)))
+        .collect()
+}
+
+/// The session names in `infos`, keyed by session id.
+pub fn titles(infos: &BTreeMap<String, Info>) -> BTreeMap<String, String> {
+    infos
+        .iter()
+        .filter_map(|(id, info)| Some((id.clone(), info.title.clone()?)))
+        .collect()
+}
+
+/// Costs and names of the sessions the server answered for. `None` means no usable server.
+pub fn load(ids: &[String]) -> Option<BTreeMap<String, Info>> {
     let path = registration_path(
         std::env::var("XDG_STATE_HOME").ok().as_deref(),
         std::env::var_os("HOME").map(PathBuf::from).as_deref(),
     )?;
-    load_at(&path, ids)
+    load_info_at(&path, ids)
 }
 
+/// Costs of the sessions the server answered for. `None` means no usable server.
 pub fn load_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, f64>> {
+    load_info_at(path, ids).map(|infos| costs(&infos))
+}
+
+/// One request per session gives both its cost and its name.
+pub fn load_info_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, Info>> {
     let mut server = Server::discover_at(path)?;
     Some(
         ids.iter()
-            .filter_map(|id| Some((id.clone(), server.cost(id)?)))
+            .filter_map(|id| {
+                let info = server.info(id)?;
+                (info.cost.is_some() || info.title.is_some()).then(|| (id.clone(), info))
+            })
             .collect(),
     )
 }
@@ -145,11 +177,16 @@ impl Server {
             .then_some(server)
     }
 
-    fn cost(&mut self, id: &str) -> Option<f64> {
+    fn info(&mut self, id: &str) -> Option<Info> {
         let session = self.get(&format!("/api/session/{id}"))?;
-        session["data"]["cost"]
-            .as_f64()
-            .filter(|c| c.is_finite() && *c >= 0.0)
+        let data = &session["data"];
+        Some(Info {
+            cost: data["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0),
+            title: data["title"]
+                .as_str()
+                .map(|title| super::width::clean(title).trim().to_owned())
+                .filter(|title| !title.is_empty()),
+        })
     }
 
     /// The JSON body of a 200 reply. The password goes to curl on stdin, not argv.

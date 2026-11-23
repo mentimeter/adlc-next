@@ -1,7 +1,9 @@
 //! Fixed-column dashboard rendering. Callers choose styling; tests need no pty.
 use super::{Dashboard, Row, State, width};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -178,6 +180,78 @@ fn request_text(line: &[width::Piece], style: Style) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A `file://` URL for an absolute path, with every byte other than unreserved
+/// characters and `/` percent-encoded. `None` when the path is not plain text.
+fn file_url(path: &Path) -> Option<String> {
+    let text = path.to_str().filter(|text| {
+        path.is_absolute() && text.starts_with('/') && !text.chars().any(char::is_control)
+    })?;
+    let mut url = String::from("file://");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Some(url)
+}
+
+/// The lines below an expanded live row: a bullet with the full request, then a
+/// nested bullet with the run's folder. Together they take at most `max_lines`
+/// lines, except that a URL is never cut short.
+fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec<String> {
+    let (bullet, nested) = if style.emoji {
+        ('•', '◦')
+    } else {
+        ('-', '-')
+    };
+    let indent = |level: usize, first: bool, mark: char| {
+        let pad = " ".repeat(2 * level);
+        if first {
+            format!("{pad}{mark} ")
+        } else {
+            format!("{pad}  ")
+        }
+    };
+    let folder = row.folder.as_deref().map(|folder| {
+        let text = width::clean(&folder.to_string_lossy());
+        let room = cols.saturating_sub(4).max(1);
+        let target = file_url(folder).filter(|_| style.cursor_moves);
+        width::wrap(&text, room, usize::MAX, style.ellipsis())
+            .into_iter()
+            .enumerate()
+            .map(|(i, part)| {
+                let text = match &target {
+                    Some(target) => format!("\x1b]8;;{target}\x1b\\{part}\x1b]8;;\x1b\\"),
+                    None => part,
+                };
+                format!("{}{text}", indent(1, i == 0, nested))
+            })
+            .collect::<Vec<_>>()
+    });
+    let path_lines = folder.as_ref().map_or(0, Vec::len);
+    let request = width::wrap_pieces(
+        &width::clean(&row.request),
+        cols.saturating_sub(2).max(1),
+        max_lines.saturating_sub(path_lines).max(1),
+        style.ellipsis(),
+    );
+    let mut lines: Vec<String> = request
+        .iter()
+        .enumerate()
+        .map(|(i, pieces)| {
+            format!(
+                "{}{}",
+                indent(0, i == 0, bullet),
+                request_text(pieces, style)
+            )
+        })
+        .collect();
+    lines.extend(folder.into_iter().flatten());
+    lines
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
@@ -370,10 +444,20 @@ pub(crate) struct SelectedTable {
     pub digits: usize,
 }
 
+/// What the live view adds to its rows: expanded rows and session names.
+pub(crate) struct Extra<'a> {
+    pub expanded: &'a BTreeSet<(PathBuf, String)>,
+    /// Session names by session id.
+    pub titles: &'a BTreeMap<String, String>,
+    /// The most lines an expanded row adds below its own line.
+    pub max_lines: usize,
+}
+
 struct LiveOptions<'a> {
-    selected: Option<(&'a std::path::Path, &'a str)>,
+    selected: Option<(&'a Path, &'a str)>,
     digits: Option<usize>,
     rows: &'a mut Vec<SelectedRow>,
+    extra: &'a Extra<'a>,
 }
 
 /// The live table: rows marked by identity, independently of which columns fit,
@@ -382,8 +466,9 @@ pub(crate) fn table_selected(
     view: &Dashboard,
     cols: usize,
     style: Style,
-    selected: Option<(&std::path::Path, &str)>,
+    selected: Option<(&Path, &str)>,
     digits: Option<usize>,
+    extra: &Extra<'_>,
 ) -> SelectedTable {
     let mut rows = Vec::new();
     let text = table_inner(
@@ -395,6 +480,7 @@ pub(crate) fn table_selected(
             selected,
             digits,
             rows: &mut rows,
+            extra,
         }),
     );
     SelectedTable {
@@ -413,6 +499,7 @@ fn table_inner(
 ) -> String {
     let live = live_options.is_some();
     let selected = live_options.as_ref().and_then(|options| options.selected);
+    let extra = live_options.as_ref().map(|options| options.extra);
     let cols = cols.min(MAX_COLUMNS);
     let digits = percentage_digits(view);
     let display_digits = live_options
@@ -464,7 +551,8 @@ fn table_inner(
         .max()
         .unwrap_or(4)
         .max(4);
-    let state = if style.emoji { 2 } else { 1 };
+    // The live view puts the expand mark and a space before the state symbol.
+    let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
     let widths = layout_with(
         cols,
         [state, number, 0, branch, 0, phase, step, clock, cost],
@@ -495,7 +583,14 @@ fn table_inner(
         output.push('\n');
     }
     let titles: Vec<String> = [
-        "", "#", "Repo", "Branch", "Request", "Phase", "Step", "In step",
+        "",
+        "#",
+        "Repo",
+        "Branch",
+        if live { "Session" } else { "Request" },
+        "Phase",
+        "Step",
+        "In step",
     ]
     .iter()
     .map(|s| (*s).into())
@@ -563,12 +658,35 @@ fn table_inner(
             let done = row.state == State::Done;
             let (clock, age) = clock_cell(row, view.now);
             let gone = row.session.gone == Some(true);
-            let mut request = width::wrap_pieces(
-                &width::clean(&row.request),
-                widths[4],
-                REQUEST_LINES,
-                style.ellipsis(),
-            )
+            let expanded = extra.is_some_and(|extra| {
+                extra
+                    .expanded
+                    .contains(&(row.common_dir.clone(), row.run.clone()))
+            });
+            // The live view shows the session name on one line in place of the
+            // wrapped request. The request shows in full when the row expands.
+            let mut request = if let Some(extra) = extra {
+                let name = extra
+                    .titles
+                    .get(&row.session.open)
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or(&row.request);
+                vec![vec![width::Piece {
+                    text: width::clean(name)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    url: false,
+                    link: None,
+                }]]
+            } else {
+                width::wrap_pieces(
+                    &width::clean(&row.request),
+                    widths[4],
+                    REQUEST_LINES,
+                    style.ellipsis(),
+                )
+            }
             .into_iter();
             let request_first = request.next().unwrap_or_default();
             let request_plain = request_text(
@@ -578,8 +696,19 @@ fn table_inner(
                     ..style
                 },
             );
+            let symbol = state_symbol(row.state, style.emoji);
             let values = vec![
-                state_symbol(row.state, style.emoji).into(),
+                if live {
+                    let mark = match (expanded, style.emoji) {
+                        (false, true) => '▸',
+                        (true, true) => '▾',
+                        (false, false) => '>',
+                        (true, false) => 'v',
+                    };
+                    format!("{mark} {symbol}")
+                } else {
+                    symbol.into()
+                },
                 row.n.to_string(),
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
@@ -614,7 +743,7 @@ fn table_inner(
             }
             // Link the URL parts of the first line after fields() has measured it.
             let line = match line.find(&request_plain) {
-                Some(at) if !request_plain.is_empty() => format!(
+                Some(at) if !live && !request_plain.is_empty() => format!(
                     "{}{}{}",
                     &line[..at],
                     request_text(&request_first, style),
@@ -627,7 +756,7 @@ fn table_inner(
                 .iter()
                 .map(|w| w + usize::from(*w > 0))
                 .sum::<usize>();
-            let more = request
+            let mut more = request
                 .filter(|pieces| widths[4] > 0 && !pieces.is_empty())
                 .map(|pieces| {
                     let text = request_text(&pieces, style);
@@ -638,6 +767,9 @@ fn table_inner(
                     }
                 })
                 .collect::<Vec<_>>();
+            if let Some(extra) = extra.filter(|_| expanded) {
+                more = expanded_lines(row, cols, style, extra.max_lines);
+            }
             if let Some(row) = live_options.as_mut().and_then(|o| o.rows.last_mut()) {
                 row.lines = 1 + more.len();
             }

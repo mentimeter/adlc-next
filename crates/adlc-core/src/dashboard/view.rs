@@ -1,6 +1,8 @@
 //! Live dashboard state. Input and refresh are independent of terminal I/O.
 use super::{Dashboard, Group, Row, State, keys::Key, order, render, width};
 use crate::state::RunStatus;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub enum Action {
@@ -37,13 +39,17 @@ pub struct View {
     query: String,
     input: String,
     number: String,
-    numbered_rows: Vec<(usize, (std::path::PathBuf, String))>,
-    selected: Option<(std::path::PathBuf, String)>,
+    numbered_rows: Vec<(usize, (PathBuf, String))>,
+    selected: Option<(PathBuf, String)>,
+    /// Rows that show their full request and folder below their line.
+    expanded: BTreeSet<(PathBuf, String)>,
+    /// OpenCode session names by session id, for the Session column.
+    titles: BTreeMap<String, String>,
     mode: Mode,
     pub message: String,
 }
 
-fn identity(row: &Row) -> (std::path::PathBuf, String) {
+fn identity(row: &Row) -> (PathBuf, String) {
     (row.common_dir.clone(), row.run.clone())
 }
 
@@ -59,15 +65,33 @@ impl View {
             number: String::new(),
             numbered_rows: Vec::new(),
             selected,
+            expanded: BTreeSet::new(),
+            titles: BTreeMap::new(),
             mode: Mode::Normal,
             message: String::new(),
         }
+    }
+
+    /// Replace the known session names, keyed by `session.open`.
+    pub fn set_titles(&mut self, titles: BTreeMap<String, String>) {
+        self.titles = titles;
+    }
+
+    /// The session name of `row`, when the OpenCode server gave one.
+    pub fn title(&self, row: &Row) -> Option<&str> {
+        self.titles.get(&row.session.open).map(String::as_str)
+    }
+
+    pub fn is_expanded(&self, row: &Row) -> bool {
+        self.expanded.contains(&identity(row))
     }
 
     pub fn refresh(&mut self, mut dashboard: Dashboard) {
         let previous: Vec<_> = self.dashboard.runs.iter().map(Row::key).collect();
         dashboard.runs = order(&previous, dashboard.runs);
         self.dashboard = dashboard;
+        let present: BTreeSet<_> = self.dashboard.runs.iter().map(identity).collect();
+        self.expanded.retain(|id| present.contains(id));
         self.ensure_selection();
         if let Mode::ConfirmStop { row, .. } = &mut self.mode {
             // Ask about the run as it is now, or stop asking once it can no longer be stopped.
@@ -102,7 +126,10 @@ impl View {
                             .unwrap_or("")
                             .to_lowercase()
                             .contains(&query)
-                        || row.request.to_lowercase().contains(&query))
+                        || row.request.to_lowercase().contains(&query)
+                        || self
+                            .title(row)
+                            .is_some_and(|title| title.to_lowercase().contains(&query)))
             })
             .collect()
     }
@@ -221,10 +248,47 @@ impl View {
                     self.numbered_rows.clear();
                 }
             }
-            Key::Enter => {
+            Key::Right | Key::Left | Key::Char('e') => {
+                if let Some(id) = self.selected.clone() {
+                    let expand = match key {
+                        Key::Right => true,
+                        Key::Left => false,
+                        _ => !self.expanded.contains(&id),
+                    };
+                    if expand {
+                        self.expanded.insert(id);
+                    } else {
+                        self.expanded.remove(&id);
+                    }
+                }
+                self.clear_number();
+            }
+            Key::Char('E') => {
+                // Expand every visible row when any is collapsed, else collapse them all.
+                let ids: Vec<_> = self.visible().into_iter().map(identity).collect();
+                if ids.iter().all(|id| self.expanded.contains(id)) {
+                    for id in &ids {
+                        self.expanded.remove(id);
+                    }
+                } else {
+                    self.expanded.extend(ids);
+                }
+                self.clear_number();
+            }
+            Key::Enter | Key::Char('o') => {
                 let number = std::mem::take(&mut self.number);
                 let numbered_rows = std::mem::take(&mut self.numbered_rows);
                 let row = if number.is_empty() {
+                    // Enter on a collapsed row expands it; `o` always opens.
+                    if key == Key::Enter
+                        && let Some(id) = self
+                            .selected()
+                            .map(identity)
+                            .filter(|id| !self.expanded.contains(id))
+                    {
+                        self.expanded.insert(id);
+                        return Action::None;
+                    }
                     self.selected()
                 } else {
                     number
@@ -244,7 +308,7 @@ impl View {
                 if let Some(row) = row {
                     return Action::Open(Box::new(row.clone()));
                 }
-                self.message = "No matching row. Select a row and press Enter.".into();
+                self.message = "No matching row. Select a row and press o.".into();
             }
             Key::Char('w') => {
                 self.waiting_only = !self.waiting_only;
@@ -402,6 +466,20 @@ impl View {
                 },
             })
             .collect();
+        let asking = !matches!(self.mode, Mode::Normal);
+        let controls = if height >= 3 {
+            2
+        } else if asking {
+            height.min(1)
+        } else {
+            height.saturating_sub(1)
+        };
+        // An expanded row keeps its line, group title and column header on screen.
+        let extra = render::Extra {
+            expanded: &self.expanded,
+            titles: &self.titles,
+            max_lines: height.saturating_sub(controls + 3).max(1),
+        };
         let old_rows = std::mem::replace(&mut self.dashboard.runs, rows);
         let old_groups = std::mem::replace(&mut self.dashboard.groups, groups);
         let warnings = std::mem::take(&mut self.dashboard.warnings);
@@ -409,7 +487,7 @@ impl View {
             .selected
             .as_ref()
             .map(|(path, run)| (path.as_path(), run.as_str()));
-        let table = render::table_selected(&self.dashboard, cols, style, selected, None);
+        let table = render::table_selected(&self.dashboard, cols, style, selected, None, &extra);
         let candidate_rows = std::mem::replace(&mut self.dashboard.runs, old_rows);
         let candidate_groups = std::mem::replace(&mut self.dashboard.groups, old_groups);
         self.dashboard.warnings = warnings;
@@ -418,7 +496,7 @@ impl View {
         struct Line {
             text: String,
             row: Option<usize>,
-            /// Which line of its row this is; further lines hold a wrapped request.
+            /// Which line of its row this is; further lines hold an expanded row's content.
             part: usize,
         }
         let mut row_offsets = table.rows.iter().enumerate().peekable();
@@ -463,14 +541,6 @@ impl View {
         // and every group repeats that same header line.
         let header = lines.get(1).map(|line| line.text.clone());
         let is_header = |line: &Line| Some(&line.text) == header.as_ref();
-        let asking = !matches!(self.mode, Mode::Normal);
-        let controls = if height >= 3 {
-            2
-        } else if asking {
-            height.min(1)
-        } else {
-            height.saturating_sub(1)
-        };
         let budget = height.saturating_sub(controls);
         let selected_line = lines
             .iter()
@@ -618,12 +688,18 @@ impl View {
                 .selected
                 .as_ref()
                 .map(|(path, run)| (path.as_path(), run.as_str()));
+            let extra = render::Extra {
+                expanded: &self.expanded,
+                titles: &self.titles,
+                max_lines: height.saturating_sub(controls + 3).max(1),
+            };
             let adjusted = render::table_selected(
                 &self.dashboard,
                 cols,
                 style,
                 selected,
                 Some(visible_digits),
+                &extra,
             );
             self.dashboard.runs = old_rows;
             self.dashboard.groups = old_groups;
@@ -705,13 +781,11 @@ impl View {
                 prompt
             } else if self.filtered() {
                 format!(
-                    "{visible_count} of {} runs | Enter to open | w wait | / find | Esc clear | a all | x stop | q quit",
+                    "{visible_count} of {} runs | o open | w wait | / find | Esc clear | a all | x stop | q quit",
                     self.dashboard.runs.len()
                 )
             } else {
-                format!(
-                    "{visible_count} runs | Enter to open | w wait | / find | a all | x stop | q quit"
-                )
+                format!("{visible_count} runs | o open | w wait | / find | a all | x stop | q quit")
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
         }
