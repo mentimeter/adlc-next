@@ -14,6 +14,7 @@ use std::{
 };
 
 pub(crate) const LOG_BYTES: usize = 1024 * 1024;
+pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
 pub struct Limits {
     pub kind: Kind,
     pub id: String,
@@ -61,6 +62,15 @@ fn unavailable(message: impl Into<String>) -> PackError {
     error.kind = crate::ErrorKind::ProgramUnavailable;
     error
 }
+fn wrapper_unavailable(message: impl Into<String>) -> PackError {
+    let mut error = PackError::new(
+        message,
+        format!("Check {CARGO_TEST_WRAPPER_ENV} or unset it, then call done."),
+    )
+    .with_cause("program-unavailable");
+    error.kind = crate::ErrorKind::ProgramUnavailable;
+    error
+}
 pub(crate) fn parse(command: &str) -> Result<Vec<program::Word>, PackError> {
     let parsed =
         program::words(command).map_err(|message| error(message).with_cause("command-refused"))?;
@@ -80,6 +90,44 @@ pub(crate) fn parse(command: &str) -> Result<Vec<program::Word>, PackError> {
         ));
     }
     Ok(parsed)
+}
+
+/// Whether a configured command resolves to Cargo, including a path to Cargo.
+pub fn is_cargo_command(command: &str) -> bool {
+    let Ok(words) = program::words(command) else {
+        return false;
+    };
+    words
+        .iter()
+        .find(|word| !word.assignment_ok)
+        .and_then(|word| Path::new(&word.text).file_name())
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| {
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                name.eq_ignore_ascii_case("cargo") || name.eq_ignore_ascii_case("cargo.exe")
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            {
+                name == "cargo" || name == "cargo.exe"
+            }
+        })
+}
+
+pub fn cargo_test_wrapper() -> Result<Option<PathBuf>, PackError> {
+    let Some(value) = std::env::var_os(CARGO_TEST_WRAPPER_ENV).filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(&value);
+    if !path.is_absolute() || value.to_str().is_none() {
+        return Err(PackError::new(
+            format!("{CARGO_TEST_WRAPPER_ENV} must be an absolute UTF-8 executable path."),
+            format!("Set {CARGO_TEST_WRAPPER_ENV} to an absolute executable path or unset it, then call done."),
+        )
+        .with_cause("command-refused"));
+    }
+    Ok(Some(path))
 }
 
 pub fn words(command: &str) -> Vec<String> {
@@ -174,6 +222,22 @@ pub fn run(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError>
     run_command(top, command, None, limits)
 }
 
+/// Run a configured test command, using the optional Cargo wrapper.
+pub fn run_test(top: &Path, command: &str, limits: &Limits) -> Result<Ran, PackError> {
+    run_test_with_env(top, command, limits, &[], &[]).map(|(ran, _)| ran)
+}
+
+/// Run a configured test command with caller-owned environment and isolation settings.
+pub(crate) fn run_test_with_env(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+    env: &[(&str, &std::ffi::OsStr)],
+    remove_env: &[&str],
+) -> Result<(Ran, Option<String>), PackError> {
+    run_with_env_inner(top, command, None, limits, env, remove_env, true)
+}
+
 /// Expand standalone file placeholders only after splitting the command. Paths
 /// are literal arguments, never reparsed as command text or shell syntax.
 pub fn run_args(
@@ -191,19 +255,31 @@ fn run_command(
     files: Option<&[String]>,
     limits: &Limits,
 ) -> Result<Ran, PackError> {
-    run_with_env(top, command, files, limits, &[], &[]).map(|(ran, _)| ran)
+    run_with_env_inner(top, command, files, limits, &[], &[], false).map(|(ran, _)| ran)
 }
 
-pub(crate) fn run_with_env(
+fn run_with_env_inner(
     top: &Path,
     command: &str,
     files: Option<&[String]>,
     limits: &Limits,
     env: &[(&str, &std::ffi::OsStr)],
     remove_env: &[&str],
+    wrap_cargo: bool,
 ) -> Result<(Ran, Option<String>), PackError> {
     let mut started = false;
-    let result = execute(top, command, files, limits, env, remove_env, &mut started);
+    let result = execute(
+        top,
+        command,
+        files,
+        limits,
+        ProcessEnv {
+            set: env,
+            remove: remove_env,
+        },
+        wrap_cargo,
+        &mut started,
+    );
     if let Err(error) = &result {
         if let Some(cause) = error.cause {
             crate::trace::cause(cause);
@@ -215,19 +291,36 @@ pub(crate) fn run_with_env(
     result
 }
 
+struct ProcessEnv<'a, 'b> {
+    set: &'a [(&'b str, &'b std::ffi::OsStr)],
+    remove: &'a [&'b str],
+}
+
 fn execute(
     top: &Path,
     command: &str,
     files: Option<&[String]>,
     limits: &Limits,
-    env: &[(&str, &std::ffi::OsStr)],
-    remove_env: &[&str],
+    env: ProcessEnv<'_, '_>,
+    wrap_cargo: bool,
     did_start: &mut bool,
 ) -> Result<(Ran, Option<String>), PackError> {
     let parsed = parse(command)?;
     let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
+    let wrapper = if wrap_cargo && is_cargo_command(command) {
+        cargo_test_wrapper()?
+    } else {
+        None
+    };
+    let wrapped = wrapper.is_some();
     let mut words = parsed.into_iter().peekable();
-    let mut child = Command::new(program);
+    let mut child = if let Some(wrapper) = wrapper {
+        let mut child = Command::new(wrapper);
+        child.arg(&program);
+        child
+    } else {
+        Command::new(program)
+    };
     while let Some(word) = words.peek().filter(|word| word.assignment_ok) {
         let (name, value) = word.text.split_once('=').expect("assignment has =");
         child.env(name, value);
@@ -235,9 +328,12 @@ fn execute(
     }
     words.next(); // The resolved program, not an argument.
     // Caller-owned isolation settings override leading command assignments.
-    child.envs(env.iter().copied());
-    for name in remove_env {
+    child.envs(env.set.iter().copied());
+    for name in env.remove {
         child.env_remove(name);
+    }
+    if wrap_cargo {
+        child.env_remove(CARGO_TEST_WRAPPER_ENV);
     }
     for word in words {
         if word.unquoted
@@ -288,9 +384,18 @@ fn execute(
     // Reap those readers before the person's program starts.
     adlc_evidence::reset_request_reads();
     let started = Instant::now();
-    let mut child = child
-        .spawn()
-        .map_err(|e| unavailable(format!("Cannot start `{command}`: {e}.")))?;
+    let mut child = child.spawn().map_err(|e| {
+        let message = if wrapped {
+            format!("Cannot start the Cargo test wrapper: {e}.")
+        } else {
+            format!("Cannot start `{command}`: {e}.")
+        };
+        if wrapped {
+            wrapper_unavailable(message)
+        } else {
+            unavailable(message)
+        }
+    })?;
     *did_start = true;
     struct Record<'a> {
         limits: &'a Limits,
@@ -391,4 +496,19 @@ fn execute(
     let took = started.elapsed();
     record.took = Some(took);
     Ok((Ran { exit, tail, took }, first_stderr_line))
+}
+
+#[cfg(test)]
+mod cargo_program_tests {
+    use super::is_cargo_command;
+
+    #[test]
+    fn recognizes_cargo_program_names() {
+        assert!(is_cargo_command("cargo test"));
+        assert!(is_cargo_command("/toolchain/bin/cargo.exe test"));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(is_cargo_command("CARGO test"));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        assert!(!is_cargo_command("CARGO test"));
+    }
 }

@@ -318,7 +318,7 @@ fn test_first_check(
 
 fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
     let limits = limits(ctx, "test-first", "test")?;
-    let ran = command::run(ctx.top, command, &limits)
+    let ran = command::run_test(ctx.top, command, &limits)
         .map_err(|error| setup::program(error, None, "Test command", false))?;
     setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
     setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
@@ -822,7 +822,7 @@ impl CheckCommand {
         } = self;
         let limits = limits(ctx, step, id)?;
         let ran = match source {
-            CheckSource::Test => command::run(ctx.top, command, &limits)
+            CheckSource::Test => command::run_test(ctx.top, command, &limits)
                 .map_err(|error| setup::program(error, None, label, false)),
             CheckSource::Appendix => command::run(ctx.top, command, &limits),
             CheckSource::Static {

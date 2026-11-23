@@ -223,23 +223,61 @@ impl RunLookup for StoreLookup<'_> {
                     .map(|state| state.open)
             });
         let dir = state::run_dir(&self.repo.common_dir, run);
-        if !open
-            .and_then(|open| crate::signals::step_at(&dir, self.table, open))
-            .is_some_and(|step| crate::second_opinion_step::review_like(step.id))
-        {
+        let Some(step) = open.and_then(|open| crate::signals::step_at(&dir, self.table, open))
+        else {
+            return Vec::new();
+        };
+        let review_like = crate::second_opinion_step::review_like(step.id);
+        let wrapped_test_step = matches!(step.id, "test-first" | "build" | "mutation");
+        if !review_like && !wrapped_test_step {
             return Vec::new();
         }
-        read_listed_commands(&self.repo.top, &dir).unwrap_or_default()
+        read_listed_commands(&self.repo.top, &dir, step.id, review_like).unwrap_or_default()
     }
 }
 
-fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
-    let frozen = adlc_packs::freeze::Frozen::load(dir).ok()??;
-    let bytes = frozen.read_matching(top, ".adlc/config.json")?;
+fn read_listed_commands(
+    top: &Path,
+    dir: &Path,
+    step: &str,
+    review_like: bool,
+) -> Option<Vec<Listed>> {
+    let frozen = adlc_packs::freeze::Frozen::load(dir).ok()?;
+    let bytes = match frozen {
+        Some(frozen) => frozen.read_matching(top, ".adlc/config.json")?,
+        None if step == "test-first" => committed_test_config(top)?,
+        None => return None,
+    };
     let text = std::str::from_utf8(&bytes).ok()?;
+    let tests = adlc_packs::config::test_commands_from(text).ok()?;
+    let wrapper_setting = adlc_packs::command::cargo_test_wrapper();
+    let wrapper_configured = match &wrapper_setting {
+        Ok(Some(_)) | Err(_) => true,
+        Ok(None) => false,
+    };
+    let wrapper = wrapper_setting.ok().flatten();
+    let wrapper = wrapper.as_deref().and_then(Path::to_str);
+    if !review_like {
+        let direct = if wrapper_configured {
+            tests
+                .iter()
+                .filter(|command| adlc_packs::command::is_cargo_command(command))
+                .filter_map(|command| listed_command(command, false, None, None, true))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let wrapped = wrapper.into_iter().flat_map(|wrapper| {
+            tests
+                .iter()
+                .filter(|command| adlc_packs::command::is_cargo_command(command))
+                .filter_map(|command| listed_wrapped_command(top, command, wrapper))
+        });
+        return Some(direct.into_iter().chain(wrapped).collect());
+    }
+
     let packs = adlc_packs::manifest::builtin().ok()?;
     let overrides = adlc_packs::config::static_checks_from(text, packs).ok()?;
-    let tests = adlc_packs::config::test_commands_from(text).ok()?;
     let base = adlc_packs::changes::base(dir).ok()?;
     let resolver = Resolver::new(top, &base, &overrides);
     let checks = packs.iter().flat_map(|pack| {
@@ -251,30 +289,96 @@ fn read_listed_commands(top: &Path, dir: &Path) -> Option<Vec<Listed>> {
     Some(
         tests
             .iter()
-            .map(|command| (command.as_str().into(), false))
-            .chain(checks.map(|command| (command, true)))
-            .filter_map(|(command, expand_files)| {
-                let words = adlc_ticket::program::words(&command).ok()?;
-                let assignments = words.iter().take_while(|word| word.assignment_ok).count();
-                let words = words
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, word)| {
-                        if expand_files
-                            && index > assignments
-                            && word.unquoted
-                            && word.text == "{files}"
-                        {
-                            ListedWord::Files
-                        } else {
-                            ListedWord::Fixed(word.text)
-                        }
-                    })
-                    .collect();
-                Some(Listed { words, assignments })
+            .map(|command| {
+                let requires_wrapper =
+                    wrapper_configured && adlc_packs::command::is_cargo_command(command);
+                listed_command(command, false, None, None, requires_wrapper)
             })
+            .chain(wrapper.into_iter().flat_map(|wrapper| {
+                tests
+                    .iter()
+                    .filter(|command| adlc_packs::command::is_cargo_command(command))
+                    .map(move |command| listed_wrapped_command(top, command, wrapper))
+            }))
+            .chain(checks.map(|command| listed_command(&command, true, None, None, false)))
+            .flatten()
             .collect(),
     )
+}
+
+fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
+    let mut path = top.to_path_buf();
+    for component in [".adlc", "config.json"] {
+        path.push(component);
+        if std::fs::symlink_metadata(&path)
+            .ok()?
+            .file_type()
+            .is_symlink()
+        {
+            return None;
+        }
+    }
+    let current = std::fs::read(top.join(".adlc/config.json")).ok()?;
+    let committed = crate::git::git(top, &["show", "HEAD:.adlc/config.json"]).ok()?;
+    let current_commands =
+        adlc_packs::config::test_commands_from(std::str::from_utf8(&current).ok()?).ok()?;
+    let committed_commands = adlc_packs::config::test_commands_from(&committed).ok()?;
+    (current_commands == committed_commands).then_some(current)
+}
+
+fn listed_wrapped_command(top: &Path, command: &str, wrapper: &str) -> Option<Listed> {
+    let program = adlc_ticket::program::Lookup::from_env(top)
+        .find(command)
+        .ok()?;
+    let program = program.to_str()?;
+    listed_command(command, false, Some(wrapper), Some(program), false)
+}
+
+fn listed_command(
+    command: &str,
+    expand_files: bool,
+    wrapper: Option<&str>,
+    resolved_program: Option<&str>,
+    requires_wrapper: bool,
+) -> Option<Listed> {
+    let words = adlc_ticket::program::words(command).ok()?;
+    let assignments = words.iter().take_while(|word| word.assignment_ok).count();
+    let mut listed = words[..assignments]
+        .iter()
+        .map(|word| ListedWord::Fixed(word.text.clone()))
+        .collect::<Vec<_>>();
+    if let Some(wrapper) = wrapper {
+        listed.push(ListedWord::Fixed(wrapper.into()));
+    }
+    listed.extend(
+        words
+            .into_iter()
+            .enumerate()
+            .skip(assignments)
+            .map(|(index, word)| {
+                if index == assignments && requires_wrapper {
+                    ListedWord::Cargo
+                } else if index == assignments
+                    && let Some(program) = resolved_program
+                {
+                    ListedWord::Fixed(program.into())
+                } else if expand_files && word.unquoted && word.text == "{files}" {
+                    ListedWord::Files
+                } else {
+                    ListedWord::Fixed(word.text)
+                }
+            }),
+    );
+    Some(Listed {
+        words: listed,
+        assignments,
+        runner_prefix: if wrapper.is_some() {
+            assignments + 1
+        } else {
+            0
+        },
+        requires_wrapper,
+    })
 }
 
 pub(crate) fn test_config_repair_mode(
