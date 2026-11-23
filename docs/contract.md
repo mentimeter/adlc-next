@@ -1815,6 +1815,14 @@ ignore sources. These include `.git/info/exclude` and `core.excludesFile`.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
+When doctor's own environment sets `ADLC_NEXT_CARGO_TEST_WRAPPER` (§11.1), doctor prints a `cargo-test-wrapper:` line
+after the prerequisite checks. An absent or empty setting prints no line.
+
+- An absolute path to an executable file prints `cargo-test-wrapper: <path> (doctor environment)`.
+- Any other value prints `cargo-test-wrapper: warning: <what>. Fix: <what to set>`. The fix names an OpenCode restart,
+  because the core reads the setting from the process that starts it.
+- The line does not fail doctor.
+
 **Roles.** Doctor lists each supported role and each configured reviewer. Each line shows the model, the strength or
 pin, the effort, and any family advice.
 
