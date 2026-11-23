@@ -1353,6 +1353,30 @@ fn start_with_an_open_run_is_refused() {
 }
 
 #[test]
+fn refused_unrelated_start_does_not_adopt_on_next() {
+    let mut model = Model::new("lifecycle-refused-start-adoption");
+    let run = start(&mut model);
+    let refusal = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    assert_refusal(&refusal, "run-open");
+
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(next["ok"], false, "{next}");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    let status = model.one(Call::send_with("status", json!({"session":"s-1"})));
+    assert_eq!(status["session"], "s-1", "{status}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted"),
+        "the refused start must not adopt the run"
+    );
+}
+
+#[test]
 fn done_before_write_is_not_ready_then_accepted() {
     let mut model = Model::new("lifecycle-not-ready");
     let run = start(&mut model);
