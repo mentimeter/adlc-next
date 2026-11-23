@@ -26,6 +26,42 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn undo_of_starting_message_stops_the_run_and_releases_the_guard() {
+    let (repo, e) = engine();
+    let start = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change", "startMessage":"message-start"}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    let guard = || {
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":"git fetch"}}),
+        )
+    };
+    assert_eq!(guard()["decision"], "deny");
+
+    let undo = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"message-start"}),
+    );
+    assert_eq!(undo["ok"], true, "{undo}");
+    assert_eq!(guard()["decision"], "allow");
+    let path = repo.join(format!(
+        ".git/adlc-next/runs/{}/state.json",
+        start["run"].as_str().unwrap()
+    ));
+    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["status"], "stopped");
+}
+
+#[test]
 fn usage_accepts_descendants_and_late_reports_but_refuses_unrelated_sessions() {
     let (repo, e) = engine();
     let start = started(&e);
