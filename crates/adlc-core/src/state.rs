@@ -234,6 +234,9 @@ pub struct RunState {
     /// Nudges sent, by step id. Older run files have none.
     #[serde(default)]
     pub nudges: BTreeMap<String, u32>,
+    /// Completion identities already handled, by session.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended_turns: BTreeMap<String, BTreeSet<String>>,
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
@@ -829,6 +832,7 @@ mod tests {
             harness: None,
             harness_base_gateway: false,
             nudges: BTreeMap::new(),
+            ended_turns: BTreeMap::new(),
             signal_base: None,
             minimal_head: None,
             minimal_head_advanced: false,

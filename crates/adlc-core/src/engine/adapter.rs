@@ -269,6 +269,49 @@ impl Engine {
             );
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        let turn_id = if obj.get("wake").and_then(Value::as_bool) == Some(true) {
+            None
+        } else {
+            match obj.get("turnId") {
+                None => None,
+                Some(Value::String(id)) if !id.trim().is_empty() => Some(id),
+                _ => {
+                    return Err(bad_request(
+                        "`turnId` must be non-empty text.",
+                        "Pass the completion event identity as text, or omit it for a legacy adapter.",
+                    ));
+                }
+            }
+        };
+        if let Some(id) = turn_id
+            && !st
+                .ended_turns
+                .entry(session.to_owned())
+                .or_default()
+                .insert(id.clone())
+        {
+            return Ok(json!({"ok":true,"nudge":null,"duplicate":true}));
+        }
+        let result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj);
+        if turn_id.is_some() && result.is_ok() {
+            state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
+        }
+        result
+    }
+
+    fn turn_ended_for_run(
+        &self,
+        repo: &Repo,
+        dir: &Path,
+        mut st: &mut RunState,
+        session: &str,
+        obj: &Map<String, Value>,
+    ) -> Result<Value, Refusal> {
+        let silent = json!({"ok":true,"nudge":null});
+        let titled = |st: &RunState, mut reply, settings: Option<&Result<Settings, Refusal>>| {
+            self.add_session_title(&mut reply, st, repo, session, settings);
+            reply
+        };
         if let Some(reply) = self.eval_turn_reply(&repo, &mut st) {
             let reply = titled(&st, reply, None);
             persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;

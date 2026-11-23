@@ -1101,6 +1101,15 @@ fn dispatch_vectors_pass() {
 fn serve_adapter_vectors_pass() {
     core::run_serve_vectors(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")));
 }
+
+#[test]
+fn serve_turn_identity_conformance() {
+    core::run_serve_vector(
+        Path::new(BIN),
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        "serve.turn-ended-deduplicates-identities",
+    );
+}
 #[test]
 fn command_text_with_arguments_starts_a_run() {
     let (repo, e) = engine();
