@@ -941,6 +941,12 @@ follows these rules:
 - LFS objects stay pointers.
 - Submodules stay empty folders.
 
+Each export has a separate Git folder with a detached `HEAD` at the exported commit and an index from that commit. It
+shares objects with the isolated folder, not the checkout's config, hooks, index or refs. Run B gets a fresh Git folder.
+The index is built without a checkout, so it does not run filters. An overlay updates the index to match the overlaid
+test paths. The test command does not inherit system or global Git config, Git environment config or object-store
+redirections. The command itself is not sandboxed and can change its own environment or Git folder.
+
 When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
 (§11.1). It runs without a shell in the temporary tree.
 
@@ -992,7 +998,8 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 | Passes | Fails with a reported test failure | Proof, `test-report` |
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
-| Fails | Not run | Refused: rebase onto a green base and start again, or stop |
+| Fails with a reported test failure | Not run | Refused: rebase onto a green base and start again, or stop |
+| Fails without a reported test failure | Not run | Refused: check the command and its environment; no conclusion that the base is red |
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
@@ -1000,7 +1007,9 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
-`no-test-report`.
+`no-test-report`. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line,
+if there is one. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
+the existing base-red fallback stays in force.
 
 Before freezing, the core checks that:
 

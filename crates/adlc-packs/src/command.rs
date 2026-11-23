@@ -42,6 +42,7 @@ pub enum Exit {
 pub struct Ran {
     pub exit: Exit,
     pub tail: String,
+    pub(crate) first_stderr_line: Option<String>,
     pub took: Duration,
 }
 impl Ran {
@@ -95,6 +96,7 @@ struct Capture {
     log: Option<File>,
     written: usize,
     tail: VecDeque<u8>,
+    stderr_prefix: Vec<u8>,
     limit: usize,
 }
 impl Capture {
@@ -118,6 +120,7 @@ impl Capture {
 fn reader(
     mut stream: impl Read + Send + 'static,
     capture: Arc<Mutex<Capture>>,
+    stderr: bool,
 ) -> thread::JoinHandle<std::io::Result<()>> {
     thread::spawn(move || {
         let mut buffer = [0; 8192];
@@ -126,10 +129,16 @@ fn reader(
             if count == 0 {
                 return Ok(());
             }
-            capture
+            let mut capture = capture
                 .lock()
-                .map_err(|_| std::io::Error::other("Output reader lock failed"))?
-                .push(&buffer[..count])?;
+                .map_err(|_| std::io::Error::other("Output reader lock failed"))?;
+            if stderr && capture.stderr_prefix.len() < LOG_BYTES {
+                let remaining = LOG_BYTES - capture.stderr_prefix.len();
+                capture
+                    .stderr_prefix
+                    .extend_from_slice(&buffer[..count.min(remaining)]);
+            }
+            capture.push(&buffer[..count])?;
         }
     })
 }
@@ -183,7 +192,7 @@ fn run_command(
     files: Option<&[String]>,
     limits: &Limits,
 ) -> Result<Ran, PackError> {
-    run_with_env(top, command, files, limits, &[])
+    run_with_env(top, command, files, limits, &[], &[])
 }
 
 pub(crate) fn run_with_env(
@@ -192,9 +201,10 @@ pub(crate) fn run_with_env(
     files: Option<&[String]>,
     limits: &Limits,
     env: &[(&str, &std::ffi::OsStr)],
+    remove_env: &[&str],
 ) -> Result<Ran, PackError> {
     let mut started = false;
-    let result = execute(top, command, files, limits, env, &mut started);
+    let result = execute(top, command, files, limits, env, remove_env, &mut started);
     if let Err(error) = &result {
         if let Some(cause) = error.cause {
             crate::trace::cause(cause);
@@ -212,6 +222,7 @@ fn execute(
     files: Option<&[String]>,
     limits: &Limits,
     env: &[(&str, &std::ffi::OsStr)],
+    remove_env: &[&str],
     did_start: &mut bool,
 ) -> Result<Ran, PackError> {
     let parsed = parse(command)?;
@@ -226,6 +237,9 @@ fn execute(
     words.next(); // The resolved program, not an argument.
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.iter().copied());
+    for name in remove_env {
+        child.env_remove(name);
+    }
     for word in words {
         if word.unquoted
             && word.text == "{files}"
@@ -268,6 +282,7 @@ fn execute(
         log,
         written: 0,
         tail: VecDeque::new(),
+        stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
     }));
     // Step setup can read certificate objects after the engine's boundary.
@@ -299,8 +314,16 @@ fn execute(
         exit: Exit::Signal,
         took: None,
     };
-    let stdout = reader(child.stdout.take().expect("piped stdout"), capture.clone());
-    let stderr = reader(child.stderr.take().expect("piped stderr"), capture.clone());
+    let stdout = reader(
+        child.stdout.take().expect("piped stdout"),
+        capture.clone(),
+        false,
+    );
+    let stderr = reader(
+        child.stderr.take().expect("piped stderr"),
+        capture.clone(),
+        true,
+    );
     let exit = loop {
         let status = match child.try_wait() {
             Ok(status) => status,
@@ -359,7 +382,19 @@ fn execute(
     while tail.len() > limits.tail_bytes {
         tail.drain(..tail.chars().next().unwrap().len_utf8());
     }
+    let stderr = String::from_utf8_lossy(&capture.stderr_prefix);
+    let first_stderr_line = stderr
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n') || capture.stderr_prefix.len() < LOG_BYTES)
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned);
     let took = started.elapsed();
     record.took = Some(took);
-    Ok(Ran { exit, tail, took })
+    Ok(Ran {
+        exit,
+        tail,
+        first_stderr_line,
+        took,
+    })
 }

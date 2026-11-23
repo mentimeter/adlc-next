@@ -157,7 +157,15 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
 }
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
-    let s = Scenario::new("cargo test --offline --missing-option", true);
+    let mut s = Scenario::new(CARGO, true);
+    write(
+        &s.top,
+        "tests/old.rs",
+        "#[test] fn old() { assert_eq!(1, 2); }\n",
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
     s.change();
     s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
@@ -620,6 +628,107 @@ fn base_tree_supports_read_only_git_commands() {
 
 #[cfg(unix)]
 #[test]
+fn overlay_updates_index_and_uses_fresh_git_metadata() {
+    let s = scripted(
+        "if test -f tests/new.rs; then\n  git config --get fixture.marker && exit 0\n  git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 || exit 0\n  git ls-files --error-unmatch tests/old.rs >/dev/null 2>&1 && exit 0\n  git diff --cached --name-only | grep -qx tests/new.rs || exit 0\n  exit 1\nfi\ngit config fixture.marker from-run-a",
+    );
+    s.change();
+    support::git(&s.top, &["rm", "tests/old.rs"]);
+    support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_git_ignores_checkout_and_inherited_configuration() {
+    let mut s = scripted(
+        "test \"$(git rev-parse --git-dir)\" = .git || exit 9\nif git config --get fixture.danger >/dev/null; then exit 9; fi\ngit diff HEAD -- src/lib.rs >/dev/null || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    write(&s.top, ".gitattributes", "*.rs filter=sentinel\n");
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let marker = s.state.join("executed");
+    let global = s.state.join("global-config");
+    std::fs::write(
+        &global,
+        format!(
+            "[fixture]\n  danger = global\n[filter \"sentinel\"]\n  clean = touch {}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":format!("GIT_CONFIG_GLOBAL='{}' GIT_COMMON_DIR='{}' GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.danger GIT_CONFIG_VALUE_0=injected ./check", global.display(), s.top.join(".git").display())}}).to_string(),
+    );
+    support::commit(&s.top);
+    support::git(&s.top, &["config", "fixture.danger", "checkout"]);
+    support::git(
+        &s.top,
+        &[
+            "config",
+            "filter.sentinel.clean",
+            &format!("touch {}", marker.display()),
+        ],
+    );
+    s.proof();
+    assert!(!marker.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_overlay_is_visible_to_git_test_selection() {
+    let s = scripted(
+        "printf 'head=%s\\n' \"$(git rev-parse HEAD)\"\nif git ls-files --error-unmatch tests/extra.rs >/dev/null 2>&1; then\n  git diff --cached --name-only | grep -qx tests/extra.rs || exit 0\n  exit 1\nfi\nif git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert_eq!(proof.evidence()["runC"], json!({"base":0,"withTests":1}));
+    for run in ["run-c1", "run-c2"] {
+        let log =
+            std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
+        assert!(log.contains(&format!("head={head}")), "{run}: {log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_without_test_report_quotes_first_stderr_line() {
+    let s = scripted(
+        "printf 'starting\\n'\nprintf 'missing synthetic tool\\nmore detail\\n' >&2\nexit 1",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"));
+    assert!(error.message.contains("missing synthetic tool"), "{error}");
+    assert!(!error.message.contains("more detail"), "{error}");
+    assert!(
+        !error.message.contains("base commit's own tests fail"),
+        "{error}"
+    );
+    assert!(!s.state.join("output/base-proof/run-b.log").exists());
+    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_scrubs_the_error_line() {
+    let secret = ["gh", "p_", &"x".repeat(36)].concat();
+    let s = scripted(&format!("printf '%s\\n' '{secret}' >&2\nexit 1"));
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(!error.message.contains(&secret), "{error}");
+    assert!(error.message.contains("[redacted]"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
     let tool = "node_modules/typescript/bin/tsc";
     let s = scripted(&format!(
@@ -969,14 +1078,14 @@ fn no_new_tests_after_head_skips_the_head_run() {
 #[test]
 fn head_run_timeout_is_not_proof() {
     let s = scripted(
-        "if grep -q '{ 2 }' src/lib.rs; then sleep 2; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
+        "if grep -q '{ 2 }' src/lib.rs; then sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
     );
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
     support::commit(&s.top);
     let mut ctx = head_context(&s, &head, "request");
-    ctx.deadline = Instant::now() + Duration::from_secs(1);
+    ctx.deadline = Instant::now() + Duration::from_secs(5);
     let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert!(err.message.contains("timed out"), "{err}");
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
@@ -1046,8 +1155,7 @@ fn red_commits_refuse_head_proof_with_next_action() {
 #[test]
 fn head_run_is_not_used_for_other_intent_sources() {
     for source in ["commits", "pull-request", "answer"] {
-        let s =
-            scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+        let s = scripted("if test -f tests/new.rs; then exit 1; fi");
         s.change();
         let head = support::git(&s.top, &["rev-parse", "HEAD"]);
         write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");

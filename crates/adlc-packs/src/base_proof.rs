@@ -46,6 +46,11 @@ impl Decision {
                 "Rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action.",
             )
             .with_cause("base-proof-base-red")),
+            Self::Refuse("base-proof-command-failed") => Err(PackError::new(
+                "The test command failed on the base without a recognized test failure. It may have failed before tests ran.",
+                "Check the test command and its environment in the base-proof log, then call done.",
+            )
+            .with_cause("base-proof-command-failed")),
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
@@ -114,9 +119,13 @@ pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResul
             Exit::Signal => return Decision::Refuse("base-proof-signal"),
             Exit::Code(_) => {}
         }
-        // A red base takes precedence over a Run B that must not be run.
+        // Run B must not run when the base command fails.
         if index == 0 && a.exit != Exit::Code(0) {
-            return Decision::Refuse("base-proof-base-red");
+            return Decision::Refuse(if a.reported_test_failure {
+                "base-proof-base-red"
+            } else {
+                "base-proof-command-failed"
+            });
         }
     }
     if b.exit == Exit::Code(0) {
@@ -193,7 +202,7 @@ fn run_in_tree(
     tree: &tree::Tree,
     id: &str,
     command: &str,
-) -> Result<RunResult, PackError> {
+) -> Result<(RunResult, Option<String>), PackError> {
     let limits = steps::limits(ctx, step, id)?;
     let target = tree.cargo_target()?;
     let ran = command::run_with_env(
@@ -201,12 +210,38 @@ fn run_in_tree(
         command,
         None,
         &limits,
-        &[("CARGO_TARGET_DIR", target.as_os_str())],
+        &[
+            ("CARGO_TARGET_DIR", target.as_os_str()),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            (
+                "GIT_CONFIG_GLOBAL",
+                std::ffi::OsStr::new(if cfg!(windows) { "NUL" } else { "/dev/null" }),
+            ),
+            ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("0")),
+            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")),
+            ("GIT_NO_REPLACE_OBJECTS", std::ffi::OsStr::new("1")),
+        ],
+        &[
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_ATTR_SOURCE",
+            "GIT_SHALLOW_FILE",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+        ],
     )?;
-    Ok(RunResult {
-        exit: ran.exit,
-        reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
-    })
+    Ok((
+        RunResult {
+            exit: ran.exit,
+            reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
+        },
+        ran.first_stderr_line,
+    ))
 }
 
 fn run_ab(
@@ -216,14 +251,30 @@ fn run_ab(
     tests: &[String],
     command: &str,
 ) -> Result<(RunResult, RunResult, &'static str), PackError> {
-    let a = run_in_tree(ctx, step, tree, "run-a", command)?;
+    let (a, first_stderr_line) = run_in_tree(ctx, step, tree, "run-a", command)?;
     if a.exit != Exit::Code(0) {
-        decide(true, tests.len(), a, a).accepted()?;
+        let decision = decide(true, tests.len(), a, a);
+        if decision == Decision::Refuse("base-proof-command-failed") {
+            // The test-first base check keeps its existing fallback behavior.
+            if step == "test-first" {
+                Decision::Refuse("base-proof-base-red").accepted()?;
+            }
+            let mut error = decision.accepted().unwrap_err();
+            if let Some(line) = first_stderr_line {
+                let line = adlc_evidence::scrub(&line, &[]);
+                let line: String = line.chars().take(512).collect();
+                error
+                    .message
+                    .push_str(&format!(" First error output: {line}"));
+            }
+            return Err(error);
+        }
+        decision.accepted()?;
     }
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let b = run_in_tree(ctx, step, tree, "run-b", command)?;
+    let (b, _) = run_in_tree(ctx, step, tree, "run-b", command)?;
     tree.verify_tree(tests, true)?;
     let kind = decide(true, tests.len(), a, b).accepted()?;
     Ok((a, b, kind))
@@ -432,14 +483,14 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
-        let c1 = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
+        let (c1, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
         if c1.exit != Exit::Code(0) {
             decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
         }
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
-        let c2 = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
+        let (c2, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
         tree.verify_tree(&tests, true)?;
         decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
         tree.validate_tests(&tests)?;

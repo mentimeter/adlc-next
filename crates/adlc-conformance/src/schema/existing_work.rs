@@ -221,6 +221,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "base-proof-passes-at-head",
                     "base-proof-red-at-head",
                     "base-proof-base-red",
+                    "base-proof-command-failed",
                     "base-proof-timeout",
                     "base-proof-signal",
                     "base-proof-no-tests",
