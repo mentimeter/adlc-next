@@ -248,6 +248,28 @@ fn parenthetical_list_requires_sublist() {
 }
 
 #[test]
+fn changed_tests_sublist_follows_parenthetical_advice() {
+    let base = include_str!("fixtures/specs/good.md");
+    let before = base.replace(
+        "\n---",
+        "\n## Changed tests\n- `tests/rows.rs`: Cover rows (empty, long, escaped).\n\n---",
+    );
+    let problems = check_document(&before, false);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.next == "Move the items into a sub-list."),
+        "{problems:?}"
+    );
+    let after = base.replace(
+        "\n---",
+        "\n## Changed tests\n- `tests/rows.rs`: Cover rows.\n  - Empty.\n  - Long.\n  - Escaped.\n\n---",
+    );
+    let problems = check_document(&after, false);
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
 fn existing_work_quote_exemption_does_not_apply_to_normal_runs() {
     let quote = format!("> {}.", words(30));
     assert!(check(&quote, true).is_empty());
