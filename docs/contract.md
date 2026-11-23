@@ -3132,7 +3132,11 @@ pending answer.
 - In eval mode, an unclear relation refuses without asking a person.
 
 Starts and answers to this question use one branch-specific lock through run creation. A concurrent start refuses
-`start-busy` instead of creating another open run.
+`start-busy` instead of creating another open run. On a qualifying branch, a nonblank request outside eval keeps a
+pending question before that refusal. The session must settle it before resuming a run.
+
+A recorded child of a session with a pending question cannot resume a run or answer that question. It returns to the
+session that holds the question. Calls admitted before the question was saved are not covered by this rule.
 
 `start <request>` falls back to a normal run for any of these entry results:
 

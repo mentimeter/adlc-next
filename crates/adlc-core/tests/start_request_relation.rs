@@ -778,6 +778,18 @@ fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
     assert!(is_refusal(&second), "{second}");
     assert_eq!(second["refusal"]["code"], "start-busy", "{second}");
     f.assert_no_run();
+    let pending = f.ask_from("second-session", "next", json!({}));
+    assert!(
+        pending["questions"][0]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(QUESTION_PREFIX)),
+        "{pending}"
+    );
+    let early_done = f.ask_from("second-session", "done", json!({}));
+    assert_eq!(
+        early_done["refusal"]["code"], "existing-work-choice-pending",
+        "{early_done}"
+    );
 
     release_tx.send(()).unwrap();
     server.join().unwrap();
@@ -786,18 +798,62 @@ fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
     assert_eq!(f.state(&run)["session"], "first-session");
     let runs = f.repo.join(".git/adlc-next/runs");
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
+    let original = f.state(&run);
+    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+    adlc_core::state::record_parent(&common, "busy-child", "second-session").unwrap();
+    for session in ["second-session", "busy-child"] {
+        let reply = f.ask_from(session, "next", json!({"run": run}));
+        assert!(is_refusal(&reply), "{session}: {reply}");
+        assert_eq!(f.state(&run), original);
+    }
     let after = f.ask_from(
         "second-session",
         "start",
         json!({"request":"Check these commits"}),
     );
-    assert_eq!(after["refusal"]["code"], "run-open", "{after}");
+    assert_eq!(
+        after["refusal"]["code"], "existing-work-choice-run-open",
+        "{after}"
+    );
     assert_eq!(
         std::fs::read_dir(f.repo.join(".git/adlc-next/runs"))
             .unwrap()
             .count(),
         1
     );
+}
+
+#[test]
+fn children_of_a_pending_session_cannot_adopt_another_run() {
+    let mut f = Fixture::new("relation-child-pending");
+    let question = question_id(&f.start_ambiguous());
+    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+    adlc_core::state::record_parent(&common, "child", SESSION).unwrap();
+    adlc_core::state::record_parent(&common, "grandchild", "child").unwrap();
+    let child_answer = f.ask_from(
+        "child",
+        "answer",
+        json!({"question": question, "text": "These commits"}),
+    );
+    assert!(is_refusal(&child_answer), "{child_answer}");
+    let opened = f.ask_from(
+        "another-session",
+        "start",
+        json!({"request":"Check these commits"}),
+    );
+    let run = f.assert_existing_run(&opened, "Check these commits");
+    let before = f.state(&run);
+    for session in ["child", "grandchild"] {
+        for op in ["next", "done", "answer", "approve", "status", "why"] {
+            let reply = f.ask_from(session, op, json!({"run":run}));
+            assert!(is_refusal(&reply), "{session} {op}: {reply}");
+        }
+    }
+    assert_eq!(f.state(&run), before);
+    f.restart(&[]);
+    let reply = f.ask_from("grandchild", "next", json!({"run":run}));
+    assert!(is_refusal(&reply), "{reply}");
+    assert_eq!(f.state(&run), before);
 }
 
 #[test]

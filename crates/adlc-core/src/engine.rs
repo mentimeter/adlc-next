@@ -111,6 +111,60 @@ fn unrelated_existing_work() -> Refusal {
     )
 }
 
+fn pending_ancestor(repo: &Repo, session: &str) -> Result<Option<String>, Refusal> {
+    for ancestor in crate::adoption::checked_chain(&repo.common_dir, session)?
+        .into_iter()
+        .skip(1)
+    {
+        if crate::existing_work::pending::exists(repo, &ancestor)? {
+            return Ok(Some(ancestor));
+        }
+    }
+    Ok(None)
+}
+
+fn remember_busy_request(
+    repo: &Repo,
+    session: &str,
+    obj: &Map<String, Value>,
+) -> Result<(), Refusal> {
+    let Some(text) = obj
+        .get("request")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let work = match crate::existing_work::local::gather(repo) {
+        Ok(work) => work,
+        Err(error)
+            if matches!(
+                error.code,
+                "no-existing-work"
+                    | "existing-work-has-ticket"
+                    | "existing-work-no-base"
+                    | "existing-work-many-bases"
+                    | "existing-work-on-default-branch"
+            ) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
+    let harness = adapter::parse_harness(obj.get("harness"))?;
+    let base_gateway = harness.as_ref().is_some_and(adapter::harness_base_gateway);
+    let mut start = Map::new();
+    start.insert("request".into(), json!(text));
+    start.insert("capabilities".into(), json!(capabilities));
+    if let Some(harness) = harness {
+        start.insert("harness".into(), harness.to_value());
+    }
+    start.insert("_pendingHarnessBaseGateway".into(), json!(base_gateway));
+    crate::existing_work::pending::ask(repo, session, &start, &work)?;
+    Ok(())
+}
+
 fn pending_existing_work_conflict() -> Refusal {
     Refusal::new(
         "existing-work-choice-run-open",
@@ -357,6 +411,17 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
+        if matches!(
+            op,
+            "start" | "next" | "done" | "answer" | "approve" | "status" | "why"
+        ) && pending_ancestor(&repo, &session)?.is_some()
+        {
+            return Err(Refusal::new(
+                "existing-work-choice-ancestor",
+                "An ancestor session has a pending question about unchecked commits.",
+                "Return to that session and relay the question. Do not resume another run for this request.",
+            ));
+        }
         let _start_lock = if op == "start"
             || (op == "answer"
                 && obj
@@ -364,7 +429,15 @@ impl Engine {
                     .and_then(Value::as_str)
                     .is_some_and(|id| id.starts_with("existing-work-choice-")))
         {
-            lock_start(&repo)?
+            match lock_start(&repo) {
+                Err(error) if error.code == "start-busy" && op == "start" => {
+                    if self.eval.is_none() {
+                        remember_busy_request(&repo, &session, obj)?;
+                    }
+                    return Err(error);
+                }
+                result => result?,
+            }
         } else {
             None
         };
@@ -409,18 +482,30 @@ impl Engine {
         if matches!(
             op,
             "next" | "done" | "answer" | "approve" | "status" | "why"
-        ) {
+        ) && crate::existing_work::pending::exists(&repo, &session)?
+        {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
-            }) && crate::existing_work::pending::exists(&repo, &session)?
-            {
+            }) {
                 return Err(pending_existing_work_conflict());
             }
             if op == "next"
                 && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
             {
                 return Ok(reply);
+            }
+            if op != "answer"
+                || !obj
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with("existing-work-choice-"))
+            {
+                return Err(Refusal::new(
+                    "existing-work-choice-pending",
+                    "This session has a pending question about unchecked commits.",
+                    "Call next and answer that question before resuming a run.",
+                ));
             }
         }
         if op == "answer"
