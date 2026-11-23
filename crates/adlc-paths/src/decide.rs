@@ -93,6 +93,16 @@ fn deny(reason: String, next: String) -> Decision {
     Decision::Deny { reason, next }
 }
 
+/// Why a call counts as a possible write to a protected file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectedWrite {
+    /// The scan found a write whose target is, or contains, the protected file.
+    Named,
+    /// The scan found no such write, but could not prove there is none. The cause can be an
+    /// unreadable line, an unknown folder or an uncertain worktree, not only a Git command.
+    Unproven,
+}
+
 /// Match visible writes to a protected file, even outside the repository.
 pub fn writes_protected_file(
     root: &std::path::Path,
@@ -100,6 +110,18 @@ pub fn writes_protected_file(
     tool: &str,
     args: &Value,
 ) -> bool {
+    protected_file_write(root, protected, tool, args).is_some()
+}
+
+/// The same scan as [`writes_protected_file`], with the reason. A named write wins over an unproven one
+/// when the scan can read that write. A line that cannot be read in full may hide a named write, and
+/// then it stays `Unproven`.
+pub fn protected_file_write(
+    root: &std::path::Path,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
     let (Some(volume), Some(file)) = (
         protected
             .ancestors()
@@ -107,10 +129,10 @@ pub fn writes_protected_file(
             .and_then(std::path::Path::to_str),
         protected.to_str(),
     ) else {
-        return false;
+        return None;
     };
     let Ok(file) = resolve(volume, None, file) else {
-        return false;
+        return None;
     };
     let matches = |target: &Target, subtree: bool| {
         let path = root
@@ -129,41 +151,48 @@ pub fn writes_protected_file(
     };
     if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
-            return false;
+            return None;
         };
-        return shell::known_writes(command, args["workdir"].as_str(), root).is_some_and(|line| {
-            line.protected_worktree_unknown
-                || line.commands.iter().any(|cmd| {
-                    cmd.protected_worktree_unknown
-                        || cmd.targets.iter().any(|target| matches(target, false))
-                        || cmd.links.iter().any(|link| {
-                            link.places.iter().any(|place| {
-                                matches(&place.path, false)
-                                    || (!link.symbolic && matches(&place.target, false))
-                            })
-                        })
-                        || cmd
-                            .subtrees
-                            .iter()
-                            .chain(&cmd.bsd_subtrees)
-                            .chain(&cmd.removed)
-                            .chain(&cmd.restored_below)
-                            .chain(&cmd.hard_link_sources)
-                            .any(|target| matches(target, true))
-                        || cmd.restored.iter().any(|target| matches(target, false))
-                        || (cmd.restores_worktree
-                            && matches(
-                                &Target {
-                                    raw: ".".into(),
-                                    cwd: None,
-                                },
-                                true,
-                            ))
+        let line = shell::known_writes(command, args["workdir"].as_str(), root)?;
+        let named = line.commands.iter().any(|cmd| {
+            cmd.targets.iter().any(|target| matches(target, false))
+                || cmd.links.iter().any(|link| {
+                    link.places.iter().any(|place| {
+                        matches(&place.path, false)
+                            || (!link.symbolic && matches(&place.target, false))
+                    })
                 })
+                || cmd
+                    .subtrees
+                    .iter()
+                    .chain(&cmd.bsd_subtrees)
+                    .chain(&cmd.removed)
+                    .chain(&cmd.restored_below)
+                    .chain(&cmd.hard_link_sources)
+                    .any(|target| matches(target, true))
+                || cmd.restored.iter().any(|target| matches(target, false))
+                || (cmd.restores_worktree
+                    && matches(
+                        &Target {
+                            raw: ".".into(),
+                            cwd: None,
+                        },
+                        true,
+                    ))
         });
+        if named {
+            return Some(ProtectedWrite::Named);
+        }
+        let unproven = line.protected_worktree_unknown
+            || line
+                .commands
+                .iter()
+                .any(|cmd| cmd.protected_worktree_unknown);
+        return unproven.then_some(ProtectedWrite::Unproven);
     }
     matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)
         if targets.iter().any(|target| matches(target, false)))
+    .then_some(ProtectedWrite::Named)
 }
 
 /// True when no `mayWrite` pattern matches every path.

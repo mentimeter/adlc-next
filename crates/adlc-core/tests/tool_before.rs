@@ -411,3 +411,117 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
         ));
     }
 }
+
+/// A model whose personal settings file is a synthetic path outside its repository.
+fn model_with_settings_outside(label: &str) -> (Model, std::path::PathBuf) {
+    let home = support::scratch_repo(&format!("{label}-home"));
+    let settings = home.join(".config/adlc/settings.json");
+    let model = Model::new(label).with_env(vec![(
+        "ADLC_NEXT_SETTINGS",
+        settings.to_str().unwrap().to_string(),
+    )]);
+    (model, settings)
+}
+
+fn shell_before(model: &mut Model, command: &str, workdir: &std::path::Path) -> Value {
+    model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session": "s-1",
+            "tool": "bash",
+            "args": { "command": command, "workdir": workdir.to_str().unwrap() },
+        }),
+    ))
+}
+
+const SETTINGS_DIRECT_REASON: &str = "Agents must not write the personal settings file directly.";
+const SETTINGS_DIRECT_NEXT: &str =
+    "Use the `confirm` action for the setting, or ask the owner to change it in a terminal.";
+const SETTINGS_UNPROVEN_REASON: &str = "The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.";
+const SETTINGS_UNPROVEN_NEXT: &str = "Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action.";
+
+#[test]
+fn an_unproven_command_is_refused_without_claiming_a_settings_write() {
+    let (mut model, settings) = model_with_settings_outside("tool-before-settings-unproven");
+    let work = support::scratch_repo("tool-before-settings-unproven-work");
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let clone_and_checkout = format!(
+        "git clone --quiet --local example-source isolated-copy && git -C isolated-copy checkout --quiet --detach {sha}"
+    );
+    // The second case has a folder the guard cannot read, so not every unproven cause is a clone or a Git checkout.
+    for command in [
+        clone_and_checkout.as_str(),
+        "git -C \"$COPY\" rm unrelated.txt",
+    ] {
+        let args = json!({ "command": command, "workdir": work.to_str().unwrap() });
+        assert!(
+            adlc_paths::decide::writes_protected_file(&model.repo, &settings, "bash", &args),
+            "the scan answer must stay yes: {command}"
+        );
+        let reply = shell_before(&mut model, command, &work);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(
+            reply["reason"], SETTINGS_UNPROVEN_REASON,
+            "{command}: {reply}"
+        );
+        assert_eq!(reply["next"], SETTINGS_UNPROVEN_NEXT, "{command}: {reply}");
+    }
+}
+
+#[test]
+fn a_direct_settings_write_keeps_its_refusal() {
+    let (mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
+    let work = support::scratch_repo("tool-before-settings-direct-work");
+    let path = settings.display();
+    for command in [
+        format!("echo x > '{path}'"),
+        format!("cp seed '{path}'"),
+        format!(
+            "git -C '{}' rm settings.json",
+            settings.parent().unwrap().display()
+        ),
+    ] {
+        let reply = shell_before(&mut model, &command, &work);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(
+            reply["reason"], SETTINGS_DIRECT_REASON,
+            "{command}: {reply}"
+        );
+        assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
+    }
+    let reply = model.one(Call::send_with(
+        "tool-before",
+        json!({
+            "session": "s-1",
+            "tool": "write",
+            "args": { "filePath": settings.to_str().unwrap(), "content": "{}" },
+        }),
+    ));
+    assert_eq!(reply["reason"], SETTINGS_DIRECT_REASON, "{reply}");
+    assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{reply}");
+}
+
+#[test]
+fn an_unproven_part_never_hides_a_direct_settings_write() {
+    let (mut model, settings) = model_with_settings_outside("tool-before-settings-combined");
+    let work = support::scratch_repo("tool-before-settings-combined-work");
+    let path = settings.display();
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let unproven = format!(
+        "git clone --quiet --local example-source isolated-copy && git -C isolated-copy checkout --quiet --detach {sha}"
+    );
+    for command in [
+        format!("{unproven} && echo x > '{path}'"),
+        format!("echo x > '{path}' && {unproven}"),
+        format!("{unproven}; cp seed '{path}'"),
+        format!("mystery-tool && echo x > '{path}'"),
+    ] {
+        let reply = shell_before(&mut model, &command, &work);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(
+            reply["reason"], SETTINGS_DIRECT_REASON,
+            "{command}: {reply}"
+        );
+        assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
+    }
+}

@@ -2949,7 +2949,12 @@ pub(crate) fn read_checked_for_step(
 pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
     let visible = visible_git_c_writer(command);
     if visible && read_checked_inner(command, workdir, Some(root), None, false).is_err() {
-        return Some(unknown_protected_worktree());
+        // The answer stays "unknown worktree". Keep the writes that the line names, so a
+        // direct write beside the uncertain part is still seen as a direct write.
+        let mut line =
+            read_checked_inner(command, workdir, Some(root), None, true).unwrap_or_default();
+        line.protected_worktree_unknown = true;
+        return Some(line);
     }
     match read_checked_inner(command, workdir, Some(root), None, true) {
         Ok(line) => Some(line),
