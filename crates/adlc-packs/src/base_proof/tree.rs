@@ -147,11 +147,13 @@ pub(super) struct Tree {
     head: BTreeMap<String, Entry>,
     checkout: PathBuf,
     blobs: BTreeMap<Vec<u8>, Vec<u8>>,
+    commit: String,
+    object_format: String,
 }
 impl Tree {
     pub(super) fn new(
         top: &Path,
-        base: &str,
+        base_commit: &str,
         head: &str,
         tests: &[String],
     ) -> Result<Self, PackError> {
@@ -191,7 +193,7 @@ impl Tree {
             format!("{common}/objects\n"),
         )
         .map_err(|e| error(e.to_string()))?;
-        let base = entries(&view, base)?;
+        let base = entries(&view, base_commit)?;
         let head = entries(&view, head)?;
         let ids: BTreeSet<_> = base
             .values()
@@ -208,8 +210,10 @@ impl Tree {
             temp,
             checkout: top.into(),
             blobs,
+            commit: base_commit.into(),
+            object_format: format.trim().into(),
         };
-        private_dir(&tree.path())?;
+        tree.init_tree()?;
         for (path, entry) in &tree.base {
             tree.write(path, entry)?;
         }
@@ -218,12 +222,40 @@ impl Tree {
     pub(super) fn path(&self) -> PathBuf {
         self.path.clone()
     }
+    fn init_tree(&self) -> Result<(), PackError> {
+        private_dir(&self.path)?;
+        let path = self
+            .path
+            .to_str()
+            .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
+        git(
+            &self.checkout,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={}", self.object_format),
+                path,
+            ],
+        )?;
+        let objects = self.temp.0.join("objects.git/objects");
+        std::fs::write(
+            self.path.join(".git/objects/info/alternates"),
+            format!("{}\n", objects.display()),
+        )
+        .map_err(|e| error(e.to_string()))?;
+        std::fs::write(self.path.join(".git/HEAD"), format!("{}\n", self.commit))
+            .map_err(|e| error(e.to_string()))?;
+        // Populate only the index: checkout would apply attributes and filters.
+        git(&self.path, &["read-tree", &self.commit])?;
+        Ok(())
+    }
     /// Only cargo's build cache survives Run A; Run B gets a separate base export.
     pub(super) fn fresh(&mut self) -> Result<(), PackError> {
         let previous = self.path();
         let target = self.cargo_target()?;
         self.path = self.temp.0.join("tree-b");
-        private_dir(&self.path)?;
+        self.init_tree()?;
         for (path, entry) in &self.base {
             self.write(path, entry)?;
         }

@@ -612,7 +612,8 @@ fn base_tree_supports_read_only_git_commands() {
     let proof = s.proof();
     assert_eq!(proof.evidence()["kind"], "no-test-report");
     for run in ["run-a", "run-b"] {
-        let log = std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
+        let log =
+            std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
         assert!(log.lines().any(|line| line == s.base), "{run}: {log}");
     }
 }
@@ -646,7 +647,7 @@ fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
         ("kill -TERM $$", steps::STEP_BUDGET),
     ] {
         let s = scripted(&format!(
-            "printf 'tree=%s\\n' \"$PWD\"\ntest ! -e .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
         ));
         s.change();
         let mut ctx = s.ctx();
@@ -955,7 +956,7 @@ fn extra_work_tests_that_fail_at_head_are_accepted() {
 #[cfg(unix)]
 #[test]
 fn no_new_tests_after_head_skips_the_head_run() {
-    let s = scripted("if test -d .git; then exit 0; fi\nif test -f tests/new.rs; then exit 1; fi");
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
