@@ -564,14 +564,24 @@ fn known_test_runner_cannot_run_outside_the_worktree() {
 fn narrow_and_frozen_unknown_answers_do_not_change() {
     let mut ctx = context();
     ctx.may_write = vec!["src/**".into()];
-    for command in ["python3 -c 1", "python3 gen.py --out ../notes.txt"] {
-        let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":command}))
-        else {
-            panic!("allowed {command}");
-        };
-        assert!(reason.contains("may write only src/**"));
-        assert!(next.contains("Use write, edit or apply_patch"));
-    }
+    let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":"python3 -c 1"}))
+    else {
+        panic!("allowed python3 -c 1");
+    };
+    assert!(reason.contains("may write only src/**"));
+    assert!(next.contains("Use write, edit or apply_patch"));
+    // A plain call to an unlisted program in a build step gets the broad scan
+    // (contract 8, "Unlisted programs in build steps"). The scan denies `..`.
+    let Decision::Deny { reason, next } = decide(
+        &ctx,
+        "bash",
+        &json!({"command":"python3 gen.py --out ../notes.txt"}),
+    ) else {
+        panic!("allowed a parent path in a narrow build step");
+    };
+    assert!(reason.contains("Cannot find what this shell command writes"));
+    assert!(!reason.contains("may write only src/**"));
+    assert_eq!(next, "Run the commands separately, or without bash -c.");
     let mut ctx = context();
     ctx.frozen = vec!["src/a.rs".into()];
     let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":"python3 -c 1"}))

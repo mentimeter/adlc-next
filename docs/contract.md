@@ -5539,7 +5539,8 @@ and `status` have none either.
   `-w` and `--web`.
 - All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
   every other `gh issue` command.
-- Narrow or frozen steps deny unknown commands. The broad-step rule stays the same.
+- Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
+  rule stays the same.
 - Redirects still get the normal path checks.
 - The separate shell restriction of the planning steps still applies, apart from the scoped commit forms.
 
@@ -5566,7 +5567,8 @@ The core also denies a workdir outside the worktree. These do not count as risks
 - Words made only of `/` characters, and `~` followed by a digit. They are not home or absolute path risks. Ordinary
   disk checks still apply to paths that start with `~` and a digit.
 
-Narrow steps, frozen files and unknown non-shell tools keep their own rules.
+Narrow steps, frozen files and unknown non-shell tools keep their own rules. See "Unlisted programs in build steps"
+for `test-first`, `build`, `static-checks` and `mutation`.
 
 #### Broad steps: variables and escapes
 
@@ -5718,6 +5720,54 @@ The next actions:
 
 Known gaps: config-file options, inherited environment values, and encoded separators such as the 0x1F of
 `CARGO_ENCODED_RUSTFLAGS`.
+
+#### Unlisted programs in build steps
+
+A **listed program** has a rule in the guard: `cd`, the link commands, the file writers, `git`, `gh`, `adlc-next`,
+the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`, `make` or a
+repository script.
+
+`test-first`, `build`, `static-checks` and `mutation` are narrow or have frozen files. The core checks their result
+again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these four steps a
+shell line with unlisted programs passes when all of these hold:
+
+- The core can read the whole line.
+- Each unlisted program is a **plain call**: a literal name or a literal path, with its arguments.
+- Every other command on the line passes its own rule. Redirects, file writers, links, runners and `cd` get the
+  checks they get on any line.
+- The line passes the scan of "Broad steps": no link command, no `..` segment, no path outside the worktree, no
+  home or variable path, and no `.git` path.
+
+These are not plain calls. They stay unknown:
+
+- a wrapper: `env`, `command`, `builtin`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `xargs`, `time`,
+  `xcrun`, `script`, `stdbuf`, `arch`, `caffeinate`, `noglob`, `nocorrect` and `coproc`;
+- `eval`, `source` and `.`;
+- a builtin that changes later commands: `export`, `set`, `shopt`, `alias`, `unalias`, `declare`, `typeset`,
+  `local`, `readonly`, `unset`, `trap`, `enable` and `hash`;
+- a shell control word, such as `if`, `for` or `while`;
+- an interpreter with inline code or code from standard input, such as `bash -c`, `python3 -c`, `node -e`, an
+  `awk` program, or `sh` after a pipe. An interpreter with a script file is a plain call.
+
+Other rules:
+
+- A listed program in a form that its rule does not accept stays unknown, such as `git stash`, `gh pr merge` or
+  `npm install`.
+- A program called by a path outside the system folders is judged by its last path segment. So `./scripts/check.sh`
+  is a plain call, and `./tools/git` stays unknown.
+- Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
+- The test-command repair guard (§6) still denies.
+- A scan denial uses the reason and the next actions of "Broad steps".
+
+This rule accepts these limits:
+
+- An unlisted program can change a frozen file or a file outside the step's scope. The guard does not see it. The
+  core refuses the step at `done`, and the gate checks the frozen tests again (§10).
+- An unlisted program can start any other program, also one that the guard denies by name.
+- The list of wrappers and builtins is not complete.
+
+The `tool-before.unlisted-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### Listed commands in review steps
 
@@ -6051,6 +6101,7 @@ The path rules accept these limits:
 - A move through a wrapper or a find action is denied, because it moves links as they are.
 - The core does not decode ANSI-C escapes inside `bash -c`, `eval`, backticks or `$(…)` text.
 - Unix roots compare frozen paths in the case written. Disk roots canonicalize existing paths.
+- In build steps, an unlisted program's own writes are not read. See "Unlisted programs in build steps".
 ## 9. Statements and the certificate
 
 ### 9.1 Refs

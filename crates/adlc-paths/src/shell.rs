@@ -35,6 +35,10 @@ pub struct Line {
     pub commands: Vec<CommandWrites>,
     /// Concurrent commands can change the selected git worktree after inspection.
     pub(crate) protected_worktree_unknown: bool,
+    /// Plain calls to unlisted programs. Set only when known writes are kept.
+    pub(crate) unlisted: usize,
+    /// Another part of the line cannot be read. Set only when known writes are kept.
+    pub(crate) unread: bool,
 }
 
 /// Writes from one simple command, including its redirects.
@@ -3019,6 +3023,27 @@ pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> 
     }
 }
 
+/// A line whose only unknown parts are plain calls to unlisted programs, with the
+/// writes of its known commands. `None` when any other part cannot be read.
+pub(crate) fn plain_unlisted_line(
+    command: &str,
+    workdir: Option<&str>,
+    root: &str,
+) -> Option<Line> {
+    if visible_git_c_writer(command) {
+        return None;
+    }
+    let line = read_checked_inner(command, workdir, Some(root), None, true).ok()?;
+    (line.unlisted > 0
+        && !line.unread
+        && !line.protected_worktree_unknown
+        && !line
+            .commands
+            .iter()
+            .any(|command| command.protected_worktree_unknown))
+    .then_some(line)
+}
+
 fn unreadable_git_c_writer() -> ReadError {
     ReadError::Directory(
         "cannot fully read a line containing a git -C writer; run the git command separately"
@@ -3122,7 +3147,10 @@ fn read_checked_inner(
         for (kind, file) in &cmd.redirects {
             let text = match file.literal() {
                 Ok(text) => text,
-                Err(_) if keep_known => continue,
+                Err(_) if keep_known => {
+                    line.unread = true;
+                    continue;
+                }
                 Err(why) => return Err(why.into()),
             };
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -3156,6 +3184,7 @@ fn read_checked_inner(
                     Err(ReadError::Unknown(why)) => {
                         unknown.get_or_insert(why);
                         if keep_known {
+                            line.unread = true;
                             line.commands.push(found);
                         }
                         continue;
@@ -3204,6 +3233,13 @@ fn read_checked_inner(
                 Err(why) => {
                     unknown.get_or_insert(why);
                     if keep_known {
+                        // A program spelled as a path: judge it by its base name.
+                        let base = program.text.rsplit('/').next().unwrap_or_default();
+                        if !listed_program(base) && plain_call(base, program, &words[1..]) {
+                            line.unlisted += 1;
+                        } else {
+                            line.unread = true;
+                        }
                         line.commands.push(found);
                     }
                     continue;
@@ -3230,6 +3266,7 @@ fn read_checked_inner(
                 if name == "gh" && cmd.words.len() != words.len() {
                     unknown.get_or_insert("gh after an environment assignment".into());
                     if keep_known {
+                        line.unread = true;
                         line.commands.push(found);
                     }
                     continue;
@@ -3241,6 +3278,11 @@ fn read_checked_inner(
                         // earlier program's writes are unknown.
                         unknown.get_or_insert(why);
                         if keep_known {
+                            if !listed_program(name) && plain_call(name, &words[0], &words[1..]) {
+                                line.unlisted += 1;
+                            } else {
+                                line.unread = true;
+                            }
                             line.commands.push(found);
                         }
                         continue;
@@ -6596,6 +6638,44 @@ mod runner_tests {
     }
 }
 
+#[cfg(test)]
+mod unlisted_tests {
+    use super::plain_unlisted_line;
+
+    #[test]
+    fn plain_unlisted_line_counts_only_plain_calls() {
+        let line = plain_unlisted_line("make test", None, "/work/repo").unwrap();
+        assert_eq!(line.unlisted, 1);
+        assert!(!line.unread);
+        for command in [
+            "cargo test",
+            "git stash",
+            "env make",
+            "bash -c x",
+            "make > \"$OUT\"",
+            "make $(x)",
+        ] {
+            assert!(
+                plain_unlisted_line(command, None, "/work/repo").is_none(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_unlisted_line_keeps_known_targets() {
+        let line =
+            plain_unlisted_line("make gen > out.txt && touch a b", None, "/work/repo").unwrap();
+        let targets: Vec<_> = line
+            .commands
+            .iter()
+            .flat_map(|command| &command.targets)
+            .map(|target| target.raw.as_str())
+            .collect();
+        assert_eq!(targets, ["out.txt", "a", "b"]);
+    }
+}
+
 /// Git commands that only read.
 const GIT_READ_ONLY: &[&str] = &[
     "status",
@@ -6730,7 +6810,125 @@ fn adlc_help_or_version(args: &[Word]) -> bool {
             }))
 }
 
+/// A program with a rule in the guard: `cd`, the link commands, every program
+/// with an arm in [`program_targets`] and the read-only programs. Any other
+/// program is unlisted. Keep both lists in step.
+fn listed_program(name: &str) -> bool {
+    matches!(
+        name,
+        "cd" | "ln"
+            | "link"
+            | "mklink"
+            | "ditto"
+            | "tee"
+            | "touch"
+            | "mkdir"
+            | "rm"
+            | "rmdir"
+            | "truncate"
+            | "chmod"
+            | "chown"
+            | "chgrp"
+            | "cp"
+            | "mv"
+            | "install"
+            | "sed"
+            | "perl"
+            | "git"
+            | "gh"
+            | "find"
+            | "sort"
+            | "uniq"
+            | "rg"
+            | "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "go"
+            | "pytest"
+            | "adlc-next"
+    ) || READ_ONLY.contains(&name)
+}
+
+/// Programs and shell words that run another command line, or change how
+/// later commands run. A call to one of them is never a plain call.
+const NOT_PLAIN: &[&str] = &[
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "sudo",
+    "doas",
+    "nice",
+    "timeout",
+    "nohup",
+    "xargs",
+    "time",
+    "xcrun",
+    "script",
+    "stdbuf",
+    "arch",
+    "caffeinate",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "eval",
+    "source",
+    ".",
+    "export",
+    "set",
+    "shopt",
+    "alias",
+    "unalias",
+    "declare",
+    "typeset",
+    "local",
+    "readonly",
+    "unset",
+    "trap",
+    "enable",
+    "hash",
+    "!",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "case",
+    "esac",
+    "for",
+    "select",
+    "while",
+    "until",
+    "do",
+    "done",
+    "function",
+    "{",
+    "}",
+    "[[",
+];
+
+/// An unlisted program with a literal name or path and its arguments, with no
+/// second command line hidden in it: no wrapper, no shell word, and no inline
+/// code or code from standard input. `name` is the base name of the program.
+fn plain_call(name: &str, program: &Word, args: &[Word]) -> bool {
+    if !program.literal().is_ok_and(|text| !text.is_empty())
+        || name.is_empty()
+        || NOT_PLAIN.contains(&name)
+    {
+        return false;
+    }
+    match code_runner(name) {
+        Some(kind) => {
+            let (code, encoded) = inline_code(name, kind, args);
+            code.is_empty() && !encoded && !stdin_code(name, kind, args)
+        }
+        None => true,
+    }
+}
+
 /// What the program of a simple command writes, by its arguments.
+/// Keep this list in step with [`listed_program`].
 fn program_targets(
     words: &[Word],
     pull_request: Option<PullRequest>,

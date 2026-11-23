@@ -10,6 +10,12 @@
 //!
 //! One denied path denies the whole call. A denial always says why and what
 //! to do next (contract 7.2).
+//!
+//! A shell command with unknown writes passes in a broad step unless the broad
+//! scan finds a risk. A narrow step, or one with frozen files, denies it. In
+//! `test-first`, `build`, `static-checks` and `mutation`, plain calls to unlisted
+//! programs get the broad scan instead, after the known writes on the same line
+//! pass their checks (contract 8, "Unlisted programs in build steps").
 
 use crate::normalise::{PathError, fold_windows_names};
 use crate::resolve::{ResolveError, resolve};
@@ -511,102 +517,112 @@ pub(crate) fn decide_guarded(
                     .collect(),
                 None => targets,
             };
-            // Name a link transfer's concrete risk before a directory operand
-            // gets a generic mayWrite refusal. Both checks must still pass.
-            if let Some(line) = &line
-                && let Some(denial) = check_links(ctx, line)
-            {
-                return denial;
-            }
-            if let Some(line) = &line {
-                for cmd in &line.commands {
-                    if cmd.restores_worktree
-                        && let Some(denial) = check_subtree(
-                            ctx,
-                            &Target {
-                                raw: ".".into(),
-                                cwd: None,
-                            },
-                            SubtreeAction::Restore {
-                                whole_worktree: true,
-                            },
-                        )
-                    {
-                        return denial;
-                    }
-                }
-            }
-            for target in &targets {
-                if let Some(denial) = check_write_target(ctx, target, false, test_config_repair) {
-                    return denial;
-                }
-            }
-            if let Some(line) = &line {
-                for subtree in line.commands.iter().flat_map(|cmd| {
-                    cmd.subtrees
-                        .iter()
-                        .chain(&cmd.bsd_subtrees)
-                        .chain(&cmd.hard_link_sources)
-                }) {
-                    if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
-                        return denial;
-                    }
-                }
-                for cmd in &line.commands {
-                    for removed in &cmd.removed {
-                        if let Some(denial) = check_subtree(ctx, removed, SubtreeAction::Remove) {
-                            return denial;
-                        }
-                    }
-                    for restored in &cmd.restored {
-                        if let Some(denial) = check_subtree(
-                            ctx,
-                            restored,
-                            SubtreeAction::Restore {
-                                whole_worktree: false,
-                            },
-                        ) {
-                            return denial;
-                        }
-                    }
-                    for restored in &cmd.restored_below {
-                        let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw)
-                        {
-                            Ok(paths) => paths,
-                            Err(error) => return resolution_denial(ctx, error),
-                        };
-                        for path in &paths.written {
-                            if !ctx
-                                .may_write
-                                .iter()
-                                .chain(&ctx.harness_owned)
-                                .any(|pattern| glob::covers_below(pattern, path))
-                            {
-                                let place = if path.is_empty() {
-                                    "the whole worktree".into()
-                                } else {
-                                    format!("`{path}`")
-                                };
-                                return deny(
-                                    format!(
-                                        "A checkout or restore of {place} can write paths outside step `{}`, which may write only {}.",
-                                        ctx.step,
-                                        list_or_none(&ctx.may_write)
-                                    ),
-                                    SubtreeAction::Restore {
-                                        whole_worktree: false,
-                                    }
-                                    .next()
-                                    .into(),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-            Decision::Allow
+            check_line_writes(ctx, line.as_ref(), targets, test_config_repair)
+                .unwrap_or(Decision::Allow)
         }
     }
+}
+
+/// The denial for the writes of a read line, or `None` when every write may happen.
+fn check_line_writes(
+    ctx: &StepContext,
+    line: Option<&shell::Line>,
+    targets: Vec<Target>,
+    test_config_repair: TestConfigRepair,
+) -> Option<Decision> {
+    // Name a link transfer's concrete risk before a directory operand
+    // gets a generic mayWrite refusal. Both checks must still pass.
+    if let Some(line) = line
+        && let Some(denial) = check_links(ctx, line)
+    {
+        return Some(denial);
+    }
+    if let Some(line) = line {
+        for cmd in &line.commands {
+            if cmd.restores_worktree
+                && let Some(denial) = check_subtree(
+                    ctx,
+                    &Target {
+                        raw: ".".into(),
+                        cwd: None,
+                    },
+                    SubtreeAction::Restore {
+                        whole_worktree: true,
+                    },
+                )
+            {
+                return Some(denial);
+            }
+        }
+    }
+    for target in &targets {
+        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair) {
+            return Some(denial);
+        }
+    }
+    if let Some(line) = line {
+        for subtree in line.commands.iter().flat_map(|cmd| {
+            cmd.subtrees
+                .iter()
+                .chain(&cmd.bsd_subtrees)
+                .chain(&cmd.hard_link_sources)
+        }) {
+            if let Some(denial) = check_subtree(ctx, subtree, SubtreeAction::Transfer) {
+                return Some(denial);
+            }
+        }
+        for cmd in &line.commands {
+            for removed in &cmd.removed {
+                if let Some(denial) = check_subtree(ctx, removed, SubtreeAction::Remove) {
+                    return Some(denial);
+                }
+            }
+            for restored in &cmd.restored {
+                if let Some(denial) = check_subtree(
+                    ctx,
+                    restored,
+                    SubtreeAction::Restore {
+                        whole_worktree: false,
+                    },
+                ) {
+                    return Some(denial);
+                }
+            }
+            for restored in &cmd.restored_below {
+                let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw) {
+                    Ok(paths) => paths,
+                    Err(error) => return Some(resolution_denial(ctx, error)),
+                };
+                for path in &paths.written {
+                    if !ctx
+                        .may_write
+                        .iter()
+                        .chain(&ctx.harness_owned)
+                        .any(|pattern| glob::covers_below(pattern, path))
+                    {
+                        let place = if path.is_empty() {
+                            "the whole worktree".into()
+                        } else {
+                            format!("`{path}`")
+                        };
+                        return Some(deny(
+                            format!(
+                                "A checkout or restore of {place} can write paths outside step `{}`, which may write only {}.",
+                                ctx.step,
+                                list_or_none(&ctx.may_write)
+                            ),
+                            SubtreeAction::Restore {
+                                whole_worktree: false,
+                            }
+                            .next()
+                            .into(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
@@ -1178,7 +1194,37 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
     Decision::Allow
 }
 
+/// The steps where a plain call to an unlisted program gets the broad-step scan,
+/// even when the step is narrow or has frozen files. The core checks their
+/// result again at `done`.
+fn runs_unlisted_programs(step: &str) -> bool {
+    matches!(step, "test-first" | "build" | "static-checks" | "mutation")
+}
+
+/// The denial of the broad-step scan for a shell command with unknown writes.
+fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
+    let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
+        "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
+    } else if risk == crate::broad::ANSI_PATH_RISK {
+        "Write the path out without `$'…'` escapes."
+    } else {
+        "Run the commands separately, or without bash -c."
+    };
+    deny(
+        format!(
+            "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
+            ctx.step, ctx.root
+        ),
+        next.into(),
+    )
+}
+
 /// A call with unknown writes: broad steps still check visible shell risks.
+///
+/// A narrow step, or one with frozen files, denies it. One exception: in
+/// `test-first`, `build`, `static-checks` and `mutation`, a shell line whose only
+/// unknown parts are plain calls to unlisted programs passes when its known
+/// writes pass their own checks and the line passes the broad-step scan.
 fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Decision {
     let narrow = is_narrow(&ctx.may_write);
     if !narrow && ctx.frozen.is_empty() {
@@ -1186,22 +1232,36 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
             && let Some(command) = args["command"].as_str()
             && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
         {
-            let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
-                "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies."
-            } else if risk == crate::broad::ANSI_PATH_RISK {
-                "Write the path out without `$'…'` escapes."
-            } else {
-                "Run the commands separately, or without bash -c."
-            };
-            return deny(
-                format!(
-                    "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
-                    ctx.step, ctx.root
-                ),
-                next.into(),
-            );
+            return broad_denial(ctx, why, &risk);
         }
         return Decision::Allow;
+    }
+    if runs_unlisted_programs(&ctx.step)
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args["command"].as_str()
+        && let Some(line) = shell::plain_unlisted_line(command, args["workdir"].as_str(), &ctx.root)
+    {
+        if let Some(denial) = check_runners(
+            ctx,
+            line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()),
+        ) {
+            return denial;
+        }
+        let targets = line
+            .commands
+            .iter()
+            .flat_map(|cmd| &cmd.targets)
+            .cloned()
+            .collect();
+        if let Some(denial) =
+            check_line_writes(ctx, Some(&line), targets, TestConfigRepair::Inactive)
+        {
+            return denial;
+        }
+        return match crate::broad::risk(command, args["workdir"].as_str(), &ctx.root) {
+            Some(risk) => broad_denial(ctx, why, &risk),
+            None => Decision::Allow,
+        };
     }
     let what = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
         "shell command"
