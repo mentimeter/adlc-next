@@ -2727,7 +2727,7 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         "action approve",
         "id of the plan they approved as question",
         "words verbatim as reply",
-        "If that id is stale or you cannot identify the plan they approved, show the current request and ask for approval again",
+        "If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again",
         "nothing was signed",
         "show the current request again",
         "Never submit approve with answer",
@@ -2756,7 +2756,7 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         "id of the plan the owner approved as question",
         "verbatim",
         "reply",
-        "If the id is stale, show the current request and ask for approval again",
+        "If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again",
     ] {
         assert!(next.contains(part), "{next}");
     }

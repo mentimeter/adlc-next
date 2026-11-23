@@ -218,6 +218,44 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
 }
 
 #[test]
+fn approval_question_shows_the_current_test_command_without_a_prompt() {
+    let run = Run::new(steps::planning(), None);
+    assert_eq!(run.done()["questions"][0]["id"], "test-command");
+    assert_eq!(run.answer("test-command", "npm test")["ok"], true);
+    let repo = git::discover(&run.top).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
+    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+    state.capabilities.insert("approvalPrompt".into(), false);
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+
+    let first = run.open_approval();
+    assert!(first["approvalPrompt"].is_null(), "{first}");
+    assert!(
+        first["questions"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Test command: `npm test`"),
+        "{first}"
+    );
+    run.set_command("node --test");
+    let current = run.ask("next", json!({}));
+    assert!(
+        current["questions"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Test command: `node --test`"),
+        "{current}"
+    );
+    assert!(
+        current["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("or its notices changed"),
+        "{current}"
+    );
+}
+
+#[test]
 fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();

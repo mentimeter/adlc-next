@@ -693,7 +693,7 @@ fn agent_answer_cannot_approve_and_names_the_relay_action() {
         "id of the plan the owner approved as question",
         "verbatim",
         "reply",
-        "If the id is stale, show the current request and ask for approval again",
+        "If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again",
     ] {
         assert!(next.contains(part), "{next}");
     }

@@ -2057,6 +2057,11 @@ This path makes no judge call and uses no nonce. It does not sign a chat message
 owner's approval. The core trusts the agent to relay the owner's words and does not independently verify that they
 are an approval. The team-review, plan, decision and signing checks still apply.
 
+The approval question shows the current test-command and away-answer notices, even without a prompt or page. The
+question id binds the covered plan, not these notices. If the notices change, or the agent cannot identify which plan
+the owner approved, the agent shows the current request and asks for approval again. The core cannot verify that the
+owner saw those notices on the relay path.
+
 **The `approve --chat` call.** The adapter gives the answered prompt to `adlc-next approve --chat`. It reads one JSON
 object on stdin: `{"session": S, "input": <question arguments>, "answers": [[label]], "nonces": [N]}`.
 
