@@ -138,7 +138,7 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
 }
 
 #[test]
-fn repair_status_still_requires_every_governing_run_to_allow_it() {
+fn repair_calls_still_require_every_governing_run_to_allow_them() {
     struct Runs(bool, TestConfigRepair);
     impl RunLookup for Runs {
         fn runs_for_session(&self, _: &str) -> Result<Vec<(String, StepContext)>, Decision> {
@@ -168,14 +168,19 @@ fn repair_status_still_requires_every_governing_run_to_allow_it() {
             Ok(runs)
         }
     }
-    let args = json!({"command":"git -C . status --short"});
+    let read = json!({"command":"git -C . status --short"});
+    let staged_test = json!({"command":"git add -- new.test.js"});
     for repair in [TestConfigRepair::Writable, TestConfigRepair::Blocked] {
         assert_eq!(
-            decide_for_session(&Runs(false, repair), "child", "bash", &args),
+            decide_for_session(&Runs(true, repair), "child", "bash", &read),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide_for_session(&Runs(false, repair), "child", "bash", &staged_test),
             Decision::Allow
         );
         assert!(matches!(
-            decide_for_session(&Runs(true, repair), "child", "bash", &args),
+            decide_for_session(&Runs(true, repair), "child", "bash", &staged_test),
             Decision::Deny { reason, .. } if reason.contains("approval")
         ));
     }

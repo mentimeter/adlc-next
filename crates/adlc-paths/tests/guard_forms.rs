@@ -122,6 +122,12 @@ fn read_only_git_passes_every_ordinary_step() {
             "git ls-files",
             "git rev-parse --show-toplevel",
             "git branch --show-current",
+            "git branch --list",
+            "git ls-tree HEAD",
+            "git rev-list --all",
+            "git describe --always",
+            "git grep -- -Ohelper",
+            "git diff -- --help",
             "git for-each-ref refs/heads/",
             "git show-ref",
         ] {
@@ -148,6 +154,8 @@ fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
             "git worktree $ACTION",
             "git worktree list > src/output",
             "git worktree list; git worktree prune",
+            "git branch --list --delete old",
+            "git branch --delete old",
         ] {
             assert!(
                 matches!(run(&ctx, command), Decision::Deny { .. }),

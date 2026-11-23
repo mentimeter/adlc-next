@@ -319,7 +319,7 @@ fn git_c_writes_are_denied_during_test_command_repair() {
 }
 
 #[test]
-fn repair_status_exception_is_literal_and_root_only() {
+fn repair_git_reads_are_guarded_and_root_only() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
@@ -334,6 +334,17 @@ fn repair_status_exception_is_literal_and_root_only() {
             "git status --short",
             "git -C . status",
             "git -C . status --short",
+            "git -C . -C . status",
+            "git --no-pager status",
+            "git status --branch",
+            "git status --short --ignored",
+            "git status;",
+            "git status # comment",
+            "git status\n",
+            "git 'status'",
+            "git status | cat",
+            "cat package.json",
+            "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list",
         ] {
             for workdir in [None, Some("."), run.top.to_str()] {
                 let reply = run.guard(tool, json!({"command":command,"workdir":workdir}));
@@ -343,21 +354,14 @@ fn repair_status_exception_is_literal_and_root_only() {
         for command in [
             "git -C .. status",
             "git -C nested status",
-            "git -C . -C . status",
-            "git --no-pager status",
             "git -c core.pager=cat status",
-            "git status --branch",
-            "git status --short --ignored",
             "git status > new.test.js",
             "git status >/dev/null",
             "git status 2>&1",
             "git status < package.json",
             "git status && echo x > new.test.js",
-            "git status;",
-            "git status # comment",
-            "git status\n",
-            "git 'status'",
-            "git status | cat",
+            "git worktree add other",
+            "git worktree prune",
             "git status &",
             "git status $(printf -- --short)",
             "GIT_DIR=.git git status",
@@ -366,7 +370,6 @@ fn repair_status_exception_is_literal_and_root_only() {
             "command git status",
             "sh -c 'git status'",
             "cargo test",
-            "cat package.json",
         ] {
             let reply = run.guard(tool, json!({"command":command}));
             assert_eq!(reply["decision"], "deny", "{tool} {command}: {reply}");
