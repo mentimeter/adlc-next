@@ -123,6 +123,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
     let direct_extra = format!("{direct} --workspace");
     let direct_chained = format!("{direct} && true");
     let direct_piped = format!("{direct} | cat");
+    let direct_alias = "cargo --config alias.t='test' t --offline";
     let wrong_wrapper = format!(
         "'{}' '{}' test --offline",
         repo.0.join("other-wrapper").display(),
@@ -139,6 +140,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper() {
         (7, direct_extra.as_str(), "deny"),
         (8, direct_chained.as_str(), "deny"),
         (9, direct_piped.as_str(), "deny"),
+        (10, direct_alias, "deny"),
     ] {
         let reply = ask(json!({
             "id":id, "op":"tool-before", "session":"builder", "parentSession":"owner",

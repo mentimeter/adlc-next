@@ -283,7 +283,7 @@ pub(crate) fn decide_guarded(
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && listed.iter().any(|entry| entry.requires_wrapper)
         && let Some(command) = args.get("command").and_then(Value::as_str)
-        && (shell::has_cargo_test(command)
+        && (shell::has_cargo_command(command)
             || shell::simple_runner(command).is_some_and(|runner| {
                 listed
                     .iter()
@@ -296,8 +296,8 @@ pub(crate) fn decide_guarded(
         })
     {
         return deny(
-            "The configured Cargo test command must use its wrapper.".into(),
-            "Run the exact configured command through `ADLC_NEXT_CARGO_TEST_WRAPPER`.".into(),
+            "Direct Cargo commands are blocked while the test wrapper is active.".into(),
+            "Run configured Cargo tests through the exact listed wrapper command. Use the step's configured checks for other Cargo work.".into(),
         );
     }
     if crate::tools::check_command_arguments(tool) {

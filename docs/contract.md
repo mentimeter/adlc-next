@@ -5711,8 +5711,8 @@ In `review` and `second-opinion`, a shell call may also run a listed command. Th
   static check step (§11.1). A lint check is listed only if `staticChecks` overrides it.
 
 When `ADLC_NEXT_CARGO_TEST_WRAPPER` is set, the list also holds the exact wrapper form of configured Cargo test
-commands in `test-first`, `build`, `mutation`, `review` and `second-opinion`. An unwrapped rerun of a configured Cargo
-test command is refused in those steps.
+commands in `test-first`, `build`, `mutation`, `review` and `second-opinion`. While the wrapper is active, the shell
+guard refuses direct Cargo commands in those steps. This blocks aliases that could run tests; core-run checks stay unchanged.
 
 Before the config freezes, the current test commands must match those committed at `HEAD`. After the freeze, they must
 match its record.

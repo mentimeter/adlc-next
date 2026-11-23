@@ -2942,8 +2942,8 @@ fn shell_quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// True when a shell line invokes Cargo's test command, directly or through a command wrapper.
-pub(crate) fn has_cargo_test(command: &str) -> bool {
+/// True when a shell line invokes Cargo directly or through a command wrapper.
+pub(crate) fn has_cargo_command(command: &str) -> bool {
     if command.contains(['\0', '\r']) {
         return false;
     }
@@ -2954,10 +2954,10 @@ pub(crate) fn has_cargo_test(command: &str) -> bool {
     };
     commands
         .iter()
-        .any(|command| cargo_test_words(skip_assignments(&command.words)))
+        .any(|command| cargo_command_words(skip_assignments(&command.words)))
 }
 
-fn cargo_test_words(words: &[Word]) -> bool {
+fn cargo_command_words(words: &[Word]) -> bool {
     let Some(program) = words.first() else {
         return false;
     };
@@ -2972,9 +2972,7 @@ fn cargo_test_words(words: &[Word]) -> bool {
     let name = normalized_program_name(name);
     let args = &words[1..];
     if name == "cargo" {
-        let subcommand = cargo_subcommand(args);
-        return subcommand == Some("test")
-            || (subcommand == Some("nextest") && args.iter().any(|word| word.text == "run"));
+        return true;
     }
     if name == "time" {
         let mut index = 0;
@@ -2984,7 +2982,7 @@ fn cargo_test_words(words: &[Word]) -> bool {
         {
             index += 1;
         }
-        return cargo_test_words(&args[index..]);
+        return cargo_command_words(&args[index..]);
     }
     if name == "xcrun" {
         let mut index = 0;
@@ -2999,7 +2997,7 @@ fn cargo_test_words(words: &[Word]) -> bool {
             }
             index += 2;
         }
-        return cargo_test_words(&args[index..]);
+        return cargo_command_words(&args[index..]);
     }
     if matches!(
         name,
@@ -3023,12 +3021,12 @@ fn cargo_test_words(words: &[Word]) -> bool {
             if options
                 .code
                 .iter()
-                .any(|word| word.literal().is_ok_and(has_cargo_test))
+                .any(|word| word.literal().is_ok_and(has_cargo_command))
             {
                 return true;
             }
         }
-        return cargo_test_words(wrapped_program(name, args));
+        return cargo_command_words(wrapped_program(name, args));
     }
     if matches!(name, "find" | "gfind" | "bfs") {
         for (index, word) in args.iter().enumerate() {
@@ -3039,7 +3037,7 @@ fn cargo_test_words(words: &[Word]) -> bool {
                 .iter()
                 .take_while(|word| !matches!(word.text.as_str(), ";" | "+"));
             let action = action.cloned().collect::<Vec<_>>();
-            if cargo_test_words(&action) {
+            if cargo_command_words(&action) {
                 return true;
             }
         }
@@ -6630,10 +6628,10 @@ fn cargo_subcommand(args: &[Word]) -> Option<&str> {
 
 #[cfg(test)]
 mod runner_tests {
-    use super::{has_cargo_test, read_checked};
+    use super::{has_cargo_command, read_checked};
 
     #[test]
-    fn cargo_test_reruns_include_shell_segments_and_wrappers() {
+    fn unwrapped_cargo_commands_include_shell_segments_and_wrappers() {
         for command in [
             "cargo test --offline",
             "cargo test --offline && true",
@@ -6644,15 +6642,17 @@ mod runner_tests {
             "nice -n 10 cargo --color auto test",
             "time -p cargo test --offline",
             "xcrun --sdk macosx cargo test --offline",
+            "cargo check",
+            "cargo fmt",
+            "cargo --config alias.t=\"test\" t --offline",
         ] {
-            assert!(has_cargo_test(command), "{command}");
+            assert!(has_cargo_command(command), "{command}");
         }
         for command in [
             "echo cargo test",
-            "cargo check",
             "cargo-wrapper /toolchain/bin/cargo test --offline",
         ] {
-            assert!(!has_cargo_test(command), "{command}");
+            assert!(!has_cargo_command(command), "{command}");
         }
     }
 

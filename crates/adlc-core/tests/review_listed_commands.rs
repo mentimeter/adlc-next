@@ -203,6 +203,8 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
             "cargo test --offline && true",
             "cargo test --offline | tail -3",
             "RUST_BACKTRACE=1 cargo test --offline",
+            "cargo --config alias.t='test' t --offline",
+            "cargo fmt --check",
             direct_absolute.as_str(),
         ] {
             let reply = fixture.shell(direct, None);
@@ -211,7 +213,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
                 reply["reason"]
                     .as_str()
                     .unwrap()
-                    .contains("must use its wrapper"),
+                    .contains("Direct Cargo commands are blocked"),
                 "{direct}: {reply}"
             );
         }
@@ -342,7 +344,7 @@ fn invalid_cargo_wrapper_still_denies_direct_review_reruns() {
             reply["reason"]
                 .as_str()
                 .unwrap()
-                .contains("must use its wrapper"),
+                .contains("Direct Cargo commands are blocked"),
             "{reply}"
         );
         return;
