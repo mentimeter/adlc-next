@@ -2906,10 +2906,11 @@ The core refuses these replies to a planner question and keeps the question open
 | `unclear-answer` | The reply names the question twice with different numbers |
 | `not-an-answer` | An empty reply, a number with no option, or a list of numbered items that does not name this question |
 
-Other questions keep their own rules:
+Other questions keep their own rules for the `answer` action. Plan approval can also use `approve` with the owner's
+words (§7.1):
 
-- Handovers, `not-run-*`, `pull-request-merged` and plan approval accept only an option's text. The core ignores
-  surrounding whitespace and case, and records the text as sent.
+- Handovers, `not-run-*`, `pull-request-merged` and the plan approval change flow accept only an option's text through
+  `answer`. The core ignores surrounding whitespace and case, and records the text as sent.
   - A number never retries, stops or approves.
   - A reply that only agrees or disagrees, such as `yes`, `ok`, `no`, `sure` or `both`, refuses `unclear-answer`.
     Its next action lists the options, numbered, and tells the agent not to choose for the owner.
