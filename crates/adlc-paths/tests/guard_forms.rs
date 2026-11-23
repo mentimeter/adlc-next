@@ -84,6 +84,12 @@ fn read_only_ref_listings_and_cli_help_pass_narrow_steps() {
 }
 
 #[test]
+fn issue_command_passes_at_plan() {
+    let command = "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list";
+    assert_eq!(run(&context("plan"), command), Decision::Allow);
+}
+
+#[test]
 fn other_cli_and_ref_forms_stay_guarded() {
     let ctx = context("plan");
     for command in [
