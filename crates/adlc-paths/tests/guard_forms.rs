@@ -127,6 +127,7 @@ fn read_only_git_passes_every_ordinary_step() {
             "git rev-list --all",
             "git describe --always",
             "git grep -- -Ohelper",
+            "git grep -n -- --help",
             "git diff -- --help",
             "git for-each-ref refs/heads/",
             "git show-ref",
