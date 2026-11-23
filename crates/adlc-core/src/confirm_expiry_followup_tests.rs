@@ -273,7 +273,10 @@ fn followup_matching_missing_invalid_and_future_time_never_acts() {
                 reply["refusal"]["message"],
                 "This confirmation record is damaged."
             );
-            assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+            assert_eq!(
+                reply["refusal"]["next"],
+                "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+            );
             assert!(path.exists());
         } else {
             assert!(!path.exists());

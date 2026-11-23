@@ -2,7 +2,7 @@ import { observe, sessionTitles, undoReports } from "./undo.mjs";
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
   "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
-  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done or approve.";
+  const recover = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call next before retrying done, approve or confirm.";
   const slow=op=>`adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`; const cwd =
   ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] }, present = p => !!lstatSync(p, { throwIfNoEntry: false }); const bin = () => { try
   { return process.env.ADLC_NEXT_BIN || pinned() || "adlc-next"; } catch { return "adlc-next"; } }, pinned = () => { const p = JSON.parse(text(new
@@ -32,7 +32,7 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   spawn(bin(), ["serve"], opts); } catch { stop(); return; } c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); });
   child.once("error", done); }); lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop);
   child.stdin.on("error", stop); c.arm = () => { clearTimeout(timer); const [id, p] = pending.entries().next().value ?? []; if (p && late === undefined) timer
- = setTimeout(() => { late = id; stall = setTimeout(stop, 60000); if (!/^(done|approve|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(slow(p.op)), {
+ = setTimeout(()=>{late=id;stall=setTimeout(stop,60000);if(!/^(done|approve|confirm|turn-ended)$/.test(p.op))p.reject(Object.assign(new Error(slow(p.op)), {
   late:true })); },p.timeout); }; lines.on("line",line=>{ if(c!==core||c.failure)return; try { const r=JSON.parse(line),p=pending.get(r?.id),head=r?.id===
   pending.keys().next().value; if(!p||(late!=null&&r.id!==late))return stop(); if("replyTimeoutMs" in r||"phase" in r||"stage" in r){const ms=r.replyTimeoutMs,
   phase="phase" in r,stage="stage" in r; if(!head||!Number.isInteger(ms)||ms<=0||ms>2147483647||p.budgetPhase===2||(phase?(stage||r.phase!=="publication"||

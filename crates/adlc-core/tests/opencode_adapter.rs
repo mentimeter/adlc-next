@@ -1868,7 +1868,7 @@ fn opencode_unannounced_approval_recovery_says_to_check_before_retrying() {
         r[0]["message"]
             .as_str()
             .unwrap()
-            .contains("next before retrying done or approve"),
+            .contains("next before retrying done, approve or confirm"),
         "{r:?}"
     );
     assert_eq!(r[1], json!([10000, 10000, 60000]), "{r:?}");

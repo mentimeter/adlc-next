@@ -1,6 +1,28 @@
 use super::*;
 use crate::{engine::Engine, steps, testutil};
 
+#[test]
+fn archive_log_copy_does_not_modify_a_hard_link_target() {
+    let top = testutil::temp_repo("archive-log-copy");
+    let dir = top.join("run");
+    std::fs::create_dir(&dir).unwrap();
+    let outside = top.join("outside-log");
+    let original = "{\"event\":\"synthetic\"}\n";
+    std::fs::write(&outside, original).unwrap();
+    std::fs::hard_link(&outside, dir.join("log.jsonl")).unwrap();
+    append_archive_log_copy(&dir, &json!({"event":"archive"})).unwrap();
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), original);
+    let saved = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let entries: Vec<Value> = saved
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        entries,
+        vec![json!({"event":"synthetic"}), json!({"event":"archive"})]
+    );
+}
+
 fn fixture() -> (Repo, String, crate::settings::TestSettingsGuard) {
     let top = testutil::temp_repo("confirmation-security");
     let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
@@ -342,7 +364,7 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
                 reply["refusal"]["next"]
                     .as_str()
                     .unwrap()
-                    .contains("request a new confirmation"),
+                    .contains("call confirm with the appropriate kind"),
                 "{reply}"
             );
             assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
@@ -368,7 +390,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
         let before =
             std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
         let pending = json!({"session":"owner", "run":invalid});
-        let refusal = skip_team_review(&repo, &pending, "owner")
+        let refusal = skip_team_review(&repo, &pending, "owner", None)
             .unwrap_err()
             .to_json();
         assert_eq!(
@@ -452,7 +474,10 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
         reply["refusal"]["message"],
         "This confirmation expired before it was answered."
     );
-    assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+    );
     assert!(!path.exists());
     assert_eq!(
         std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap(),
@@ -570,7 +595,10 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
         reply["refusal"]["message"],
         "This confirmation record is damaged."
     );
-    assert_eq!(reply["refusal"]["next"], "Request a new confirmation.");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
     assert_eq!(std::fs::read(state_path).unwrap(), before);
 }

@@ -43,7 +43,7 @@ impl Decision {
             )),
             Self::Refuse("base-proof-base-red") => Err(PackError::new(
                 "The base commit's own tests fail, so failures cannot be told from the change's.",
-                "Rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action.",
+                "Rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.",
             )
             .with_cause("base-proof-base-red")),
             Self::Refuse("base-proof-command-failed") => Err(PackError::new(
@@ -54,7 +54,7 @@ impl Decision {
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
-                    "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, ask the owner to stop this run with the `confirm` action, commit these tests, and start again.",
+                    "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, ask the owner to stop this run with the `confirm` action, kind `stop`, commit these tests, and start again.",
                 );
                 error.kind = crate::ErrorKind::Refusal("base-proof-passes-at-head");
                 Err(error)
@@ -62,7 +62,7 @@ impl Decision {
             Self::Refuse("base-proof-red-at-head") => {
                 let mut error = PackError::new(
                     "The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs.",
-                    "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action and start again, or drop the request's extra work.",
+                    "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action, kind `stop`, and start again, or drop the request's extra work.",
                 );
                 error.kind = crate::ErrorKind::Refusal("base-proof-red-at-head");
                 Err(error)

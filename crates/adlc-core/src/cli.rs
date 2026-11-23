@@ -334,7 +334,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-stop-required",
                         "Only a person can stop a run.",
-                        "Ask the owner to use the confirm action to stop the run, or run adlc-next stop in a terminal.",
+                        "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal.",
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {

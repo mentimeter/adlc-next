@@ -959,7 +959,7 @@ fn provenance_forged_question_without_nonce_cannot_sign() {
     );
     assert_eq!(
         result["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
 }
 
@@ -972,7 +972,7 @@ fn provenance_no_match_guides_to_next_or_new_confirmation() {
     assert!(!planning::has_approval(&repo, &run).unwrap());
     assert_eq!(
         reply["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
 }
 
@@ -1345,7 +1345,7 @@ fn provenance_closed_and_reopened_question_rejects_an_old_nonce() {
     );
     assert_eq!(
         replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
 }
 
@@ -1371,7 +1371,7 @@ fn provenance_terminal_approval_invalidates_an_unconsumed_nonce() {
     );
     assert_eq!(
         replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
 }
 
@@ -1386,7 +1386,7 @@ fn provenance_page_checks_nonce_before_validating_answer() {
     let missing = provenance_chat(&repo, &request);
     assert_eq!(
         missing["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
     request["nonces"] = json!([packet["forward"]]);
     let malformed = provenance_chat(&repo, &request);
@@ -1437,7 +1437,7 @@ fn provenance_page_needs_forward_and_accepts_latest() {
     );
     assert_eq!(
         forged["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
     let latest = provenance_next(&repo);
     request["input"] = latest["approvalPage"].clone();

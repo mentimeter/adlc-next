@@ -1292,7 +1292,7 @@ fn legacy_run_without_signal_base_refuses_done_with_restart_instructions() {
     assert_eq!(done["refusal"]["code"], "signals-state", "{done}");
     let next = done["refusal"]["next"].as_str().unwrap();
     assert!(next.starts_with(
-        "Ask the owner to stop this readable open run with the `confirm` action `stop`"
+        "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`"
     ));
     assert!(next.contains(id));
     assert!(next.contains("`confirm` with kind `archive`"));
@@ -1322,7 +1322,7 @@ fn run_without_signal_digest_cannot_adopt_mutable_signals() {
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(
         next.starts_with(
-            "Ask the owner to stop this readable open run with the `confirm` action `stop`"
+            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`"
         ),
         "{refused}"
     );

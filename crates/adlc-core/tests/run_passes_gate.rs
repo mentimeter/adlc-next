@@ -1164,6 +1164,13 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
         accept_first["refusal"]["code"], "refreeze-not-unlocked",
         "{accept_first}"
     );
+    assert!(
+        accept_first["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("kind `refreeze-tests`"),
+        "{accept_first}"
+    );
     let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
     let denied = run.serve(edit.clone());
     assert_eq!(denied["decision"], "deny", "{denied}");

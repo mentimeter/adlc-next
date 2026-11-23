@@ -119,7 +119,7 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
     let refused: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
     assert_eq!(
         refused["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
     let certificate = std::process::Command::new("git")
         .current_dir(&repo.0)

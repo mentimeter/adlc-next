@@ -49,6 +49,37 @@ test("forwards the captured render result envelope to the core", async t => {
   }
 });
 
+test("a slow confirmation waits for the core instead of inviting a retry", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-confirm-slow-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
+    const child = spawn(process.execPath, [fixture, "late-confirm", ...args], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  const realSetTimeout = globalThis.setTimeout;
+  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 10000 ? 100 : ms, ...args));
+  syncBuiltinESMExports();
+  const fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    const relay = await fake.drive({ args: { action: "confirm", kind: "stop", reply: "stop it" } });
+    assert.equal(relay.result.ok, true);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    timer.mock.restore();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("forwards confirmation and completed rendered page results without deciding consent", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-confirm-forward-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -86,6 +117,10 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});
     assert.equal(confirm.result.request.reason, "Restart");
+    const relay = await fake.drive({ args: { action: "confirm", kind: "stop", reply: "stop it" } });
+    assert.equal(relay.result.request.op, "confirm");
+    assert.equal(relay.result.request.kind, "stop");
+    assert.equal(relay.result.request.reply, "stop it");
     const approve = await fake.drive({ args: { action: "approve", question: "approval-1", reply: "looks good, go" } });
     assert.equal(approve.result.request.op, "approve");
     assert.equal(approve.result.request.question, "approval-1");

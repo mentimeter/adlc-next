@@ -1,4 +1,4 @@
-//! Contract 7.2: only an exact, current confirmation page button acts once.
+//! Contract 7.2: current owner confirmations act once by page or agent relay.
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
@@ -71,7 +71,7 @@ fn confirmation_requires_the_exact_page_button_once() {
         let reply = chat(&bin, &repo.0, &settings, request);
         assert_eq!(
             reply["text"],
-            "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+            "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
         );
         let state = ask(
             &mut serve,
@@ -91,6 +91,624 @@ fn confirmation_requires_the_exact_page_button_once() {
     assert_eq!(replay["ok"], false, "{replay}");
     assert_eq!(
         replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
     );
+}
+
+fn ask(serve: &mut Serve, session: &str, op: &str, mut request: Value) -> Value {
+    request["id"] = json!(op);
+    request["session"] = json!(session);
+    request["op"] = json!(op);
+    serve
+        .ask(&request.to_string(), Duration::from_secs(30))
+        .unwrap()
+}
+
+fn setup(bin: &Path, config: &str) -> (fixture::Repo, Serve) {
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(".adlc/config.json", config);
+    let settings = repo.0.join(".git/personal/settings.json");
+    let serve = Serve::start_with_env(
+        bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("GH_TOKEN", ""),
+            ("GITHUB_TOKEN", ""),
+        ],
+    )
+    .unwrap();
+    (repo, serve)
+}
+
+fn run_state(repo: &fixture::Repo, run: &str) -> Value {
+    serde_json::from_slice(
+        &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
+    )
+    .unwrap()
+}
+
+fn events(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn relay_stop_requires_a_matching_pending_request_and_records_scrubbed_words_once() {
+    let Some(bin) = core::bin_or_skip(
+        "relay_stop_requires_a_matching_pending_request_and_records_scrubbed_words_once",
+    ) else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let absent = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(absent["ok"], false, "{absent}");
+    let conflicting = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","run":format!("T-{}", "0".repeat(26)),"params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(conflicting["ok"], false, "{conflicting}");
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+    for input in [
+        json!({"kind":"archive","reply":"Go ahead"}),
+        json!({"kind":"setting","reply":"Go ahead"}),
+        json!({"kind":"stop","params":{"run":format!("T-{}", "0".repeat(26))},"reply":"Go ahead"}),
+        json!({"kind":"stop","run":format!("T-{}", "0".repeat(26)),"params":{"run":run},"reply":"Go ahead"}),
+        json!({"kind":"stop","reply":" \n "}),
+    ] {
+        let refused = ask(&mut serve, "owner", "confirm", input);
+        assert_eq!(refused["ok"], false, "{refused}");
+        assert_eq!(run_state(&repo, run)["status"], "open");
+    }
+    let outsider = ask(
+        &mut serve,
+        "outsider",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reply":"Go ahead"}),
+    );
+    assert_eq!(outsider["ok"], false, "{outsider}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+
+    let secret = ["gh", "p", "_", &"x".repeat(36)].concat();
+    let words = format!("Go ahead {secret} {}", "é".repeat(350));
+    let stopped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":words}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(run_state(&repo, run)["status"], "stopped");
+    let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    let entries = events(&dir);
+    let stops: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["request"]["op"] == "stop")
+        .collect();
+    assert_eq!(stops.len(), 1, "{entries:?}");
+    let request = &stops[0]["request"];
+    assert_eq!(request["source"], "agent-relayed");
+    let logged = request["words"].as_str().unwrap();
+    assert!(logged.contains("[redacted]"), "{request}");
+    assert!(!logged.contains(&secret), "{request}");
+    assert!(
+        logged.chars().count() <= 300 && logged.ends_with('…'),
+        "{request}"
+    );
+    assert!(request.get("judge").is_none(), "{request}");
+
+    let replay = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+    let page = chat(
+        &bin,
+        &repo.0,
+        &repo.0.join(".git/personal/settings.json"),
+        json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]}),
+    );
+    assert_eq!(page["ok"], false, "{page}");
+    assert_eq!(
+        events(&dir)
+            .iter()
+            .filter(|entry| entry["request"]["op"] == "stop")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn relay_archive_moves_the_stopped_run_and_logs_in_the_archive() {
+    let Some(bin) =
+        core::bin_or_skip("relay_archive_moves_the_stopped_run_and_logs_in_the_archive")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let stop = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Done"}),
+    );
+    assert_eq!(stop["ok"], true, "{stop}");
+    let stopped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reply":"Stop this one"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Keep the run aside"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let source = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    let dest = repo.0.join(format!(".git/adlc-next/archive/{run}/state"));
+    assert!(source.exists() && !dest.exists());
+    let archived = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reply":"Yes, put it aside"}),
+    );
+    assert_eq!(archived["ok"], true, "{archived}");
+    assert!(!source.exists() && dest.join("state.json").exists());
+    let entries = events(&dest);
+    let records: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            entry["request"]["op"] == "confirm" && entry["request"]["kind"] == "archive"
+        })
+        .collect();
+    assert_eq!(records.len(), 1, "{entries:?}");
+    assert_eq!(records[0]["request"]["source"], "agent-relayed");
+    assert_eq!(records[0]["request"]["words"], "Yes, put it aside");
+    assert!(records[0]["request"].get("judge").is_none());
+    let replay = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reply":"Yes, put it aside"}),
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(
+        events(&dest)
+            .iter()
+            .filter(|entry| entry["request"]["op"] == "confirm"
+                && entry["request"]["kind"] == "archive")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn failed_archive_move_does_not_log_an_archive_confirmation() {
+    let Some(bin) = core::bin_or_skip("failed_archive_move_does_not_log_an_archive_confirmation")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let stop = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Done"}),
+    );
+    assert_eq!(stop["ok"], true, "{stop}");
+    let stopped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Stop this one"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Keep the run aside"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let target = repo.0.join(format!(".git/adlc-next/archive/{run}"));
+    std::fs::create_dir_all(&target).unwrap();
+    let refused = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"archive","reply":"Go ahead"}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(run_state(&repo, run)["status"], "stopped");
+    let entries = events(&repo.0.join(format!(".git/adlc-next/runs/{run}")));
+    assert!(
+        !entries
+            .iter()
+            .any(|entry| entry["request"]["op"] == "confirm"
+                && entry["request"]["kind"] == "archive"),
+        "{entries:?}"
+    );
+    assert!(!target.join("state").exists());
+}
+
+#[test]
+fn an_ancestor_can_relay_a_childs_pending_confirmation() {
+    let Some(bin) = core::bin_or_skip("an_ancestor_can_relay_a_childs_pending_confirmation") else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "child",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let linked = ask(
+        &mut serve,
+        "child",
+        "tool-before",
+        json!({"parentSession":"owner","tool":"read","args":{"filePath":"base.txt"}}),
+    );
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    let prompt = ask(
+        &mut serve,
+        "child",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reply":"Go ahead"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(run_state(&repo, run)["status"], "stopped");
+}
+
+#[test]
+fn relay_accepts_the_eligible_run_holder_of_a_parent_request() {
+    let Some(bin) = core::bin_or_skip("relay_accepts_the_eligible_run_holder_of_a_parent_request")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let linked = ask(
+        &mut serve,
+        "child",
+        "tool-before",
+        json!({"parentSession":"owner","tool":"read","args":{"filePath":"base.txt"}}),
+    );
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    let started = ask(
+        &mut serve,
+        "child",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = ask(
+        &mut serve,
+        "child",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(run_state(&repo, run)["status"], "stopped");
+}
+
+#[test]
+fn relay_refuses_a_changed_run_or_expired_confirmation() {
+    let Some(bin) = core::bin_or_skip("relay_refuses_a_changed_run_or_expired_confirmation") else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let path = repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state = run_state(&repo, run);
+    state["request"] = json!("Add a different note");
+    std::fs::write(&path, state.to_string()).unwrap();
+    let stale = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(stale["ok"], false, "{stale}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+    let fresh = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(fresh["ok"], true, "{fresh}");
+    let folder = repo.0.join(".git/adlc-next/confirmations");
+    let pending = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
+    record["time"] = json!(0);
+    std::fs::write(pending, record.to_string()).unwrap();
+    let expired = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(expired["ok"], false, "{expired}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+}
+
+#[test]
+fn relay_skip_team_review_keeps_plan_approval_open() {
+    let Some(bin) = core::bin_or_skip("relay_skip_team_review_keeps_plan_approval_open") else {
+        return;
+    };
+    let (repo, mut serve) = setup(
+        &bin,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true,"reviewers":["reader"]}}"#,
+    );
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    fixture::git(&repo.0, &["add", "--", &folder]);
+    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    let mut reply = ask(&mut serve, "owner", "done", json!({}));
+    if reply["refusal"]["code"] == "uncommitted-changes" {
+        fixture::git(&repo.0, &["add", "--", &folder]);
+        fixture::git(
+            &repo.0,
+            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+        );
+        reply = ask(&mut serve, "owner", "done", json!({}));
+    }
+    assert_eq!(reply["step"], "questions", "{reply}");
+    let packet = ask(&mut serve, "owner", "done", json!({}));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert_eq!(packet["planReview"]["state"], "failed", "{packet}");
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed without waiting"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    assert!(run_state(&repo, run).get("team_review_skip").is_none());
+    let skipped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"skip-team-review","reply":"Proceed without the review"}),
+    );
+    assert_eq!(skipped["ok"], true, "{skipped}");
+    assert!(run_state(&repo, run)["team_review_skip"].is_string());
+    let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    let entries = events(&dir);
+    let event = entries
+        .iter()
+        .find(|entry| entry["request"]["kind"] == "skip-team-review")
+        .unwrap();
+    assert_eq!(event["request"]["source"], "agent-relayed");
+    assert_eq!(event["request"]["words"], "Proceed without the review");
+    let next = ask(&mut serve, "owner", "next", json!({}));
+    assert_eq!(next["step"], "plan-approval", "{next}");
+    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
+    let replay = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"skip-team-review","reply":"Proceed without the review"}),
+    );
+    assert_eq!(replay["ok"], false, "{replay}");
+}
+
+#[test]
+fn relay_refuses_away_and_eval_without_consuming_the_pending_request() {
+    let Some(bin) =
+        core::bin_or_skip("relay_refuses_away_and_eval_without_consuming_the_pending_request")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let settings = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"owner":{"away":"5m"}}"#).unwrap();
+    let away = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(away["refusal"]["code"], "confirmation-away", "{away}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+    std::fs::write(&settings, r#"{"owner":{"away":"off"}}"#).unwrap();
+    drop(serve);
+    let eval_folder = repo.0.with_extension("eval");
+    std::fs::create_dir_all(&eval_folder).unwrap();
+    let eval_folder = eval_folder.canonicalize().unwrap();
+    let eval_config = eval_folder.join("config.json");
+    std::fs::write(
+        &eval_config,
+        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}"#,
+    )
+    .unwrap();
+    let mut eval = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ("ADLC_NEXT_EVAL", eval_config.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let refused = ask(
+        &mut eval,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(refused["refusal"]["code"], "eval-approval", "{refused}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
+    drop(eval);
+    std::fs::remove_dir_all(eval_folder).unwrap();
+    let mut serve = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let stopped = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+}
+
+#[test]
+fn relay_refuses_ambiguous_pending_confirmations() {
+    let Some(bin) = core::bin_or_skip("relay_refuses_ambiguous_pending_confirmations") else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let linked = ask(
+        &mut serve,
+        "child",
+        "tool-before",
+        json!({"parentSession":"owner","tool":"read","args":{"filePath":"base.txt"}}),
+    );
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    for session in ["owner", "child"] {
+        let prompt = ask(
+            &mut serve,
+            session,
+            "confirm",
+            json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+        );
+        assert_eq!(prompt["ok"], true, "{prompt}");
+    }
+    let refused = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reply":"Go ahead"}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(run_state(&repo, run)["status"], "open");
 }

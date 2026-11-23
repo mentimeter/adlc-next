@@ -337,7 +337,7 @@ impl Policy {
             return Err(Refusal::new(
                 "resume-confirmation-required",
                 "This session has no blocked resume for the run.",
-                "Request confirmation in the session whose start was refused.",
+                "Request `confirm` with kind `resume-run` and the run id in `params.run` in the session whose start was refused.",
             ));
         }
         let revision = self

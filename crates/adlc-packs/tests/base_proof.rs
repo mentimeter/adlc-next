@@ -1211,7 +1211,7 @@ fn red_commits_refuse_head_proof_with_next_action() {
     );
     assert_eq!(
         err.next,
-        "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action and start again, or drop the request's extra work."
+        "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action, kind `stop`, and start again, or drop the request's extra work."
     );
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
     assert!(!s.state.join("output/base-proof/run-c2.log").exists());
