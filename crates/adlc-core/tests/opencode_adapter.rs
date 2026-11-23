@@ -1492,6 +1492,33 @@ fn opencode_waits_for_a_late_done_instead_of_asking_for_a_retry() {
 }
 
 #[test]
+fn opencode_waits_for_a_late_approval_instead_of_asking_for_a_retry() {
+    let Some(r) = fake_scaled_with(
+        "late-approve",
+        0.01,
+        json!({}),
+        &[
+            json!({"args":{"action":"approve","question":"approval-1","reply":"Looks good"},"deadline":2000}),
+            json!({"kind":"core"}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
+    assert_eq!(
+        r[1].as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call["op"] == "approve")
+            .count(),
+        1,
+        "{r:?}"
+    );
+    assert!(r[2].as_array().unwrap().contains(&json!(60000)), "{r:?}");
+}
+
+#[test]
 fn opencode_honors_a_valid_budget_announced_after_timeout() {
     let Some(r) = fake_scaled_with(
         "late-budget",
