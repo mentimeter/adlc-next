@@ -314,7 +314,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             } else {
                 crate::settings::set(&cwd, &rest[1], &rest[2])
             };
-            let reply = result.unwrap_or_else(|error| error.to_json());
+            let reply = result.unwrap_or_else(|error| error.for_owner().to_json());
             println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }

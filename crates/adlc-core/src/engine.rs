@@ -377,7 +377,14 @@ impl Engine {
                     question,
                     reply,
                     &self.table,
-                )?;
+                )
+                .map_err(|error| {
+                    if error.code == "team-review-pending" {
+                        error.for_owner()
+                    } else {
+                        error
+                    }
+                })?;
                 Ok(
                     json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
                 )

@@ -3494,8 +3494,10 @@ A **refusal** always names the next action and its audience:
 - `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
-- The terminal's cancelled plan approval and stop refusals are for the owner. A team-review refusal returned through
-  the approval chat is also for the owner. Other refusals are for the agent.
+- Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
+  dashboard stop refusals are also for the owner.
+- A team-review refusal returned by the approval chat or the agent's `approve` action is for the owner. Other refusals
+  are for the agent.
 
 #### Rules for `done`: order of tool calls
 

@@ -365,6 +365,7 @@ fn team_review_failure_cannot_be_bypassed_by_relay() {
         refused["refusal"]["code"], "team-review-pending",
         "{refused}"
     );
+    assert_eq!(refused["refusal"]["audience"], "owner", "{refused}");
     assert_eq!(cert_ref(&repo, &run), before, "{refused}");
     assert!(
         !events(&repo, &run)
