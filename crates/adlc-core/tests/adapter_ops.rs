@@ -250,6 +250,37 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
 }
 
 #[test]
+fn duplicate_away_wakes_report_answers_only_once() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("away-shared-wake", "5m");
+    let turn = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(turn["wakeId"], "event-a", "{turn}");
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    let duplicate = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["asked"]["D1"] = json!(1);
+    std::fs::write(&path, st.to_string()).unwrap();
+    let wake = json!({"wake":true,"turnId":"event-a","wakeGeneration":0});
+    let first = model.one(Call::send_with("turn-ended", wake.clone()));
+    assert!(
+        first["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("D1: CSV")),
+        "{first}"
+    );
+    let duplicate_wake = model.one(Call::send_with("turn-ended", wake));
+    assert_eq!(duplicate_wake["duplicate"], true, "{duplicate_wake}");
+    assert!(duplicate_wake["nudge"].is_null(), "{duplicate_wake}");
+    let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(st["answers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-binding-error", "5m");

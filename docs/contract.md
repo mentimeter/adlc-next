@@ -4659,11 +4659,15 @@ lists an idle event but never emits it.
 
 - An unscheduled `turn-ended` may carry `turnId`, a non-empty completion identity scoped to the session. OpenCode
   forwards the top-level ID of its `session.execution.succeeded` event.
-- The core saves handled identities with the run state. A repeated identity for the holder returns
-  `{"ok":true,"nudge":null,"duplicate":true}` and does not count the turn again, even after another turn or a core
-  restart. The adapter keeps any pending wake when it receives this reply.
-- An older adapter may omit `turnId`. Each such report is a distinct turn. A scheduled wake is not a turn report and
-  does not use `turnId`.
+- The core saves handled identities with the run state. A repeated identity for the holder returns `duplicate: true`
+  and `nudge: null`. It does not count the turn again, even after another turn or a core restart.
+- An older adapter may omit `turnId`. Each such report is a distinct turn.
+- A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
+  the wake. It sends those values as `turnId` and `wakeGeneration` with `wake: true`.
+- The core handles one wake for each generation. A repeat is silent and returns `duplicate: true`. When a wake
+  rearms, the generation increases. A newer turn replaces the earlier wake.
+- A duplicate reply carries the current wake, when one is still active. The adapter cancels its old timer before the
+  request and sets the returned wake. A scheduled wake without an identity keeps the older behavior.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.

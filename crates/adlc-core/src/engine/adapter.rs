@@ -85,6 +85,16 @@ fn expired_spent_nudges_text(step: &str, role: &str) -> String {
     )
 }
 
+fn duplicate_turn_reply(st: &RunState, session: &str) -> Value {
+    let mut reply = json!({"ok":true,"nudge":null,"duplicate":true});
+    if let Some(wake) = st.turn_wakes.get(session) {
+        reply["wakeAfterMs"] = json!(wake.deadline.saturating_sub(now_millis()).min(wake.delay));
+        reply["wakeId"] = json!(wake.turn_id);
+        reply["wakeGeneration"] = json!(wake.generation);
+    }
+    reply
+}
+
 impl Engine {
     pub(super) fn adapter_handle(
         &self,
@@ -271,33 +281,75 @@ impl Engine {
             );
         }
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
-        let turn_id = if obj.get("wake").and_then(Value::as_bool) == Some(true) {
-            None
-        } else {
-            match obj.get("turnId") {
-                None => None,
-                Some(Value::String(id)) if !id.trim().is_empty() => Some(id),
-                _ => {
-                    return Err(bad_request(
-                        "`turnId` must be non-empty text.",
-                        "Pass the completion event identity as text, or omit it for a legacy adapter.",
-                    ));
-                }
+        let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
+        let turn_id = match obj.get("turnId") {
+            None => None,
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id),
+            _ => {
+                return Err(bad_request(
+                    "`turnId` must be non-empty text.",
+                    "Pass the completion event identity as text, or omit it for a legacy adapter.",
+                ));
             }
         };
-        if let Some(id) = turn_id
+        let generation = match obj.get("wakeGeneration") {
+            None => None,
+            Some(value) if scheduled && turn_id.is_some() && value.as_u64().is_some() => {
+                value.as_u64()
+            }
+            _ => {
+                return Err(bad_request(
+                    "Invalid wake identity.",
+                    "Pass `wakeGeneration` with `wake: true` and its `turnId`, or omit both.",
+                ));
+            }
+        };
+        let tracked_wake = scheduled && turn_id.is_some() && generation.is_some();
+        if tracked_wake
+            && !st.turn_wakes.get(session).is_some_and(|wake| {
+                Some(&wake.turn_id) == turn_id && Some(wake.generation) == generation
+            })
+        {
+            return Ok(duplicate_turn_reply(&st, session));
+        }
+        if !scheduled
+            && let Some(id) = turn_id
             && !st
                 .ended_turns
                 .entry(session.to_owned())
                 .or_default()
                 .insert(id.clone())
         {
-            return Ok(json!({"ok":true,"nudge":null,"duplicate":true}));
+            return Ok(duplicate_turn_reply(&st, session));
         }
+        let had_wake = st.turn_wakes.remove(session).is_some();
         record_dispatch_turn_end();
-        let result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj);
-        if turn_id.is_some() && result.is_ok() {
-            state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
+        let mut result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj);
+        if let Ok(reply) = &mut result {
+            let managed_id = if tracked_wake || !scheduled {
+                turn_id
+            } else {
+                None
+            };
+            if let Some(id) = managed_id
+                && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
+            {
+                let next = generation.map_or(0, |value| value.saturating_add(1));
+                st.turn_wakes.insert(
+                    session.to_owned(),
+                    state::TurnWake {
+                        turn_id: id.clone(),
+                        generation: next,
+                        deadline: now_millis().saturating_add(ms),
+                        delay: ms,
+                    },
+                );
+                reply["wakeId"] = json!(id);
+                reply["wakeGeneration"] = json!(next);
+            }
+            if managed_id.is_some() || had_wake {
+                state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
+            }
         }
         result
     }

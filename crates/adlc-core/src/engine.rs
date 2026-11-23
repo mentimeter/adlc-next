@@ -1082,6 +1082,7 @@ impl Engine {
                 harness_base_gateway,
                 nudges: BTreeMap::new(),
                 ended_turns: BTreeMap::new(),
+                turn_wakes: BTreeMap::new(),
                 signal_base: None,
                 minimal_head: None,
                 minimal_head_advanced: false,

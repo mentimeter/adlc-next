@@ -129,6 +129,15 @@ pub(crate) enum CloseResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TurnWake {
+    pub turn_id: String,
+    pub generation: u64,
+    pub deadline: u64,
+    pub delay: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub eval: bool,
@@ -237,6 +246,9 @@ pub struct RunState {
     /// Completion identities already handled, by session.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ended_turns: BTreeMap<String, BTreeSet<String>>,
+    /// The active shared timer for each session, if any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) turn_wakes: BTreeMap<String, TurnWake>,
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
@@ -833,6 +845,7 @@ mod tests {
             harness_base_gateway: false,
             nudges: BTreeMap::new(),
             ended_turns: BTreeMap::new(),
+            turn_wakes: BTreeMap::new(),
             signal_base: None,
             minimal_head: None,
             minimal_head_advanced: false,

@@ -577,6 +577,86 @@ fn refused_done_keeps_a_stale_record_explained() {
 }
 
 #[test]
+fn duplicate_turns_share_a_wake_without_repeating_expiry() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let turn = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(turn["wakeAfterMs"].is_number(), "{turn}");
+    assert_eq!(turn["wakeId"], "event-a");
+    assert_eq!(turn["wakeGeneration"], 0);
+    let duplicate = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+    assert_eq!(duplicate["wakeId"], "event-a");
+    assert_eq!(duplicate["wakeGeneration"], 0);
+
+    let early = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert!(early["nudge"].is_null(), "{early}");
+    assert_eq!(early["wakeGeneration"], 1);
+    let duplicate_early = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert_eq!(duplicate_early["duplicate"], true, "{duplicate_early}");
+    assert_eq!(duplicate_early["wakeGeneration"], 1);
+
+    f.expire();
+    let expired = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":1}),
+    );
+    assert!(expired["nudge"].is_string(), "{expired}");
+    let duplicate_expiry = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":1}),
+    );
+    assert_eq!(duplicate_expiry["duplicate"], true, "{duplicate_expiry}");
+    assert!(duplicate_expiry["nudge"].is_null(), "{duplicate_expiry}");
+}
+
+#[test]
+fn stale_turn_and_wake_follow_the_current_schedule() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let first = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(first["wakeId"], "event-a", "{first}");
+    let second = f.ask("holder", "turn-ended", json!({"turnId":"event-b"}));
+    assert_eq!(second["wakeId"], "event-b", "{second}");
+    let old = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(old["duplicate"], true, "{old}");
+    assert_eq!(old["wakeId"], "event-b", "{old}");
+    let old_wake = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert_eq!(old_wake["duplicate"], true, "{old_wake}");
+    assert_eq!(old_wake["wakeId"], "event-b", "{old_wake}");
+    f.expire();
+    let current = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-b","wakeGeneration":0}),
+    );
+    assert!(current["nudge"].is_string(), "{current}");
+    let again = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert!(again["nudge"].is_null(), "{again}");
+}
+
+#[test]
 fn silent_turn_end_wakes_the_holder_when_the_child_expires() {
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "subagent");

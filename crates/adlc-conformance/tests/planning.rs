@@ -432,8 +432,42 @@ fn running_child_turn_end_contract() {
         )
         .unwrap();
     assert_eq!(report["ok"], true, "{report}");
-    let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+    let turn = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
     assert!(turn["nudge"].is_null(), "{turn}");
+    assert_eq!(turn["wakeId"], "event-a", "{turn}");
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+    drop(serve);
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let duplicate = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"turnId":"event-a"}),
+    );
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+    let wake = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert!(wake["nudge"].is_null(), "{wake}");
+    assert_eq!(wake["wakeGeneration"], 1, "{wake}");
+    let repeat = ask(
+        &mut serve,
+        &mut id,
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert_eq!(repeat["duplicate"], true, "{repeat}");
+    assert_eq!(repeat["wakeGeneration"], 1, "{repeat}");
     let early = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(early["refusal"]["code"], "not-ready", "{early}");
     assert!(

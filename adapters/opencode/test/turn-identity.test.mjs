@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
 import { fakeContext } from "./fake-context.mjs";
 
@@ -102,8 +104,11 @@ test("a duplicate event does not cancel the scheduled wake", { timeout: 30000 },
       for await (const line of createInterface({ input: process.stdin })) {
         const r = JSON.parse(line), reply = { id: r.id, ok: true, nudge: null };
         if (r.wake) reply.nudge = "Scheduled wake";
-        else if (seen.has(r.turnId)) reply.duplicate = true;
-        else { seen.add(r.turnId); reply.wakeAfterMs = 5000; }
+        else {
+          if (seen.has(r.turnId)) reply.duplicate = true;
+          else seen.add(r.turnId);
+          Object.assign(reply, { wakeAfterMs: 5000, wakeId: r.turnId, wakeGeneration: 0 });
+        }
         console.log(JSON.stringify(reply));
       }
     `;
@@ -135,9 +140,12 @@ test("a duplicate event does not cancel the scheduled wake", { timeout: 30000 },
     const event = { kind: "turn", session: "s-1", eventID: "event-a", seq: 1, created: 1700000000001 };
     assert.deepEqual(await fake.drive(event), []);
     assert.ok(timer, "the first reply must schedule a wake");
+    const original = timer;
     assert.deepEqual(await fake.drive(event), []);
     assert.equal(replies[1].duplicate, true);
-    assert.equal(timer.cancelled, false, "the duplicate must not cancel the existing wake");
+    assert.equal(original.cancelled, true, "the old timer must stop while the core checks the event");
+    assert.notEqual(timer, original);
+    assert.equal(timer.cancelled, false, "the duplicate must restore the shared wake");
     const delivered = new Promise(resolve => {
       const synthetic = fake.ctx.session.synthetic;
       fake.ctx.session.synthetic = async input => { await synthetic(input); resolve(input); };
@@ -147,9 +155,104 @@ test("a duplicate event does not cancel the scheduled wake", { timeout: 30000 },
     assert.deepEqual(requests.map(({ session, turnId, wake }) => ({ session, turnId, wake })), [
       { session: "s-1", turnId: "event-a", wake: false },
       { session: "s-1", turnId: "event-a", wake: false },
-      { session: "s-1", turnId: undefined, wake: true },
+      { session: "s-1", turnId: "event-a", wake: true },
     ]);
+    assert.equal(requests[2].wakeGeneration, 0);
   } finally {
     await close();
   }
+});
+
+test("a duplicate reporter survives failover and pauses its wake during a new turn", { timeout: 30000 }, async t => {
+  const fakes = Array.from({ length: 2 }, () => fakeContext(process.cwd()));
+  const children = [], timers = [], cleanups = [];
+  const nativeSetTimeout = globalThis.setTimeout, nativeClearTimeout = globalThis.clearTimeout;
+  const timeoutMock = t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (ms !== 5000) return nativeSetTimeout(fn, ms, ...args);
+    const timer = { cancelled: false, fired: false, fire() {
+      if (!this.cancelled && !this.fired) { this.fired = true; fn(...args); }
+    } };
+    timers.push(timer);
+    return timer;
+  });
+  const clearMock = t.mock.method(globalThis, "clearTimeout", handle => {
+    if (timers.includes(handle)) handle.cancelled = true;
+    else nativeClearTimeout(handle);
+  });
+  const spawnMock = t.mock.method(childProcess, "spawn", (_bin, args) => {
+    assert.deepEqual(args, ["serve"]);
+    const child = new EventEmitter(), requests = [], waiting = [];
+    child.stdout = new PassThrough();
+    child.stdin = new Writable({ write(chunk, _encoding, done) {
+      const request = JSON.parse(chunk.toString());
+      requests.push(request);
+      waiting.shift()?.(request);
+      done();
+    } });
+    child.kill = () => { child.emit("exit", 0); child.stdout.end(); child.stdin.end(); };
+    children.push({ child, requests, nextRequest: () => new Promise(resolve => waiting.push(resolve)),
+      reply: reply => child.stdout.write(`${JSON.stringify(reply)}\n`) });
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const close = () => {
+    for (const fake of fakes) fake.stop();
+    for (const cleanup of cleanups) cleanup?.();
+    spawnMock.mock.restore();
+    clearMock.mock.restore();
+    timeoutMock.mock.restore();
+    syncBuiltinESMExports();
+  };
+  t.after(close);
+  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
+  const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+  for (const fake of fakes) cleanups.push(await plugin.setup(fake.ctx));
+  const event = { kind: "turn", session: "s-1", eventID: "event-a" };
+  for (const [index, fake] of fakes.entries()) {
+    const core = children[index], request = core.nextRequest(), handled = fake.drive(event);
+    const turn = await request;
+    assert.equal(turn.turnId, "event-a");
+    core.reply({ id: turn.id, ok: true, nudge: null, duplicate: index === 1,
+      wakeAfterMs: 5000, wakeId: "event-a", wakeGeneration: 7 });
+    assert.deepEqual(await handled, []);
+  }
+  assert.equal(timers.length, 2, "both replies must schedule a wake");
+  cleanups[0]();
+  assert.equal(timers[0].cancelled, true);
+  assert.equal(timers[1].cancelled, false, "stopping the first plugin must not cancel the duplicate's wake");
+  const core = children[1], fake = fakes[1];
+  const delivered = new Promise(resolve => {
+    const synthetic = fake.ctx.session.synthetic;
+    fake.ctx.session.synthetic = async input => { await synthetic(input); resolve(input); };
+  });
+  const firstWake = core.nextRequest();
+  timers[1].fire();
+  const wake = await firstWake;
+  assert.deepEqual({ session: wake.session, turnId: wake.turnId, wake: wake.wake, wakeGeneration: wake.wakeGeneration },
+    { session: "s-1", turnId: "event-a", wake: true, wakeGeneration: 7 });
+  core.reply({ id: wake.id, ok: true, nudge: "Scheduled wake", wakeAfterMs: 5000, wakeId: "event-a", wakeGeneration: 8 });
+  assert.deepEqual(await delivered, { sessionID: "s-1", text: "Scheduled wake", resume: true });
+  assert.deepEqual(await fake.drive({ kind: "prompts" }), [
+    { kind: "synthetic", sessionID: "s-1", text: "Scheduled wake", resume: true },
+  ]);
+  assert.equal(children[0].requests.length, 1, "the stopped plugin must not report the wake");
+  assert.equal(timers.length, 3);
+  const previous = timers[2], nextTurn = core.nextRequest();
+  const handled = fake.drive({ kind: "turn", session: "s-1", eventID: "event-b" });
+  const turn = await nextTurn;
+  assert.deepEqual({ turnId: turn.turnId, wake: turn.wake }, { turnId: "event-b", wake: false });
+  assert.equal(previous.cancelled, true, "the previous wake must be cancelled before the new reply");
+  previous.fire();
+  await Promise.resolve();
+  assert.equal(core.requests.length, 3, "the old wake must not fire while the new reply is blocked");
+  core.reply({ id: turn.id, ok: true, nudge: null, wakeAfterMs: 5000, wakeId: "event-b", wakeGeneration: 0 });
+  assert.deepEqual(await handled, []);
+  assert.equal(timers.length, 4);
+  const replacement = core.nextRequest();
+  timers[3].fire();
+  const newWake = await replacement;
+  assert.deepEqual({ session: newWake.session, turnId: newWake.turnId, wake: newWake.wake, wakeGeneration: newWake.wakeGeneration },
+    { session: "s-1", turnId: "event-b", wake: true, wakeGeneration: 0 });
+  core.reply({ id: newWake.id, ok: true, nudge: null });
 });
