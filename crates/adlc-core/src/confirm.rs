@@ -676,14 +676,16 @@ pub(crate) fn request(
             if st.eval {
                 return Err(crate::approve::eval_refusal());
             }
-            if st.status != RunStatus::Open || !st.blocked_adoptions.contains(session) {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let _policy_lock = crate::adoption::lock(&dir)?;
+            let policy = crate::adoption::Policy::load(&dir)?;
+            if st.status != RunStatus::Open || !policy.blocked.contains_key(session) {
                 return Err(refused(
                     "confirmation-session",
                     "This session has no blocked resume for the open run.",
                     "Request confirmation in the session whose start was refused.",
                 ));
             }
-            let dir = state::run_dir(&repo.common_dir, &st.run);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
             let detail = format!(
                 "Run: {}\nBranch: {}\nStep: {}\nRequest: {}\nReason: {}\nResuming makes this session follow the existing run and its rules.",
@@ -694,7 +696,7 @@ pub(crate) fn request(
                 reason
             );
             run = Some(st.run.clone());
-            snapshot = Some(state_digest(&st));
+            snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
             (detail, "Yes, resume this run", "Do not resume")
         }
         "stop" => {
@@ -1010,8 +1012,10 @@ fn allowed_session_with_state(
             return false;
         };
         if pending["kind"] == "resume-run" {
+            let dir = state::run_dir(&repo.common_dir, run);
             return st.status == RunStatus::Open
-                && st.blocked_adoptions.contains(requester)
+                && crate::adoption::Policy::load(&dir)
+                    .is_ok_and(|policy| policy.blocked.contains_key(requester))
                 && if child {
                     ancestor(repo, requester, answerer)
                 } else {
@@ -1292,14 +1296,17 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
     let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
-    let mut st = state::load(&repo.common_dir, run)?;
+    let _policy_lock = crate::adoption::lock(&dir)?;
+    let st = state::load(&repo.common_dir, run)?;
+    let mut policy = crate::adoption::Policy::load(&dir)?;
     away_off()?;
     let requester = pending["session"]
         .as_str()
         .ok_or_else(|| io_error("missing session"))?;
     if !allowed_session(repo, pending, answerer)
-        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
-        || !st.blocked_adoptions.contains(requester)
+        || pending["snapshot"].as_str()
+            != Some(policy.snapshot(&repo.common_dir, &st, requester)?.as_str())
+        || !policy.blocked.contains_key(requester)
     {
         return Err(refused(
             "confirmation-stale",
@@ -1309,8 +1316,8 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
     }
     check_generation(repo, pending)?;
     state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":requester,"by":answerer})).map_err(io_error)?;
-    st.blocked_adoptions.remove(requester);
-    state::save_atomic(&dir, &st).map_err(io_error)?;
+    policy.confirm(requester)?;
+    policy.save(&dir)?;
     Ok(json!({"ok":true,"run":run}))
 }
 

@@ -387,21 +387,34 @@ impl Engine {
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
-        if st.status == RunStatus::Open
-            && matches!(op, "next" | "done" | "answer")
-            && st.adoption_blocked(&repo.common_dir, &session)
-        {
-            return Err(Refusal::new(
-                "resume-confirmation-required",
-                format!(
-                    "A session in this session tree tried to start different work while run {} was open.",
-                    st.run
-                ),
-                format!(
-                    "Ask the owner in the session whose start was refused whether to resume {}. If they want to, request confirm there with kind `resume-run`, params containing that run id, and a reason.",
-                    st.run
-                ),
-            ));
+        if matches!(op, "next" | "done" | "answer") {
+            let policy = crate::adoption::Policy::load(&dir)?;
+            if policy.blocks_session(&repo.common_dir, &st, &session)? {
+                if st.status != RunStatus::Open {
+                    return Err(Refusal::new(
+                        "run-closed",
+                        format!("Run {} is no longer open.", st.run),
+                        "Call start again for the new work.",
+                    ));
+                }
+                let next = if st.eval {
+                    "Continue in the eval run's holder session, or stop the eval and start it again."
+                        .to_string()
+                } else {
+                    format!(
+                        "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
+                        st.run
+                    )
+                };
+                return Err(Refusal::new(
+                    "resume-confirmation-required",
+                    format!(
+                        "A session in this session tree tried to start different work while run {} was open.",
+                        st.run
+                    ),
+                    next,
+                ));
+            }
         }
         if op == "answer" && st.eval {
             return Err(Refusal::new(
@@ -1009,34 +1022,49 @@ impl Engine {
             && open.status == RunStatus::Open
         {
             let dir = state::run_dir(&repo.common_dir, &open.run);
-            let _lock = state::lock(&dir)?;
-            let mut open = state::load(&repo.common_dir, &open.run)?;
+            // This lock is independent of the run lock, which a long operation may hold.
+            let _policy_lock = crate::adoption::lock(&dir)?;
+            let open = state::load(&repo.common_dir, &open.run)?;
+            if open.status != RunStatus::Open {
+                return Err(Refusal::new(
+                    "run-closed",
+                    format!("Run {} closed while start was checking it.", open.run),
+                    "Call start again for the new work.",
+                ));
+            }
             self.table.check_binding(&dir)?;
+            let mut policy = crate::adoption::Policy::load(&dir)?;
             let different = request
                 .as_deref()
                 .is_some_and(|text| text.trim() != open.request.trim());
-            let outside = !open.includes_session(&repo.common_dir, session)
-                && !open.has_recorded_ancestor(&repo.common_dir, session);
-            if open.status == RunStatus::Open && different && outside && !open.eval {
+            if different && !crate::adoption::related(&repo.common_dir, &open, session)? {
                 crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
-                open.blocked_adoptions.insert(session.to_owned());
-                state::save_atomic(&dir, &open).map_err(|error| state_io(&dir, &error))?;
+                policy.record(&open, session)?;
+                policy.save(&dir)?;
+            }
+            let blocked = policy.blocks_session(&repo.common_dir, &open, session)?;
+            if state::load(&repo.common_dir, &open.run)?.status != RunStatus::Open {
                 return Err(Refusal::new(
-                    "run-open",
-                    format!(
-                        "Branch `{branch}` already has an open run, {} for a different request.",
-                        open.run
-                    ),
-                    format!(
-                        "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run`, params containing that run id, and a reason.",
-                        open.run
-                    ),
+                    "run-closed",
+                    format!("Run {} closed while start was checking it.", open.run),
+                    "Call start again for the new work.",
                 ));
             }
+            let next = if blocked && open.eval {
+                "Continue in the eval run's holder session, or stop the eval and start it again."
+                    .into()
+            } else if blocked {
+                format!(
+                    "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
+                    open.run
+                )
+            } else {
+                format!("Call next to resume {}.", open.run)
+            };
             return Err(Refusal::new(
                 "run-open",
                 format!("Branch `{branch}` already has an open run, {}.", open.run),
-                format!("Call next to resume {}.", open.run),
+                next,
             ));
         }
         let clean_next = (
@@ -1134,7 +1162,6 @@ impl Engine {
                 builder: None,
                 builder_step: None,
                 sessions: Default::default(),
-                blocked_adoptions: Default::default(),
                 open: 0,
                 status: RunStatus::Open,
                 close: None,

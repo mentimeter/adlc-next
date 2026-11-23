@@ -53,15 +53,52 @@ impl<'a> StoreLookup<'a> {
                 })
                 .clone()
         };
-        let runs = adlc_paths::decide::session_chain(session, &mut parent_of).map(|chain| {
+        let runs = adlc_paths::decide::session_chain(session, &mut parent_of).and_then(|chain| {
             let mut seen = BTreeSet::new();
-            let mut runs = state::open_runs(&repo.common_dir);
-            runs.retain(|run| {
-                !chain.is_disjoint(&run.session_members(&mut parent_of))
-                    && seen.insert(run.run.clone())
-            });
+            let mut runs = Vec::new();
+            for run in state::open_runs(&repo.common_dir) {
+                let dir = state::run_dir(&repo.common_dir, &run.run);
+                let policy =
+                    crate::adoption::Policy::load(&dir).map_err(|error| Decision::Deny {
+                        reason: error.message,
+                        next: error.next,
+                    })?;
+                let members = run.session_members(&mut parent_of);
+                if chain.is_disjoint(&members) || !seen.insert(run.run.clone()) {
+                    continue;
+                }
+                // A blocked subtree retains coverage from holders known before its
+                // refused start, but not coverage created solely by a later adoption.
+                let mut prior: Option<BTreeSet<String>> = None;
+                let mut current = session.to_string();
+                while chain.contains(&current) {
+                    if current == run.session {
+                        break;
+                    }
+                    if let Some(block) = policy.blocked.get(&current) {
+                        prior = Some(match prior {
+                            Some(existing) => existing
+                                .intersection(&block.prior_members)
+                                .cloned()
+                                .collect(),
+                            None => block.prior_members.clone(),
+                        });
+                    } else if run.sessions.contains(&current) || policy.granted.contains(&current) {
+                        break;
+                    }
+                    let Some(parent) = parent_of(&current) else {
+                        break;
+                    };
+                    current = parent;
+                }
+                let effective =
+                    prior.map_or(members, |seeds| expand_members(seeds, &mut parent_of));
+                if !chain.is_disjoint(&effective) {
+                    runs.push(run);
+                }
+            }
             runs.sort_by_key(|run| std::cmp::Reverse((run.session == session, run.run.clone())));
-            runs
+            Ok(runs)
         });
         Self {
             repo,
@@ -102,6 +139,27 @@ impl<'a> StoreLookup<'a> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
         self.context(&run).map(|guarded| guarded.context)
     }
+}
+
+fn expand_members(
+    mut members: BTreeSet<String>,
+    parent_of: &mut impl FnMut(&str) -> Option<String>,
+) -> BTreeSet<String> {
+    for seed in members.clone() {
+        let mut current = seed;
+        let mut seen = BTreeSet::new();
+        for _ in 0..=adlc_paths::decide::MAX_SESSION_DEPTH {
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            members.insert(current.clone());
+            let Some(parent) = parent_of(&current) else {
+                break;
+            };
+            current = parent;
+        }
+    }
+    members
 }
 
 impl RunLookup for StoreLookup<'_> {

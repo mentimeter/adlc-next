@@ -25,6 +25,44 @@ fn generate_key(path: &Path) {
 }
 
 #[test]
+fn conflicting_start_cannot_adopt_an_eval_run() {
+    use support::model::{Call, Model};
+    let mut model = Model::new("eval-conflicting-start");
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    let refusal = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix a chart"}),
+    ));
+    assert_eq!(refusal["refusal"]["code"], "run-open", "{refusal}");
+    assert!(
+        refusal["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("eval"),
+        "{refusal}"
+    );
+    model.replay(vec![Call::Restart {
+        session: "s-2".into(),
+    }]);
+    let next = model.one(Call::send("next"));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
+}
+
+#[test]
 fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
     let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));

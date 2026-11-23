@@ -54,6 +54,26 @@ fn a_parent_learned_after_start_guards_its_other_children() {
 }
 
 #[test]
+fn blocked_session_keeps_independent_coverage_from_the_original_holder() {
+    let mut model = Model::new("tool-before-blocked-late-parent");
+    model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let refused = model.one(Call::send_with(
+        "start",
+        json!({"session":"other", "request":"Change a different feature"}),
+    ));
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let holder = tool_before(&mut model, "s-1", Some("root"), "src/lib.rs");
+    assert_eq!(holder["decision"], "deny", "{holder}");
+    let other = tool_before(&mut model, "other", Some("root"), "src/lib.rs");
+    assert_eq!(other["decision"], "deny", "{other}");
+    let next = model.one(Call::send_with("next", json!({"session":"other"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+}
+
+#[test]
 fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     let mut model = Model::new("tool-before-step");
     let started = model.one(Call::send_with("start", json!({ "request": "Add a note" })));

@@ -2844,8 +2844,11 @@ Blocked resume:
 
 - A session whose different request was refused can ask for `confirm` with kind `resume-run` and the run id in
   `params.run`. The page shows the run, branch, step and existing request.
-- A confirmed current page removes that session's block. It does not adopt the run. A later `next` may adopt it.
-- The core refuses a stale page if the run state or session eligibility changed. A declined page keeps the block.
+- A confirmed current page removes that session's block and grants that session a resume. It does not adopt the run.
+  A later `next` may adopt it. The grant does not clear another session's block.
+- A later refused different request from the granted session revokes its grant when it is outside the run's tree.
+- The core refuses a stale page if the run state, adoption policy or checked session ancestry changed. A declined page
+  keeps the block.
 
 Archive:
 
@@ -4755,16 +4758,21 @@ On resume, the core adopts the new session. Every holder, its recorded ancestors
 until the run finishes or stops (§7.1). Ancestors learned later count too.
 
 A `start` from outside the run's session tree can be refused because that branch has an open run. If its nonblank request
-differs from the run's request after trimming, the core records a block for that session under the run lock. This is an
-exact text comparison, not a judgment of the requests' meaning.
+differs from the run's request after trimming, the core records a block for that session. This is an exact text
+comparison, not a judgment of the requests' meaning.
 
+- The core saves the block under a separate policy lock. It does not wait for a long operation holding the run lock.
 - The refusal asks the owner whether to resume the existing run, not the agent to call `next`.
-- Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from a session whose recorded ancestry
-  intersects the blocked session's ancestry refuse `resume-confirmation-required`. They do not change the holder,
-  title or run progress. A sibling must ask in the session whose start was refused.
+- Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from a blocked session or its descendants
+  refuse `resume-confirmation-required`. An unconfirmed session with intersecting ancestry also refuses. An existing
+  holder and a separately confirmed session can continue.
 - The block survives a core restart. It belongs only to that run. A same-text request, a holder or a session in the
   run's tree creates no new block. An existing block still applies.
-- Eval runs do not create a block. Their process-owned policy cannot use chat confirmation.
+- A blocked session keeps the guard coverage from run members known when its block was recorded. Another session's
+  later adoption alone does not add guard coverage to the blocked session. Independent runs still apply.
+- The core refuses unreadable, invalid, cyclic or overlong recorded ancestry when it makes the adoption decision.
+- Eval runs block the same resume. They cannot use chat confirmation; continue in the holder session or stop the eval.
+- A call admitted before the block was saved can still finish. Later calls see the saved policy.
 
 - The guard checks every distinct open run that any session in the caller's whole parent chain belongs to.
 - All those runs must allow the call. The first denial supplies the reason and the next action.
@@ -7678,8 +7686,9 @@ does not read it.
   - Older state without `sessions` counts `session` alone.
   - At lookup, the recorded ancestors of every member count too.
   - A parent walk stops at 32 links or at a repeated session.
-- `blocked_adoptions` holds sessions that need owner confirmation after a refused different request (§8). Older state
-  without it has no blocks.
+- `adoption-policy.json` in the run state folder holds blocked sessions, their prior members, grants and a revision (§8).
+  A separate `adoption-policy.lock` serializes its updates. A missing policy has no blocks or grants. A damaged or
+  unreadable policy refuses rather than allowing adoption.
 - `tool-before` does not save run state.
 - `root_session` is the title owner. The core sets it at start. On `next`, the core moves it when the call comes from
   outside the run's session tree. Adopting a child does not change it.

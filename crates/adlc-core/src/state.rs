@@ -198,9 +198,6 @@ pub struct RunState {
     /// Every holder and its known ancestors. Older runs count `session` alone.
     #[serde(default)]
     pub sessions: BTreeSet<String>,
-    /// Sessions that tried to start different work and need owner consent to resume.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub blocked_adoptions: BTreeSet<String>,
     /// Index of the open step. Equals the number of steps when finished.
     pub open: usize,
     pub status: RunStatus,
@@ -326,13 +323,6 @@ impl RunState {
                 .map(String::as_str)
                 .chain(std::iter::once(self.session.as_str()))
                 .any(|member| session_chain(common_dir, member).contains(session))
-    }
-
-    pub(crate) fn adoption_blocked(&self, common_dir: &Path, session: &str) -> bool {
-        let caller = session_chain(common_dir, session);
-        self.blocked_adoptions
-            .iter()
-            .any(|blocked| !caller.is_disjoint(&session_chain(common_dir, blocked)))
     }
 
     /// The guard supplies a cached parent reader shared by all runs and members.
@@ -837,7 +827,6 @@ mod tests {
             builder: None,
             builder_step: None,
             sessions: BTreeSet::new(),
-            blocked_adoptions: BTreeSet::new(),
             open: 1,
             status: RunStatus::Open,
             close: None,

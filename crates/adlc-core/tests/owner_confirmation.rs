@@ -225,6 +225,108 @@ fn confirming_one_blocked_sibling_allows_its_resume() {
     assert_eq!(confirmed["ok"], true, "{confirmed}");
     let next = model.one(Call::send_with("next", json!({"session":"child-a"})));
     assert_eq!(next["ok"], true, "{next}");
+    let blocked = model.one(Call::send_with("next", json!({"session":"child-b"})));
+    assert_eq!(
+        blocked["refusal"]["code"], "resume-confirmation-required",
+        "{blocked}"
+    );
+    let other_guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child-b","parentSession":"other-root","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
+    ));
+    assert_eq!(other_guard["decision"], "allow", "{other_guard}");
+    let holder_guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-1","tool":"write","args":{"filePath":"src/new.txt","content":"note"}}),
+    ));
+    assert_eq!(holder_guard["decision"], "deny", "{holder_guard}");
+}
+
+#[test]
+fn a_new_conflicting_start_revokes_an_earlier_resume_confirmation() {
+    let mut model = Model::new("owner-confirm-resume-revoked").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let conflict = json!({"session":"s-2","request":"Fix a chart"});
+    model.one(Call::send_with("start", conflict.clone()));
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
+    ));
+    let accepted = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let refused = model.one(Call::send_with("start", conflict));
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+}
+
+#[test]
+fn a_new_conflicting_start_invalidates_an_unanswered_resume_page() {
+    let mut model = Model::new("owner-confirm-resume-new-conflict").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let conflict = json!({"session":"s-2","request":"Fix a chart"});
+    model.one(Call::send_with("start", conflict.clone()));
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
+    ));
+    let refused = model.one(Call::send_with("start", conflict));
+    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
+    let stale = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+}
+
+#[test]
+fn resume_confirmation_is_stale_when_session_ancestry_changes() {
+    let mut model = Model::new("owner-confirm-resume-ancestry").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix a chart"}),
+    ));
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let recorded = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-2","parentSession":"new-parent","tool":"read","args":{}}),
+    ));
+    assert_eq!(recorded["decision"], "allow", "{recorded}");
+    let stale = page_from(
+        &model,
+        "new-parent",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
 }
 
 #[test]
