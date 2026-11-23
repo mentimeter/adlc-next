@@ -159,6 +159,8 @@ The adapter sends every file write and shell command to the core first. The core
 
 - **Each step can write only certain paths.** For example, the planner can write only its run folder.
 - **Frozen tests stay frozen.** After `test-first`, a write to a frozen test is denied.
+- **Build steps can run ordinary programs.** While the agent writes tests and code, it can run scripts and tools
+  inside the worktree. The core checks the scope and the frozen tests again when the step is done.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
   A change to one raises a signal.
 - **Without the core, open runs stop.** If the adapter cannot reach the binary, it still allows reads.
@@ -171,7 +173,8 @@ Confining a determined agent needs an operating-system sandbox, which `adlc-next
 
 The core runs every check itself and reads the exit code. The agent cannot report a result.
 
-- **Tests.** The repository's test command, from `.adlc/config.json`.
+- **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
+  These runs are the core's own. Rules about what the agent runs locally do not apply to them.
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
 - **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
   A good test fails for each one. A surviving change means a test is too weak.
