@@ -5791,6 +5791,8 @@ the same rules as the statement check below.
   cannot tell it apart.
 - Run files left untracked by a stopped run count as changes, for example under `.adlc/changes/<run>/`. Commit or
   remove them before start.
+- `start` accepts untracked files that the [ignore baseline](#the-ignore-baseline) saves. These include files that
+  only `.git/info/exclude` or `core.excludesFile` hides.
 
 #### A clean tree for statements
 
@@ -5809,7 +5811,8 @@ What counts as a change:
 - Files under `.adlc/changes/<run>/` are not exempt.
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
-  changes.
+  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, while their bytes
+  stay the same.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
@@ -5833,25 +5836,43 @@ filter blanks.
 
 #### The ignore baseline
 
-A harness can write a self-ignoring ignore file before any run, for example OpenCode's `.opencode/.gitignore`. So
-`start` saves a baseline in the run folder, as `ignore-baseline.json`.
+Files can exist before a run that git hides but the clean check counts. Two kinds are common:
 
-- The baseline holds each untracked ignore file at the top level. It also holds each untracked file that those files
-  hide.
-- For each file, it holds a hash of the file's kind, execute bit and bytes.
-- `start` accepts what it saves.
-- A later check of the run's branch exempts a saved ignore file only while its hash is unchanged.
+- A self-ignoring ignore file that a harness writes, for example OpenCode's `.opencode/.gitignore`.
+- An owner's file that only a clone-local source hides: `.git/info/exclude` or `core.excludesFile`.
+
+So `start` saves a baseline in the run folder, as `ignore-baseline.json`. It holds:
+
+- each untracked ignore file at the top level, and each untracked file that those files hide;
+- each untracked file that only a clone-local source hides, with the name of that source. The core asks git with the
+  owner's own settings, as the run-documents check does.
+
+Rules:
+
+- For each file, the baseline holds a hash of the file's kind, execute bit and bytes.
+- `start` accepts what it saves. The start reply's `notice` names the accepted files that only a clone-local source
+  hides.
+- A later check of the run's branch exempts a saved file only while its hash is unchanged.
 - Each file that a saved ignore file hides still counts when it is new or its hash changed.
 - A new or changed untracked ignore file counts as a change.
+- After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
+  clone-local rule hides it.
+- Files under `.adlc/changes/` are never saved. An untracked folder that holds its own repository is not saved either.
+- A refusal names the clone-local source next to a listed path that only that source hides, for example
+  `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
   decides, so a deeper untracked file can still claim it.
-- More than 20,000 hidden files refuse `uncommitted-changes`. The refusal names the ignore files.
+- More than 20,000 saved files in total refuse `uncommitted-changes`. The refusal names the ignore files and the
+  clone-local sources. Its next action asks the owner to move the rules to a committed `.gitignore` or to remove the
+  files.
 - A path or ignore rule that cannot be represented as UTF-8 refuses. The core does not check it under a different name.
 - The core streams file hashes without loading whole files.
-- A run without the baseline file, or with an unreadable one, exempts nothing.
+- A run without the baseline file, or with an unreadable one, exempts nothing. A core that does not know a field of the
+  file cannot read it, so it uses the strict rule.
 - Submodules keep the strict rule.
 
-Known limit: any ignore file that exists before `start` passes. This includes one an agent wrote before the run began.
+Known limit: any file that exists before `start` and that an ignore file or a clone-local source hides passes. This
+includes a file or a rule that an agent wrote before the run began.
 
 #### Git settings for the clean check
 
