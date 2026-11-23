@@ -353,25 +353,20 @@ pub(crate) fn page_args(
         "{APPROVAL_UI_START}{}{APPROVAL_UI_END}",
         serde_json::to_string(&body).expect("plan text serializes")
     );
-    let page = json!({"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}});
-    let context = adlc_paths::decide::StepContext {
-        harness: "opencode".into(),
-        root: repo.top.to_string_lossy().into(),
-        step: "build".into(),
-        may_write: vec![],
-        frozen: vec![],
-        harness_owned: vec![],
-    };
-    if adlc_paths::decide::decide(&context, "openchamber_render", &page)
-        != adlc_paths::decide::Decision::Allow
-    {
+    // The fixed form around the plan holds the `Approve` button, so the scan
+    // reads only the shown text. The guard allows this exact page (§8).
+    if adlc_paths::decide::page_text_has_signing(&body) {
         return Err(Refusal::new(
             "approval-page-content",
-            "The plan cannot be shown safely on a page.",
-            "Show the current approval request in chat and relay the owner's approval with the approve action.",
+            format!("The plan for approval `{id}` cannot be shown safely on a page."),
+            format!(
+                "Show the current approval request in chat and relay the owner's approval with the approve action, passing `{id}` as question."
+            ),
         ));
     }
-    Ok(page)
+    Ok(
+        json!({"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}}),
+    )
 }
 
 /// Terminal approval.
@@ -1652,11 +1647,31 @@ mod express_tests {
         let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
         for text in [
             "Describe refs/adlc in the guide.",
-            "Describe adlc-next in the guide.",
+            "Then run adlc-next approve in a terminal.",
+            "Run `git update-ref refs/heads/x HEAD` first.",
         ] {
             covered.intent = text.into();
             let error = page_args(&repo, &st, &covered).unwrap_err();
             assert_eq!(error.code, "approval-page-content");
+            let id = format!("approval-{}", &covered.hash()[7..19]);
+            assert!(error.message.contains(&id), "{}", error.message);
+            assert!(error.next.contains(&id), "{}", error.next);
+        }
+        // The page's own `Approve` button and a link that names the repository
+        // do not count as a signing command together.
+        for text in [
+            "Describe adlc-next in the guide.",
+            "See https://github.com/example/adlc-next/issues/7.\n\nThe owner can approve it later.",
+        ] {
+            covered.intent = text.into();
+            let page = page_args(&repo, &st, &covered).unwrap();
+            assert!(
+                page["parameters"]["ui"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Button(\"Approve\""),
+                "{page}"
+            );
         }
     }
 

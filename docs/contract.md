@@ -2147,7 +2147,8 @@ This includes a late form answer that reaches the agent as a chat message. When 
 uses the change flow instead.
 
 The action signs the same statement as a prompt click only for the open approval question of the currently covered
-plan. A stale question id signs nothing; the refusal names the current id. The agent must use the id for the plan the
+plan. A stale question id signs nothing; the refusal names the current id. A call without `question` signs nothing
+either; its refusal names the open approval id. The agent must use the id for the plan the
 owner approved, not treat an answer to an old plan as approval of a new one. The call must come from the session that
 holds the run or an ancestor of it. After approval, the agent calls `done` to move on.
 
@@ -3647,7 +3648,7 @@ Other rules:
 - the step is `plan-approval`;
 - the approval question of the current covered plan is open;
 - the adapter reported `approvalPrompt` at `start`;
-- the adapter did not report `approvalPage` at `start`.
+- the adapter did not report `approvalPage` at `start`, or the core cannot show the approval page (see `approvalPage`).
 
 Its shape is `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`.
 
@@ -3686,8 +3687,15 @@ uses the change flow.
 `approvalPage` is present instead of `approvalPrompt` when the adapter reported `approvalPage` at `start`, the current
 covered plan's approval question is open, and the run is not an eval. It holds `render.page` arguments with `ui` and
 `awaitAnswer`. The native form shows the plan as Markdown, offers `Approve` and `Change`, and has its own note field.
-The agent sends the arguments unchanged and never answers the form itself. If the page fails the signing scan (§8), the
-core returns a refusal instead of silently omitting it.
+The agent sends the arguments unchanged and never answers the form itself.
+
+The core scans the shown text of the page, line by line, with the markers of the signing scan (§8). The fixed form
+around the text, with its `Approve` button, is not scanned, so a link that names `adlc-next` does not count as a
+signing command. When a line of the text fails the scan:
+
+- the packet carries `approvalPrompt` instead, when the adapter reported `approvalPrompt`;
+- otherwise the core returns the `approval-page-content` refusal instead of silently omitting the form. The refusal
+  names the current approval id.
 
 #### Packet field: `planReview`
 
@@ -5395,6 +5403,9 @@ commit forms are the exception.
 Tools whose names end in `openchamber_render` are read tools in every step.
 
 - Their arguments still pass the signing scan.
+- One exception: while `plan-approval` is open, the guard allows arguments that equal the core's current
+  `approvalPage` exactly (§7.2). The core scanned that page's text when it built the page. Any change to the
+  arguments gets the full scan again.
 - In an eval run, a page that asks for an answer is denied.
 - Rendered arguments are not consent.
 

@@ -20,6 +20,20 @@ fn approval_packet(
     serve: &mut Serve,
     capabilities: Value,
 ) -> (String, Value) {
+    approval_packet_with_spec(
+        repo,
+        serve,
+        capabilities,
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+}
+
+fn approval_packet_with_spec(
+    repo: &fixture::Repo,
+    serve: &mut Serve,
+    capabilities: Value,
+    spec: &str,
+) -> (String, Value) {
     let started = ask(
         serve,
         1,
@@ -37,11 +51,7 @@ fn approval_packet(
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    std::fs::write(
-        change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
-    )
-    .unwrap();
+    std::fs::write(change.join("spec.md"), spec).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
     let mut reply = ask(serve, 2, "done", json!({}));
@@ -268,4 +278,56 @@ fn without_render_capability_only_the_question_prompt_is_returned() {
             "{packet}"
         );
     }
+}
+
+#[test]
+fn a_plan_that_links_the_repository_keeps_its_page_and_falls_back_when_unsafe() {
+    let Some(bin) = core::bin_or_skip("approval_page_repository_link_and_fallback") else {
+        return;
+    };
+    let good = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    let linked = good.replace(
+        "Keep exported rows readable.",
+        "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",
+    );
+    let repo = setup_repo();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let (_, packet) = approval_packet_with_spec(
+        &repo,
+        &mut serve,
+        json!({"approvalPage":true,"approvalPrompt":true}),
+        &linked,
+    );
+    let page = packet["approvalPage"].clone();
+    assert!(page["parameters"]["ui"].is_string(), "{packet}");
+    let allowed = ask(
+        &mut serve,
+        5,
+        "tool-before",
+        json!({"tool":"openchamber_render","args":page}),
+    );
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    let mut changed = page.clone();
+    changed["parameters"]["title"] = json!("Plan approval (copy)");
+    let denied = ask(
+        &mut serve,
+        6,
+        "tool-before",
+        json!({"tool":"openchamber_render","args":changed}),
+    );
+    assert_eq!(denied["decision"], "deny", "{denied}");
+
+    let unsafe_spec = good.replace("Keep exported rows readable.", "Keep refs/adlc readable.");
+    let repo = setup_repo();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let (_, packet) = approval_packet_with_spec(
+        &repo,
+        &mut serve,
+        json!({"approvalPage":true,"approvalPrompt":true}),
+        &unsafe_spec,
+    );
+    assert!(packet.get("approvalPage").is_none(), "{packet}");
+    assert_eq!(packet["approvalPrompt"]["tool"], "question", "{packet}");
 }

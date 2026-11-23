@@ -700,9 +700,18 @@ impl Engine {
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty()),
                 ) else {
+                    let next = match st.questions.iter().find(|q| q.id.starts_with("approval-")) {
+                        Some(open) => format!(
+                            "Pass `{}` as question and the owner's words verbatim as reply.",
+                            open.id
+                        ),
+                        None => {
+                            "Pass the open approval id and the owner's words verbatim.".to_string()
+                        }
+                    };
                     return Err(bad_request(
                         "approve needs a `question` and a nonempty `reply`.",
-                        "Pass the open approval id and the owner's words verbatim.",
+                        next,
                     ));
                 };
                 let commit = crate::approve::approve_relayed(
@@ -1128,9 +1137,8 @@ impl Engine {
                 if governing.len() > 1 {
                     reason = format!("Run {}: {reason}", run.run);
                 }
-                let next = if run.capabilities.get("approvalPage") != Some(&true)
-                    && run.capabilities.get("approvalPrompt") == Some(&true)
-                {
+                // Without the core's page, the packet carries the approval prompt.
+                let next = if approval_prompt(run, repo, Some("plan-approval")).is_some() {
                     "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
                 } else {
                     "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
@@ -1260,6 +1268,18 @@ impl Engine {
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
+        } else if adlc_paths::tools::is_render_tool(tool)
+            && runs.governing_runs().iter().any(|run| {
+                self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
+                    && matches!(
+                        approval_page(run, repo, Some("plan-approval")),
+                        Ok(Some(page)) if &page == args
+                    )
+            })
+        {
+            // The core's own approval page passed its text scan when the core built it.
+            // Its fixed `Approve` button must not trip the scan of whole strings (§8).
+            json!({"decision":"allow"})
         } else {
             decide_for_session(&runs, session, tool, args).to_json()
         };
@@ -3827,8 +3847,14 @@ impl Engine {
                 refusal.message, refusal.next
             ));
         } else if st.capabilities.get("approvalPage") == Some(&true) {
-            if let Some(page) = approval_page(st, repo, step.as_str())? {
-                packet["approvalPage"] = page;
+            match approval_page(st, repo, step.as_str()) {
+                Ok(Some(page)) => packet["approvalPage"] = page,
+                Ok(None) => {}
+                // A page that cannot be shown falls back to the question form.
+                Err(refusal) => match approval_prompt(st, repo, step.as_str()) {
+                    Some(prompt) => packet["approvalPrompt"] = prompt,
+                    None => return Err(refusal),
+                },
             }
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
