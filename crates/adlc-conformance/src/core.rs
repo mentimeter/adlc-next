@@ -42,6 +42,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_CURL",
         "ADLC_NEXT_STEP_TABLE",
         "ADLC_NEXT_EVAL",
+        "ADLC_NEXT_CARGO_TEST_WRAPPER",
     ] {
         command.env_remove(name);
     }

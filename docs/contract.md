@@ -5710,12 +5710,20 @@ In `review` and `second-opinion`, a shell call may also run a listed command. Th
 - the static check commands of every built-in pack. They are selected by the same base and working-tree rule as the
   static check step (§11.1). A lint check is listed only if `staticChecks` overrides it.
 
+When `ADLC_NEXT_CARGO_TEST_WRAPPER` is set, the list also holds the exact wrapper form of configured Cargo test
+commands in `test-first`, `build`, `mutation`, `review` and `second-opinion`. An unwrapped rerun of a configured Cargo
+test command is refused in those steps.
+
+Before the config freezes, the current test commands must match those committed at `HEAD`. After the freeze, they must
+match its record.
+
 The call must:
 
 - be one simple command whose words, after quote removal, equal the listed command's words, leading `NAME=value`
   words included;
 - have no chaining, pipes, redirects, substitutions or `cd`;
-- have a working directory that resolves to the repository root.
+- have a working directory that resolves to the repository root;
+- use the exact absolute wrapper path from `ADLC_NEXT_CARGO_TEST_WRAPPER` when the wrapper form is listed.
 
 In a static check, `{files}` matches one or more words. Each word must be a relative path to an existing file inside
 the worktree. The word must not:
@@ -5727,8 +5735,9 @@ the worktree. The word must not:
 
 A hard link to a frozen file is a known gap. `{files}` can still match the link.
 
-- A listed command then gets the known-runner path checks.
-- The list uses only readable config that matches the run's frozen record. With no frozen config, nothing is listed.
+- A listed command gets known-runner path checks over its literal words, including Cargo arguments after the wrapper.
+- Review lists use only readable config that matches the run's frozen record. Without a matching frozen config, no review command is listed.
+- Before the `test-first` freeze, wrapper commands are listed only when the current test commands match `HEAD`.
 - A command that does not split is not listed.
 - A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
@@ -6972,6 +6981,17 @@ The selected command is part of that key.
 - The whole config still freezes at `test-first` or `base-proof`.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
+
+#### Optional Cargo test wrapper
+
+`ADLC_NEXT_CARGO_TEST_WRAPPER` is an optional process setting. It must be an absolute UTF-8 path to one executable.
+
+- When the setting is absent, the core runs the selected test command as usual.
+- When set, the core uses the wrapper for a configured test command whose program is Cargo. It does not wrap other test programs or static checks.
+- The core resolves Cargo first. It passes that executable path as the wrapper's first argument, followed by the configured Cargo arguments. It uses no shell.
+- The wrapper runs from the test command's working folder. It inherits the command environment and caller-owned isolation settings, including `CARGO_TARGET_DIR`. The core captures its output and applies the same timeout.
+- The core removes `ADLC_NEXT_CARGO_TEST_WRAPPER` from the child environment. Set the variable in the process that starts the core.
+- The wrapper is an explicit trust choice. It runs with the same access as the core and can run other programs.
 
 #### Quick test rerun before re-review
 

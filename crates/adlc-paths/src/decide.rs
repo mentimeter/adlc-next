@@ -53,12 +53,17 @@ pub struct Listed {
     pub words: Vec<ListedWord>,
     /// The number of leading environment assignments, before the program.
     pub assignments: usize,
+    /// Words to remove before applying runner path checks to a wrapped command.
+    pub runner_prefix: usize,
+    /// A direct form that must use the configured wrapper instead.
+    pub requires_wrapper: bool,
 }
 
 /// A literal command word or a placeholder for one or more file arguments.
 pub enum ListedWord {
     Fixed(String),
     Files,
+    Cargo,
 }
 
 /// The answer to a tool call.
@@ -275,6 +280,18 @@ pub(crate) fn decide_guarded(
             "Run this change in opencode; only opencode is supported.".into(),
         );
     }
+    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && let Some(command) = args.get("command").and_then(Value::as_str)
+        && let Some(runner) = shell::simple_runner(command)
+        && listed
+            .iter()
+            .any(|entry| entry.requires_wrapper && entry.matches(ctx, &runner))
+    {
+        return deny(
+            "The configured Cargo test command must use its wrapper.".into(),
+            "Run the exact configured command through `ADLC_NEXT_CARGO_TEST_WRAPPER`.".into(),
+        );
+    }
     if crate::tools::check_command_arguments(tool) {
         // Planning steps allow one literal session call; it still passes the
         // signing scan below (#503).
@@ -423,13 +440,28 @@ pub(crate) fn decide_guarded(
                 );
             }
             if !listed.is_empty()
-                && matches!(ctx.step.as_str(), "review" | "second-opinion")
+                && matches!(
+                    ctx.step.as_str(),
+                    "test-first" | "build" | "mutation" | "review" | "second-opinion"
+                )
                 && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && root_workdir(&ctx.root, args)
-                && let Some(runner) = args["command"].as_str().and_then(shell::simple_runner)
-                && listed.iter().any(|entry| entry.matches(ctx, &runner))
+                && let Some(command) = args["command"].as_str()
+                && let Some(runner) = shell::simple_runner(command)
+                && let Some(entry) = listed.iter().find(|entry| entry.matches(ctx, &runner))
             {
-                return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
+                let runner = if entry.runner_prefix == 0 {
+                    Some(runner)
+                } else {
+                    shell::simple_runner_after(command, entry.runner_prefix)
+                };
+                if let Some(runner) = runner {
+                    return check_runners(ctx, [&runner]).unwrap_or(Decision::Allow);
+                }
+                return deny(
+                    "Cannot check the configured Cargo test wrapper command.".into(),
+                    "Use the exact wrapper command from the repository test configuration.".into(),
+                );
             }
             decide_unknown(ctx, tool, &why, args)
         }
@@ -901,7 +933,18 @@ fn root_workdir(root: &str, args: &Value) -> bool {
 
 impl Listed {
     fn matches(&self, ctx: &StepContext, runner: &shell::Runner) -> bool {
-        if self.assignments != runner.program_word || self.words.len() > runner.words.len() {
+        let offset = if self.requires_wrapper {
+            let Some(offset) = runner.program_word.checked_sub(self.assignments) else {
+                return false;
+            };
+            offset
+        } else {
+            if self.assignments != runner.program_word {
+                return false;
+            }
+            0
+        };
+        if offset > runner.words.len() || self.words.len() > runner.words.len() - offset {
             return false;
         }
         if !self
@@ -909,10 +952,18 @@ impl Listed {
             .iter()
             .any(|word| matches!(word, ListedWord::Files))
         {
-            return self.words.len() == runner.words.len()
-                && self.words.iter().zip(&runner.words).all(|(pattern, word)| {
-                    matches!(pattern, ListedWord::Fixed(expected) if expected == word)
-                });
+            let words = &runner.words[offset..];
+            return (self.requires_wrapper || self.words.len() == words.len())
+                && self
+                    .words
+                    .iter()
+                    .zip(words)
+                    .enumerate()
+                    .all(|(index, (pattern, word))| match pattern {
+                        ListedWord::Fixed(expected) => expected == word,
+                        ListedWord::Cargo => index == self.assignments && cargo_program_word(word),
+                        ListedWord::Files => false,
+                    });
         }
         let Ok(root) = std::fs::canonicalize(&ctx.root) else {
             return false;
@@ -940,9 +991,27 @@ impl Listed {
                         previous = std::mem::replace(&mut prefixes[i + 1], matches);
                     }
                 }
+                ListedWord::Cargo => return false,
             }
         }
         prefixes[runner.words.len()]
+    }
+}
+
+fn cargo_program_word(word: &str) -> bool {
+    let Some(name) = std::path::Path::new(word)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+    else {
+        return false;
+    };
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        name.eq_ignore_ascii_case("cargo") || name.eq_ignore_ascii_case("cargo.exe")
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        name == "cargo" || name == "cargo.exe"
     }
 }
 

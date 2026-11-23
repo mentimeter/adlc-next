@@ -2899,6 +2899,22 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
     })
 }
 
+/// Return the listed inner runner after an exact one-word wrapper.
+pub(crate) fn simple_runner_after(command: &str, prefix_words: usize) -> Option<Runner> {
+    let mut runner = simple_runner(command)?;
+    let assignments = runner.program_word;
+    if prefix_words != assignments + 1 || prefix_words >= runner.words.len() {
+        return None;
+    }
+    runner.program = std::path::Path::new(&runner.words[prefix_words])
+        .file_name()?
+        .to_str()?
+        .to_owned();
+    runner.words.drain(assignments..prefix_words);
+    runner.glob_words.drain(assignments..prefix_words);
+    Some(runner)
+}
+
 /// The working directories a command may run in: `None` is the root.
 type Directories = Vec<Option<String>>;
 

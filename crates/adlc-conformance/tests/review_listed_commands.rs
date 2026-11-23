@@ -73,3 +73,77 @@ fn review_listed_commands() {
     check(5, new, "deny");
     check(6, command, "deny");
 }
+
+#[test]
+fn test_first_lists_only_the_configured_cargo_wrapper() {
+    let Some(bin) = core::bin_or_skip("test_first_cargo_wrapper") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    fs::create_dir_all(repo.0.join("tools")).unwrap();
+    let cargo = repo.0.join("tools/cargo");
+    fixture::write_executable(&cargo, "#!/bin/sh\nexit 0\n", 0o755);
+    repo.commit("tools/cargo", "#!/bin/sh\nexit 0\n");
+    let config = json!({
+        "signing":{"mode":"unsigned"},
+        "test":{"command":format!("'{}' test --offline", cargo.display())}
+    })
+    .to_string();
+    repo.commit(".adlc/config.json", &config);
+    let wrapper = repo.0.join("cargo-wrapper");
+    let wrapper = wrapper.to_string_lossy().into_owned();
+    let mut serve = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_CARGO_TEST_WRAPPER", &wrapper),
+        ],
+    )
+    .unwrap();
+    let mut ask = |request: Value| {
+        serve
+            .ask(&request.to_string(), Duration::from_secs(10))
+            .unwrap()
+    };
+    let started =
+        ask(json!({"id":1,"op":"start","session":"owner","request":"Check a synthetic change"}));
+    let run = started["run"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"));
+    let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
+    let path = dir.join("signals.json");
+    let mut signals: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    signals["steps"] = json!(["test-first"]);
+    fs::write(path, signals.to_string()).unwrap();
+
+    let command = format!("'{wrapper}' '{}' test --offline", cargo.display());
+    let direct = format!("'{}' test --offline", cargo.display());
+    let direct_extra = format!("{direct} --workspace");
+    let wrong_wrapper = format!(
+        "'{}' '{}' test --offline",
+        repo.0.join("other-wrapper").display(),
+        cargo.display()
+    );
+    let altered = format!("{command} --workspace");
+    let chained = format!("{command} && true");
+    for (id, candidate, expected) in [
+        (2, command.as_str(), "allow"),
+        (3, wrong_wrapper.as_str(), "deny"),
+        (4, altered.as_str(), "deny"),
+        (5, chained.as_str(), "deny"),
+        (6, direct.as_str(), "deny"),
+        (7, direct_extra.as_str(), "deny"),
+    ] {
+        let reply = ask(json!({
+            "id":id, "op":"tool-before", "session":"builder", "parentSession":"owner",
+            "tool":"bash", "args":{"command":candidate}
+        }));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["decision"], expected, "{candidate}: {reply}");
+        if expected == "deny" {
+            assert!(core::non_empty_str(&reply["next"]), "{reply}");
+        }
+    }
+}

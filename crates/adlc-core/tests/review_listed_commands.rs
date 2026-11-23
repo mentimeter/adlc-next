@@ -25,6 +25,41 @@ impl Fixture {
         Self::with_base(step, config, |_| {})
     }
 
+    fn with_committed_config(step: &'static str, config: Value) -> Self {
+        let repo = Repo::default();
+        repo.write(".adlc/config.json", &config.to_string());
+        git(&repo.top, &["add", ".adlc/config.json"]);
+        git(
+            &repo.top,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Configure tests",
+            ],
+        );
+        let engine = Engine::new(
+            repo.top.clone(),
+            StepTable::new(
+                [step, "plan"]
+                    .into_iter()
+                    .map(|id| Step {
+                        id,
+                        instruction: "Run the check.",
+                        may_write: &[],
+                        why: "Synthetic step",
+                        check: |_| Outcome::Pass,
+                        dispatch: None,
+                    })
+                    .collect(),
+            )
+            .unwrap(),
+        );
+        let run = start(&engine, "reviewer");
+        Self { engine, repo, run }
+    }
+
     fn with_base(step: &'static str, config: Value, prepare: impl FnOnce(&Repo)) -> Self {
         let repo = Repo::default();
         prepare(&repo);
@@ -142,6 +177,112 @@ fn with_test(step: &'static str, command: &str) -> Fixture {
 #[test]
 fn review_allows_configured_test_command() {
     with_test("review", TEST).assert_shell(TEST, "allow");
+}
+
+#[test]
+fn test_first_lists_only_the_configured_cargo_wrapper_command() {
+    const NAME: &str = "test_first_lists_only_the_configured_cargo_wrapper_command";
+    const SCENARIO: &str = "ADLC_LISTED_COMMAND_SCENARIO";
+    if std::env::var(SCENARIO).as_deref() == Ok(NAME) {
+        let wrapper = std::env::var(adlc_packs::command::CARGO_TEST_WRAPPER_ENV).unwrap();
+        let fixture = Fixture::with_committed_config(
+            "test-first",
+            json!({"test":{"command":"cargo test --offline"}}),
+        );
+        let cargo = adlc_ticket::program::Lookup::from_env(&fixture.repo.top)
+            .find("cargo test --offline")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let exact = format!("'{wrapper}' '{cargo}' test --offline");
+        fixture.assert_shell(&exact, "allow");
+        let direct_absolute = format!("'{cargo}' test --offline");
+        for direct in [
+            "cargo test --offline",
+            "cargo test --offline --workspace",
+            direct_absolute.as_str(),
+        ] {
+            let reply = fixture.shell(direct, None);
+            assert_eq!(reply["decision"], "deny", "{direct}: {reply}");
+            assert!(
+                reply["reason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("must use its wrapper"),
+                "{direct}: {reply}"
+            );
+        }
+        fixture.assert_unknown(&format!("{exact} --workspace"));
+        fixture.assert_unknown(&format!("{exact} && true"));
+        assert_eq!(fixture.shell(&exact, Some("src"))["decision"], "deny");
+
+        let absolute = Fixture::with_committed_config(
+            "test-first",
+            json!({"test":{"command":format!("'{cargo}' test --offline")}}),
+        );
+        absolute.assert_shell(&exact, "allow");
+
+        let review = Fixture::new("review", json!({"test":{"command":"cargo test --offline"}}));
+        review.assert_shell(&exact, "allow");
+        assert_eq!(
+            review.shell("cargo test --offline", None)["decision"],
+            "deny"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let assigned_path = Fixture::with_committed_config(
+                "test-first",
+                json!({"test":{"command":"PATH=. cargo test --offline"}}),
+            );
+            let fake_cargo = assigned_path.repo.top.join("cargo");
+            std::fs::write(&fake_cargo, "#!/bin/sh\nexit 0\n").unwrap();
+            let mut permissions = std::fs::metadata(&fake_cargo).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&fake_cargo, permissions).unwrap();
+            let resolved = adlc_ticket::program::Lookup::from_env(&assigned_path.repo.top)
+                .find("PATH=. cargo test --offline")
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert_ne!(resolved, fake_cargo.to_string_lossy());
+            assigned_path.assert_shell(
+                &format!("PATH=. '{wrapper}' '{resolved}' test --offline"),
+                "allow",
+            );
+            assigned_path.assert_unknown(&format!("PATH=. '{wrapper}' cargo test --offline"));
+            assert_eq!(
+                assigned_path.shell("PATH=. cargo test --offline", None)["decision"],
+                "deny"
+            );
+        }
+        fixture.repo.write(
+            ".adlc/config.json",
+            r#"{"test":{"command":"cargo test --all"}}"#,
+        );
+        fixture.assert_unknown(&exact);
+
+        let outside = Fixture::with_committed_config(
+            "test-first",
+            json!({"test":{"command":"cargo test --target-dir ../outside"}}),
+        );
+        let command = format!("'{wrapper}' cargo test --target-dir ../outside");
+        assert_eq!(outside.shell(&command, None)["decision"], "deny");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("adlc-test-wrapper-{}", std::process::id()));
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env(SCENARIO, NAME)
+        .env(adlc_packs::command::CARGO_TEST_WRAPPER_ENV, &path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

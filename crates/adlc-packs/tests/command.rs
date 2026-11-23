@@ -2,7 +2,7 @@
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod evidence_repo;
 mod support;
-use adlc_packs::command::{Exit, Limits, run};
+use adlc_packs::command::{Exit, Limits, run, run_test};
 use std::time::Duration;
 
 #[test]
@@ -343,6 +343,96 @@ fn missing_node_names_the_program_and_next_action() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{:?}", output);
+}
+
+#[test]
+fn configured_cargo_test_uses_the_absolute_wrapper_and_inherits_environment() {
+    const NAME: &str = "configured_cargo_test_uses_the_absolute_wrapper_and_inherits_environment";
+    if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(NAME) {
+        let top = std::env::current_dir().unwrap();
+        let ran = run_test(&top, "cargo test --offline", &Limits::default()).unwrap();
+        assert!(ran.passed(), "{ran:?}");
+        return;
+    }
+    let top = support::scratch("cargo-test-wrapper");
+    std::fs::create_dir_all(top.join("bin")).unwrap();
+    evidence_repo::write_executable(
+        &top.join("bin/cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > cargo-args\nprintf '%s' \"$CARGO_TARGET_DIR\" > target-dir\nprintf '%s' \"${ADLC_NEXT_CARGO_TEST_WRAPPER-unset}\" > wrapper-setting\n",
+        0o755,
+    );
+    evidence_repo::write_executable(
+        &top.join("wrapper"),
+        "#!/bin/sh\nprintf '%s\\000' \"$@\" > wrapper-args\nexec \"$@\"\n",
+        0o755,
+    );
+    let wrapper = top.join("wrapper");
+    let target = top.join("isolated-target");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .current_dir(&top)
+        .env("ADLC_PACK_SCENARIO", NAME)
+        .env("PATH", top.join("bin"))
+        .env(adlc_packs::command::CARGO_TEST_WRAPPER_ENV, &wrapper)
+        .env("CARGO_TARGET_DIR", &target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(top.join("wrapper-args")).unwrap(),
+        format!("{}\0test\0--offline\0", top.join("bin/cargo").display()).as_bytes()
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join("cargo-args")).unwrap(),
+        "test --offline\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join("target-dir")).unwrap(),
+        target.to_string_lossy().into_owned()
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join("wrapper-setting")).unwrap(),
+        "unset"
+    );
+}
+
+#[test]
+fn configured_cargo_test_runs_directly_when_wrapper_is_unset() {
+    const NAME: &str = "configured_cargo_test_runs_directly_when_wrapper_is_unset";
+    if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(NAME) {
+        let top = std::env::current_dir().unwrap();
+        let ran = run_test(&top, "cargo test --offline", &Limits::default()).unwrap();
+        assert!(ran.passed(), "{ran:?}");
+        return;
+    }
+    let top = support::scratch("cargo-test-no-wrapper");
+    std::fs::create_dir_all(top.join("bin")).unwrap();
+    evidence_repo::write_executable(
+        &top.join("bin/cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > cargo-args\n",
+        0o755,
+    );
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .current_dir(&top)
+        .env("ADLC_PACK_SCENARIO", NAME)
+        .env("PATH", top.join("bin"))
+        .env_remove(adlc_packs::command::CARGO_TEST_WRAPPER_ENV)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(top.join("cargo-args")).unwrap(),
+        "test --offline\n"
+    );
 }
 
 #[test]
