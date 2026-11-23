@@ -5755,6 +5755,9 @@ Other rules:
   `npm install`.
 - A program called by a path outside the system folders is judged by its last path segment. So `./scripts/check.sh`
   is a plain call, and `./tools/git` stays unknown.
+- The first program of the line may be a literal absolute or home path outside the worktree, such as
+  `~/tools/slot.sh`. Running a program reads its file and does not write it. So the scan reads that word as the
+  program's file name, and the rest of the line keeps every check. `/usr/bin/git stash` is read as `git stash`.
 - Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
 - The test-command repair guard (§6) still denies.
 - A scan denial uses the reason and the next actions of "Broad steps".

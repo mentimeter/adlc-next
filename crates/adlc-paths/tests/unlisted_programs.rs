@@ -225,3 +225,37 @@ fn runner_words_beside_an_unlisted_program_keep_the_runner_checks() {
         "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
     );
 }
+
+#[test]
+fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
+    for ctx in [frozen_build(), narrow_test_first()] {
+        for command in [
+            "~/tools/slot.sh cargo test -p demo",
+            "/opt/tools/run-checks --fast",
+            "~/tools/slot.sh cargo test -p demo 2>&1 | tail -20",
+        ] {
+            assert_eq!(
+                run(&ctx, command),
+                Decision::Allow,
+                "{command} in {}",
+                ctx.step
+            );
+        }
+        for command in [
+            "/usr/bin/git stash",
+            "~/bin/env make test",
+            "$HOME/tools/slot.sh cargo test",
+            "~/tools/slot.sh --out ../notes.txt",
+            "\"$TOOLS\"/slot.sh cargo test",
+        ] {
+            denial(&ctx, command);
+        }
+    }
+    let (reason, _) = denial(&frozen_build(), "~/tools/slot.sh > tests/fee_test.rs");
+    assert!(reason.contains("frozen"), "{reason}");
+    let (reason, _) = denial(&frozen("review"), "~/tools/slot.sh cargo test");
+    assert!(
+        reason.contains("Cannot find what this shell command writes"),
+        "{reason}"
+    );
+}

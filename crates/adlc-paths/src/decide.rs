@@ -1236,9 +1236,13 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
         }
         return Decision::Allow;
     }
+    // A first program given by its path outside the worktree is read by its name.
+    let named = args["command"]
+        .as_str()
+        .and_then(shell::program_path_as_name);
     if runs_unlisted_programs(&ctx.step)
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(command) = args["command"].as_str()
+        && let Some(command) = named.as_deref().or(args["command"].as_str())
         && let Some(line) = shell::plain_unlisted_line(command, args["workdir"].as_str(), &ctx.root)
     {
         if let Some(denial) = check_runners(

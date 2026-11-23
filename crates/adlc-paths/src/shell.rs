@@ -3044,6 +3044,28 @@ pub(crate) fn plain_unlisted_line(
     .then_some(line)
 }
 
+/// The line with its first word, a literal absolute or home path to a program such
+/// as `~/bin/slot.sh`, spelled as the program's file name. Running a program reads
+/// its file and does not write it, so the build-step rule for unlisted programs
+/// reads this form. `None` when the first word is not such a path.
+pub(crate) fn program_path_as_name(command: &str) -> Option<String> {
+    let line = command.trim_start();
+    let end = line.find(char::is_whitespace).unwrap_or(line.len());
+    let (word, rest) = line.split_at(end);
+    let path = word.strip_prefix("~/").or_else(|| word.strip_prefix('/'))?;
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b))
+    {
+        return None;
+    }
+    let name = path.rsplit('/').next()?;
+    if name.is_empty() || name.bytes().all(|b| b == b'.') {
+        return None;
+    }
+    Some(format!("{name}{rest}"))
+}
+
 fn unreadable_git_c_writer() -> ReadError {
     ReadError::Directory(
         "cannot fully read a line containing a git -C writer; run the git command separately"
@@ -6640,7 +6662,32 @@ mod runner_tests {
 
 #[cfg(test)]
 mod unlisted_tests {
-    use super::plain_unlisted_line;
+    use super::{plain_unlisted_line, program_path_as_name};
+
+    #[test]
+    fn program_path_as_name_renames_only_a_literal_first_path() {
+        for (command, named) in [
+            ("~/tools/slot.sh cargo test", "slot.sh cargo test"),
+            ("  /opt/x/run --fast", "run --fast"),
+            ("/usr/bin/git stash", "git stash"),
+            ("~/tools/slot.sh", "slot.sh"),
+        ] {
+            assert_eq!(program_path_as_name(command).as_deref(), Some(named));
+        }
+        for command in [
+            "slot.sh cargo test",
+            "./scripts/x.sh",
+            "$HOME/x.sh",
+            "~user/x.sh",
+            "\"/opt/x\" y",
+            "/opt/$X/run",
+            "/opt/x/ y",
+            "/opt/x/.. y",
+            "~/",
+        ] {
+            assert_eq!(program_path_as_name(command), None, "{command}");
+        }
+    }
 
     #[test]
     fn plain_unlisted_line_counts_only_plain_calls() {
