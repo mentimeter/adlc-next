@@ -5,6 +5,7 @@ const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
   const contextID = randomUUID();
   const tools = new Map(), commands = new Map(), hooks = new Map(), prompts = [], updates = [], parents = new Map();
+  let availableTools = options.availableTools ?? [];
   const titles = new Map(), stored = new Map();
   let rejectTitle;
   let wake, stopped = false;
@@ -17,6 +18,7 @@ export function fakeContext(directory, options = {}) {
     location: { directory },
     options: options.config ?? {},
     tool: {
+      list: async () => [...availableTools, ...tools.keys()].map(id => ({ id })),
       hook: async (name, callback) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); return registration; },
       transform: async callback => { callback({ add: tool => tools.set(tool.name, tool) }); return registration; },
     },
@@ -76,7 +78,7 @@ export function fakeContext(directory, options = {}) {
     const event = { id: action.eventID ?? `event-${contextID}-${seq}`, created: action.created ?? Date.now(), type: "session.execution.succeeded", durable: { aggregateID: sessionID, seq: action.seq ?? seq, version: 1 }, data: { sessionID } };
     events.push({ event, handled }); wake?.();
   });
-  return { ctx, stop: () => controller.abort(), installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
+  return { ctx, stop: () => controller.abort(), setAvailableTools: ids => { availableTools = ids; }, installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "tool-schema") return tools.get(action.name ?? "adlc_next").input;
     if (action.kind === "tool-description") return tools.get(action.name ?? "adlc_next").description;

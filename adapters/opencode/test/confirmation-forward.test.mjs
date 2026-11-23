@@ -36,6 +36,9 @@ test("forwards the captured render result envelope to the core", async t => {
     assert.deepEqual(forwarded.metadata, result.metadata);
     assert.equal(forwarded.session, "s-1");
     assert.deepEqual(forwarded.input, input);
+    const withOutput = { ...result, output: { extra: "unchanged" } };
+    const nextPage = await fake.drive({ tool: "openchamber_render", args: input, result: withOutput });
+    assert.deepEqual(JSON.parse(nextPage.result.content.at(-1).text).output, withOutput.output);
   } finally {
     fake.stop();
     await cleanup?.();
@@ -71,8 +74,11 @@ test("forwards confirmation and completed rendered page results without deciding
     for (const field of ["kind", "params", "reason", "question", "reply"]) assert.ok(schema.properties[field], field);
     const start = await fake.drive({ args: { action: "start", request: "Add a note" } });
     assert.equal(start.result.capabilities.confirmPrompt, true);
-    assert.equal(start.result.capabilities.approvalPage, true);
+    assert.equal(start.result.capabilities.approvalPage, false);
     assert.equal(start.result.capabilities.innerToolHooks, undefined);
+    fake.setAvailableTools(["client_openchamber_render"]);
+    const withRender = await fake.drive({ args: { action: "start", request: "Add a note" } });
+    assert.equal(withRender.result.capabilities.approvalPage, true);
     const confirm = await fake.drive({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});

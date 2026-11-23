@@ -65,7 +65,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   const dispatch=calls.get(callID(e))?.dispatch; finish(e); const {result,sessionID}=e, child=e.tool === "subagent" && (result?.output?.sessionID ??
   result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !==
   "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
-  session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool === "question" ? [] : result.content ?? []),
+  output:result.output,content:result.content,metadata:result.metadata,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool === "question" ? [] : result.content ?? []),
   {type:"text",text:r.text}]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check = false) => {
   if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
   (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
@@ -74,7 +74,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
   30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
   }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
-  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: true, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
+  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
  transform(e=>e.add({name:"adlc_next",options:{codemode:false},description:"Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent "+
 "ones privately.",input:{type:"object",properties:{action:{...s(),enum:["start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),
   step:s(),question:s(),text:s(),reply:s(),kind:s(),params:{type:"object"},reason:s()},required:["action"],additionalProperties:false},execute:async ({action,
@@ -85,8 +85,8 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   if(["start","next"].includes(action)){const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]))?.settings?.baseURL;if(typeof base==="string"){
-  const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} const r=await ask(sessionID,action,
-  {...args,...(action === "start" ? {capabilities} : {})}); if(typeof r.forward === "string") {nonces.push(r.forward);if(nonces.length > 64) nonces.shift();}
+  const url=new URL(base);args.harness.modelBaseURL=url.origin+url.pathname;}}catch{}finally{clearTimeout(timer);}} let page=false; if(action==="start")try{
+  page=(await ctx.tool.list()).some(t=>t.id.toLowerCase().endsWith("openchamber_render"));}catch{} const r=await ask(sessionID,action,{...args,...(action === "start" ? {capabilities:{...capabilities,approvalPage:page}} : {})}); if(typeof r.forward === "string") {nonces.push(r.forward);if(nonces.length > 64) nonces.shift();}
   delete r.forward; if(action === "start" && (r.ok === true || r.refusal?.code === "run-open")) requests.delete(sessionID); if(action !== "why")
   applyTitle(sessionID,r.sessionTitle); return {content:JSON.stringify(r)}; } })); await ctx.command.transform(editor => editor.add({name:"adlc-next",
   description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
