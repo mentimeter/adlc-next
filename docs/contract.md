@@ -192,7 +192,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write. The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
-| `### Checks` | Last. One `Check N: <command>` line for each done-when line | No |
+| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line | No |
 
 #### Checks that repeat the test command
 
@@ -259,7 +259,7 @@ The core refuses a check that has:
 #### The shape of a spec
 
 - Only blank lines may sit between the `---` line and `## Appendix`.
-- The core reads `Check N:` lines only under `### Checks`.
+- The core reads `Check N:` lines only under `### Checks`. Each line may start with `- `.
 - A heading or a `---` line inside a code fence is prose.
 - The core refuses any other shape. The refusal names the fix.
 - The core also refuses the older shape, with `## Behavior` and no `---` line.
@@ -271,7 +271,7 @@ In `## Done when`, the core finds outcomes this way:
   indented fence is one outcome.
 - Blank lines do not end an outcome.
 - Outcomes are numbered in order. Outcome N needs exactly one `Check N:`.
-- A refusal quotes the whole outcome and names the line it starts on.
+- A refusal quotes the whole outcome, names the line it starts on and shows the check form for that outcome.
 
 #### Readability of the approved text
 
