@@ -107,7 +107,7 @@ fn check_block(problems: &mut Vec<Problem>, section: Section, words: &[Word<'_>]
     }
 }
 
-fn list_marker(line: &str) -> bool {
+pub(super) fn list_marker(line: &str) -> bool {
     let mut words = line.split_whitespace();
     let Some(marker) = words.next() else {
         return false;

@@ -185,7 +185,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Behavior choices` | Optional. One line per choice that someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not. May be empty | **Yes** |
 | `## Known gaps` | Required only for existing work. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
-| `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file | **Yes** |
+| `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
 | `## Appendix` | The parts below, in this order | No |
@@ -395,8 +395,12 @@ question. It recommends keeping existing behavior unless the request explicitly 
 If the plan changes the expected behavior of an existing test, the planner lists the test file and the reason under
 `## Changed tests`, above `---`.
 
-- This section requires plan approval, even if no other rule asks for it.
-- The approval covers each named test file, and no other test file.
+- Each entry must have a test path and a reason on its first line. Indented list items below it belong to that entry.
+- A nested item without a valid entry above it is refused. A new unindented line ends the previous entry.
+- This section requires plan approval, even if no other rule asks for it. The approval covers the nested items too.
+- The approval covers each test file named on an entry's first line, and no other test file.
+
+The checks in [`spec.rs`](../crates/adlc-ticket/tests/spec.rs) cover the entry and sub-list rules.
 
 The planner predicts these changes instead of leaving them for `build` to find:
 
