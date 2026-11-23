@@ -179,6 +179,21 @@ fn refused(reply: &Value, code: &str) {
 }
 
 #[test]
+fn status_without_run_reports_unchecked_commits_without_starting() {
+    let mut f = Fixture::new("existing-status", "Add CSV export for invoices");
+    let reply = f.ask("status", json!({}));
+    refused(&reply, "no-run");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "This branch already has 1 commits that no run has checked."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Start a run only when the owner asks for /adlc-next."
+    );
+}
+
+#[test]
 fn next_without_run_counts_unchecked_commits() {
     let mut f = Fixture::new("existing-next", "Add CSV export for invoices");
     let reply = f.ask("next", json!({}));
