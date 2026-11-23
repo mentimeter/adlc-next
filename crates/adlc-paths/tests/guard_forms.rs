@@ -1,0 +1,102 @@
+use adlc_paths::decide::{Decision, StepContext, decide};
+use serde_json::json;
+
+fn context(step: &str) -> StepContext {
+    StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: step.into(),
+        may_write: vec![".adlc/changes/T-x/**".into()],
+        frozen: vec![],
+        harness_owned: vec![],
+    }
+}
+
+fn run(ctx: &StepContext, command: &str) -> Decision {
+    decide(
+        ctx,
+        "bash",
+        &json!({"command": command, "workdir": ctx.root}),
+    )
+}
+
+#[test]
+fn the_commit_form_that_planning_names_passes() {
+    for step in ["plan", "plan-approval"] {
+        let ctx = context(step);
+        for command in [
+            "git add -- .adlc/changes/T-x",
+            "git commit -m \"Plan files\" -- .adlc/changes/T-x",
+            "git add -- .adlc/changes/T-x/spec.md .adlc/changes/T-x/ticket.json",
+        ] {
+            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
+        }
+    }
+}
+
+#[test]
+fn other_commit_forms_get_the_accepted_form() {
+    for step in ["plan", "questions", "plan-approval", "test-first"] {
+        let ctx = context(step);
+        for command in [
+            "git add .adlc/changes/T-x/spec.md .adlc/changes/T-x/ticket.json",
+            "git add -- .adlc/changes/T-x && git commit -m x -- .adlc/changes/T-x",
+            "git commit -am x",
+            "git -c core.hooksPath=/dev/null add .adlc/changes/T-x",
+        ] {
+            let Decision::Deny { next, .. } = run(&ctx, command) else {
+                panic!("{step}: {command} was allowed");
+            };
+            assert!(
+                next.contains("`git add -- <paths>`")
+                    && next.contains("`git commit -m \"<message>\" -- <paths>`"),
+                "{step}: {command}: {next}"
+            );
+        }
+    }
+}
+
+#[test]
+fn other_refusals_keep_their_own_advice() {
+    let ctx = context("plan");
+    let Decision::Deny { next, .. } = run(&ctx, "touch src/x") else {
+        panic!("touch src/x was allowed");
+    };
+    assert!(!next.contains("git add --"), "{next}");
+}
+
+#[test]
+fn read_only_ref_listings_and_cli_help_pass_narrow_steps() {
+    let ctx = context("plan");
+    for command in [
+        "git for-each-ref refs/adlc/",
+        "git for-each-ref '--format=%(refname)' refs/heads/",
+        "git show-ref",
+        "git show-ref --verify refs/heads/main",
+        "adlc-next --help",
+        "adlc-next help",
+        "adlc-next -h",
+        "adlc-next --version",
+        "adlc-next -V",
+    ] {
+        assert_eq!(run(&ctx, command), Decision::Allow, "{command}");
+    }
+}
+
+#[test]
+fn other_cli_and_ref_forms_stay_guarded() {
+    let ctx = context("plan");
+    for command in [
+        "adlc-next stop",
+        "adlc-next status",
+        "adlc-next help \"$X\"",
+        "adlc-next --session x --help",
+        "git for-each-ref refs/adlc/ > out.txt",
+        "git update-ref refs/heads/x HEAD",
+    ] {
+        assert!(
+            matches!(run(&ctx, command), Decision::Deny { .. }),
+            "{command}"
+        );
+    }
+}

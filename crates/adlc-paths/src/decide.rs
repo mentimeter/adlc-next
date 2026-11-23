@@ -333,6 +333,15 @@ pub(crate) fn decide_guarded(
                 !crate::shell::read_only_programs(command) || !root_workdir(&ctx.root, args)
             })
     {
+        if scoped_commit_attempt(ctx, tool, args) {
+            return deny(
+                format!(
+                    "Step `{}` accepts git add and git commit only in the scoped form.",
+                    ctx.step
+                ),
+                SCOPED_COMMIT_NEXT.into(),
+            );
+        }
         return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
@@ -561,6 +570,19 @@ pub(crate) fn decide_guarded(
             Decision::Allow
         }
     }
+}
+
+/// The one commit form that steps with a commit scope accept from the shell.
+const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run each command alone from the repository root, with no other options. Name files or a folder inside this step's mayWrite.";
+
+/// A git add or commit in another form, in a step that accepts only the scoped form.
+fn scoped_commit_attempt(ctx: &StepContext, tool: &str, args: &Value) -> bool {
+    scoped_commit_step(&ctx.step)
+        && ctx.step != "minimal"
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args["command"]
+            .as_str()
+            .is_some_and(shell::stages_or_commits)
 }
 
 const SEPARATE_LINK_COMMANDS: &str = "Run the commands separately: make the link in one command, then write through it in the next, so the core can follow the link.";
@@ -1154,6 +1176,15 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
     } else {
         "has frozen files".to_string()
     };
+    if scoped_commit_attempt(ctx, tool, args) {
+        return deny(
+            format!(
+                "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",
+                ctx.step
+            ),
+            SCOPED_COMMIT_NEXT.into(),
+        );
+    }
     deny(
         format!(
             "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",
