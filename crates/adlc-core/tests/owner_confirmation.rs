@@ -380,6 +380,7 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
         json!({"kind":"setting","reply":"yes"}),
         json!({"session":"other","kind":"stop","reply":"yes"}),
         json!({"kind":"stop","reply":"yes","params":{"run":"invalid"}}),
+        json!({"kind":"stop","reply":"yes","run":format!("T-{}", "0".repeat(26)),"params":{"run":run}}),
     ] {
         let reply = model.one(Call::send_with("confirm", args));
         assert_eq!(reply["ok"], false, "{reply}");
@@ -395,6 +396,90 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
         json!({"kind":"stop","reply":"stop it"}),
     ));
     assert_eq!(replay["ok"], false, "{replay}");
+}
+
+#[test]
+fn relay_uses_the_same_eligible_sessions_as_a_page() {
+    let mut model = Model::new("owner-confirm-relayed-holder").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"child","request":"Add a note"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child","kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+}
+
+#[test]
+fn relay_ignores_ineligible_pending_requests() {
+    let mut model = Model::new("owner-confirm-relayed-matches").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"grandchild","parentSession":"child","tool":"read","args":{}}),
+    ));
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"grandchild","request":"Add a note"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    for session in ["child", "grandchild"] {
+        let prompt = model.one(Call::send_with(
+            "confirm",
+            json!({"session":session,"kind":"stop","params":{"run":run},"reason":"Restart"}),
+        ));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+    }
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"child","kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["status"], "stopped", "{reply}");
+}
+
+#[test]
+fn expired_matching_request_does_not_hide_a_live_relay() {
+    let mut model = Model::new("owner-confirm-relayed-expired-match").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
+    ));
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"session":"child","request":"Add a note"}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    for session in ["s-1", "child"] {
+        let prompt = model.one(Call::send_with(
+            "confirm",
+            json!({"session":session,"kind":"stop","params":{"run":run},"reason":"Restart"}),
+        ));
+        assert_eq!(prompt["ok"], true, "{prompt}");
+    }
+    let path = model.repo.join(".git/adlc-next/confirmations/732d31.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    old["time"] = json!(0);
+    std::fs::write(path, old.to_string()).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["status"], "stopped", "{reply}");
 }
 
 #[test]
@@ -523,6 +608,40 @@ fn relayed_archive_never_appends_to_a_linked_log() {
     assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
 }
 
+#[cfg(unix)]
+#[test]
+fn relayed_archive_never_appends_to_a_hard_linked_log() {
+    let mut model = Model::new("owner-confirm-relayed-archive-hard-link").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let outside = model.repo.join("outside-log");
+    std::fs::write(&outside, "untouched").unwrap();
+    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+    std::fs::hard_link(&outside, dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"archive","reply":"archive it"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
+    assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
+}
+
 #[test]
 fn relay_rechecks_ancestry_away_and_run_snapshot() {
     let mut model = Model::new("owner-confirm-relayed-stale").with_personal_settings();
@@ -567,6 +686,33 @@ fn relay_rechecks_ancestry_away_and_run_snapshot() {
     ));
     assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
     assert_eq!(current(&model, &run)["status"], "open");
+}
+
+#[test]
+fn relayed_stop_reports_when_state_was_saved_but_log_failed() {
+    let mut model = Model::new("owner-confirm-relayed-stop-log").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::rename(dir.join("log.jsonl"), dir.join("saved-log")).unwrap();
+    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop it"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "confirmation-log", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("run is stopped")
+    );
+    assert_eq!(current(&model, &run)["status"], "stopped");
 }
 
 #[test]

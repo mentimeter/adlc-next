@@ -847,6 +847,36 @@ fn relayed_team_review_skip_preserves_plan_approval() {
 }
 
 #[test]
+fn relayed_team_review_skip_reports_a_log_failure_after_state_was_saved() {
+    let host = pull_server::Server::new();
+    let (mut model, _) = setup(true, &host);
+    let packet = open_approval(&mut model, true);
+    let run = packet["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::rename(dir.join("log.jsonl"), dir.join("saved-log")).unwrap();
+    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"skip-team-review","reply":"continue without review"}),
+    ));
+    assert_eq!(reply["refusal"]["code"], "confirmation-log", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("review is skipped")
+    );
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert!(state["team_review_skip"].is_string());
+}
+
+#[test]
 fn relayed_team_review_skip_refuses_a_changed_plan() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);

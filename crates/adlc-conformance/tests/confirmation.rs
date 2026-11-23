@@ -172,6 +172,7 @@ fn relay_stop_requires_a_matching_pending_request_and_records_scrubbed_words_onc
         json!({"kind":"archive","reply":"Go ahead"}),
         json!({"kind":"setting","reply":"Go ahead"}),
         json!({"kind":"stop","params":{"run":format!("T-{}", "0".repeat(26))},"reply":"Go ahead"}),
+        json!({"kind":"stop","run":format!("T-{}", "0".repeat(26)),"params":{"run":run},"reply":"Go ahead"}),
         json!({"kind":"stop","reply":" \n "}),
     ] {
         let refused = ask(&mut serve, "owner", "confirm", input);
@@ -401,6 +402,44 @@ fn an_ancestor_can_relay_a_childs_pending_confirmation() {
         "owner",
         "confirm",
         json!({"kind":"stop","params":{"run":run},"reply":"Go ahead"}),
+    );
+    assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert_eq!(run_state(&repo, run)["status"], "stopped");
+}
+
+#[test]
+fn relay_accepts_the_eligible_run_holder_of_a_parent_request() {
+    let Some(bin) = core::bin_or_skip("relay_accepts_the_eligible_run_holder_of_a_parent_request")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let linked = ask(
+        &mut serve,
+        "child",
+        "tool-before",
+        json!({"parentSession":"owner","tool":"read","args":{"filePath":"base.txt"}}),
+    );
+    assert_eq!(linked["decision"], "allow", "{linked}");
+    let started = ask(
+        &mut serve,
+        "child",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let prompt = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let stopped = ask(
+        &mut serve,
+        "child",
+        "confirm",
+        json!({"kind":"stop","reply":"Go ahead"}),
     );
     assert_eq!(stopped["status"], "stopped", "{stopped}");
     assert_eq!(run_state(&repo, run)["status"], "stopped");

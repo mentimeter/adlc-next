@@ -986,11 +986,11 @@ pub(crate) fn request(
     save_confirmation(&dir, &name(session), &pending)?;
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
-            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
+            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner in chat for a go-ahead, or show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
         )
     } else {
         format!(
-            "Show confirmPage unchanged for kind {kind:?}. A question form does not confirm the action."
+            "Show confirmPage unchanged for kind {kind:?}. A question form does not confirm the action. If no page tool is available, this action cannot be confirmed in chat."
         )
     };
     Ok(
@@ -1148,16 +1148,28 @@ pub(crate) fn relay(
             "Pass an object as params.",
         ));
     }
-    let run = run_id(obj, params);
-    if (obj.contains_key("run") || params.get("run").is_some())
-        && run.is_none_or(|id| !crate::ids::is_ticket_id(id))
-    {
+    let top_run = obj.get("run");
+    let params_run = params.get("run");
+    for value in [top_run, params_run].into_iter().flatten() {
+        if value
+            .as_str()
+            .is_none_or(|id| !crate::ids::is_ticket_id(id))
+        {
+            return Err(refused(
+                "bad-request",
+                "The confirmation run id is invalid.",
+                "Pass the run id of the pending confirmation.",
+            ));
+        }
+    }
+    if top_run.is_some() && params_run.is_some() && top_run != params_run {
         return Err(refused(
             "bad-request",
-            "The confirmation run id is invalid.",
-            "Pass the run id of the pending confirmation.",
+            "The confirmation run ids do not match.",
+            "Pass the same run id in run and params.run, or use only one.",
         ));
     }
+    let run = run_id(obj, params);
     let words = crate::approve::relay_words(reply);
     consume(
         repo,
@@ -1253,6 +1265,25 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     .map(Some)
 }
 
+fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result<bool, Refusal> {
+    if pending["kind"] != "archive" {
+        return Ok(allowed_session(repo, pending, answerer));
+    }
+    let run = pending_run(pending)?.ok_or_else(|| io_error("invalid run"))?;
+    let paths = archive_paths(repo, run)?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let lock = state::archive_lock(&dir)?;
+    recheck_archive_paths(repo, run, &paths)?;
+    lock.verify_archive(&dir)?;
+    let st = archive_state(repo, run)?;
+    Ok(allowed_session_with_state(
+        repo,
+        pending,
+        answerer,
+        Some(&st),
+    ))
+}
+
 fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Refusal> {
     away_off()?;
     let dir = folder(repo)?;
@@ -1271,11 +1302,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         let same = match &answer {
             Answer::Page { input, .. } => pending["page"] == **input,
             Answer::Relay { kind, run, .. } => {
-                pending["kind"] == *kind
-                    && run.is_none_or(|run| pending["run"] == run)
-                    && pending["session"].as_str().is_some_and(|requester| {
-                        requester == answerer || ancestor(repo, requester, answerer)
-                    })
+                pending["kind"] == *kind && run.is_none_or(|run| pending["run"] == run)
             }
         };
         if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
@@ -1287,6 +1314,11 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             return Err(io_error("too many pending confirmations"));
         }
         if same {
+            if matches!(&answer, Answer::Relay { .. })
+                && !relay_session_allowed(repo, &pending, answerer)?
+            {
+                continue;
+            }
             if found.is_some() {
                 return Err(refused(
                     "confirmation-ambiguous",
@@ -1297,7 +1329,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             found = Some((path, pending, identity));
         }
     }
-    if expired_match {
+    if expired_match && (found.is_none() || matches!(&answer, Answer::Page { .. })) {
         return Err(expired_refusal());
     }
     let Some((path, pending, identity)) = found else {
@@ -1542,7 +1574,19 @@ fn skip_team_review(
     if let Some(words) = words {
         request["words"] = json!(words);
     }
-    crate::engine::persist(&dir, &st, &request, &reply, None)?;
+    if let Err(error) = crate::engine::persist(&dir, &st, &request, &reply, None) {
+        if words.is_some()
+            && state::load(&repo.common_dir, run)
+                .is_ok_and(|saved| saved.team_review_skip.as_deref() == Some(digest.as_str()))
+        {
+            return Err(refused(
+                "confirmation-log",
+                "Team review is skipped, but its confirmation could not be saved reliably.",
+                "Inspect the run state and log before taking further action.",
+            ));
+        }
+        return Err(error);
+    }
     Ok(reply)
 }
 
@@ -1637,6 +1681,13 @@ fn append_archive_log(dir: &Path, entry: &Value) -> Result<(), Refusal> {
     }
     let mut file = options.open(&path).map_err(io_error)?;
     let opened = file.metadata().map_err(io_error)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 {
+            return Err(io_error("archive log has multiple links"));
+        }
+    }
     if !opened.is_file()
         || before.is_some_and(|meta| directory_identity(&meta) != directory_identity(&opened))
     {

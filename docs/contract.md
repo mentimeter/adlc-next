@@ -2892,6 +2892,10 @@ The relay uses no judge or nonce. The core trusts the agent to relay an actual g
 the words. It scrubs the words and caps them at 300 Unicode characters, including an ellipsis when shortened. The run
 log records `source: agent-relayed` and the scrubbed `words`. The other confirmation kinds require the page path.
 
+If both `run` and `params.run` are present, their valid run ids must match. Matching ignores ineligible pending requests.
+A stopped run or a skipped team review can be saved before its log write fails. The refusal then names the completed
+action and asks the owner to inspect the state and log.
+
 Prompts and records:
 
 - A newer prompt replaces the session's pending prompt.

@@ -197,7 +197,19 @@ pub(crate) fn stop_confirmed(
     if let Some(pending) = confirmation {
         crate::confirm::check_generation(repo, pending)?;
     }
-    persist(dir, &st, &request, &reply, None)?;
+    if let Err(error) = persist(dir, &st, &request, &reply, None) {
+        if words.is_some()
+            && state::load(&repo.common_dir, run)
+                .is_ok_and(|saved| saved.status == RunStatus::Stopped)
+        {
+            return Err(Refusal::new(
+                "confirmation-log",
+                "The run is stopped, but its confirmation could not be saved reliably.",
+                "Inspect the run state and log before taking further action.",
+            ));
+        }
+        return Err(error);
+    }
     Ok(reply)
 }
 
