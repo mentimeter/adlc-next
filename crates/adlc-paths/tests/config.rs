@@ -1,24 +1,55 @@
 //! `.adlc/config.json`: the harness-owned patterns.
 
+use adlc_conformance::fixture::Scratch;
 use adlc_paths::config::{HARNESS_OWNED_KEY, harness_owned, load_harness_owned};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FILE: &str = ".adlc/config.json";
 
-/// A fresh folder for one test, under the build's temporary folder.
-fn scratch(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("adlc-paths-config")
-        .join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh, uniquely named folder for one test, under the build's temporary folder.
+/// It never reuses an existing path. On Unix, dropping it removes it on a best-effort
+/// basis, also when the test fails, after checks that the folder was not replaced; those
+/// checks are path-based, so a race is still possible. On other platforms, and with
+/// `ADLC_KEEP_SCRATCH=1`, the folder is kept.
+fn scratch(name: &str) -> Scratch {
+    Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), name).unwrap()
 }
 
-fn write_config(root: &std::path::Path, text: &str) {
+/// A synthetic folder with one file, at the exact base the old `scratch` helper used.
+/// `Scratch` makes the folder with a unique name and removes it on drop, and the file is
+/// made with `create_new`, so the test refuses a collision.
+fn sentinel() -> (Scratch, String, PathBuf) {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adlc-paths-config");
+    let folder = Scratch::new(&base, "sentinel").unwrap();
+    let name = folder
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a UTF-8 folder name")
+        .to_owned();
+    let file = folder.path.join("sentinel.txt");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&file)
+        .expect("refusing a sentinel file that already exists");
+    (folder, name, file)
+}
+
+fn write_config(root: &Path, text: &str) {
     fs::create_dir_all(root.join(".adlc")).unwrap();
     fs::write(root.join(".adlc").join("config.json"), text).unwrap();
+}
+
+#[test]
+fn the_scratch_helper_leaves_a_folder_it_did_not_make_alone() {
+    let (_sentinel, name, file) = sentinel();
+    let _folder = scratch(&name);
+    assert!(
+        file.exists(),
+        "the helper deleted a folder at the fixed path it did not make"
+    );
 }
 
 #[test]
@@ -88,28 +119,34 @@ fn a_dotted_name_is_not_a_dot_dot_segment() {
 #[test]
 fn load_reads_the_file_under_the_root() {
     let root = scratch("load-good");
-    write_config(&root, r#"{"harnessOwned": [".harness/**"]}"#);
-    assert_eq!(load_harness_owned(&root).unwrap(), [".harness/**"]);
+    write_config(&root.path, r#"{"harnessOwned": [".harness/**"]}"#);
+    assert_eq!(load_harness_owned(&root.path).unwrap(), [".harness/**"]);
 }
 
 #[test]
 fn load_of_a_missing_file_is_an_empty_list() {
     let root = scratch("load-missing");
-    assert_eq!(load_harness_owned(&root).unwrap(), Vec::<String>::new());
-    fs::create_dir_all(root.join(".adlc")).unwrap();
-    assert_eq!(load_harness_owned(&root).unwrap(), Vec::<String>::new());
+    assert_eq!(
+        load_harness_owned(&root.path).unwrap(),
+        Vec::<String>::new()
+    );
+    fs::create_dir_all(root.path.join(".adlc")).unwrap();
+    assert_eq!(
+        load_harness_owned(&root.path).unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
 fn load_of_a_bad_file_names_the_file() {
     let root = scratch("load-bad");
-    write_config(&root, "{ nope");
-    let error = load_harness_owned(&root).unwrap_err();
+    write_config(&root.path, "{ nope");
+    let error = load_harness_owned(&root.path).unwrap_err();
     assert!(error.message.contains(FILE), "{error}");
 
     let root = scratch("load-bad-value");
-    write_config(&root, r#"{"harnessOwned": [""]}"#);
-    let error = load_harness_owned(&root).unwrap_err();
+    write_config(&root.path, r#"{"harnessOwned": [""]}"#);
+    let error = load_harness_owned(&root.path).unwrap_err();
     assert!(error.message.contains(FILE), "{error}");
 }
 
@@ -117,7 +154,48 @@ fn load_of_a_bad_file_names_the_file() {
 fn load_of_an_unreadable_file_names_the_file() {
     // A folder where the file should be cannot be read as text.
     let root = scratch("load-unreadable");
-    fs::create_dir_all(root.join(".adlc").join("config.json")).unwrap();
-    let error = load_harness_owned(&root).unwrap_err();
+    fs::create_dir_all(root.path.join(".adlc").join("config.json")).unwrap();
+    let error = load_harness_owned(&root.path).unwrap_err();
     assert!(error.message.contains(FILE), "{error}");
+}
+
+/// With `ADLC_KEEP_SCRATCH=1` the folders stay on purpose, so the drop tests do not apply.
+#[cfg(unix)]
+fn keeping_scratch() -> bool {
+    std::env::var_os("ADLC_KEEP_SCRATCH").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+#[cfg(unix)]
+#[test]
+fn the_scratch_helper_folder_is_new_and_removed_when_the_test_ends() {
+    if keeping_scratch() {
+        return;
+    }
+    let first = scratch("drop-success");
+    let second = scratch("drop-success");
+    assert_ne!(first.path, second.path);
+    assert!(first.path.is_dir() && second.path.is_dir());
+    let (first_path, second_path) = (first.path.clone(), second.path.clone());
+    drop(first);
+    assert!(!first_path.exists());
+    assert!(second_path.exists());
+    drop(second);
+    assert!(!second_path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_scratch_helper_folder_is_removed_when_the_test_fails() {
+    if keeping_scratch() {
+        return;
+    }
+    let held = std::sync::Mutex::new(None);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let folder = scratch("drop-failure");
+        *held.lock().unwrap() = Some(folder.path.clone());
+        panic!("a failing test");
+    }));
+    assert!(outcome.is_err());
+    let path = held.lock().unwrap().take().unwrap();
+    assert!(!path.exists());
 }
