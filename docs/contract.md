@@ -1151,13 +1151,14 @@ The repair guard applies while the committed config lacks a command, or while th
 
 - file tools for the normal test paths and the real `.adlc/config.json` path,
 - scoped staging and commits for those same paths,
-- `git status` or `git -C . status`, with optional `--short`, as one literal shell command from the repository root.
+- listed read-only shell commands from the repository root, including known Git reads. Git reads use the same literal
+  argument and global-option rules as `questions` and `plan-approval` (§8).
 
 The config path must not be a link, and no link may point to it. The guard refuses:
 
 - shell writes, such as redirects,
 - unscoped commits,
-- a status command with assignments, redirects, chaining, wrappers, other options or another Git folder.
+- read commands with assignments, redirects, background jobs, wrappers or another Git folder.
 
 Git config may run helpers. An inherited Git environment may select a different repository. This check is not a
 sandbox.
@@ -4990,7 +4991,8 @@ In `questions` and `plan-approval`, shell calls may run only programs from the c
 commit forms are the exception.
 
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
-  is read-only too. Git can run configured helpers even for inspection, so this is not a sandbox.
+  and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
+  sandbox.
 - Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied.
 - No leading `NAME=value` assignments.

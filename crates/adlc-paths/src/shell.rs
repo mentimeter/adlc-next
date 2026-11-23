@@ -2263,13 +2263,18 @@ fn planning_git_read(words: &[Word]) -> bool {
         return false;
     };
     if !(GIT_READ_ONLY.contains(&sub)
-        || (sub == "branch" && args.len() == 2 && args[1].text == "--show-current")
+        || (sub == "branch"
+            && args.len() == 2
+            && matches!(args[1].text.as_str(), "--show-current" | "--list"))
         || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
     {
         return false;
     }
-    for word in &args[1..] {
+    for (index, word) in args[1..].iter().enumerate() {
         let text = word.text.as_str();
+        if index == 0 && text == "--" {
+            break;
+        }
         if let Some(option) = text.strip_prefix("--") {
             let name = option.split('=').next().unwrap_or(option);
             if !name.is_empty()
@@ -2808,31 +2813,18 @@ fn split_commands(tokens: Vec<Token>) -> Result<Vec<Command>, String> {
     Ok(commands)
 }
 
-/// The only shell reads admitted during test-config repair.
-pub(crate) fn repair_git_status(command: &str) -> bool {
-    if command.contains(['\0', '\r', '#']) {
+/// Test-config repair admits read-only commands, but no redirects or background jobs.
+pub(crate) fn repair_reads(command: &str) -> bool {
+    if command.contains(['\0', '\r']) {
         return false;
     }
     let Ok(tokens) = tokenise(command) else {
         return false;
     };
-    let Some(words) = tokens
+    !tokens
         .iter()
-        .map(|token| match token {
-            Token::Word(word) if word.plain && !word.assignment => word.literal().ok(),
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
-    matches!(
-        words.as_slice(),
-        ["git", "status"]
-            | ["git", "status", "--short"]
-            | ["git", "-C", ".", "status"]
-            | ["git", "-C", ".", "status", "--short"]
-    )
+        .any(|token| matches!(token, Token::Redirect(_) | Token::Sep(Sep::Background)))
+        && read_only_programs(command)
 }
 
 /// Read the words of one literal command, including its leading assignments.
@@ -6545,6 +6537,9 @@ const GIT_READ_ONLY: &[&str] = &[
     "rev-parse",
     "for-each-ref",
     "show-ref",
+    "ls-tree",
+    "rev-list",
+    "describe",
 ];
 
 #[cfg(test)]
@@ -7159,7 +7154,9 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err(format!("git {sub} with an output file"));
         }
         Ok(Vec::new())
-    } else if (sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current")
+    } else if (sub == "branch"
+        && rest.len() == 1
+        && matches!(rest[0].literal()?, "--show-current" | "--list"))
         || (sub == "worktree"
             && rest
                 .first()

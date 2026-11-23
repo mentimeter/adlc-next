@@ -413,6 +413,14 @@ pub(crate) fn decide_guarded(
                     shell::ReadError::Unknown(_) => {}
                 }
             }
+            if test_config_repair != TestConfigRepair::Inactive
+                && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            {
+                return deny(
+                    "Only scoped Git commands may write from the shell during test config repair.".into(),
+                    "Use a file edit tool, then stage and commit the file with scoped Git commands.".into(),
+                );
+            }
             if !listed.is_empty()
                 && matches!(ctx.step.as_str(), "review" | "second-opinion")
                 && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -431,16 +439,15 @@ pub(crate) fn decide_guarded(
                         && targets.is_empty()
                         && root_workdir(&ctx.root, args)
                         && let Some(command) = args["command"].as_str()
-                        && shell::repair_git_status(command)
+                        && shell::repair_reads(command)
                         && let Ok(line) = shell::read_checked_for_step(
                             command,
                             args["workdir"].as_str(),
                             Some(&ctx.root),
                             pull_request,
                         )
-                        && line.commands.len() == 1
                         && line.targets().is_empty()
-                        && line.commands[0].runner.is_none()
+                        && line.commands.iter().all(|command| command.runner.is_none())
                     {
                         return Decision::Allow;
                     }
