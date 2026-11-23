@@ -34,12 +34,13 @@ const WAIT_LIMIT: u32 = 10;
 const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 8] = [
+pub const OPS: [&str; 9] = [
     "confirm",
     "start",
     "next",
     "done",
     "answer",
+    "approve",
     "status",
     "why",
     "tool-before",
@@ -305,6 +306,9 @@ impl Engine {
         }
         if phased {
             announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+        } else if op == "approve" {
+            // Team review and a signing key can both need time to respond.
+            announce(ReplyBudget::Work(HOST_REPLY_LIMIT));
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
@@ -348,6 +352,35 @@ impl Engine {
         }
         let st = self.locate(&repo, obj)?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        if op == "approve" {
+            if self.eval.is_some() || st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            let (Some(question), Some(reply)) = (
+                obj.get("question")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty()),
+                obj.get("reply")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty()),
+            ) else {
+                return Err(bad_request(
+                    "approve needs a `question` and a nonempty `reply`.",
+                    "Pass the open approval id and the owner's words verbatim.",
+                ));
+            };
+            let commit = crate::approve::approve_relayed(
+                &repo,
+                &st.run,
+                &session,
+                question,
+                reply,
+                &self.table,
+            )?;
+            return Ok(
+                json!({"ok":true,"run":st.run,"commit":commit,"text":"The core signed the plan approval. Call adlc_next with action done."}),
+            );
+        }
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
@@ -717,14 +750,14 @@ impl Engine {
                     && approval_page(run, repo, Some("plan-approval")).is_none()
                     && open_covered_plan(run, repo).is_some()
             }) {
-                let mut reason = "A plan approval is signed only from the harness `question` prompt, not from a rendered page.".to_string();
+                let mut reason = "This rendered page is not the core's approval page, so it cannot sign the plan.".to_string();
                 if governing.len() > 1 {
                     reason = format!("Run {}: {reason}", run.run);
                 }
                 let next = if run.capabilities.get("approvalPrompt") == Some(&true) {
                     "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
                 } else {
-                    "Ask the person to run `adlc-next approve` in a terminal."
+                    "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the current question id and their words in reply."
                 };
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
@@ -2272,7 +2305,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                "A typed approve signs nothing. Tell the owner, then call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
+                "Call adlc_next with action approve, the current approval id as question and the owner's words verbatim as reply.",
             ));
         }
         if st

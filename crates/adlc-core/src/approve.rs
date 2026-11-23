@@ -29,13 +29,19 @@ pub enum Source<'a> {
         words: &'a str,
         judge: Option<&'a str>,
     },
+    AgentRelayed {
+        question: &'a str,
+        words: &'a str,
+        session: &'a str,
+        table: &'a crate::steps::StepTable,
+    },
 }
 
 impl Source<'_> {
     fn signed(self) -> ApprovalSource {
         match self {
             Self::Terminal => ApprovalSource::Terminal,
-            Self::Chat | Self::ChatTyped { .. } => ApprovalSource::Chat,
+            Self::Chat | Self::ChatTyped { .. } | Self::AgentRelayed { .. } => ApprovalSource::Chat,
         }
     }
 }
@@ -193,7 +199,7 @@ pub(crate) fn page_args(
         return Err(Refusal::new(
             "approval-page-content",
             "The plan cannot be shown safely on a page.",
-            "Use the approval question or a terminal.",
+            "Show the current approval request in chat and relay the owner's approval with the approve action.",
         ));
     }
     Ok(page)
@@ -216,7 +222,7 @@ fn again(source: Source<'_>) -> &'static str {
     match source.signed() {
         ApprovalSource::Terminal => "run adlc-next approve again",
         ApprovalSource::Chat => {
-            "call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal"
+            "show the current approval request and relay the owner's approval with the approve action"
         }
     }
 }
@@ -236,7 +242,39 @@ fn prompt_mismatch() -> Refusal {
     Refusal::new(
         "approval-prompt-mismatch",
         "The chat prompt did not show the core's plan text, so the plan was not signed.",
-        "Call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run adlc-next approve in a terminal.",
+        "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
+    )
+}
+
+/// Record the owner's words relayed by the session that holds the run or its ancestor.
+pub(crate) fn approve_relayed(
+    repo: &Repo,
+    run: &str,
+    session: &str,
+    question: &str,
+    reply: &str,
+    table: &crate::steps::StepTable,
+) -> Result<String, Refusal> {
+    struct Relay;
+    impl Confirm for Relay {
+        fn confirm(&mut self, _text: &str, _digest: &str) -> bool {
+            true
+        }
+    }
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
+    let cleaned = clean_chat_text(&adlc_evidence::scrub_wrapped(reply, &known), &known);
+    let words = chat_quote(&cleaned);
+    approve_from(
+        repo,
+        run,
+        Source::AgentRelayed {
+            question,
+            words: &words,
+            session,
+            table,
+        },
+        &mut Relay,
     )
 }
 
@@ -271,6 +309,7 @@ fn approve_person(
     let dir = state::run_dir(&repo.common_dir, run);
     let covered = planning::covered_plan(&repo.top, run)?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
+    check_relay(repo, &st, &id, source)?;
     if st.status != RunStatus::Open || !st.questions.iter().any(|q| q.id == id) {
         return Err(no_open_approval(source));
     }
@@ -338,12 +377,19 @@ fn approve_person(
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let mut event = json!({"ts": ts, "event": "plan-approved", "source": source.signed().as_str(), "commit": commit, "digest": digest});
-    if let Source::ChatTyped { words, judge } = source {
-        event["source"] = json!("chat-typed");
-        event["words"] = json!(words);
-        if let Some(model) = judge {
-            event["judge"] = json!(model);
+    match source {
+        Source::ChatTyped { words, judge } => {
+            event["source"] = json!("chat-typed");
+            event["words"] = json!(words);
+            if let Some(model) = judge {
+                event["judge"] = json!(model);
+            }
         }
+        Source::AgentRelayed { words, .. } => {
+            event["source"] = json!("agent-relayed");
+            event["words"] = json!(words);
+        }
+        _ => {}
     }
     state::append_log(&dir, &event).map_err(|_| {
         Refusal::new(
@@ -400,6 +446,52 @@ fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
     }
 }
 
+fn check_relay(
+    repo: &Repo,
+    st: &state::RunState,
+    current_id: &str,
+    source: Source<'_>,
+) -> Result<(), Refusal> {
+    let Source::AgentRelayed {
+        question,
+        session,
+        table,
+        ..
+    } = source
+    else {
+        return Ok(());
+    };
+    crate::eval::check_run(None, repo, st)?;
+    if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+        return Err(Refusal::new(
+            "approval-session-changed",
+            "This chat does not hold the run, so nothing was signed.",
+            "Relay the owner's approval from the chat that holds the run.",
+        ));
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    table.check_binding(&dir)?;
+    crate::signals::check_state(&repo.top, &dir, st, table)?;
+    crate::signals::check_existing_work(&repo.top, &dir, st)?;
+    crate::existing_work::local::check_moved(repo, st)?;
+    let steps = crate::signals::ids(&dir, table)?;
+    if st.status != RunStatus::Open
+        || steps.get(st.open).map(String::as_str) != Some("plan-approval")
+    {
+        return Err(no_open_approval(source));
+    }
+    if question != current_id {
+        return Err(Refusal::new(
+            "stale-approval",
+            format!(
+                "The approval id is stale, so nothing was signed. The current approval id is `{current_id}`."
+            ),
+            "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words for the current question.",
+        ));
+    }
+    Ok(())
+}
+
 fn recheck_open(
     repo: &Repo,
     st: &state::RunState,
@@ -409,6 +501,11 @@ fn recheck_open(
 ) -> Result<Covered, Refusal> {
     if st.eval {
         return Err(eval_refusal());
+    }
+    if matches!(source, Source::AgentRelayed { .. }) {
+        let current = planning::covered_plan(&repo.top, &st.run)?;
+        let current_id = format!("approval-{}", &current.hash()[7..19]);
+        check_relay(repo, st, &current_id, source)?;
     }
     let changed = || {
         Refusal::new(
@@ -502,7 +599,7 @@ impl Confirm for ChatConfirm<'_> {
                     return Err(Refusal::new(
                         "approval-page-ambiguous",
                         "The page may also match an older plan, so nothing was signed.",
-                        "Use the question prompt or a terminal.",
+                        "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
                     ));
                 }
             }
@@ -771,7 +868,7 @@ fn chat_question(
         return json!({"ok": true, "text": null});
     }
     let Some(session) = request["session"].as_str().filter(|s| !s.trim().is_empty()) else {
-        return refuse("The approval prompt came without a session id, so nothing was signed. Ask the owner to run adlc-next approve in a terminal.".into());
+        return refuse("The approval prompt came without a session id, so nothing was signed. Call next from the chat that holds the run to show the current approval request.".into());
     };
     let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
         return refuse(
@@ -784,7 +881,7 @@ fn chat_question(
     }
     if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
         return refuse(format!(
-            "This chat does not hold run {}, so nothing was signed. Show the approval prompt in the chat that holds the run, or ask the owner to run adlc-next approve in a terminal.",
+            "This chat does not hold run {}, so nothing was signed. Show the current approval request in the chat that holds the run.",
             st.run
         ));
     }
@@ -802,7 +899,7 @@ fn chat_question(
     }
     let malformed = |problem: &str| {
         text(format!(
-            "The approval prompt came back with {problem}, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask the owner to run `adlc-next approve` in their terminal.",
+            "The approval prompt came back with {problem}, so nothing was signed. For question {}, show the current approval request again. If the owner approves in chat, relay their words with the approve action.",
             approval.id
         ))
     };
@@ -838,7 +935,7 @@ fn chat_question(
     }
     if answer.trim().is_empty() {
         return text(format!(
-            "The owner stopped the approval prompt, so nothing was signed. For question {}, call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal.",
+            "The owner stopped the approval prompt, so nothing was signed. Show the current approval request for question {} again.",
             approval.id
         ));
     }
@@ -877,8 +974,8 @@ fn chat_question(
         // The shown body is not an injective rendering of the covered bytes.
         match approval::any_other_request(&dir, &approval.id, |old| shown.contains(&prompt_body(old))) {
             Ok(false) => {}
-            Ok(true) => return refuse("This prompt also matches an older covered plan, so nothing was signed. Ask the owner to run `adlc-next approve` in their terminal.".into()),
-            Err(_) => return refuse("The core could not check whether this prompt matches an older plan, so nothing was signed. Ask the owner to run `adlc-next approve` in their terminal.".into()),
+            Ok(true) => return refuse("This prompt also matches an older covered plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
+            Err(_) => return refuse("The core could not check whether this prompt matches an older plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
         }
         confirm.bound_digest = Some(digest);
         if page.is_some() || !matches!(word.as_str(), "approve" | "approved") {
@@ -930,14 +1027,8 @@ fn chat_question(
             reply
         }
         Err(refusal) => refuse(format!(
-            "The core did not sign the plan: {} {}{}",
-            refusal.message,
-            refusal.next,
-            if refusal.code == "signing" {
-                " If the signing key asks for a passphrase in a terminal, ask the owner to run adlc-next approve there."
-            } else {
-                ""
-            }
+            "The core did not sign the plan: {} {}",
+            refusal.message, refusal.next
         )),
     }
 }

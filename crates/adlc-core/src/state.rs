@@ -473,7 +473,7 @@ pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
         std::fs::TryLockError::WouldBlock => Refusal::new(
             "run-busy",
             "another adlc-next operation is running on this run; retry when it finishes",
-            "Wait for the running operation to finish, then run adlc-next approve again.",
+            "Wait for the running operation to finish, then retry the approval.",
         ),
         std::fs::TryLockError::Error(error) => lock_error(dir, error),
     })?;

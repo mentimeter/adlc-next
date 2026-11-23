@@ -18,7 +18,6 @@ use std::{collections::BTreeMap, path::Path};
 
 const FILE: &str = "plan-review.json";
 const SCHEMA: &str = "adlc.plan-review/1";
-const SKIP: &str = "adlc-next approve --without-team-review";
 const INTERRUPTED: &str = "Opening team review was interrupted; check GitHub for a partial result.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -125,13 +124,9 @@ impl Review {
             (None, _) => format!("Team review is not open on GitHub.{detail}"),
         };
         let next = if self.state == State::Failed {
-            format!(
-                "Call next to see the recorded failure again. Ask the owner with the `confirm` action `skip-team-review`, or run `{SKIP}` in a terminal."
-            )
+            "Call next to see the recorded failure again. To continue without team review, ask the owner with the `confirm` action `skip-team-review`."
         } else {
-            format!(
-                "Call next to check again. Ask the owner with the `confirm` action `skip-team-review`, or run `{SKIP}` in a terminal."
-            )
+            "Call next to check again. To continue without team review, ask the owner with the `confirm` action `skip-team-review`."
         };
         Refusal::new("team-review-pending", message, next)
     }
