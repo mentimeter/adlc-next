@@ -1293,6 +1293,7 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
+    away_off()?;
     let requester = pending["session"]
         .as_str()
         .ok_or_else(|| io_error("missing session"))?;
@@ -1307,9 +1308,9 @@ fn resume_run(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Ref
         ));
     }
     check_generation(repo, pending)?;
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":requester,"by":answerer})).map_err(io_error)?;
     st.blocked_adoptions.remove(requester);
     state::save_atomic(&dir, &st).map_err(io_error)?;
-    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"session-resume-confirmed","session":requester,"by":answerer})).map_err(io_error)?;
     Ok(json!({"ok":true,"run":run}))
 }
 

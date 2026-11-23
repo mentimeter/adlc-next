@@ -4759,10 +4759,12 @@ differs from the run's request after trimming, the core records a block for that
 exact text comparison, not a judgment of the requests' meaning.
 
 - The refusal asks the owner whether to resume the existing run, not the agent to call `next`.
-- Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from that session or its recorded descendants
-  refuse `resume-confirmation-required`. They do not change the holder, title or run progress.
+- Until the owner confirms the resume (§7.2), `next`, `done` and `answer` from a session whose recorded ancestry
+  intersects the blocked session's ancestry refuse `resume-confirmation-required`. They do not change the holder,
+  title or run progress. A sibling must ask in the session whose start was refused.
 - The block survives a core restart. It belongs only to that run. A same-text request, a holder or a session in the
   run's tree creates no new block. An existing block still applies.
+- Eval runs do not create a block. Their process-owned policy cannot use chat confirmation.
 
 - The guard checks every distinct open run that any session in the caller's whole parent chain belongs to.
 - All those runs must allow the call. The first denial supplies the reason and the next action.

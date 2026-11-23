@@ -1422,6 +1422,37 @@ fn blocked_session_descendants_cannot_adopt_but_holder_can_continue() {
 }
 
 #[test]
+fn sibling_cannot_adopt_through_a_blocked_sessions_parent() {
+    let mut model = Model::new("lifecycle-blocked-sibling");
+    start(&mut model);
+    for session in ["s-2", "sibling"] {
+        let reply = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":"other-root","tool":"read","args":{}}),
+        ));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let next = model.one(Call::send_with("next", json!({"session":"sibling"})));
+    assert_refusal(&next, "resume-confirmation-required");
+    assert!(
+        next["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("session whose start was refused"),
+        "{next}"
+    );
+    let guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"s-2","parentSession":"other-root","tool":"bash","args":{"command":"git fetch"}}),
+    ));
+    assert_eq!(guard["decision"], "allow", "{guard}");
+}
+
+#[test]
 fn done_before_write_is_not_ready_then_accepted() {
     let mut model = Model::new("lifecycle-not-ready");
     let run = start(&mut model);

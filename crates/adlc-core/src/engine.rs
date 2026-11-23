@@ -394,11 +394,11 @@ impl Engine {
             return Err(Refusal::new(
                 "resume-confirmation-required",
                 format!(
-                    "This session tried to start different work while run {} was open.",
+                    "A session in this session tree tried to start different work while run {} was open.",
                     st.run
                 ),
                 format!(
-                    "Ask the owner whether to resume {} here. If they want to, call confirm with kind `resume-run`, params containing that run id, and a reason.",
+                    "Ask the owner in the session whose start was refused whether to resume {}. If they want to, request confirm there with kind `resume-run`, params containing that run id, and a reason.",
                     st.run
                 ),
             ));
@@ -1017,7 +1017,8 @@ impl Engine {
                 .is_some_and(|text| text.trim() != open.request.trim());
             let outside = !open.includes_session(&repo.common_dir, session)
                 && !open.has_recorded_ancestor(&repo.common_dir, session);
-            if open.status == RunStatus::Open && different && outside {
+            if open.status == RunStatus::Open && different && outside && !open.eval {
+                crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
                 open.blocked_adoptions.insert(session.to_owned());
                 state::save_atomic(&dir, &open).map_err(|error| state_io(&dir, &error))?;
                 return Err(Refusal::new(

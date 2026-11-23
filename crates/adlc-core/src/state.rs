@@ -329,9 +329,10 @@ impl RunState {
     }
 
     pub(crate) fn adoption_blocked(&self, common_dir: &Path, session: &str) -> bool {
-        session_chain(common_dir, session)
+        let caller = session_chain(common_dir, session);
+        self.blocked_adoptions
             .iter()
-            .any(|member| self.blocked_adoptions.contains(member))
+            .any(|blocked| !caller.is_disjoint(&session_chain(common_dir, blocked)))
     }
 
     /// The guard supplies a cached parent reader shared by all runs and members.

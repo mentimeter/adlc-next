@@ -163,6 +163,40 @@ fn blocked_resume_rejects_a_stale_page_and_keeps_the_block() {
 }
 
 #[test]
+fn resume_log_failure_keeps_the_session_blocked() {
+    let mut model = Model::new("owner-confirm-resume-log-failure").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix a chart"}),
+    ));
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
+    ));
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let log = dir.join("log.jsonl");
+    let saved = dir.join("saved-log");
+    std::fs::rename(&log, &saved).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let result = page_from(
+        &model,
+        "s-2",
+        &prompt["confirmPage"],
+        "Yes, resume this run",
+    );
+    assert_eq!(result["ok"], false, "{result}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&saved, &log).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_eq!(
+        next["refusal"]["code"], "resume-confirmation-required",
+        "{next}"
+    );
+}
+
+#[test]
 fn requesting_stop_only_returns_a_confirmation_prompt() {
     let mut model = Model::new("owner-confirm-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
