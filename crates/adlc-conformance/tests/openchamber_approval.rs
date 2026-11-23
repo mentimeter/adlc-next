@@ -200,6 +200,49 @@ fn native_page_and_captured_render_envelope_approve_the_plan() {
 }
 
 #[test]
+fn inline_form_and_later_page_answers_approve_the_plan() {
+    let Some(bin) = core::bin_or_skip("inline_form_and_later_page_answers_approve_the_plan") else {
+        return;
+    };
+    for later in [false, true] {
+        let repo = setup_repo();
+        let mut serve =
+            Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+        let (run, packet) = approval_packet(
+            &repo,
+            &mut serve,
+            json!({"approvalPage":true,"approvalPrompt":true}),
+        );
+        let ui = packet["approvalPage"]["parameters"]["ui"].as_str().unwrap();
+        // Shapes copied from captured OpenChamber messages, with synthetic text.
+        let mut request = if later {
+            let line = json!({"title":"Plan approval","page":ui,"summary":"Approve","data":{"button":"Approve","values":{}}});
+            json!({"session":"owner","inbox":{"type":"synthetic","delivery":"steer","payload":{
+                "text":format!("<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\n{line}\n</openchamber-page-answer>"),
+                "metadata":{"source":"openchamber-page-answer","callId":"call-1","title":"Plan approval","outcome":"answered"}}}})
+        } else {
+            json!({"session":"owner","inbox":{"type":"synthetic","delivery":"steer","payload":{
+                "text":"The user answered the UI block in your previous reply:\n- Approve",
+                "metadata":{"openchamberUiBlockAnswer":{"messageId":"msg-form","block":"block-1",
+                    "answer":{"picks":[{"button":"Approve"}],"values":{},"skipped":[]}}}}},
+                "message":{"type":"assistant","id":"msg-form","content":[{"type":"text","text":format!("Review the plan.\n\n```openui-lang\n{ui}\n```")}]}})
+        };
+        let before = cert_ref(&repo, &run);
+        let refused = chat(&bin, &repo.0, &request);
+        assert_eq!(cert_ref(&repo, &run), before, "{refused}");
+        request["nonces"] = json!([packet["forward"]]);
+        let approved = chat(&bin, &repo.0, &request);
+        assert!(
+            approved["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("wrote the signed plan-approval statement")),
+            "{approved}"
+        );
+        assert_ne!(cert_ref(&repo, &run), before, "{approved}");
+    }
+}
+
+#[test]
 fn without_render_capability_only_the_question_prompt_is_returned() {
     let Some(bin) =
         core::bin_or_skip("without_render_capability_only_the_question_prompt_is_returned")

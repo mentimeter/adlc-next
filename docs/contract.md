@@ -2233,6 +2233,23 @@ cannot use chat approval or confirmations.
 - An unrelated page signs nothing. An approval in a chat message outside the current prompt or page signs only when the
   agent relays it with `approve`.
 
+**OpenChamber answers that arrive as messages.** OpenChamber delivers two kinds of answers as a synthetic chat message,
+not as a tool result. While the harness has reported `approvalPage`, the core reads them as answers to the native
+approval form:
+
+| Answer | What the message holds | What must match |
+|---|---|---|
+| A later answer, for a page shown with `answerLater` | `metadata.source` is `openchamber-page-answer` and `metadata.outcome` is `answered`. One JSON line in the text holds `title`, `page` and `data`. | `title` is `Plan approval` and `page` is the `ui` program of the current approval page. |
+| An inline answer, for a form in the agent's reply | `metadata.openchamberUiBlockAnswer` holds `messageId` and `answer` with `picks`, `values` and `skipped`. | The answered assistant message holds exactly one `openui-lang` form, and it is the `ui` program of the current approval page. The answer has one pick without a value, no values and nothing skipped. |
+
+- The adapter forwards the message and, for an inline answer, the answered message to `approve --chat`. It shows the
+  returned text to the agent as a synthetic message that does not start a turn.
+- The core then applies every page rule above, including the nonce.
+- Any other message is not an answer and returns `null`. An answer to a form that is shaped as the approval form but
+  shows another plan signs nothing.
+- Confirmation pages accept only their completed render-tool result. A later answer holds the page's text, not its
+  HTML, so the core cannot match it to the exact page.
+
 #### Dashboard
 
 `adlc-next dashboard` lists local runs. Its short form is `dash`. It covers the registered repositories and the
@@ -5056,6 +5073,8 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - In OpenCode 2.3.0, a plugin cannot create a form. Auto-accept modes can answer a permission request. So the
   adapter uses the built-in `question` tool.
 - The client shows the session as waiting for that form.
+- The adapter also forwards each synthetic message with metadata to `approve --chat`, with the answered message when
+  the metadata names one. See "OpenChamber answers that arrive as messages" in §7.1.
 
 #### How `tool-before` reads a call
 
@@ -5070,7 +5089,7 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 For governed tool calls in every step, the core makes a best-effort check. It denies:
 
 - `adlc-next approve`, including `--chat`;
-- requests that answer a harness prompt;
+- requests that answer a harness prompt, including requests that post a synthetic session message;
 - git commands that write `refs/adlc/` or sign statement commits. These are `commit-tree`, `update-ref`,
   `symbolic-ref`, `fast-import` and `receive-pack`. They also include push, fetch, pull and send-pack refspecs that
   write `refs/adlc/`, glob destinations included;
