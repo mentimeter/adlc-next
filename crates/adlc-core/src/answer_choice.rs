@@ -1,8 +1,10 @@
 //! Reads an owner's reply to a question with options (contract 7.2).
 //!
 //! A reply picks an option by its text, or, for planner questions, by its
-//! number counted from 1 in the packet's order. Anything less clear is refused
-//! so the agent asks again instead of choosing for the owner.
+//! number counted from 1 in the packet's order. A planner question also takes
+//! any other non-empty text: the agent submits what the owner means, and the
+//! planner applies it. Core questions keep their typed words, so a loose reply
+//! never retries, stops or approves.
 
 use crate::{refusal::Refusal, state::Question};
 
@@ -80,6 +82,17 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
             }
             None => {}
         }
+        if reply.is_empty() {
+            return Err(Refusal::new(
+                "not-an-answer",
+                format!("An empty reply does not answer {}.", question.id),
+                format!(
+                    "Ask the owner about {} again. The question stays open.",
+                    question.id
+                ),
+            ));
+        }
+        return Ok(as_written);
     }
     let word = reply
         .trim_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
@@ -94,15 +107,20 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
         "not-an-answer",
         format!("`{reply}` is not one of the options."),
         format!(
-            "Reply to what the owner wrote first, then ask again; the reply must be one of: {}{}. The question stays open.",
-            options.join(", "),
-            if is_planner_question(&question.id) {
-                ", or an option's number counted from 1"
-            } else {
-                ""
-            }
+            "Reply to what the owner wrote first, then ask again; the reply must be one of: {}. The question stays open.",
+            options.join(", ")
         ),
     ))
+}
+
+/// The owner's own words to keep beside the answer. The agent's `reply` wins
+/// over a number's reply. Words equal to the recorded answer add nothing.
+pub(crate) fn owner_reply(chosen: &Chosen, words: Option<&str>) -> Option<String> {
+    match words.filter(|words| !words.trim().is_empty()) {
+        Some(words) if words != chosen.text => Some(words.to_string()),
+        Some(_) => None,
+        None => chosen.reply.clone(),
+    }
 }
 
 fn pick(question: &Question, reply: &str, text: &str, n: usize) -> Result<Chosen, Refusal> {
@@ -320,14 +338,35 @@ mod tests {
     }
 
     #[test]
-    fn a_list_with_other_words_is_not_a_selection() {
+    fn a_list_with_other_words_is_kept_as_written() {
         for reply in [
             "D1 2 unless it is slow",
             "D1 2, D2 maybe",
             "I like D1 2",
             "D12",
         ] {
-            assert_eq!(code("D1", &["A", "B"], reply), "not-an-answer", "{reply}");
+            assert_eq!(
+                chosen("D1", &["A", "B"], reply),
+                Chosen {
+                    text: reply.into(),
+                    reply: None
+                },
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn loose_words_answer_a_planner_question() {
+        for reply in ["3a", "many rows, plus e/E keys", "let's do it!"] {
+            assert_eq!(chosen("D3", &["One", "Many"], reply).text, reply);
+        }
+    }
+
+    #[test]
+    fn an_empty_reply_is_refused() {
+        for reply in ["", "  ", "\n"] {
+            assert_eq!(code("D1", &["A", "B"], reply), "not-an-answer", "{reply:?}");
         }
     }
 
@@ -349,14 +388,21 @@ mod tests {
     }
 
     #[test]
-    fn agreement_without_an_option_is_unclear() {
+    fn agreement_answers_a_planner_question_as_written() {
         for reply in ["yes", "Yes.", "ok", "sounds good!", "no", "both"] {
-            let error = resolve(&question("D1", &["CSV", "TSV"]), reply).unwrap_err();
+            assert_eq!(chosen("D1", &["CSV", "TSV"], reply).text, reply);
+        }
+    }
+
+    #[test]
+    fn agreement_without_an_option_is_unclear_for_core_questions() {
+        for reply in ["yes", "Yes.", "ok", "sounds good!", "no", "both"] {
+            let error = resolve(&question("handover-plan", &["retry", "stop"]), reply).unwrap_err();
             assert_eq!(error.code, "unclear-answer", "{reply}");
-            assert!(error.next.contains("1. CSV, 2. TSV"), "{}", error.next);
+            assert!(error.next.contains("1. retry, 2. stop"), "{}", error.next);
         }
         // An option named yes is still an option.
-        assert_eq!(chosen("D1", &["Yes", "No"], "yes").text, "yes");
+        assert_eq!(chosen("not-run-review", &["Yes", "No"], "yes").text, "yes");
     }
 
     #[test]
@@ -373,6 +419,25 @@ mod tests {
             code("approval-0123456789ab", &["approve", "change"], "1"),
             "not-an-answer"
         );
+        assert_eq!(
+            code("handover-plan", &["retry", "stop"], "retry it twice"),
+            "not-an-answer"
+        );
+    }
+
+    #[test]
+    fn the_owner_words_are_kept_beside_the_answer() {
+        let option = chosen("D3", &["One", "Many"], "Many");
+        assert_eq!(
+            owner_reply(&option, Some("many, plus e/E keys")).as_deref(),
+            Some("many, plus e/E keys")
+        );
+        assert_eq!(owner_reply(&option, Some("Many")), None);
+        assert_eq!(owner_reply(&option, Some("  ")), None);
+        assert_eq!(owner_reply(&option, None), None);
+        let numbered = chosen("D3", &["One", "Many"], "2");
+        assert_eq!(owner_reply(&numbered, None).as_deref(), Some("2"));
+        assert_eq!(owner_reply(&numbered, Some("3a")).as_deref(), Some("3a"));
     }
 
     #[test]

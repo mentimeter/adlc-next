@@ -525,11 +525,20 @@ fn numbered_and_unclear_answers_contract() {
             json!({"question":question,"text":text}),
         )
     };
-    let unclear = answer(&mut serve, &mut id, "D2", "yes");
+    let unclear = answer(&mut serve, &mut id, "D2", "D2 1, D2 2");
     assert_eq!(unclear["refusal"]["code"], "unclear-answer", "{unclear}");
+    let empty = answer(&mut serve, &mut id, "D2", " ");
+    assert_eq!(empty["refusal"]["code"], "not-an-answer", "{empty}");
     let reply = "D1 2, D2 1";
     assert_eq!(answer(&mut serve, &mut id, "D1", reply)["ok"], true);
-    assert_eq!(answer(&mut serve, &mut id, "D2", reply)["ok"], true);
+    // The agent read the owner's loose words and keeps them in reply.
+    let loose = ask(
+        &mut serve,
+        &mut id,
+        "answer",
+        json!({"question":"D2","text":"Add a header row","reply":"let's do it"}),
+    );
+    assert_eq!(loose["ok"], true, "{loose}");
     let state: Value = serde_json::from_slice(
         &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
     )
@@ -544,7 +553,7 @@ fn numbered_and_unclear_answers_contract() {
         answers,
         [
             (json!("D1"), json!("TSV"), json!(reply)),
-            (json!("D2"), json!("Add a header row"), json!(reply)),
+            (json!("D2"), json!("Add a header row"), json!("let's do it")),
         ]
     );
     let ticket: Value =

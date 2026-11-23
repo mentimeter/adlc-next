@@ -709,7 +709,7 @@ fn planning_packet_names_its_planner_and_each_question_dispatch() {
 }
 
 #[test]
-fn packet_tells_the_agent_to_number_options_and_never_choose() {
+fn packet_tells_the_agent_to_number_options_and_read_the_owner() {
     let (mut model, run) = start("planning-numbered-instruction");
     option_questions(&mut model, &run, two_formats());
     let reply = model.one(Call::send("next"));
@@ -717,8 +717,13 @@ fn packet_tells_the_agent_to_number_options_and_never_choose() {
     for part in [
         "options numbered from 1 in the packet's order",
         "`D1 2, D2 1`",
-        "once for each question it answers",
-        "Never pick an option for the owner",
+        "For each question it answers",
+        "which means the recommended answer",
+        "This holds for typed form answers too",
+        "Work out what they mean; do not ask again about an answer you can read",
+        "text set to the option they mean, byte for byte",
+        "reply set to the owner's own words",
+        "Ask again only when you cannot tell what they mean",
     ] {
         assert!(instruction.contains(part), "{part}: {instruction}");
     }
@@ -854,7 +859,7 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
             "{label}: {instruction}"
         );
         assert!(
-            instruction.contains("Submit the owner's reply word for word"),
+            instruction.contains("reply set to the owner's own words"),
             "{label}: {instruction}"
         );
         assert!(
@@ -917,19 +922,68 @@ fn one_reply_answers_each_question_it_numbers() {
 fn an_unclear_reply_keeps_the_question_open() {
     let (mut model, run) = start("planning-unclear-answer");
     option_questions(&mut model, &run, two_formats());
-    let reply = answer(&mut model, "D1", "yes");
+    let reply = answer(&mut model, "D1", "D1 1, D1 2");
     assert_refusal(&reply, "unclear-answer");
     let next = reply["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("1. CSV, 2. TSV"), "{next}");
     assert!(next.contains("Do not choose for the owner"), "{next}");
-    let reply = answer(&mut model, "D1", "D1 1, D1 2");
-    assert_refusal(&reply, "unclear-answer");
     assert_refusal(&answer(&mut model, "D1", "3"), "not-an-answer");
     assert_refusal(&answer(&mut model, "D1", "D2 1"), "not-an-answer");
+    assert_refusal(&answer(&mut model, "D1", "  "), "not-an-answer");
     assert_eq!(run_state(&model, &run)["answers"], json!([]));
     let next = model.one(Call::send("next"));
     assert_eq!(next["waitingFor"], "owner");
     assert_eq!(next["questions"][0]["id"], "D1");
+}
+
+#[test]
+fn a_loose_answer_is_recorded_with_the_owner_words() {
+    let (mut model, run) = start("planning-loose-answer");
+    option_questions(&mut model, &run, two_formats());
+    // The agent read the owner's words as an option with an addition.
+    let reply = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV, with a byte-order mark","reply":"tab one, plus a BOM"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    // Agreement the agent read as the recommended option.
+    let reply = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D2","text":"Add a header row","reply":"let's do it!"}),
+    ));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV, with a byte-order mark");
+    assert_eq!(state["answers"][0]["reply"], "tab one, plus a BOM");
+    assert_eq!(state["answers"][1]["text"], "Add a header row");
+    assert_eq!(state["answers"][1]["reply"], "let's do it!");
+    let decisions = &ticket(&model, &run)["decisions"];
+    assert_eq!(decisions[0]["answer"], "TSV, with a byte-order mark");
+    assert_eq!(decisions[1]["answer"], "Add a header row");
+}
+
+#[test]
+fn loose_words_from_the_owner_answer_a_planner_question() {
+    let (mut model, run) = start("planning-loose-words");
+    option_questions(&mut model, &run, two_formats());
+    assert_eq!(answer(&mut model, "D1", "3a")["ok"], true);
+    assert_eq!(answer(&mut model, "D2", "yes")["ok"], true);
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "3a");
+    assert_eq!(state["answers"][1]["text"], "yes");
+    assert!(state["answers"][0].get("reply").is_none(), "{state}");
+}
+
+#[test]
+fn answer_refuses_a_reply_that_is_not_a_string() {
+    let (mut model, run) = start("planning-reply-type");
+    option_questions(&mut model, &run, two_formats());
+    let reply = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV","reply":["tab"]}),
+    ));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(run_state(&model, &run)["answers"], json!([]));
 }
 
 #[test]
@@ -968,6 +1022,15 @@ fn a_number_never_answers_a_handover_or_an_approval() {
             "not-an-answer",
         );
     }
+    // Loose words never retry or stop a run.
+    assert_refusal(
+        &answer(&mut model, "handover-plan", "yes"),
+        "unclear-answer",
+    );
+    assert_refusal(
+        &answer(&mut model, "handover-plan", "retry it later"),
+        "not-an-answer",
+    );
     let status = model.one(Call::send("status"));
     assert_eq!(status["step"], "plan", "{status}");
     assert_eq!(status["finished"], false, "{status}");
@@ -1065,7 +1128,7 @@ fn enabling_away_later_counts_from_the_original_asked_time() {
 }
 
 #[test]
-fn a_late_answer_must_match_the_original_options() {
+fn a_late_numbered_answer_counts_in_the_original_options() {
     let mut model = Model::builtin("away-original-options").with_personal_settings();
     model.replay(vec![Call::write(
         ".git/personal/settings.json",
@@ -1085,17 +1148,19 @@ fn a_late_answer_must_match_the_original_options() {
     model.one(Call::send("next"));
     let before = run_state(&model, run);
     let ticket_before = ticket(&model, run);
-    // Changing questions.json later cannot widen the options the owner was shown.
+    // Changing questions.json later cannot change the options the owner was shown:
+    // a number counts in the original list.
     write(
         &mut model,
         run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":["JSON","CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
-    assert_refusal(&answer(&mut model, "D1", "JSON"), "not-an-answer");
+    assert_refusal(&answer(&mut model, "D1", "3"), "not-an-answer");
+    assert_refusal(&answer(&mut model, "D1", ""), "not-an-answer");
     assert_eq!(run_state(&model, run), before);
     assert_eq!(ticket(&model, run), ticket_before);
-    assert_eq!(answer(&mut model, "D1", "TSV")["ok"], true);
+    assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
     assert_eq!(ticket(&model, run)["decisions"][0]["answer"], "TSV");
 }
 

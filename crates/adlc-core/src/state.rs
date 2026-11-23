@@ -44,10 +44,10 @@ pub struct Question {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
     pub question: String,
-    /// The answer as recorded in the ticket: the owner's text, or the option
-    /// their numbered reply picked (contract 7.2).
+    /// The answer as recorded in the ticket: the text submitted, or the option
+    /// a numbered reply picked (contract 7.2).
     pub text: String,
-    /// The owner's own words, when a number picked the option.
+    /// The owner's own words, when they differ from the recorded answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
     #[serde(default)]

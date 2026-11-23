@@ -240,6 +240,7 @@ impl Engine {
         repo: &Repo,
         id: &str,
         text: &str,
+        owner_words: Option<&str>,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
@@ -265,7 +266,13 @@ impl Engine {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut pending = st.clone();
-        let packet = match self.replace_away_answer_pending(&mut pending, repo, id, text) {
+        let packet = match self.replace_away_answer_pending(
+            &mut pending,
+            repo,
+            id,
+            text,
+            owner_words,
+        ) {
             Ok(packet) => packet,
             Err(error) => {
                 // Restore only files this request changed, under the run lock.
@@ -294,6 +301,7 @@ impl Engine {
         repo: &Repo,
         id: &str,
         text: &str,
+        owner_words: Option<&str>,
     ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         let step = self.open_step(st, repo).map(|s| s.id);
@@ -346,7 +354,7 @@ impl Engine {
             .find(|a| a.question == id && a.by == AnswerBy::Away)
             .unwrap();
         answer.text = text.into();
-        answer.reply = chosen.reply.clone();
+        answer.reply = crate::answer_choice::owner_reply(&chosen, owner_words);
         answer.by = AnswerBy::Owner;
         answer.at = now_millis();
         if st.questions.is_empty() {
