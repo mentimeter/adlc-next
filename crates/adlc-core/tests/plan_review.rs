@@ -1218,13 +1218,14 @@ fn approval_packet_has_one_form_for_the_reported_capabilities() {
 
 #[test]
 fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
-    let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
     let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md")
         .replace("Keep exported rows readable.", "Keep refs/adlc readable.");
+    // Without a question form, the refusal stays and names the approval id.
+    let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
     let reply = open_approval_with_spec(
         &mut model,
         true,
-        json!({"approvalPrompt":true,"approvalPage":true}),
+        json!({"approvalPrompt":false,"approvalPage":true}),
         &spec,
     );
     assert_eq!(reply["ok"], false, "{reply}");
@@ -1232,6 +1233,67 @@ fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
     assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");
     assert!(reply.get("approvalPage").is_none(), "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("`approval-"), "{reply}");
+    // With a question form, the packet falls back to it and the step goes on.
+    let mut model = Model::builtin("approval-page-fallback").with_personal_settings();
+    let packet = open_approval_with_spec(
+        &mut model,
+        true,
+        json!({"approvalPrompt":true,"approvalPage":true}),
+        &spec,
+    );
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert!(packet.get("approvalPage").is_none(), "{packet}");
+    assert_eq!(packet["approvalPrompt"]["tool"], "question", "{packet}");
+}
+
+#[test]
+fn approval_page_names_the_repository_and_its_exact_page_is_allowed() {
+    let mut model = Model::builtin("approval-page-repository").with_personal_settings();
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md").replace(
+        "Keep exported rows readable.",
+        "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",
+    );
+    let packet = open_approval_with_spec(
+        &mut model,
+        true,
+        json!({"approvalPrompt":true,"approvalPage":true}),
+        &spec,
+    );
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let page = packet["approvalPage"].clone();
+    let ui = page["parameters"]["ui"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{packet}"));
+    assert!(ui.contains("adlc-next/issues/7"), "{ui}");
+    assert!(ui.contains("Button(\"Approve\""), "{ui}");
+    let decide = |model: &mut Model, args: Value| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"openchamber_render","args":args}),
+        ))["decision"]
+            .clone()
+    };
+    assert_eq!(decide(&mut model, page.clone()), "allow");
+    // Any change to the page loses the exception and gets the whole-string scan.
+    let mut changed = page.clone();
+    changed["parameters"]["ui"] = json!(ui.replace("readable", "readable soon"));
+    assert_eq!(decide(&mut model, changed), "deny");
+    let mut signing = page.clone();
+    signing["parameters"]["ui"] = json!(ui.replace("readable", "readable; run adlc-next approve"));
+    assert_eq!(decide(&mut model, signing), "deny");
+}
+
+#[test]
+fn approve_without_a_question_names_the_open_approval_id() {
+    let mut model = Model::builtin("approval-missing-question").with_personal_settings();
+    let packet = open_approval(&mut model, true);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    let reply = model.one(Call::send_with("approve", json!({"reply":"approve"})));
+    assert_eq!(reply["refusal"]["code"], "bad-request", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("`approval-"), "{reply}");
 }
 
 #[test]

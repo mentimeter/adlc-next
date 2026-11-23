@@ -1886,6 +1886,15 @@ fn eval_denial(next: &str) -> Decision {
     )
 }
 
+/// Whether text that the core puts on its own page holds a signing marker or a
+/// reserved signing command on any one line. The render scan reads each argument
+/// string whole, so the core's `Approve` button and a link that names `adlc-next`
+/// match together. This check reads only the text, line by line.
+pub fn page_text_has_signing(text: &str) -> bool {
+    text.lines()
+        .any(|line| shell::signing_markers(line) || shell::reserved_signing(line))
+}
+
 /// Whether the renderer asks someone to answer.
 pub fn rendered_page_asks_for_answer(tool: &str, args: &Value) -> bool {
     crate::tools::is_render_tool(tool)
