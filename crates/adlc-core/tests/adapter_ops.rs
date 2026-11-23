@@ -1555,6 +1555,23 @@ fn nudge_handover_excludes_changed_fingerprint() {
 }
 
 #[test]
+fn turn_ended_counts_each_identity_once() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let report = |id| ask(&e, "s-1", "turn-ended", json!({"turnId":id}));
+    assert!(report("event-a")["nudge"].is_string());
+    for _ in 0..3 {
+        assert!(report("event-a")["nudge"].is_null());
+    }
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    assert!(report("event-b")["nudge"].is_string());
+    assert!(report("event-a")["nudge"].is_null());
+    let state = nudge_state(&repo, &run).1;
+    assert_eq!(state.nudges.get("plan"), Some(&2));
+    assert!(state.questions.is_empty());
+}
+
+#[test]
 fn turn_ended_nudges_only_the_owner() {
     let (_, e) = engine();
     let started = started(&e);
