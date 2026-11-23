@@ -2780,12 +2780,14 @@ refusal and cleanup.
 | Frame | Sent when | Limit sent | Git child stopped at |
 |---|---|---|---|
 | Discovery and preflight | Always, first | 20 s | 15 s |
+| Wait for another start | When the branch start lock is busy | 1,640 s | 1,635 s |
+| Git reads after the wait | After the lock is acquired | 20 s | 15 s |
 | Issue | Only when `start` fetches a named issue, before `gh` | 25 s | 20 s |
 | Git reads after the issue | Only when `start` fetches a named issue | 20 s | 15 s |
 | Judge | Only when a judge runs | Judge window plus 10 s | Judge window plus 5 s |
 | Git reads after a relation judgment | Only after that judgment | 20 s | 15 s |
 
-- Reads disable optional Git locks.
+- Reads disable optional Git locks. The Git deadline does not interrupt a wait for the branch start lock.
 - A timeout refuses `start-git-timeout`. The refusal names the step and the limit. It asks for `git status` and
   another `start`.
 - After a timeout, the core removes the new run folder, the state and new local evidence refs. The failed-start
@@ -3131,12 +3133,13 @@ pending answer.
 - Each question has a new id, so an old answer cannot settle a later question.
 - In eval mode, an unclear relation refuses without asking a person.
 
-Starts and answers to this question use one branch-specific lock through run creation. A concurrent start refuses
-`start-busy` instead of creating another open run. On a qualifying branch, a nonblank request outside eval keeps a
-pending question before that refusal. The session must settle it before resuming a run.
+Starts and answers to this question use one branch-specific lock through run creation. A concurrent start waits for
+the first start, then checks the branch and follows the open-run rules. It does not wait for an operation on an already
+open run.
 
 A recorded child of a session with a pending question cannot resume a run or answer that question. It returns to the
-session that holds the question. Calls admitted before the question was saved are not covered by this rule.
+session that holds the question. A direct holder can still name an independent run explicitly; the normal run policy
+still applies. Calls admitted before the question or parent link was saved are not covered by this rule.
 
 `start <request>` falls back to a normal run for any of these entry results:
 

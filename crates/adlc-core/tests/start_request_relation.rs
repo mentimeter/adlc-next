@@ -683,14 +683,30 @@ fn a_dirty_tree_while_the_question_is_pending_never_starts_a_run() {
     }
 }
 
-#[test]
-fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
+fn concurrent_starts_wait_for_judge(
+    label: &str,
+    second_session: &'static str,
+    second_request: &'static str,
+) {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{Ipv4Addr, TcpListener},
         sync::mpsc,
         thread,
     };
+
+    fn assert_no_pending_questions(dir: &Path) {
+        if !dir.exists() {
+            return;
+        }
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            assert_ne!(entry.file_name(), "pending.json", "{:?}", entry.path());
+            if entry.file_type().unwrap().is_dir() {
+                assert_no_pending_questions(&entry.path());
+            }
+        }
+    }
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -742,7 +758,7 @@ fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
         ).unwrap();
     });
 
-    let mut f = Fixture::new("relation-start-lock");
+    let mut f = Fixture::new(label);
     // This fixed table avoids a separate signal judge after the relation judge.
     f.restart(&[("ADLC_NEXT_STEP_TABLE", "planning")]);
     let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
@@ -770,56 +786,106 @@ fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
     assert!(sent["questions"]["related"].is_object(), "{sent}");
     assert!(sent["questions"]["unrelated"].is_object(), "{sent}");
     f.assert_no_run();
-    let second = f.ask_from(
-        "second-session",
-        "start",
-        json!({"request":"Check these commits"}),
-    );
-    assert!(is_refusal(&second), "{second}");
-    assert_eq!(second["refusal"]["code"], "start-busy", "{second}");
+    let mut second_serve = Fixture::serve(&f.repo, &[("ADLC_NEXT_STEP_TABLE", "planning")]);
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (second_tx, second_rx) = mpsc::channel();
+    let second_worker = thread::spawn(move || {
+        ready_tx.send(()).unwrap();
+        let reply = second_serve.ask(
+            &json!({"id":"second", "session":second_session, "op":"start", "request":second_request})
+                .to_string(),
+            Duration::from_secs(120),
+        );
+        second_tx.send(reply).unwrap();
+    });
+    ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let early = second_rx.recv_timeout(Duration::from_secs(1));
     f.assert_no_run();
-    let pending = f.ask_from("second-session", "next", json!({}));
-    assert!(
-        pending["questions"][0]["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with(QUESTION_PREFIX)),
-        "{pending}"
-    );
-    let early_done = f.ask_from("second-session", "done", json!({}));
-    assert_eq!(
-        early_done["refusal"]["code"], "existing-work-choice-pending",
-        "{early_done}"
-    );
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
 
     release_tx.send(()).unwrap();
     server.join().unwrap();
     let started = worker.join().unwrap();
+    let second = match early {
+        Ok(reply) => panic!("competing start finished while the judge was blocked: {reply:?}"),
+        Err(mpsc::RecvTimeoutError::Timeout) => second_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("competing start did not finish after the judge was released")
+            .unwrap(),
+        Err(error) => panic!("competing start failed while the judge was blocked: {error}"),
+    };
+    second_worker.join().unwrap();
+
     let run = f.assert_existing_run(&started, request);
     assert_eq!(f.state(&run)["session"], "first-session");
+    assert!(is_refusal(&second), "{second}");
+    assert_eq!(second["refusal"]["code"], "run-open", "{second}");
+    assert_no_relation_question(&second);
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
     let runs = f.repo.join(".git/adlc-next/runs");
-    assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
-    let original = f.state(&run);
-    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
-    adlc_core::state::record_parent(&common, "busy-child", "second-session").unwrap();
-    for session in ["second-session", "busy-child"] {
-        let reply = f.ask_from(session, "next", json!({"run": run}));
-        assert!(is_refusal(&reply), "{session}: {reply}");
-        assert_eq!(f.state(&run), original);
+    assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
+
+    if second_session == "first-session" {
+        let next = f.ask_from(second_session, "next", json!({}));
+        assert_eq!(next["ok"], true, "{next}");
+        assert_eq!(next["run"], run, "{next}");
+        assert_no_relation_question(&next);
+        assert_eq!(f.state(&run)["session"], "first-session");
+
+        // Even a different request from the holder must not create a resume block.
+        let different = f.ask_from(
+            second_session,
+            "start",
+            json!({"request":"Check these commits"}),
+        );
+        assert!(is_refusal(&different), "{different}");
+        assert_eq!(different["refusal"]["code"], "run-open", "{different}");
+        for fields in [json!({}), json!({"run": &run})] {
+            let next = f.ask_from(second_session, "next", fields);
+            assert_eq!(next["ok"], true, "{next}");
+            assert_eq!(next["run"], run, "{next}");
+            assert_no_relation_question(&next);
+            assert_eq!(f.state(&run)["session"], "first-session");
+        }
+    } else {
+        let next_action = second["refusal"]["next"].as_str().unwrap();
+        assert!(next_action.contains("confirm"), "{second}");
+        assert!(next_action.contains(&run), "{second}");
+        let original = f.state(&run);
+        let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+        adlc_core::state::record_parent(&common, "competing-child", second_session).unwrap();
+        for session in [second_session, "competing-child"] {
+            for fields in [json!({}), json!({"run": &run})] {
+                let reply = f.ask_from(session, "next", fields);
+                assert!(is_refusal(&reply), "{session}: {reply}");
+                assert_eq!(
+                    reply["refusal"]["code"], "resume-confirmation-required",
+                    "{session}: {reply}"
+                );
+                assert_no_relation_question(&reply);
+                assert_eq!(f.state(&run), original, "{session}: {reply}");
+            }
+        }
     }
-    let after = f.ask_from(
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
+    assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
+}
+
+#[test]
+fn concurrent_starts_on_one_branch_wait_while_the_judge_is_blocked() {
+    concurrent_starts_wait_for_judge(
+        "relation-start-lock",
         "second-session",
-        "start",
-        json!({"request":"Check these commits"}),
+        "Check these commits",
     );
-    assert_eq!(
-        after["refusal"]["code"], "existing-work-choice-run-open",
-        "{after}"
-    );
-    assert_eq!(
-        std::fs::read_dir(f.repo.join(".git/adlc-next/runs"))
-            .unwrap()
-            .count(),
-        1
+}
+
+#[test]
+fn concurrent_duplicate_start_does_not_block_the_winning_session() {
+    concurrent_starts_wait_for_judge(
+        "relation-start-lock-same-session",
+        "first-session",
+        "Document the invoice export format",
     );
 }
 
@@ -854,6 +920,42 @@ fn children_of_a_pending_session_cannot_adopt_another_run() {
     let reply = f.ask_from("grandchild", "next", json!({"run":run}));
     assert!(is_refusal(&reply), "{reply}");
     assert_eq!(f.state(&run), before);
+}
+
+#[test]
+fn a_pending_parent_does_not_block_a_childs_explicit_independent_run() {
+    let mut f = Fixture::new("relation-independent-holder");
+    let sibling = f.repo.with_extension("independent-worktree");
+    git(
+        &f.repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "independent",
+            sibling.to_str().unwrap(),
+            "refs/remotes/origin/main",
+        ],
+    );
+    let mut other = Serve::start_with_env(Path::new(support::BIN), &sibling, &[]).unwrap();
+    let start = json!({"id":"1", "session":"child", "op":"start", "request":"Update the independent guide"});
+    let opened = other
+        .ask(&start.to_string(), Duration::from_secs(30))
+        .unwrap();
+    assert_eq!(opened["ok"], true, "{opened}");
+    let run = opened["run"].as_str().unwrap().to_owned();
+    let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
+    adlc_core::state::record_parent(&common, "child", SESSION).unwrap();
+    let question = f.ask("start", json!({"request": AMBIGUOUS}));
+    assert!(
+        question["questions"][0]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with(QUESTION_PREFIX)),
+        "{question}"
+    );
+    let reply = f.ask_from("child", "next", json!({"run":run}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["run"], run);
 }
 
 #[test]

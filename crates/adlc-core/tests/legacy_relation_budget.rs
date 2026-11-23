@@ -5,8 +5,12 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
 };
 
 const REQUEST: &str = "Document the invoice export format";
@@ -344,6 +348,218 @@ fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
 #[test]
 fn phased_adapter_answer_still_uses_one_unmarked_frame_and_publishes() {
     answer_resumes_start_with_one_unmarked_frame_and_publishes(true);
+}
+
+// Keep each serve process alive while its output is read on a separate thread.
+// Killing it on drop also releases any branch lock after a failed assertion.
+struct RunningStart {
+    child: Child,
+    frames: Receiver<Value>,
+}
+
+impl RunningStart {
+    fn spawn(mut command: Command, request: Value) -> Self {
+        let mut child = command.spawn().unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, frames) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let frame: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                if send.send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { child, frames }
+    }
+
+    fn frame(&self) -> Value {
+        self.frames
+            .recv_timeout(Duration::from_secs(30))
+            .expect("serve did not send the expected frame")
+    }
+}
+
+impl Drop for RunningStart {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn concurrent_start_frames(phased: bool, first_related: bool) {
+    let (repo, _, _) = repo("concurrent-start-budget");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (arrived_tx, arrived_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let request_line = line.trim().to_owned();
+        let mut length = None;
+        loop {
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = Some(value.trim().parse::<usize>().unwrap());
+            }
+        }
+        let mut bytes = vec![0; length.expect("Content-Length")];
+        reader.read_exact(&mut bytes).unwrap();
+        let request: Value = serde_json::from_slice(&bytes).unwrap();
+        arrived_tx.send((request_line, request)).unwrap();
+        if release_rx.recv_timeout(Duration::from_secs(30)).is_err() {
+            return;
+        }
+        let probability = if first_related { 0.95 } else { 0.5 };
+        let body = json!({
+            "id":"fixture-id", "model":"acme/endpoint", "provider":"fixture",
+            "answers": {
+                "related":{"type":"noul", "noul":probability},
+                "unrelated":{"type":"noul", "noul":1.0 - probability}
+            },
+            "usage":{"input_tokens":17, "output_tokens":3}
+        })
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(), body
+        )
+        .unwrap();
+    });
+
+    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
+    let mut first_command = serve_command(&repo);
+    first_command
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .env("ADLC_JUDGE_URL", &url)
+        .env("ADLC_JUDGE_API_KEY", &key);
+    let first = RunningStart::spawn(
+        first_command,
+        json!({"id":"first", "session":"first-session", "op":"start", "request":REQUEST}),
+    );
+    let (line, request) = arrived_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(line, "POST /v1/systemone HTTP/1.1");
+    assert!(request["questions"]["related"].is_object(), "{request}");
+    assert!(request["questions"]["unrelated"].is_object(), "{request}");
+
+    let second_judge = Stub::start(vec![response(json!({
+        "related":{"type":"noul", "noul":0.95},
+        "unrelated":{"type":"noul", "noul":0.05}
+    }))]);
+    let mut second_command = serve_command(&repo);
+    second_command
+        .env("ADLC_NEXT_STEP_TABLE", "planning")
+        .env("ADLC_JUDGE_URL", second_judge.url())
+        .env("ADLC_JUDGE_API_KEY", &key);
+    let second_request = if first_related {
+        "Add a payment retry"
+    } else {
+        REQUEST
+    };
+    let mut request = json!({"id":"second", "session":"second-session", "op":"start", "request":second_request, "replyBudget":true});
+    if phased {
+        request["replyPhases"] = json!(true);
+    }
+    let second = RunningStart::spawn(second_command, request);
+    if phased {
+        assert_eq!(
+            second.frame(),
+            json!({"id":"second", "replyTimeoutMs":20_000, "stage":"git"})
+        );
+    }
+    let wait = second.frame();
+    assert_eq!(wait["id"], "second", "{wait}");
+    // Each start may need a judge, named-issue read, publication and reply margin.
+    let minimum = 2 * (600_000 + 180_000 + 20_000 + 10_000);
+    assert!(
+        wait["replyTimeoutMs"].as_u64().unwrap() >= minimum,
+        "{wait}"
+    );
+    if phased {
+        assert_eq!(wait["stage"], "git", "{wait}");
+        assert_eq!(wait.as_object().unwrap().len(), 3, "{wait}");
+    } else {
+        assert_eq!(wait.as_object().unwrap().len(), 2, "{wait}");
+    }
+    assert!(
+        matches!(
+            second.frames.recv_timeout(Duration::from_millis(300)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ),
+        "second start must remain blocked until the first judge is released"
+    );
+    release_tx.send(()).unwrap();
+    server.join().unwrap();
+    let first_reply = first.frame();
+    assert_eq!(first_reply["ok"], true, "{first_reply}");
+    if first_related {
+        assert!(first_reply["run"].is_string(), "{first_reply}");
+    } else {
+        assert!(first_reply["run"].is_null(), "{first_reply}");
+        assert!(
+            first_reply["questions"][0]["id"].is_string(),
+            "{first_reply}"
+        );
+    }
+    if phased {
+        assert_eq!(
+            second.frame(),
+            json!({"id":"second", "replyTimeoutMs":20_000, "stage":"git"})
+        );
+    }
+    // When the first request was unclear, the second must do its own judge call.
+    // A legacy client must still get only the work frame sent before the wait.
+    let reply = second.frame();
+    assert_eq!(reply["id"], "second", "{reply}");
+    if first_related {
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "run-open", "{reply}");
+        assert!(second_judge.requests().is_empty());
+    } else {
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["step"], "plan", "{reply}");
+        assert!(reply["run"].is_string(), "{reply}");
+        let calls = second_judge.requests();
+        assert_eq!(calls.len(), 1);
+        let judged: Value = serde_json::from_str(&calls[0].body).unwrap();
+        assert!(judged["questions"]["related"].is_object(), "{judged}");
+    }
+    assert!(
+        matches!(
+            second.frames.recv_timeout(Duration::from_secs(30)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ),
+        "unexpected extra frame"
+    );
+}
+
+#[test]
+fn legacy_concurrent_start_waits_then_reports_run_open() {
+    concurrent_start_frames(false, true);
+}
+
+#[test]
+fn legacy_concurrent_start_keeps_one_budget_when_it_then_judges() {
+    concurrent_start_frames(false, false);
+}
+
+#[test]
+fn phased_concurrent_start_resets_git_budget_after_waiting() {
+    concurrent_start_frames(true, true);
 }
 
 #[cfg(unix)]

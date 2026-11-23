@@ -83,24 +83,47 @@ pub(crate) enum ReplyBudget {
     Publication(Duration),
 }
 
-fn lock_start(repo: &Repo) -> Result<Option<state::RunLock>, Refusal> {
+fn lock_start(
+    repo: &Repo,
+    announce: &mut dyn FnMut(ReplyBudget),
+    phased: bool,
+) -> Result<(Option<state::RunLock>, bool), Refusal> {
     let Some(branch) = &repo.branch else {
-        return Ok(None);
+        return Ok((None, false));
     };
     let digest = format!("{:x}", Sha256::digest(branch.as_bytes()));
     let dir = repo.common_dir.join("adlc-next/start-locks").join(digest);
     std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
-    state::try_lock(&dir).map(Some).map_err(|error| {
-        if error.code == "run-busy" {
-            Refusal::new(
-                "start-busy",
-                "Another start is checking this branch.",
-                "Wait for it to finish, then repeat the request.",
-            )
-        } else {
-            error
+    match state::try_lock(&dir) {
+        Ok(lock) => Ok((Some(lock), false)),
+        Err(error) if error.code == "run-busy" => {
+            // Wait only for another start, never for an open run's operation.
+            // Legacy adapters get one combined window for the wait and this start.
+            let limit = (HOST_REPLY_LIMIT
+                + crate::signals::START_JUDGE_LIMIT
+                + crate::named_issue::TIMEOUT
+                + Duration::from_secs(20))
+                * 2;
+            announce(if phased {
+                ReplyBudget::Staged(limit, "git")
+            } else {
+                ReplyBudget::Work(limit)
+            });
+            let lock = state::lock(&dir)?;
+            if git::discover(&repo.top)?.branch.as_ref() != Some(branch) {
+                return Err(Refusal::new(
+                    "start-branch-changed",
+                    "The branch changed while another start was running.",
+                    "Check the current branch and repeat start.",
+                ));
+            }
+            if phased {
+                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+            }
+            Ok((Some(lock), true))
         }
-    })
+        Err(error) => Err(error),
+    }
 }
 
 fn unrelated_existing_work() -> Refusal {
@@ -109,6 +132,17 @@ fn unrelated_existing_work() -> Refusal {
         "The request is for different work from the unchecked commits on this branch.",
         "Move to a new worktree from origin's default branch, then call start with the request there. Leave these commits untouched.",
     )
+}
+
+fn holds_explicit_run(repo: &Repo, session: &str, obj: &Map<String, Value>) -> bool {
+    obj.get("run")
+        .and_then(Value::as_str)
+        .filter(|run| ids::is_ticket_id(run))
+        .and_then(|run| state::load(&repo.common_dir, run).ok())
+        .is_some_and(|run| {
+            run.status == RunStatus::Open
+                && (run.session == session || run.sessions.iter().any(|member| member == session))
+        })
 }
 
 fn pending_ancestor(repo: &Repo, session: &str) -> Result<Option<String>, Refusal> {
@@ -121,48 +155,6 @@ fn pending_ancestor(repo: &Repo, session: &str) -> Result<Option<String>, Refusa
         }
     }
     Ok(None)
-}
-
-fn remember_busy_request(
-    repo: &Repo,
-    session: &str,
-    obj: &Map<String, Value>,
-) -> Result<(), Refusal> {
-    let Some(text) = obj
-        .get("request")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let work = match crate::existing_work::local::gather(repo) {
-        Ok(work) => work,
-        Err(error)
-            if matches!(
-                error.code,
-                "no-existing-work"
-                    | "existing-work-has-ticket"
-                    | "existing-work-no-base"
-                    | "existing-work-many-bases"
-                    | "existing-work-on-default-branch"
-            ) =>
-        {
-            return Ok(());
-        }
-        Err(error) => return Err(error),
-    };
-    let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
-    let harness = adapter::parse_harness(obj.get("harness"))?;
-    let base_gateway = harness.as_ref().is_some_and(adapter::harness_base_gateway);
-    let mut start = Map::new();
-    start.insert("request".into(), json!(text));
-    start.insert("capabilities".into(), json!(capabilities));
-    if let Some(harness) = harness {
-        start.insert("harness".into(), harness.to_value());
-    }
-    start.insert("_pendingHarnessBaseGateway".into(), json!(base_gateway));
-    crate::existing_work::pending::ask(repo, session, &start, &work)?;
-    Ok(())
 }
 
 fn pending_existing_work_conflict() -> Refusal {
@@ -411,10 +403,18 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
-        if matches!(
-            op,
-            "start" | "next" | "done" | "answer" | "approve" | "status" | "why"
-        ) && pending_ancestor(&repo, &session)?.is_some()
+        let explicit_holder = op != "start"
+            && !obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+            && holds_explicit_run(&repo, &session, obj);
+        if !explicit_holder
+            && matches!(
+                op,
+                "start" | "next" | "done" | "answer" | "approve" | "status" | "why"
+            )
+            && pending_ancestor(&repo, &session)?.is_some()
         {
             return Err(Refusal::new(
                 "existing-work-choice-ancestor",
@@ -422,31 +422,44 @@ impl Engine {
                 "Return to that session and relay the question. Do not resume another run for this request.",
             ));
         }
-        let _start_lock = if op == "start"
+        let (_start_lock, waited_for_start) = if op == "start"
             || (op == "answer"
                 && obj
                     .get("question")
                     .and_then(Value::as_str)
                     .is_some_and(|id| id.starts_with("existing-work-choice-")))
         {
-            match lock_start(&repo) {
-                Err(error) if error.code == "start-busy" && op == "start" => {
-                    if self.eval.is_none() {
-                        remember_busy_request(&repo, &session, obj)?;
-                    }
-                    return Err(error);
-                }
-                result => result?,
-            }
+            lock_start(&repo, announce, phased)?
         } else {
-            None
+            (None, false)
         };
+        if waited_for_start && pending_ancestor(&repo, &session)?.is_some() {
+            return Err(Refusal::new(
+                "existing-work-choice-ancestor",
+                "An ancestor session has a pending question about unchecked commits.",
+                "Return to that session and relay the question. Do not resume another run for this request.",
+            ));
+        }
         let harness = if op == "next" {
             adapter::parse_harness(obj.get("harness"))?
         } else {
             None
         };
         if op == "start" {
+            if waited_for_start && !phased {
+                return self.start(
+                    &repo,
+                    obj,
+                    &session,
+                    &mut |budget| {
+                        if !matches!(budget, ReplyBudget::Work(_)) {
+                            announce(budget);
+                        }
+                    },
+                    false,
+                    None,
+                );
+            }
             return self.start(&repo, obj, &session, announce, phased, None);
         }
         if op == "tool-before" {
@@ -479,10 +492,12 @@ impl Engine {
             }
             return crate::confirm::request(&repo, obj, &session);
         }
-        if matches!(
-            op,
-            "next" | "done" | "answer" | "approve" | "status" | "why"
-        ) && crate::existing_work::pending::exists(&repo, &session)?
+        if !explicit_holder
+            && matches!(
+                op,
+                "next" | "done" | "answer" | "approve" | "status" | "why"
+            )
+            && crate::existing_work::pending::exists(&repo, &session)?
         {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
@@ -546,12 +561,14 @@ impl Engine {
                             if !phased && obj.get("replyBudget") == Some(&Value::Bool(true)) {
                                 // Older adapters cannot accept publication frames on answer.
                                 // One unmarked frame covers the resumed start and publication.
-                                announce(ReplyBudget::Work(
-                                    HOST_REPLY_LIMIT
-                                        + crate::signals::START_JUDGE_LIMIT
-                                        + crate::named_issue::TIMEOUT
-                                        + Duration::from_secs(20),
-                                ));
+                                if !waited_for_start {
+                                    announce(ReplyBudget::Work(
+                                        HOST_REPLY_LIMIT
+                                            + crate::signals::START_JUDGE_LIMIT
+                                            + crate::named_issue::TIMEOUT
+                                            + Duration::from_secs(20),
+                                    ));
+                                }
                                 self.start(&repo, &start, &session, &mut |_| {}, false, Some(&work))
                             } else {
                                 self.start(&repo, &start, &session, announce, phased, Some(&work))
