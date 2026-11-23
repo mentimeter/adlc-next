@@ -23,6 +23,28 @@ fn writers_trusted(mode: u32, gid: u32) -> bool {
     mode & 0o002 == 0 && (mode & 0o020 == 0 || group_trusted)
 }
 
+/// On Linux, the user's private group may also write: only the user, or root, can be in it.
+#[cfg(unix)]
+fn private_group_writer(mode: u32, gid: u32, user: u32) -> bool {
+    cfg!(target_os = "linux")
+        && mode & 0o002 == 0
+        && crate::private_group::private(Path::new("/"), gid, user)
+}
+
+/// Whether the trusted lookup accepts write access for the group `gid`: the macOS `admin` group or a Linux user
+/// private group. Test fixtures use it to pick a group that the lookup refuses.
+pub fn owner_only_group(gid: u32) -> Result<bool, Error> {
+    #[cfg(unix)]
+    {
+        Ok(writers_trusted(0o775, gid) || private_group_writer(0o775, gid, current_uid()?))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = gid;
+        Ok(false)
+    }
+}
+
 #[cfg(all(unix, test))]
 mod tests {
     use super::{MACOS_ADMIN_GID, owner_trusted, writers_trusted};
@@ -293,7 +315,9 @@ fn trusted_permissions(path: &Path, user: u32) -> Result<(), PathBuf> {
             let metadata = part.metadata().map_err(|_| part.to_path_buf())?;
             let sticky_parent = index > 0 && metadata.is_dir() && metadata.mode() & 0o1000 != 0;
             if !owner_trusted(metadata.uid(), user)
-                || !writers_trusted(metadata.mode(), metadata.gid()) && !sticky_parent
+                || !writers_trusted(metadata.mode(), metadata.gid())
+                    && !sticky_parent
+                    && !private_group_writer(metadata.mode(), metadata.gid(), user)
             {
                 return Err(part.to_path_buf());
             }
