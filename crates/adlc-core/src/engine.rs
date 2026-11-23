@@ -668,7 +668,20 @@ impl Engine {
                 };
             }
         }
-        let st = self.locate(&repo, obj)?;
+        let st = self.locate(&repo, obj).map_err(|mut refusal| {
+            if op == "status" {
+                match refusal.code {
+                    "no-run" => {
+                        refusal.next = "Start a run only when the owner asks for /adlc-next.".into();
+                    }
+                    "unknown-run" => {
+                        refusal.next = "Check the run id or branch. Start a run only when the owner asks for /adlc-next.".into();
+                    }
+                    _ => {}
+                }
+            }
+            refusal
+        })?;
         let dir = state::run_dir(&repo.common_dir, &st.run);
         if op == "approve" {
             let result = (|| {

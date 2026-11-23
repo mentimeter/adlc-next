@@ -67,6 +67,7 @@ test("forwards confirmation and completed rendered page results without deciding
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
     const schema = await fake.drive({ kind: "tool-schema" });
     const description = await fake.drive({ kind: "tool-description" });
+    assert.match(description, /Use only for owner \/adlc-next requests or runs already open in this session/);
     assert.match(description, /Relay owner questions\/refusals verbatim/);
     assert.match(description, /fix agent ones privately/);
     assert.ok(schema.properties.action.enum.includes("confirm"));
