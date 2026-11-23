@@ -75,14 +75,14 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
   }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
- transform(e=>e.add({name:"adlc_next",options:{codemode:false},description:"Use only when the owner asks for /adlc-next or a run is already open in this session. Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent "+
-"ones privately.",input:{type:"object",properties:{action:{...s(),enum:["start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),
-  step:s(),question:s(),text:s(),reply:s(),kind:s(),params:{type:"object"},reason:s()},required:["action"],additionalProperties:false},execute:async ({action,
-  ...args},context) => { const {sessionID}=context; if(action==="start" && requests.has(sessionID)) args.request=requests.get(sessionID); if(action==="done") {
-  const key=scope(context), until=Date.now()+120000; try { await new Promise(resolve=>setTimeout(resolve,0)); for (;;) { prune(); if(![...calls.values()]
-  .some(c=>c.key===key) || Date.now()>=until) break; if(context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
-  await new Promise(resolve=>setTimeout(resolve,10)); } } finally { for(const [id,c] of calls) if(c.key===key) calls.delete(id); } }
-  if(["start","next"].includes(action)){const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
+ transform(e=>e.add({name:"adlc_next",options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
+ "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
+ "start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),params:{type:"object"},
+ kind:s(),reason:s()},required:["action"],additionalProperties:false},execute:async ({action,...args},context)=>{const {sessionID}=context;if(action==="start"&&
+ requests.has(sessionID))args.request=requests.get(sessionID);if(action==="done"){const key=scope(context),until=Date.now()+120000;try{await new Promise(
+ resolve=>setTimeout(resolve,0));for(;;){prune();if(![...calls.values()].some(c=>c.key===key)||Date.now()>=until)break;if(context.signal.aborted)throw new
+ Error("The call was cancelled. Call next to resume.");await new Promise(resolve=>setTimeout(resolve,10));}}finally{for(const[id,c]of calls)if(c.key===key)calls
+ .delete(id);}}if(["start","next"].includes(action)){const{model}=await ctx.session.get({sessionID}),providerID=model?.providerID??ctx.options?.modelProvider;
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
