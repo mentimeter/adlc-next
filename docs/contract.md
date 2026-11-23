@@ -727,7 +727,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
-| `plan-approval` | Shows the approval request; commits any changed plan files | A person's `plan-approval` statement, from the terminal or the chat prompt, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
+| `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
@@ -811,24 +811,25 @@ A reviewer approves by submitting an approving review of that commit. The review
 - Its author is one of the named reviewers, when any are named.
 - The author's latest decisive review of that commit is still the approval.
 
-While no review counts, the approval question stays open, and neither approval source signs. Both refuse
-`team-review-pending`. The refusal names the pull request and `adlc-next approve --without-team-review`. The packet
-carries `planReview` (§7.2) and no `approvalPrompt`.
+While no review counts, the approval question stays open, and no approval path signs. Each refuses
+`team-review-pending`. The refusal names the pull request and the option to confirm `skip-team-review` in chat. The
+packet carries `planReview` (§7.2) and no `approvalPrompt`.
 
 `next`, `done` and `approve` read the reviews again. A failed read keeps the wait and says why. A failed read is never
-an approval. Once a review counts, both sources sign as usual.
+an approval. Once a review counts, the approval paths sign as usual.
 
 When the covered plan changes, the core pushes again and asks again on the same pull request. The new commit needs a
 new review. The core never rewrites a pushed commit and never forces the branch.
 
-These cases leave only `--without-team-review` to continue:
+In these cases, the owner must choose to continue without team review:
 
 - a run on origin's default branch,
 - a detached HEAD,
 - a missing token,
 - a failed push or host call.
 
-The core records the failure in the review state.
+The owner can confirm `skip-team-review` in chat or use `--without-team-review` in a terminal. The core records the
+failure in the review state.
 
 When the core opened a draft pull request, the `pull-request` step names that pull request. The agent updates its
 description with `gh pr edit` and marks it ready with `gh pr ready`, instead of `gh pr create`. In that step the guard
@@ -2020,8 +2021,9 @@ The owner approves the open plan in one of two places: the terminal or the chat.
 
 The chat prompt check requires this block inside the shown plan text.
 
-Neither place is an agent verb. Tool calls have the best-effort restrictions in [section 8](#8-the-adapter). Local
-git-mode approval checks only the signature shape. Only the host check counts ([section 9.3](#93-signing)).
+The agent can relay an owner's chat approval through `adlc_next`. Tool calls have the best-effort restrictions in
+[section 8](#8-the-adapter). Local git-mode approval checks only the signature shape. Only the host check counts
+([section 9.3](#93-signing)).
 
 #### Plan approval in the terminal
 
@@ -2035,11 +2037,25 @@ even when the owner then cancels approval. It is not part of the statement.
 
 #### Plan approval in the chat
 
-The adapter must report `approvalPrompt` (§8). Then the step packet carries the prompt (§7.2). The agent shows it with
+When the adapter reports `approvalPrompt` (§8), the step packet carries the prompt (§7.2). The agent shows it with
 the harness's own question prompt, which only the owner's client answers.
 
 The owner answers in the chat that holds the run, or in an ancestor of it. An ancestor is the chat that started the
 subagent that holds the run.
+
+**Agent-relayed approval.** When the owner approves the plan in chat, in any words, the agent calls the `adlc_next`
+`approve` action. It passes `question` as the open approval question's id and `reply` as the owner's words, verbatim.
+This includes a late form answer that reaches the agent as a chat message. When the owner asks for changes, the agent
+uses the change flow instead.
+
+The action signs the same statement as a prompt click only for the open approval question of the currently covered
+plan. A stale question id signs nothing; the refusal names the current id. The agent must use the id for the plan the
+owner approved, not treat an answer to an old plan as approval of a new one. The call must come from the session that
+holds the run or an ancestor of it. After approval, the agent calls `done` to move on.
+
+This path makes no judge call and uses no nonce. It does not sign a chat message by itself: the agent must relay the
+owner's approval. The core trusts the agent to relay the owner's words and does not independently verify that they
+are an approval. The team-review, plan, decision and signing checks still apply.
 
 **The `approve --chat` call.** The adapter gives the answered prompt to `adlc-next approve --chat`. It reads one JSON
 object on stdin: `{"session": S, "input": <question arguments>, "answers": [[label]], "nonces": [N]}`.
@@ -2095,23 +2111,24 @@ or a non-approval. Then the agent:
 The core scrubs and cleans logged `words` and quotes to the agent. It caps them at 300 characters. The cap includes
 an ellipsis when the core shortens the text.
 
-**Old and ambiguous plans.** A typed answer to an older covered plan signs nothing. When two covered plans render the
-same way, the owner must approve in the terminal.
+**Old and ambiguous plans.** An answer to an older covered plan signs nothing through `approve --chat`. That path also
+refuses when two covered plans render the same way. The agent can relay a chat approval with the current question id
+when the owner has approved the current plan.
 
-**The record.** A click and a typed answer sign the same statement. The `plan-approved` run log entry differs:
+**The record.** A click, a typed prompt answer and an agent-relayed approval sign the same statement. The
+`plan-approved` run log entry differs:
 
 | Answer | Run log fields |
 |---|---|
 | Click | `source: chat` |
-| Typed | `source: chat-typed`. `words` holds the cleaned, capped answer. `judge` holds the judge's model ID. |
+| Typed | `source: chat-typed`. `words` holds the cleaned, capped answer. `judge` holds the judge's model ID when the judge decided. |
+| Agent-relayed | `source: agent-relayed`. `words` holds the owner's scrubbed answer, capped at 300 characters. There is no `judge` field. |
 
-A typed entry has `judge` only when the judge decided.
+The adapter sends only the answer text for a prompt. So the core treats the exact option label `Approve` as a click.
 
-The adapter sends only the answer text. So the core treats the exact option label `Approve` as a click.
-
-**Stopped and malformed answers.** The core reports malformed answers apart from a stopped prompt. The owner can stop
-the prompt, or type `approve` outside it. Then the agent says that nothing was signed. It shows the same prompt again
-or offers `adlc-next approve`.
+**Stopped and malformed answers.** The core reports malformed answers apart from a stopped prompt. Neither signs a
+plan. The agent tells the owner that nothing was signed. If the owner approves in chat outside the prompt, the agent
+relays that approval with `approve`. Otherwise it can show the prompt again or use the change flow.
 
 **Owner confirmations.** Owner confirmations are stricter than approval. A question form cannot prove a click, so no
 answer to a question form confirms an action. Only the exact button on the current core-rendered confirmation page
@@ -2120,14 +2137,15 @@ confirms. Eval runs and eval processes cannot use chat approval or confirmations
 **Rendered pages.** While the approval question of the current covered plan is open, the rules are:
 
 - The harness has not reported `approvalPage`: the tool guard refuses rendered pages that ask for an answer. It points
-  the agent to the packet's `approvalPrompt`, or to `adlc-next approve` in a terminal.
+  the agent to the packet's `approvalPrompt` or the chat approval path.
 - A page's arguments never count as consent.
 - The harness has reported `approvalPage`: it receives the exact page arguments for the covered plan and its notices.
-- The core accepts `Approve` only from the completed render-tool result of that current page. It rechecks the result
-  under the run lock. It rejects old or ambiguous pages.
+- The core accepts `Approve` on the page path only from the completed render-tool result of that current page. It
+  rechecks the result under the run lock. It rejects old or ambiguous pages.
 - A nonempty note goes to the judge.
 - `Change` opens the normal change flow.
-- An unrelated page signs nothing. Plain chat approval still signs nothing.
+- An unrelated page signs nothing. An approval in a chat message outside the current prompt or page signs only when the
+  agent relays it with `approve`.
 
 #### Dashboard
 
@@ -2510,7 +2528,7 @@ consequences. A confirmed stop has the same state, `sessions` and `notice` as th
 
 #### Agent verbs
 
-The agent uses these verbs on the command line or over the adapter. `confirm` is adapter-only.
+The agent uses these verbs on the command line or over the adapter. `approve` and `confirm` are adapter-only.
 
 | Verb | Meaning |
 |---|---|
@@ -2519,6 +2537,7 @@ The agent uses these verbs on the command line or over the adapter. `confirm` is
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. |
+| `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip or archive. The request never acts. |
 
 When qualifying unchecked commits exist, `start <request>` selects existing work with intent source `request`. Its
@@ -2531,8 +2550,8 @@ Two more verbs read state:
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
 
-No verb or serve op writes a `plan-approval` statement. The core refuses `answer` with `approve`. Its next action
-names the chat prompt and `adlc-next approve`.
+The `approve` action, also a `serve` op, can write a `plan-approval` statement for the owner's relayed approval (§7.1).
+The core still refuses `answer` with `approve`. Its next action names the chat approval path.
 
 #### Output on a terminal
 
@@ -3355,7 +3374,8 @@ At any other step, with open questions, or while the run waits for the owner, th
 - The core refuses invalid recommendations to the planner. The refusal names the question and the fix.
 - Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
 
-The agent shows each recommendation and reason. It submits each answer with `answer`.
+The agent shows each recommendation and reason. It submits answers with `answer`, except for plan approval, which it
+relays with `approve` (§7.1).
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
 description. The title is `question: ` and about six scrubbed words of the question, without options or code. The
@@ -3428,7 +3448,9 @@ The sections follow these rules:
 The prompt shows no run id and no digest. The owner does nothing with them on screen. The session that holds the run,
 and the shown text, bind the answer to the plan.
 
-The agent calls the tool once with `args` exactly. It never answers the prompt itself.
+The agent calls the tool once with `args` exactly. It never answers the prompt itself. If the owner approves in chat,
+the agent calls `approve` with the open approval question id and the owner's words. If the owner asks for changes, it
+uses the change flow.
 
 #### Packet field: `planReview`
 
@@ -3442,7 +3464,7 @@ While `state` is `waiting` or `failed`, `approvalPrompt` is absent. The instruct
 
 - where to review;
 - to call `next` to check again;
-- that only the owner can continue without it, in a terminal.
+- that the owner can confirm `skip-team-review` in chat to continue without it.
 
 #### Refusals
 
@@ -4362,7 +4384,7 @@ The judge key is not included. The core never records raw credentials. A later p
 
 #### Provenance of simulated answers
 
-- `approve` and `approve --chat` refuse in an eval process or on an eval run.
+- The `approve` agent action, terminal `approve` and `approve --chat` refuse in an eval process or on an eval run.
 - `answer` refuses `eval-owner-answers` in eval runs. It cannot approve or impersonate the owner.
 - Each simulated answer uses the shared owner-answer path with `by: eval`. Approval uses the engine-only approval
   path. The ticket keeps that provenance.
@@ -4469,7 +4491,7 @@ start" below. The adapter has these duties:
 
 | Duty | Request to the core | The core answers |
 |---|---|---|
-| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `confirm` | A step packet, confirmation prompt or refusal |
+| Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `approve`, `confirm` | A step packet, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Supply the command text | `command` | The text of `/adlc-next` |
@@ -4726,7 +4748,7 @@ outage.
 carries the question's arguments and answers. The adapter replaces the tool result with the returned text.
 
 - A harness reports `approvalPrompt` only when it has a question prompt that only the owner's client answers.
-- Runs on a harness without it keep the terminal path.
+- A harness without it can still relay the owner's chat approval through the `adlc_next` action `approve`.
 - In OpenCode 2.3.0, a plugin cannot create a form. Auto-accept modes can answer a permission request. So the
   adapter uses the built-in `question` tool.
 - The client shows the session as waiting for that form.
@@ -5049,8 +5071,9 @@ child or sibling session.
 
 #### Not a security boundary
 
-Neither the terminal check nor the chat prompt is a security boundary. A process that the agent started earlier can
-open a pty and drive `adlc-next approve` when approval opens.
+Neither the terminal check nor the chat prompt is a security boundary. Agent-relayed approval also trusts the agent's
+account of the owner's words. A process that the agent started earlier can open a pty and drive `adlc-next approve`
+when approval opens.
 
 - That process may have started in a build step, in the background, or outside a run.
 - It can also run `adlc-next approve --chat`, which has no terminal check.
@@ -6110,8 +6133,8 @@ committer email is in the organisation's email domain. The project stores no key
 
 - Each statement commit carries `Adlc-Actor: run`. A statement written by an owner's approval carries
   `Adlc-Actor: person` instead. This is an owner approval.
-- An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. An owner approval
-  without this trailer is from the terminal.
+- An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
+  approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
 - When the same owner already approved the same plan, the existing statement and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit` and `digest`.
