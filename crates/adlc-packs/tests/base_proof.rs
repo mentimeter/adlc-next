@@ -604,6 +604,21 @@ fn scripted(body: &str) -> Scenario {
 
 #[cfg(unix)]
 #[test]
+fn base_tree_supports_read_only_git_commands() {
+    let s = scripted(
+        "set -e\ngit rev-parse HEAD\ngit ls-files | grep -qx 'tests/old.rs'\ngit diff --quiet -- src/lib.rs\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    let proof = s.proof();
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    for run in ["run-a", "run-b"] {
+        let log = std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
+        assert!(log.lines().any(|line| line == s.base), "{run}: {log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
     let tool = "node_modules/typescript/bin/tsc";
     let s = scripted(&format!(
