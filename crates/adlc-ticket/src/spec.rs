@@ -508,6 +508,7 @@ impl Spec {
                 if was_fenced || fence.is_some() {
                     return None;
                 }
+                let line = line.strip_prefix("- ").unwrap_or(line);
                 let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
                 let number = number.parse().ok()?;
                 let command = command.trim().strip_prefix('`')?.strip_suffix('`')?;
@@ -543,11 +544,11 @@ impl Spec {
                 problems.push(problem(
                     Some(outcome.line),
                     format!(
-                        "Done-when line {} (`{}`) needs exactly one check.",
-                        outcome.number, outcome.text
+                        "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`.",
+                        outcome.number, outcome.text, outcome.number
                     ),
                     format!(
-                        "Add Check {}: `<command>` once under ### Checks in the Appendix, then call done.",
+                        "Add or keep exactly one Check {}: `<command>` under ### Checks in the Appendix, then call done.",
                         outcome.number
                     ),
                 ));
