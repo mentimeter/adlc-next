@@ -1848,6 +1848,149 @@ fn captured_approval_note_goes_to_the_judge() {
     assert_eq!(judge.requests().len(), 1);
 }
 
+/// An inline form answer, shaped as a captured OpenChamber message, with the
+/// answered assistant message that the adapter reads for it.
+fn inline_answer(text: &str, pick: Value) -> Value {
+    json!({
+        "session":"synthetic",
+        "inbox":{"type":"synthetic","delivery":"steer","payload":{
+            "text":"The user answered the UI block in your previous reply:\n- Approve",
+            "metadata":{"openchamberUiBlockAnswer":{"messageId":"msg-form","block":"block-1",
+                "answer":{"picks":[pick],"values":{},"skipped":[]}}}}},
+        "message":{"type":"assistant","id":"msg-form","content":[{"type":"text","text":text}]}
+    })
+}
+
+fn inline_form(page: &Value) -> String {
+    format!(
+        "Please review the plan.\n\n```openui-lang\n{}\n```",
+        page["parameters"]["ui"].as_str().unwrap()
+    )
+}
+
+/// A later answer (`answerLater`), shaped as a captured OpenChamber message.
+fn later_answer(page: &Value, data: Value) -> Value {
+    let line = json!({"title":"Plan approval","page":page["parameters"]["ui"],"summary":"Approve","data":data});
+    json!({
+        "session":"synthetic",
+        "inbox":{"type":"synthetic","delivery":"steer","payload":{
+            "text":format!("<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\nThe user answered a page you showed earlier with answerLater.\n{line}\nAct on it now.\n</openchamber-page-answer>"),
+            "metadata":{"source":"openchamber-page-answer","callId":"call-1","title":"Plan approval","outcome":"answered"}}}
+    })
+}
+
+#[test]
+fn inline_approval_form_answer_signs_through_the_page_checks() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let repository = git::discover(&repo).unwrap();
+    let form = inline_form(&packet["approvalPage"]);
+    // Without a forwarded nonce, nothing signs.
+    let reply = approve::chat(
+        &repository,
+        &inline_answer(&form, json!({"button":"Approve"})),
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    // A changed plan text, a second form, a value, or a skipped item do not sign.
+    let altered = form.replacen("readable", "hidden", 1);
+    assert_ne!(altered, form);
+    for request in [
+        inline_answer(&altered, json!({"button":"Approve"})),
+        inline_answer(&format!("{form}\n\n{form}"), json!({"button":"Approve"})),
+        inline_answer(&form, json!({"button":"Approve","value":"Other card"})),
+    ] {
+        let reply = forwarded_chat(&repository, &request);
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    }
+    let mut skipped = inline_answer(&form, json!({"button":"Approve"}));
+    skipped["inbox"]["payload"]["metadata"]["openchamberUiBlockAnswer"]["answer"]["skipped"] =
+        json!(["plan"]);
+    let reply = forwarded_chat(&repository, &skipped);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let mut user = inline_answer(&form, json!({"button":"Approve"}));
+    user["message"]["type"] = json!("user");
+    assert_eq!(
+        forwarded_chat(&repository, &user),
+        json!({"ok":true,"text":null})
+    );
+    let change = forwarded_chat(
+        &repository,
+        &inline_answer(&form, json!({"button":"Change"})),
+    );
+    assert!(
+        change["text"].as_str().unwrap().contains("submit `change`"),
+        "{change}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{change}");
+    let approved = forwarded_chat(
+        &repository,
+        &inline_answer(&form, json!({"button":"Approve"})),
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{approved}");
+}
+
+#[test]
+fn unrelated_inline_and_synthetic_messages_keep_no_text() {
+    let (_, repo, run, _) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let repository = git::discover(&repo).unwrap();
+    let other = "```openui-lang\nroot = Stack([card])\ncard = Card(\"Pick a color\", [Button(\"Approve\", \"primary\", \"Pick a color\")])\n```";
+    for request in [
+        inline_answer(other, json!({"button":"Approve","value":"Pick a color"})),
+        json!({"session":"synthetic","inbox":{"type":"synthetic","payload":{"text":"Call next."}}}),
+        json!({"session":"synthetic","inbox":{"type":"user","payload":{"text":"Approve","metadata":{"source":"openchamber-page-answer","outcome":"answered"}}}}),
+    ] {
+        assert_eq!(
+            forwarded_chat(&repository, &request),
+            json!({"ok":true,"text":null}),
+            "{request}"
+        );
+    }
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+}
+
+#[test]
+fn later_approval_page_answer_signs_and_sends_its_note_to_the_judge() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let page = &packet["approvalPage"];
+    let repository = git::discover(&repo).unwrap();
+    let mut stale = later_answer(page, json!({"button":"Approve","values":{}}));
+    let original = stale["inbox"]["payload"]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let shown = original.replacen("readable", "hidden", 1);
+    assert_ne!(shown, original);
+    stale["inbox"]["payload"]["text"] = json!(shown);
+    let reply = forwarded_chat(&repository, &stale);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let mut declined = later_answer(page, json!({"button":"Approve","values":{}}));
+    declined["inbox"]["payload"]["metadata"]["outcome"] = json!("declined");
+    assert_eq!(
+        forwarded_chat(&repository, &declined),
+        json!({"ok":true,"text":null})
+    );
+    let mut field = later_answer(page, json!({"button":"Approve","values":{"note":"Wait"}}));
+    field["nonces"] = json!([]);
+    let reply = forwarded_chat(&repository, &field);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let judge = fake_approval_judge(&repo, json!({"approve":true,"note":"Looks good"}));
+    let request = later_answer(
+        page,
+        json!({"button":"Approve","values":{},"note":"Looks good"}),
+    );
+    let reply = typed_chat(&repo, &with_forwards(&request), Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert_eq!(judge.requests().len(), 1);
+}
+
 #[test]
 fn exact_current_approval_page_can_sign_once() {
     let (_, repo, run, packet) = setup_with_start(

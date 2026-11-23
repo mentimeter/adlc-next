@@ -38,6 +38,7 @@ export function fakeContext(directory, options = {}) {
         titles.set(input.sessionID, input.title);
       },
       prompt: async input => { prompts.push({ kind: "prompt", ...input }); onPrompt?.(); },
+      ...(options.messages ? { context: async () => structuredClone(options.messages) } : {}),
       synthetic: async input => { if (options.syntheticFails) throw new Error("synthetic delivery failed"); prompts.push({ kind: "synthetic", ...input }); onPrompt?.(); },
     },
     event: { subscribe: ({ signal, types }) => {
@@ -82,6 +83,14 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "tool-schema") return tools.get(action.name ?? "adlc_next").input;
     if (action.kind === "tool-description") return tools.get(action.name ?? "adlc_next").description;
+    if (action.kind === "inbox") {
+      // An OpenChamber answer that reaches the chat as a message. The adapter handles it apart from the event loop.
+      const prompted = action.expectPrompt ? new Promise(resolve => { onPrompt = resolve; }) : null;
+      await new Promise(handled => { events.push({ event: { id: `event-${contextID}-inbox-${++turnSerial}`, type: "session.inbox.enqueued", data: { sessionID: action.session ?? "s-1", inboxID: "inbox-1", item: action.item } }, handled }); wake?.(); });
+      if (prompted) await Promise.race([prompted, delay(5000)]);
+      onPrompt = undefined;
+      return prompts.splice(0);
+    }
     if (["confirmed-stop", "confirmed-stop-page"].includes(action.kind)) {
       const pending = await call({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
       const page = action.kind === "confirmed-stop-page", input = page ? pending.result.confirmPage : pending.result.confirmPrompt.args;

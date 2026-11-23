@@ -332,6 +332,10 @@ pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) ->
     }]})
 }
 
+/// The fixed parts of the native approval form, around the quoted plan text.
+const APPROVAL_UI_START: &str = "root = Stack([plan, actions])\nplan = Text(";
+const APPROVAL_UI_END: &str = ")\nactions = Row([approve, change])\napprove = Button(\"Approve\", \"primary\")\nchange = Button(\"Change\", \"secondary\")";
+
 /// Exact page arguments for the current covered plan and its notices.
 pub(crate) fn page_args(
     repo: &Repo,
@@ -346,7 +350,7 @@ pub(crate) fn page_args(
         covered.hash()
     );
     let ui = format!(
-        "root = Stack([plan, actions])\nplan = Text({})\nactions = Row([approve, change])\napprove = Button(\"Approve\", \"primary\")\nchange = Button(\"Change\", \"secondary\")",
+        "{APPROVAL_UI_START}{}{APPROVAL_UI_END}",
         serde_json::to_string(&body).expect("plan text serializes")
     );
     let page = json!({"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}});
@@ -908,6 +912,14 @@ pub(crate) fn chat_from_cli(repo: &Repo, request: &Value) -> Value {
 }
 
 fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
+    // OpenChamber answers that reach the chat as a message. Only the approval
+    // form is read here; a confirmation still needs its page's own result.
+    if request.get("inbox").is_some() {
+        return match inbox_page(request) {
+            Some(page) => page_with_judge(repo, &page, judge),
+            None => json!({"ok":true,"text":null}),
+        };
+    }
     if request["input"]["questions"]
         .as_array()
         .is_some_and(|questions| {
@@ -930,6 +942,89 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
         return page_with_judge(repo, request, judge);
     }
     chat_question(repo, request, judge, None)
+}
+
+/// Rebuilds the render result of the native approval form from an OpenChamber
+/// answer that arrived as a chat message, so the page checks apply unchanged.
+///
+/// - A later answer (`answerLater`) carries the shown page program in its text.
+/// - An inline answer (a form in the agent's reply) is read with the answered
+///   message, which must hold exactly one form, shaped as the approval form.
+///
+/// Any other message is not an approval answer and returns `None`.
+fn inbox_page(request: &Value) -> Option<Value> {
+    let item = &request["inbox"];
+    if item["type"] != "synthetic" {
+        return None;
+    }
+    let payload = &item["payload"];
+    let metadata = &payload["metadata"];
+    let (ui, answer) = if metadata["source"] == "openchamber-page-answer" {
+        if metadata["outcome"] != "answered" {
+            return None;
+        }
+        // The page and the owner's data are one JSON line; user text in it is escaped.
+        let mut pages = payload["text"]
+            .as_str()?
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| line.get("page").is_some() && line.get("data").is_some());
+        let page = pages.next()?;
+        if pages.next().is_some() || page["title"] != "Plan approval" {
+            return None;
+        }
+        (
+            page["page"].clone(),
+            json!({"answered":true,"data":page["data"]}),
+        )
+    } else if let Some(block) = metadata.get("openchamberUiBlockAnswer") {
+        let message = &request["message"];
+        if message["type"] != "assistant" {
+            return None;
+        }
+        let text = message["content"]
+            .as_array()?
+            .iter()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // The quoted plan text holds no raw line break, so a fence cannot end inside it.
+        let mut forms = text
+            .split("```openui-lang\n")
+            .skip(1)
+            .filter_map(|rest| rest.split_once("\n```").map(|(form, _)| form));
+        let form = forms.next()?;
+        if forms.next().is_some()
+            || !form.starts_with(APPROVAL_UI_START)
+            || !form.ends_with(APPROVAL_UI_END)
+        {
+            return None;
+        }
+        let answer = &block["answer"];
+        let pick = answer["picks"]
+            .as_array()
+            .filter(|picks| picks.len() == 1)
+            .map(|picks| &picks[0]);
+        // The approval form's buttons carry no value; one pick and nothing skipped.
+        let answered = pick
+            .is_some_and(|pick| pick["button"].is_string() && pick["value"].is_null())
+            && answer["skipped"].as_array().is_some_and(Vec::is_empty);
+        let button = pick.map_or(Value::Null, |pick| pick["button"].clone());
+        (
+            json!(form),
+            json!({"answered":answered,"data":{"button":button,"values":answer["values"]}}),
+        )
+    } else {
+        return None;
+    };
+    Some(json!({
+        "session": request["session"],
+        "tool": "openchamber_render",
+        "input": {"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}},
+        "metadata": {"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":answer}},
+        "nonces": request["nonces"],
+    }))
 }
 
 /// Prefer the render tool's structured answer when it is present. A broken or

@@ -1,15 +1,28 @@
 // Forward OpenCode's revert evidence. The core decides whether it proves an undo.
-export function observe(ctx, signal, wake, reportTurn, undo) {
+// Also forward OpenChamber answers that arrive as messages; the core decides whether one answers its form.
+export function observe(ctx, signal, wake, reportTurn, undo, chat, nonces) {
   void (async () => {
     for await (const event of ctx.event.subscribe({
-      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed"], signal,
+      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed", "session.inbox.enqueued"], signal,
     })) {
       if (event.type === "session.execution.succeeded") {
         await wake(event.data.sessionID, false, event.id);
         reportTurn(event.data.sessionID);
-      } else void undo.event(event).catch(() => {});
+      } else if (event.type === "session.inbox.enqueued") void answer(ctx, chat, nonces, event.data).catch(() => {});
+      else void undo.event(event).catch(() => {});
     }
   })().catch(() => {});
+}
+
+// A synthetic message with metadata may be an inline or later form answer. An inline
+// answer names the assistant message that holds the form, so send that message too.
+async function answer(ctx, chat, nonces, { sessionID, item }) {
+  const metadata = item?.payload?.metadata;
+  if (item?.type !== "synthetic" || !metadata) return;
+  const id = metadata.openchamberUiBlockAnswer?.messageId;
+  const message = id ? (await ctx.session.context({ sessionID })).find(entry => entry.id === id) : undefined;
+  const reply = await chat({ session: sessionID, inbox: item, message, nonces: [...nonces] });
+  if (reply?.text) await ctx.session.synthetic({ sessionID, text: reply.text, resume: false });
 }
 
 export function sessionTitles(ctx, signal) {

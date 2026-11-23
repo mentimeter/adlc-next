@@ -230,16 +230,20 @@ fn program_key(word: &Word) -> Option<String> {
 }
 
 /// Text that names a harness endpoint or client method which answers a form
-/// or a permission request, such as the chat approval prompt (issue 276).
+/// or a permission request, such as the chat approval prompt (issue 276). A
+/// synthetic session message counts too: OpenChamber delivers inline and later
+/// form answers that way.
 fn reply_markers(text: &str) -> bool {
-    let after = |start: &str| {
+    let after = |start: &str, end: &str| {
         text.match_indices(start)
-            .any(|(at, _)| text[at + start.len()..].contains("/reply"))
+            .any(|(at, _)| text[at + start.len()..].contains(end))
     };
-    after("/form/")
-        || after("/permission/")
+    after("/form/", "/reply")
+        || after("/permission/", "/reply")
+        || after("/session/", "/synthetic")
         || text.contains("form.reply")
         || text.contains("permission.reply")
+        || text.contains("session.synthetic")
 }
 
 // Keep token boundaries across argv punctuation and simple string joins. Do not
