@@ -31,6 +31,9 @@ pub struct Ctx<'a> {
     /// The run may require tests even when its saved planning ticket did not.
     /// False retains ticket-based requirements; it never waives them.
     pub tests_required: bool,
+    /// The core checked the person-approved config-only base-proof exception.
+    /// This is recomputed from the chain and committed trees for each check.
+    pub config_only_no_test: bool,
     /// Subject commit of the last passing test-first or base-proof statement.
     pub frozen_at: Option<String>,
     /// Run start checked against the core's saved signal baseline.
@@ -101,6 +104,12 @@ pub fn statement_replaced_checks(
     let plan = static_check_plan(top, &base, &files)?;
     frozen.verify(top, run_dir)?;
     Ok(plan.replaced)
+}
+
+/// Check the frozen record against its statement commit and the sealed ticket.
+pub fn verify_frozen(ctx: &Ctx) -> Result<(), PackError> {
+    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    Record::load(ctx.run_dir)?.verify_at(ctx)
 }
 
 /// Rebuild scope evidence from the checked tree and verified frozen config.
@@ -755,6 +764,17 @@ pub(crate) fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Res
     let mut frozen_metadata = config_freeze(ctx);
     frozen_metadata.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
     freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.top, ctx.run_dir)
+}
+
+/// Freeze metadata for the core-verified config-only exception, without a test claim.
+pub(crate) fn freeze_config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
+    config::test_command(ctx.top)?;
+    let ticket = format!(".adlc/changes/{}/ticket.json", ctx.run);
+    freeze::verify_committed_metadata(ctx.top, head, ".adlc/config.json", false)?;
+    freeze::verify_committed_metadata(ctx.top, head, &ticket, true)?;
+    let mut paths = config_freeze(ctx);
+    paths.push(ticket);
+    freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)
 }
 
 /// Prepare the config freeze when the run does not require a test-first step.

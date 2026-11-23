@@ -371,6 +371,65 @@ impl Spec {
         self.sections.get(&s).map(String::as_str)
     }
 
+    /// Returns the single top-level no-new-test reason in Behavior choices, if unambiguous.
+    /// Fenced examples are ignored. HTML and continued reasons are refused.
+    /// The caller must separately verify that this spec has the owner's approval.
+    pub fn config_no_test_reason(&self) -> Option<&str> {
+        let mut fence = None;
+        let mut found = None;
+        let mut after_reason = false;
+        let mut blank_after_reason = false;
+        for line in self.section(Section::BehaviorChoices)?.lines() {
+            let was_fenced = fence.is_some();
+            track_fence(line, &mut fence);
+            if was_fenced || fence.is_some() {
+                after_reason = false;
+                continue;
+            }
+            if line.match_indices('<').any(|(index, _)| {
+                let rest = &line[index + 1..];
+                rest.starts_with(['/', '!', '?'])
+                    || rest.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            }) {
+                return None;
+            }
+            if after_reason {
+                if line.trim().is_empty() {
+                    blank_after_reason = true;
+                    continue;
+                }
+                if line.starts_with([' ', '\t'])
+                    || (!blank_after_reason
+                        && !["- ", "* ", "+ ", "# ", "## ", "### "]
+                            .iter()
+                            .any(|prefix| line.starts_with(*prefix)))
+                {
+                    return None;
+                }
+                after_reason = false;
+            }
+            let trimmed = line.trim_start();
+            if trimmed != line && trimmed.starts_with("- No new test:") {
+                return None;
+            }
+            if ["* No new test:", "+ No new test:"]
+                .iter()
+                .any(|prefix| line.starts_with(*prefix))
+            {
+                return None;
+            }
+            if let Some(reason) = line.strip_prefix("- No new test:") {
+                if found.is_some() || !reason.starts_with([' ', '\t']) || reason.trim().is_empty() {
+                    return None;
+                }
+                found = Some(reason.trim());
+                after_reason = true;
+                blank_after_reason = false;
+            }
+        }
+        found
+    }
+
     /// Lists states with neither a changed test file nor a reason they cannot happen.
     pub fn uncovered_outside_states(&self, test_changed: impl Fn(&str) -> bool) -> Vec<&str> {
         outside::uncovered(

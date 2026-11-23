@@ -245,6 +245,7 @@ fn step_ctx<'a>(top: &'a Path, state: &'a Path) -> adlc_packs::steps::Ctx<'a> {
         run_dir: state,
         deadline: Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: true,
+        config_only_no_test: false,
         frozen_at: None,
         frozen_base: None,
         built_tree: None,

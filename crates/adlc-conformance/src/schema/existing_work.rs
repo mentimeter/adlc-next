@@ -160,6 +160,28 @@ pub(super) fn intent(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn config_only(v: &Value) -> Result<(), String> {
+    for file in v["files"].as_array().unwrap() {
+        check_fields(
+            file,
+            &[
+                req("path", Ty::NonEmptyStr),
+                req("status", Ty::OneOf(&["A", "M", "D", "R", "T"])),
+                opt("from", Ty::NonEmptyStr),
+                opt("binary", Ty::Bool),
+                opt("mode", Ty::Bool),
+                opt("symlink", Ty::Bool),
+                opt("generated", Ty::Bool),
+            ],
+            "files[]",
+        )?;
+        if (file["status"] == "R") != file.get("from").is_some() {
+            return Err("only a rename needs from".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn proof(v: &Value) -> Result<(), String> {
     let mut runs = vec![&v["runA"], &v["runB"]];
     if let Some(c) = v.get("runC") {
@@ -206,7 +228,12 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
             ),
             opt(
                 "kind",
-                Ty::OneOf(&["test-report", "no-test-report", "no-tests-required"]),
+                Ty::OneOf(&[
+                    "test-report",
+                    "no-test-report",
+                    "no-tests-required",
+                    "config-only-no-test",
+                ]),
             ),
         ],
         "expect",

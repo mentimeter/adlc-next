@@ -92,6 +92,7 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + steps::STEP_BUDGET,
             tests_required: false,
+            config_only_no_test: false,
             frozen_at: None,
             frozen_base: None,
             built_tree: None,

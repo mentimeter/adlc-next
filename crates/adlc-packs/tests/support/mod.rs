@@ -208,6 +208,7 @@ impl TypeScriptScenario {
             run_dir: &self.state,
             deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
             tests_required: self.required,
+            config_only_no_test: false,
             frozen_at: None,
             frozen_base: None,
             built_tree: None,

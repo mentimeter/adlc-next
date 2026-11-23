@@ -32,6 +32,20 @@ impl Run {
         scoped: bool,
         request: Option<&str>,
     ) -> Self {
+        Self::open_options(behavior, base_red, hollow, scoped, request, false, true)
+    }
+    pub fn open_config_only(approve: bool) -> Self {
+        Self::open_options(true, false, false, false, None, true, approve)
+    }
+    fn open_options(
+        behavior: bool,
+        base_red: bool,
+        hollow: bool,
+        scoped: bool,
+        request: Option<&str>,
+        config_only: bool,
+        approve: bool,
+    ) -> Self {
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
@@ -50,7 +64,9 @@ impl Run {
                 "#[test]\nfn broken() { panic!(\"base is red\"); }\n",
             );
         }
-        let test = if scoped {
+        let test = if config_only {
+            json!({"command":"git --version", "scopes":[{"paths":[".prettierignore"],"command":"git --version"}]})
+        } else if scoped {
             json!({"command":"cargo test --offline --invalid-flag","scopes":[{"paths":["src/**","tests/**"],"command":"cargo test --offline"}]})
         } else {
             json!({"command":"cargo test --offline"})
@@ -74,7 +90,9 @@ impl Run {
             ],
         );
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
-        if behavior {
+        if config_only {
+            repo.commit(".prettierignore", "dist/\n");
+        } else if behavior {
             repo.commit(
                 "src/lib.rs",
                 if request.is_some() {
@@ -154,15 +172,22 @@ impl Run {
                 "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
             } else {
                 support::planning::SPEC.replace("cargo test", "git version")
-            }.replace("\n---", "\n## Known gaps\nNone.\n\n---"),
+            }.replace("\n---", "\n## Known gaps\nNone.\n\n---")
+                .replace("- Rows export as plain text.", if config_only {
+                    "- Rows export as plain text.\n- No new test: The existing checks cover the configuration."
+                } else {
+                    "- Rows export as plain text."
+                }),
         )
         .unwrap();
         run.commit_all();
         assert_eq!(run.call(&["done"])["step"], "questions");
         assert_eq!(run.call(&["done"])["step"], "plan-approval");
-        support::signing::approve_signal_plan(&run.repo.0, &run.id);
-        let reply = run.call(&["done"]);
-        assert_eq!(reply["step"], "base-proof", "{reply}");
+        if approve {
+            support::signing::approve_signal_plan(&run.repo.0, &run.id);
+            let reply = run.call(&["done"]);
+            assert_eq!(reply["step"], "base-proof", "{reply}");
+        }
         run
     }
     pub fn call(&self, args: &[&str]) -> Value {

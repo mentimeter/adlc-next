@@ -1,5 +1,10 @@
 //! Add-only signals from requests, plans and repository changes.
 pub mod approval;
+mod config_only;
+#[cfg(test)]
+mod config_only_git_tests;
+#[cfg(test)]
+mod config_only_tests;
 pub mod conformance;
 mod diff;
 pub mod judge;
@@ -7,6 +12,7 @@ pub mod reviewers;
 mod rules;
 pub mod steps;
 pub use adlc_paths::config::ConfigError;
+pub use config_only::{config_only_between, config_only_diff};
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{

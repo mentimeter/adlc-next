@@ -102,7 +102,7 @@ fn verify_scoped(
         if chain.eval {
             eval_report = Some(chain.signatures);
         }
-        checks::check(&view, &id, &ticket, &policy, host, &diff, input.secret)
+        checks::check(&view, &id, &ticket, &policy, host, &diff, input.secret, git)
     })();
     // Eval refusal fails even in warn mode.
     let refused_eval = checked
@@ -112,6 +112,7 @@ fn verify_scoped(
         findings,
         existing_work: summary,
         express_approved,
+        config_only_no_test,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -149,7 +150,7 @@ fn verify_scoped(
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
     }
     if let Some(summary) = &existing_work {
-        text.push_str(&summary.text());
+        text.push_str(&summary.text(config_only_no_test));
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
     text = input.secret.scrub(&text);

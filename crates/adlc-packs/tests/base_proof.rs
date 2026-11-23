@@ -70,6 +70,7 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + steps::STEP_BUDGET,
             tests_required: false,
+            config_only_no_test: false,
             frozen_at: None,
             frozen_base: Some(self.base.clone()),
             built_tree: None,
@@ -259,6 +260,302 @@ fn metadata_only_proof_freezes_without_tests_or_command() {
     support::refusal(steps::build(&ctx), "spec.md");
     assert!(!s.state.join("output/base-proof").exists());
 }
+#[test]
+fn verified_config_only_proof_freezes_metadata_without_claiming_a_test() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head: head.clone(),
+        intent_source: "commits".into(),
+    });
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("No test file")
+    );
+    ctx.config_only_no_test = true;
+    let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
+    assert_eq!(proof["kind"], "config-only-no-test");
+    assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
+    assert_eq!(proof["testPathCount"], 0);
+    assert!(!s.state.join("output/base-proof").exists());
+    let frozen = freeze::frozen_paths(&s.state).unwrap();
+    assert!(frozen.contains(&".adlc/config.json".into()));
+    assert!(frozen.contains(&format!(".adlc/changes/{RUN}/ticket.json")));
+    ctx.frozen_at = Some(head);
+    support::refusal(steps::build(&ctx), "spec.md");
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 3 }\n");
+    support::commit(&s.top);
+    support::refusal(steps::build(&ctx), "config-only base proof");
+}
+
+#[test]
+fn optional_tests_keep_the_original_no_tests_required_evidence() {
+    let s = Scenario::new("git --version", false);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.config_only_no_test = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head,
+        intent_source: "commits".into(),
+    });
+    let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
+    assert_eq!(proof["kind"], "no-tests-required");
+}
+
+#[test]
+fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
+    for path in [".gitignore", "src/lib.rs"] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, path, "changed after the recorded head\n");
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "request".into(),
+        });
+        assert!(
+            base_proof::check(&ctx, &s.base)
+                .unwrap_err()
+                .message
+                .contains("No test file")
+        );
+        assert!(!s.state.join("frozen.json").exists());
+    }
+}
+
+#[test]
+fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
+    for (path, original) in [
+        (".gitignore", "/target\n"),
+        ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n"),
+    ] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, path, "temporary change\n");
+        support::commit(&s.top);
+        write(&s.top, path, original);
+        support::commit(&s.top);
+        assert!(!base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap());
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "request".into(),
+        });
+        assert!(
+            base_proof::check(&ctx, &s.base)
+                .unwrap_err()
+                .message
+                .contains("No test file")
+        );
+        assert!(!s.state.join("frozen.json").exists());
+    }
+}
+
+#[test]
+fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let branch = support::git(&s.top, &["branch", "--show-current"]);
+    support::git(&s.top, &["checkout", "-q", "-b", "side"]);
+    write(&s.top, "src/lib.rs", "temporary side work\n");
+    support::commit(&s.top);
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+    support::commit(&s.top);
+    support::git(&s.top, &["checkout", "-q", &branch]);
+    support::git(
+        &s.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "side",
+        ],
+    );
+    assert!(!base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap());
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head,
+        intent_source: "request".into(),
+    });
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("No test file")
+    );
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[test]
+fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
+    for source_work in [false, true] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        let branch = support::git(&s.top, &["branch", "--show-current"]);
+        support::git(&s.top, &["checkout", "-q", "-b", "side", &s.base]);
+        if source_work {
+            write(&s.top, "src/lib.rs", "temporary side work\n");
+            support::commit(&s.top);
+            write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+            support::commit(&s.top);
+        }
+        write(
+            &s.top,
+            &format!(".adlc/changes/{RUN}/questions.json"),
+            "[]\n",
+        );
+        support::commit(&s.top);
+        support::git(&s.top, &["checkout", "-q", &branch]);
+        support::git(
+            &s.top,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                "side",
+            ],
+        );
+        assert_eq!(
+            base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap(),
+            !source_work
+        );
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "commits".into(),
+        });
+        let proof = base_proof::check(&ctx, &s.base);
+        if source_work {
+            assert!(proof.unwrap_err().message.contains("No test file"));
+        } else {
+            assert_eq!(proof.unwrap().evidence()["kind"], "config-only-no-test");
+        }
+    }
+}
+
+#[test]
+fn pre_head_side_branch_merging_recorded_head_checks_each_side_commit() {
+    for source_work in [false, true] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        let recorded_branch = support::git(&s.top, &["branch", "--show-current"]);
+        support::git(&s.top, &["checkout", "-q", "-b", "side", &s.base]);
+        if source_work {
+            write(&s.top, "src/lib.rs", "temporary side work\n");
+            support::commit(&s.top);
+            write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+            support::commit(&s.top);
+        }
+        write(
+            &s.top,
+            &format!(".adlc/changes/{RUN}/questions.json"),
+            "[]\n",
+        );
+        support::commit(&s.top);
+        // The side branch is first parent; the recorded branch is second parent.
+        support::git(
+            &s.top,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                &recorded_branch,
+            ],
+        );
+        assert_eq!(
+            base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap(),
+            !source_work
+        );
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "commits".into(),
+        });
+        let proof = base_proof::check(&ctx, &s.base);
+        if source_work {
+            assert!(proof.unwrap_err().message.contains("No test file"));
+        } else {
+            assert_eq!(proof.unwrap().evidence()["kind"], "config-only-no-test");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_config_only_proof_refuses_symlinked_metadata() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head,
+        intent_source: "commits".into(),
+    });
+    std::fs::rename(
+        s.top.join(".adlc/config.json"),
+        s.top.join(".adlc/copy.json"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("copy.json", s.top.join(".adlc/config.json")).unwrap();
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("symlink")
+    );
+    assert!(!s.state.join("frozen.json").exists());
+}
+
 #[test]
 fn base_proof_vectors_run_in_process() {
     for line in include_str!("../../../conformance/vectors/existing-work/base-proof.jsonl").lines()
@@ -613,7 +910,10 @@ fn extra_work_tests_that_pass_at_head_are_refused() {
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn hollow() {}\n");
     support::commit(&s.top);
-    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    let mut ctx = head_context(&s, &head, "request");
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true; // Even a stale flag cannot suppress Run C.
+    let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert_eq!(err.code(), "base-proof-passes-at-head");
     assert!(err.message.contains("These new tests already pass"));
     assert!(!s.state.join("frozen.json").exists());

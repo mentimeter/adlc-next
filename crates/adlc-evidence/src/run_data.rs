@@ -98,6 +98,20 @@ fn adlc_link(target: &[u8]) -> bool {
     })
 }
 
+/// Whether a committed tree permits run-data exemptions.
+///
+/// The object id must already be resolved. A gitlink or an `.adlc`-related
+/// symlink anywhere in the tree disables the exemption.
+pub fn allows_run_data_exemption(repo: &Path, tree: &str) -> Result<bool, Error> {
+    if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::new(
+            "A checked snapshot is not a Git object id.",
+            "Restore the run's saved review and build records, then call done.",
+        ));
+    }
+    Ok(!disables_run_data_exemption(repo, tree)?)
+}
+
 fn disables_run_data_exemption(repo: &Path, head: &str) -> Result<bool, Error> {
     let tree = git::run(repo, &["ls-tree", "-r", "-z", "--full-tree", head], &[])?;
     for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {

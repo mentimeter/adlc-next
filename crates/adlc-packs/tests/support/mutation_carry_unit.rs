@@ -35,6 +35,7 @@ fn snapshot(
         run_dir: &state,
         deadline: Instant::now() + Duration::from_secs(15),
         tests_required: true,
+        config_only_no_test: false,
         frozen_at: None,
         frozen_base: None,
         built_tree: None,

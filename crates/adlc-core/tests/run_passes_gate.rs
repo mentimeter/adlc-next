@@ -73,6 +73,70 @@ fn existing_work_run_passes_gate() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+#[test]
+fn approved_config_only_existing_work_passes_gate_without_a_test_claim() {
+    if fixture::isolated("approved_config_only_existing_work_passes_gate_without_a_test_claim") {
+        return;
+    }
+    let mut run = existing_steps::Run::open_config_only(true);
+    run.tail = true;
+    run.finish(true);
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "config-only-no-test");
+    assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
+    for step in [
+        "build",
+        "static-checks",
+        "mutation",
+        "review",
+        "certificate",
+    ] {
+        assert!(
+            run.chain()
+                .iter()
+                .any(|s| s.predicate.step == step && s.predicate.result == StepResult::Pass),
+            "missing {step}"
+        );
+    }
+    run.pull_request();
+    let server = gate_server::Server::new();
+    let token = ["synthetic", "gate", "value"].join("-");
+    let output = support::command()
+        .current_dir(&run.repo.0)
+        .env("GITHUB_API_URL", &server.url)
+        .env("GITHUB_TOKEN", token)
+        .env_remove("GH_TOKEN")
+        .env_remove("ADLC_NEXT_BIN")
+        .args([
+            "verify",
+            "--base",
+            &run.base,
+            "--head",
+            "HEAD",
+            "--pr",
+            "7",
+            "--repo",
+            "example/project",
+            "--remote",
+            "offline",
+            "--mode",
+            "enforce",
+        ])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("No new test was required for this approved config-only change; no base-test proof was made."), "{text}");
+    assert!(
+        !text.contains("The core proved them against the base"),
+        "{text}"
+    );
+}
+
 impl Run {
     fn build_open() -> Self {
         Self::open_with_command(false, None)

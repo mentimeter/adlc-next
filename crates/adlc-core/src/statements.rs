@@ -972,22 +972,12 @@ pub(crate) fn record(
         && crate::signals::load(&state::run_dir(&repo.common_dir, &st.run))?.is_some_and(
             |signals| crate::signals::build_after_review(&signals.derived.steps, st.open),
         );
-    if matches!(
-        step,
-        "test-first" | "base-proof" | "build" | "static-checks"
-    ) && !full_after_review
-    {
-        record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
-    }
-    if matches!(step, "base-proof" | "test-first") {
+    let base_proof = if matches!(step, "base-proof" | "test-first") {
         match std::fs::read(state::run_dir(&repo.common_dir, &st.run).join("base-proof.json")) {
-            Ok(bytes) => evidence.push(structured_evidence(
-                &repo.top,
-                &st.run,
-                "base-proof",
-                &bytes,
-            )?),
-            Err(error) if step == "test-first" && error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(bytes) => Some(bytes),
+            Err(error) if step == "test-first" && error.kind() == std::io::ErrorKind::NotFound => {
+                None
+            }
             Err(error) => {
                 return Err(Refusal::new(
                     "evidence",
@@ -996,9 +986,61 @@ pub(crate) fn record(
                 ));
             }
         }
-        if step == "base-proof" {
-            evidence.extend(existing_work_evidence(repo, st)?);
-        }
+    } else {
+        None
+    };
+    let config_only_no_test = step == "base-proof"
+        && base_proof
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+            .is_some_and(|proof| {
+                proof["schema"] == "adlc.base-proof/1" && proof["kind"] == "config-only-no-test"
+            });
+    let static_without_test = if step == "static-checks" && !full_after_review {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let ctx = crate::steps::CheckCtx {
+            top: &repo.top,
+            run: &st.run,
+            state_dir: &dir,
+            answers: &st.answers,
+            on_done: true,
+            eval: mode,
+        };
+        crate::build_steps::config_only_static_without_test(&ctx, &digest.git_tree).map_err(
+            |outcome| match outcome {
+                crate::steps::Outcome::NotReady { message, next } => {
+                    Refusal::new("evidence", message, next)
+                }
+                crate::steps::Outcome::Refused(refusal) => refusal,
+                _ => Refusal::new(
+                    "evidence",
+                    "Cannot verify the static-checks proof context.",
+                    "Restore the run's statement chain, then call done.",
+                ),
+            },
+        )?
+    } else {
+        false
+    };
+    if matches!(
+        step,
+        "test-first" | "base-proof" | "build" | "static-checks"
+    ) && !full_after_review
+        && !config_only_no_test
+        && !static_without_test
+    {
+        record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
+    }
+    if let Some(bytes) = base_proof {
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            "base-proof",
+            &bytes,
+        )?);
+    }
+    if step == "base-proof" {
+        evidence.extend(existing_work_evidence(repo, st)?);
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
