@@ -298,8 +298,7 @@ test("a refused scheduled wake retries the same identity and generation", { time
   });
   const nextRequest = () => new Promise(resolve => waiting.push(resolve));
   const reply = value => child.stdout.write(`${JSON.stringify(value)}\n`);
-  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-  const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+  const plugin = await loadPlugin();
   cleanup = await plugin.setup(fake.ctx);
   const turnRequest = nextRequest();
   const handled = fake.drive({ kind: "turn", session: "s-1", eventID: "event-a" });
