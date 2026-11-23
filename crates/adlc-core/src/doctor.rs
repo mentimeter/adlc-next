@@ -285,6 +285,28 @@ pub fn check_binary(path: Option<OsString>, running: &Path) -> BinaryCheck {
     BinaryCheck::Missing
 }
 
+/// The doctor line for the optional Cargo test wrapper, from doctor's own
+/// environment. `None` when the setting is absent or empty.
+fn cargo_test_wrapper_line(value: Option<OsString>) -> Option<String> {
+    let name = adlc_packs::command::CARGO_TEST_WRAPPER_ENV;
+    let value = value.filter(|value| !value.is_empty())?;
+    let fix = format!(
+        "Fix: set {name} to an absolute path of an executable file, or unset it. Then restart OpenCode"
+    );
+    let path = Path::new(&value);
+    let Some(text) = value.to_str().filter(|_| path.is_absolute()) else {
+        return Some(format!(
+            "cargo-test-wrapper: warning: {name} must be an absolute UTF-8 path. {fix}"
+        ));
+    };
+    if !executable(path) {
+        return Some(format!(
+            "cargo-test-wrapper: warning: {text} is not an executable file. {fix}"
+        ));
+    }
+    Some(format!("cargo-test-wrapper: {text} (doctor environment)"))
+}
+
 fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
@@ -838,6 +860,11 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     for line in prerequisite_checks(|name| std::env::var(name).ok(), prerequisite_command) {
         writeln!(out, "{line}")?;
     }
+    if let Some(line) = cargo_test_wrapper_line(std::env::var_os(
+        adlc_packs::command::CARGO_TEST_WRAPPER_ENV,
+    )) {
+        writeln!(out, "{line}")?;
+    }
     if let Some(repo) = std::env::current_dir()
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok())
@@ -1060,6 +1087,48 @@ mod tests {
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
         path
+    }
+
+    #[test]
+    fn cargo_test_wrapper_line_reports_only_a_set_wrapper() {
+        assert_eq!(cargo_test_wrapper_line(None), None);
+        assert_eq!(cargo_test_wrapper_line(Some("".into())), None);
+
+        let root = crate::testutil::temp_dir("doctor-cargo-wrapper");
+        let wrapper = root.join(if cfg!(windows) { "wrap.cmd" } else { "wrap" });
+        crate::testutil::write_executable(&wrapper, "#!/bin/sh\nexec \"$@\"\n", 0o700);
+        assert_eq!(
+            cargo_test_wrapper_line(Some(wrapper.clone().into_os_string())),
+            Some(format!(
+                "cargo-test-wrapper: {} (doctor environment)",
+                wrapper.display()
+            ))
+        );
+
+        let relative = cargo_test_wrapper_line(Some("tools/wrap".into())).unwrap();
+        assert!(
+            relative.starts_with(
+                "cargo-test-wrapper: warning: ADLC_NEXT_CARGO_TEST_WRAPPER must be an absolute UTF-8 path."
+            ),
+            "{relative}"
+        );
+        let missing = root.join("missing");
+        let line = cargo_test_wrapper_line(Some(missing.clone().into_os_string())).unwrap();
+        assert!(
+            line.starts_with(&format!(
+                "cargo-test-wrapper: warning: {} is not an executable file.",
+                missing.display()
+            )),
+            "{line}"
+        );
+        assert!(line.ends_with("Then restart OpenCode"), "{line}");
+        #[cfg(unix)]
+        {
+            let plain = root.join("plain");
+            std::fs::write(&plain, "x").unwrap();
+            let line = cargo_test_wrapper_line(Some(plain.into_os_string())).unwrap();
+            assert!(line.contains("is not an executable file"), "{line}");
+        }
     }
 
     #[test]
