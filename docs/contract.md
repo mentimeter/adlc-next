@@ -3124,7 +3124,8 @@ pending answer.
 - A changed branch, HEAD or merge-base makes the answer stale. A new `start` discards the stale question.
 - If another run opens, the pending session refuses to resume that run for this request. It names a new worktree as an
   option.
-- If a related answer starts a run but that start fails, the question remains. The same answer can be retried.
+- If a related answer starts a run but that start fails, the question remains. The same answer can be retried while
+  the branch and committed work stay the same. A completed ignore-file repair can change HEAD before a later failure.
 - Each question has a new id, so an old answer cannot settle a later question.
 - In eval mode, an unclear relation refuses without asking a person.
 
@@ -4154,17 +4155,17 @@ then send one work frame after preflight, before its final reply. A work frame i
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
 
-The adapter also sends `"replyPhases": true`. A `start` with both flags, or an answer to an existing-work choice,
-sends the phased limits of §7.2. Each of its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
+The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
+its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
 
 - A staged work frame may follow another work frame.
 - An unmarked work frame may appear only once. It cannot follow another work frame.
-- Old adapters omit `replyPhases`. They get at most one unmarked work frame. An answer that resumes a start gets one
-  combined window and no publication frame.
+- Old adapters omit `replyPhases`. They get at most one unmarked work frame.
+- An answer that resumes a start gets one unmarked combined window and no publication frame, even with `replyPhases`.
 - Old cores ignore the flag and send unmarked frames.
 
-Before publication to `origin`, `start`, `done` or an answer to an existing-work choice may send a publication frame.
-It has the same fields and `"phase": "publication"`, without `stage`.
+Before publication to `origin`, `start` or `done` may send a publication frame. It has the same fields and
+`"phase": "publication"`, without `stage`.
 
 - No other operation may send this phase.
 - No work frame and no second publication frame may follow a publication frame.

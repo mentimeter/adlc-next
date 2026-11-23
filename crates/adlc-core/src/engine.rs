@@ -220,11 +220,7 @@ impl Engine {
         // Refs are resolved again on every read.
         timing::scope(|| {
             adlc_evidence::reuse_object_reads(|| {
-                let phased = (req["op"] == "start"
-                    || (req["op"] == "answer"
-                        && req["question"]
-                            .as_str()
-                            .is_some_and(|id| id.starts_with("existing-work-choice-"))))
+                let phased = req["op"] == "start"
                     && req["replyBudget"] == true
                     && req["replyPhases"] == true;
                 let run =
@@ -483,7 +479,7 @@ impl Engine {
                                     "Run {} started, but the pending question could not be cleared: {}",
                                     reply["run"], error.message
                                 ),
-                                "Do not start again. Restore access to the pending state in the Git common directory, then resume the existing run.",
+                                "Do not start again. Ask the owner to restore access and remove this session's pending question state in the Git common directory, then resume the existing run.",
                             ));
                         }
                         result

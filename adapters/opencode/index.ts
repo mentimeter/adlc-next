@@ -39,13 +39,13 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   clearTimeout(stall);stall=setTimeout(stop,ms);}else c.arm();return;}if(late!=null){clearTimeout(stall);late=undefined;}notices.clear();pending.delete(r.id);
   if(head)c.arm();p.resolve(r);}catch{stop();}});};start();const connection=async()=>{if(core.failure&&!abort.signal.aborted&&Date.now()-core.failedAt>=5000)
   start();const c=core;await c.ready;return c;};const ask=async(session,op,args={},c)=>{c??=await connection();if(c.failure)throw c.failure;const id=++serial,
-  {pending}=c;return new Promise((resolve,reject)=>{pending.set(id,{op,resolve,reject,budgetPhase:0,timeout:10000,canPublish:/^(start|done)$/.test(op)||
-  (op==="answer"&&typeof args.question==="string"&&/^existing-work-choice-[0-9a-f]{64}(?![\s\S])/.test(args.question))});if(pending.size===1)c.arm();
-  c.child.stdin.write(JSON.stringify({...args,id,session,op,replyBudget:true,replyPhases:true})+"\n");});};const report=(session,parentSession,dispatch,
-  messages)=>ask(session,"usage",{parentSession,source:"opencode",semantics:"opencode-v2",dispatch,messages}),fingerprints=new Map(),reports=new Map();
-  const reportTurn = sessionID => { const job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => { const parent = (await ctx.session.get({
-  sessionID})).parentID??null,messages=[],changed=new Map();for(const{type,id,model,agent,time,finish,error,tokens,cost} of await ctx.session.context({sessionID
-  }))if(type==="assistant"){const raw={id,model,agent,time,finish,error:!!error,tokens,cost},key=JSON.stringify([sessionID,id]),value=JSON.stringify(raw);
+  {pending}=c;return new Promise((resolve,reject)=>{pending.set(id,{op,resolve,reject,budgetPhase:0,timeout:10000,canPublish:/^(start|done)$/.test(op)});if(
+  pending.size===1)c.arm();c.child.stdin.write(JSON.stringify({...args,id,session,op,replyBudget:true,replyPhases:true})+"\n");});};const report=(session,
+  parentSession,dispatch,messages)=>ask(session,"usage",{parentSession,
+  source: "opencode", semantics: "opencode-v2", dispatch, messages }), fingerprints = new Map(), reports = new Map(); const reportTurn = sessionID => { const
+  job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => { const parent = (await ctx.session.get({ sessionID })).parentID ?? null, messages =
+  [], changed = new Map(); for (const { type, id, model, agent, time, finish, error, tokens, cost } of await ctx.session.context({ sessionID })) if (type ===
+  "assistant"){const raw={id,model,agent,time,finish,error:!!error,tokens,cost},key=JSON.stringify([sessionID,id]),value=JSON.stringify(raw);
   if(fingerprints.get(key)!==value){messages.push(raw);changed.set(key,value);}}while(messages.length&&!abort.signal.aborted){const b=messages.splice(0,200);
   await report(sessionID,parent,null,b);for(const raw of b){const key=JSON.stringify([sessionID,raw.id]);fingerprints.set(key,changed.get(key));}}
   }).catch(()=>{}).finally(()=>{if(reports.get(sessionID)===job)reports.delete(sessionID);});reports.set(sessionID,job);}; await ctx.tool.hook("execute.before",

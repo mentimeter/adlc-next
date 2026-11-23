@@ -26,12 +26,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === `silent-${r.op}` || mode === "silent") continue;
   if (mode === "phase-without-budget" && r.op === "start") sendBudget(r.id, undefined, "publication");
   if (mode === "publication-for-status" && r.op === "status") sendBudget(r.id, 600000, "publication");
-  if (mode.startsWith("answer-publication") && r.op === "answer") {
-    for (const stage of ["git", "issue", "judge"]) console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage }));
-    sendBudget(r.id, 600000, "publication");
-    if (mode === "answer-publication-twice") sendBudget(r.id, 600000, "publication");
-    if (mode === "answer-publication-then-stage") console.log(JSON.stringify({ id: r.id, replyTimeoutMs: 600000, stage: "git" }));
-  }
   if (mode === "budget-for-later" && r.op === "done") { heldDone = r.id; process.send?.("slow-done"); continue; }
   if (heldDone !== undefined && mode === "budget-for-later") {
     sendBudget(r.id, 600000);
@@ -78,7 +72,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
   if (mode === "staged-repeats" && r.op === "start") reply.request = r;
-  if (mode.startsWith("answer-publication") && r.op === "answer") reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
