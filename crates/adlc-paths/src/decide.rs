@@ -325,6 +325,7 @@ pub(crate) fn decide_guarded(
     }
     // Build steps without a narrow scope or frozen files keep the broad rule.
     let needs_scoped_commit = is_narrow(&ctx.may_write)
+        || test_config_repair != TestConfigRepair::Inactive
         || !ctx.frozen.is_empty()
         || matches!(
             ctx.step.as_str(),

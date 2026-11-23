@@ -2278,7 +2278,15 @@ fn planning_git_read(words: &[Word]) -> bool {
     }
     for (index, word) in args[1..].iter().enumerate() {
         let text = word.text.as_str();
-        if index == 0 && text == "--" {
+        // An earlier option might consume `--` as its value. Stop only when
+        // every preceding option is known not to take a value.
+        if text == "--"
+            && (index == 0
+                || (sub == "grep"
+                    && args[1..=index]
+                        .iter()
+                        .all(|word| matches!(word.text.as_str(), "-n" | "--line-number"))))
+        {
             break;
         }
         if let Some(option) = text.strip_prefix("--") {

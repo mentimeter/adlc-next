@@ -4856,7 +4856,7 @@ Other guard rules may deny such commands on their own. The `tool-before.eval-*` 
 #### Stopping a run and the dashboard
 
 Agent tool calls cannot run `adlc-next stop`. This holds through the shell and environment wrappers of "The signing
-check" too.
+check" too. The exact `adlc-next stop --help` form prints usage and does not stop a run.
 
 - The denial says "Stopping a run is reserved for the person." Its next action names the `confirm` action.
 - Only the verb position is reserved. `answer handover-<step> stop` stays allowed.
@@ -4998,7 +4998,8 @@ commit forms are the exception.
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
 - Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
-- Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied.
+- Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
+  later argument that looks like an option can be denied when the core cannot prove that it is data.
 - No leading `NAME=value` assignments.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
