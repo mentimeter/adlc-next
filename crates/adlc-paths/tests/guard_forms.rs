@@ -90,7 +90,7 @@ fn issue_command_passes_at_plan() {
 }
 
 #[test]
-fn read_only_git_passes_every_step() {
+fn read_only_git_passes_every_ordinary_step() {
     for step in [
         "minimal",
         "plan",
@@ -171,6 +171,7 @@ fn planning_git_reads_keep_program_and_directory_guards() {
             "git grep --open-files=helper pattern",
             "git worktree list --help",
             "git diff --ext-diff",
+            "git diff --out=src/output",
             "git log --textconv",
             "git grep $OPTIONS pattern",
         ] {

@@ -4992,7 +4992,7 @@ commit forms are the exception.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   is read-only too. Git can run configured helpers even for inspection, so this is not a sandbox.
 - Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
-- Git arguments must be literal. Options that explicitly run a pager or diff helper are denied.
+- Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied.
 - No leading `NAME=value` assignments.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.

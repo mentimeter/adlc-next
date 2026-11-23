@@ -2276,7 +2276,7 @@ fn planning_git_read(words: &[Word]) -> bool {
         if let Some(option) = text.strip_prefix("--") {
             let name = option.split('=').next().unwrap_or(option);
             if !name.is_empty()
-                && (["ext-diff", "textconv", "help"]
+                && (["ext-diff", "textconv", "help", "output"]
                     .iter()
                     .any(|full| full.starts_with(name))
                     || (sub == "grep" && "open-files-in-pager".starts_with(name)))
