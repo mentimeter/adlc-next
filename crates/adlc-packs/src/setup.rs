@@ -82,6 +82,53 @@ fn quoted_path(text: &str) -> Option<&str> {
     (!path.is_empty()).then_some(path)
 }
 
+fn log_text(limits: &command::Limits) -> Option<String> {
+    let log = limits.log.as_ref()?;
+    if !fs::symlink_metadata(log).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(log)
+        .ok()?
+        .take(command::LOG_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The first line of the test output that starts with [`crate::FIXTURE_NOT_RUN`].
+pub(crate) fn fixture_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim_start)
+        .find(|line| line.starts_with(crate::FIXTURE_NOT_RUN))
+        .map(|line| line.chars().take(400).collect())
+}
+
+/// Refuse a failing test run whose fixture says that it did not run. This only refuses.
+pub(crate) fn fixture_not_run(
+    ran: &command::Ran,
+    limits: &command::Limits,
+    label: &str,
+) -> Result<(), PackError> {
+    if ran.passed() {
+        return Ok(());
+    }
+    match fixture_line(&ran.tail).or_else(|| fixture_line(&log_text(limits)?)) {
+        Some(line) => Err(fixture_error(label, &line)),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn fixture_error(label: &str, line: &str) -> PackError {
+    PackError::new(
+        format!(
+            "{label} failed because a test fixture did not run, not because behaviour is missing: {line}"
+        ),
+        "Fix the fixture so the test runs, and let it fail only for the missing behaviour. Commit only the test files, then call done.",
+    )
+    .with_cause("fixture-not-run")
+}
+
 pub(crate) fn failed_output(
     top: &Path,
     ran: &command::Ran,
@@ -110,19 +157,7 @@ pub(crate) fn failed_output(
             })
         })
     };
-    let matched = find(&ran.tail).or_else(|| {
-        let log = limits.log.as_ref()?;
-        if !fs::symlink_metadata(log).ok()?.is_file() {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(log)
-            .ok()?
-            .take(command::LOG_BYTES as u64)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        find(&String::from_utf8_lossy(&bytes))
-    });
+    let matched = find(&ran.tail).or_else(|| find(&log_text(limits)?));
     match matched {
         Some((pack, tool)) => Err(error(
             Some(pack),

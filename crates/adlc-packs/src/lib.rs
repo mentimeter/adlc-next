@@ -12,6 +12,16 @@ pub mod trace;
 
 pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A test prints this at the start of a line when its own fixture did not run.
+/// A failing test run with such a line is not proof of missing behaviour (§6).
+pub const FIXTURE_NOT_RUN: &str = "ADLC-FIXTURE-NOT-RUN:";
+
+/// The first line of failing test output that starts with [`FIXTURE_NOT_RUN`],
+/// after leading whitespace, cut to 400 characters.
+pub fn fixture_not_run_line(output: &str) -> Option<String> {
+    setup::fixture_line(output)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
     pub message: String,

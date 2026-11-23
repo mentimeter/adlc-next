@@ -7,6 +7,7 @@ mod existing_work;
 pub mod git;
 mod mode;
 pub mod policy;
+mod refreeze;
 mod report;
 mod ticket;
 pub use comment::{Comment, Comments, GitHubComments};
@@ -113,6 +114,7 @@ fn verify_scoped(
         existing_work: summary,
         express_approved,
         config_only_no_test,
+        refrozen,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -148,6 +150,12 @@ fn verify_scoped(
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
+    }
+    for reason in &refrozen {
+        text.push_str(&format!(
+            "Frozen tests changed at build with the owner's confirmation. Reason: {}\n",
+            report::quoted(reason, 200)
+        ));
     }
     if let Some(summary) = &existing_work {
         text.push_str(&summary.text(config_only_no_test));

@@ -309,6 +309,9 @@ impl StoreLookup<'_> {
         let mut frozen =
             adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
                 .unwrap_or_else(|_| vec!["**".into()]);
+        // The owner confirmed a change to these frozen tests at build.
+        let unlocked = crate::refreeze::unlocked(run, step.id);
+        frozen.retain(|path| !unlocked.contains(path));
         if crate::second_opinion_step::review_like(step.id) {
             frozen.extend(crate::review_step::frozen_paths(&run.run));
             frozen.extend(

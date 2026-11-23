@@ -1,0 +1,118 @@
+//! Later `test-first` statements: the owner's confirmed re-freeze at build (contract §6, §10).
+use crate::{checks, git};
+use adlc_evidence::{Error, RefreezeEvidence, Statement, StepResult};
+use std::path::Path;
+
+/// Check each passing `test-first` after the first one against its predecessor.
+/// Returns the owner's reasons of the valid re-freezes, in chain order.
+pub(crate) fn check(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    statements: &[Statement],
+    findings: &mut Vec<String>,
+) -> Result<Vec<String>, Error> {
+    let freezes: Vec<&Statement> = statements
+        .iter()
+        .filter(|s| s.predicate.step == "test-first" && s.predicate.result == StepResult::Pass)
+        .collect();
+    let mut reasons = Vec::new();
+    for pair in freezes.windows(2) {
+        match evidence(reader, top, change, head, pair[0], pair[1])? {
+            Ok(reason) => reasons.push(reason),
+            Err(why) => findings.push(format!(
+                "A later test-first statement froze the tests again, but its re-freeze evidence {why}; restart the run with the corrected tests, or freeze them again with the owner's confirmation at build."
+            )),
+        }
+    }
+    Ok(reasons)
+}
+
+fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {
+    let changes: Vec<_> = statement
+        .subject
+        .iter()
+        .filter(|s| s.name == "change")
+        .collect();
+    match changes.as_slice() {
+        [change] => Some(&change.digest),
+        _ => None,
+    }
+}
+
+/// `Ok(Ok(reason))` for valid evidence; `Ok(Err(why))` names the problem.
+fn evidence(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    earlier: &Statement,
+    later: &Statement,
+) -> Result<Result<String, &'static str>, Error> {
+    let Some(bytes) = checks::evidence_blob(reader, top, change.run, later, "refreeze") else {
+        return Ok(Err("is missing or does not match the statement"));
+    };
+    let Ok(data) = serde_json::from_slice::<RefreezeEvidence>(&bytes) else {
+        return Ok(Err("is not readable"));
+    };
+    if let Some(problem) = data.shape_problem() {
+        return Ok(Err(problem));
+    }
+    let (Some(before), Some(after)) = (commit(earlier), commit(later)) else {
+        return Ok(Err("belongs to a statement without one change subject"));
+    };
+    if data.previous != before.git_commit || data.head != after.git_commit {
+        return Ok(Err("names other test-first commits"));
+    }
+    let resolve = |digest| checks::matching_subject(top, change, head, digest, false, None);
+    let (Some(before), Some(after)) = (resolve(before)?, resolve(after)?) else {
+        return Ok(Err(
+            "names test-first commits outside this pull request's history",
+        ));
+    };
+    // The tests frozen at the earlier statement, as the gate derives them for any freeze.
+    let merge = git::text(top, &["merge-base", change.base, &before])?;
+    let diff = adlc_signals::diff_between(top, &merge, &before).map_err(|_| {
+        git::error(
+            "Cannot read frozen test objects; fetch the test-first commits.",
+            git::HISTORY_NEXT,
+        )
+    })?;
+    let globs = adlc_packs::steps::may_write_test_first();
+    let paths: Vec<String> = diff
+        .files
+        .iter()
+        .filter(|f| f.status != adlc_signals::Status::Deleted)
+        .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
+        .map(|f| f.path.clone())
+        .collect();
+    let old = adlc_evidence::regular_blobs(top, &before, &paths)?;
+    let new = adlc_evidence::regular_blobs(top, &after, &paths)?;
+    let mut changed = Vec::new();
+    for path in &paths {
+        let Some(old) = old.get(path) else {
+            continue;
+        };
+        match new.get(path) {
+            None => return Ok(Err("hides a deleted frozen test")),
+            Some(new) if new != old => changed.push((path.clone(), old.clone(), new.clone())),
+            Some(_) => {}
+        }
+    }
+    let mut files: Vec<String> = changed.iter().map(|(path, _, _)| path.clone()).collect();
+    files.sort();
+    if files != data.files {
+        return Ok(Err("names other files than the frozen tests that changed"));
+    }
+    if adlc_evidence::refreeze_digest(&changed) != data.digest {
+        return Ok(Err("has a digest that does not match the change"));
+    }
+    let ticket = format!(".adlc/changes/{}/ticket.json", change.run);
+    for path in [".adlc/config.json", ticket.as_str()] {
+        if git::file(top, &before, path)? != git::file(top, &after, path)? {
+            return Ok(Err("covers a change to the frozen config or ticket"));
+        }
+    }
+    Ok(Ok(data.reason))
+}

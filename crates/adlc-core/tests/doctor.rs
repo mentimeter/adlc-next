@@ -460,7 +460,8 @@ fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
     let root = scratch_repo("doctor-stalled-gh");
     let gh = root.join("gh");
     // Use exec and an absolute path so killing gh leaves no sleeping child.
-    support::write_executable(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
+    // Doctor runs gh from plain PATH, so a gh inside the checkout still runs.
+    support::write_executable_in_checkout(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
     let path = std::env::join_paths([root.as_path(), binary_dir()]).unwrap();
     let start = Instant::now();
     let output = doctor(&root, true, Path::new(&path));

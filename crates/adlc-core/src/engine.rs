@@ -1193,6 +1193,7 @@ impl Engine {
                 questions: Vec::new(),
                 answers: Vec::new(),
                 team_review_skip: None,
+                refreeze: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
                 capabilities,
@@ -1620,6 +1621,32 @@ impl Engine {
         if let Some(limit) = limit {
             announce(ReplyBudget::Work(limit));
         }
+        if open.id == "build" && st.refreeze.is_some() && self.table.signal_driven() {
+            match crate::refreeze::apply(repo, st, &self.table, &ctx, self.eval.as_ref()) {
+                Ok(None) => {}
+                // The re-freeze used this call's budget; the build checks get the next one.
+                Ok(Some(notice)) => {
+                    st.flail.remove(open.id);
+                    st.nudges.remove(open.id);
+                    return Err(Refusal::new(
+                        "not-ready",
+                        notice,
+                        "Call done again to run the build checks on the tests frozen again.",
+                    ));
+                }
+                Err(refusal) if refusal.code == "not-ready" => {
+                    return Err(self.flail(
+                        st,
+                        repo,
+                        open.id,
+                        refusal.code,
+                        refusal.message,
+                        refusal.next,
+                    ));
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        }
         let mut publication_announced = false;
         let mut before_publish = || {
             if !publication_announced {
@@ -1835,6 +1862,10 @@ impl Engine {
                 };
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
+                if open.id == "build" {
+                    // A passing build leaves no frozen test open for change.
+                    st.refreeze = None;
+                }
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);
                     st.status = RunStatus::Finished;

@@ -41,6 +41,8 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
 | Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |
+| Fixture marker | `cargo test -p adlc-packs --test steps fixture_marker_vectors_pass` |
+| Re-freeze evidence and digest | `cargo test -p adlc-evidence --test evidence refreeze_vectors_match_the_evidence_rules` |
 | TypeScript pack scenarios | `cargo test -p adlc-packs` |
 
 - Dispatch vectors need no model call.
@@ -76,7 +78,8 @@ npm ci --ignore-scripts --no-audit --no-fund
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary | 7.3, 8 |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape | 9.3, 12 |
-| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub | 9.2, 9.4 |
+| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub, re-freeze evidence | 6, 9.2, 9.4 |
+| [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
 | [`live-run.md`](live-run.md) | The end-to-end check with real models | 15 |

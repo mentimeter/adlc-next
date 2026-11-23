@@ -30,7 +30,7 @@ const TEST_BRIEF: &str = test_brief!(head, "", ".");
 const JOINED_TEST_BRIEF: &str = joined_test_brief!(head);
 const TEST_BRIEF_AT_START: &str = test_brief!(start, "", ".");
 const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
-const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. If a frozen test itself is wrong, do not edit it: stop and report which test and why, so the owner can allow a fix. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
 const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
 pub(crate) const JOINED_TEST_INSTRUCTION: &str = concat!(
     "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: ",
@@ -139,13 +139,15 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
 fn test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "test-first", |pack| {
         // The statement may only attach proof from this check, not an earlier attempt.
-        if let Err(error) = std::fs::remove_file(ctx.state_dir.join("base-proof.json"))
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            return Verdict::NotReady {
-                message: format!("Cannot clear earlier base-proof evidence: {error}."),
-                next: "Make the run folder writable, then call done.".into(),
-            };
+        for name in ["base-proof.json", crate::refreeze::EVIDENCE_FILE] {
+            if let Err(error) = std::fs::remove_file(ctx.state_dir.join(name))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Verdict::NotReady {
+                    message: format!("Cannot clear earlier evidence {name}: {error}."),
+                    next: "Make the run folder writable, then call done.".into(),
+                };
+            }
         }
         let (base, advanced) =
             match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {

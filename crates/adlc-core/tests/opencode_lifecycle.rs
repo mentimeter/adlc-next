@@ -637,7 +637,8 @@ fn update_runs_real_doctor_without_reinstalling_disabled_integration() {
         .collect();
     fs::write(assets.join("SHA256SUMS"), format!("{sum}  {asset}\n")).unwrap();
     let gh = bed.root.join("bin/gh");
-    support::write_executable(
+    // Update runs gh from plain PATH, so a gh inside the checkout still runs.
+    support::write_executable_in_checkout(
         &gh,
         r##"#!/bin/sh
 case "$1" in

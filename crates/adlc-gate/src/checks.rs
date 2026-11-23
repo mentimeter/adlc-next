@@ -28,6 +28,8 @@ pub(crate) struct Checked {
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
+    /// The owner's reasons for each valid re-freeze of the tests at build.
+    pub refrozen: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -375,6 +377,17 @@ pub(crate) fn check(
             }
         }
     }
+    let refrozen = crate::refreeze::check(
+        reader,
+        top,
+        change_context,
+        head,
+        &statements,
+        &mut findings,
+    )?
+    .into_iter()
+    .map(|reason| secret.scrub(&reason))
+    .collect();
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -437,6 +450,7 @@ pub(crate) fn check(
         existing_work: summary,
         express_approved,
         config_only_no_test,
+        refrozen,
     })
 }
 
@@ -593,7 +607,61 @@ struct ConfigProofEvidence {
     kind: String,
 }
 
-// The signed statement binds the evidence bytes, not the mutable evidence ref.
+/// The bytes of the statement's only evidence entry named `name`, read from the run's
+/// evidence ref. The signed statement binds the bytes, not the mutable ref.
+pub(crate) fn evidence_blob(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statement: &Statement,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let refs: Vec<_> = statement
+        .predicate
+        .evidence
+        .iter()
+        .filter(|e| e.name == name)
+        .collect();
+    let [reference] = refs.as_slice() else {
+        return None;
+    };
+    let hex = reference.digest.strip_prefix("sha256:")?;
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    reader.evidence(top, run).ok()?;
+    let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
+    let commit = git::resolve(top, &evidence_ref).ok()?;
+    let path = format!("sha256/{hex}");
+    let entry = git::run(top, &["ls-tree", "-z", &commit, "--", &path], &[]).ok()?;
+    if !entry.starts_with(b"100644 blob ") {
+        return None;
+    }
+    let oid = git::text(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}:{path}"),
+        ],
+    )
+    .ok()?;
+    let size: usize = git::text(top, &["cat-file", "-s", &oid])
+        .ok()?
+        .parse()
+        .ok()?;
+    if size > 64 * 1024 {
+        return None;
+    }
+    let bytes = git::file(top, &commit, &path).ok()??;
+    (adlc_evidence::sha256(&bytes) == reference.digest).then_some(bytes)
+}
+
 fn config_proof_evidence(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -602,52 +670,7 @@ fn config_proof_evidence(
     proof: &Statement,
 ) -> bool {
     let check = || -> Option<()> {
-        let refs: Vec<_> = proof
-            .predicate
-            .evidence
-            .iter()
-            .filter(|e| e.name == "base-proof")
-            .collect();
-        let [reference] = refs.as_slice() else {
-            return None;
-        };
-        let hex = reference.digest.strip_prefix("sha256:")?;
-        if hex.len() != 64
-            || !hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return None;
-        }
-        reader.evidence(top, run).ok()?;
-        let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
-        let commit = git::resolve(top, &evidence_ref).ok()?;
-        let path = format!("sha256/{hex}");
-        let entry = git::run(top, &["ls-tree", "-z", &commit, "--", &path], &[]).ok()?;
-        if !entry.starts_with(b"100644 blob ") {
-            return None;
-        }
-        let oid = git::text(
-            top,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{commit}:{path}"),
-            ],
-        )
-        .ok()?;
-        let size: usize = git::text(top, &["cat-file", "-s", &oid])
-            .ok()?
-            .parse()
-            .ok()?;
-        if size > 64 * 1024 {
-            return None;
-        }
-        let bytes = git::file(top, &commit, &path).ok()??;
-        if adlc_evidence::sha256(&bytes) != reference.digest {
-            return None;
-        }
+        let bytes = evidence_blob(reader, top, run, proof, "base-proof")?;
         let data: ConfigProofEvidence = serde_json::from_slice(&bytes).ok()?;
         let [subject] = proof.subject.as_slice() else {
             return None;

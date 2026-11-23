@@ -679,7 +679,7 @@ fn scrub_conformance_vectors_run_through_binary() {
 /// copy is what update replaces.
 #[cfg(unix)]
 mod update {
-    use super::support::{BIN, write_executable};
+    use super::support::{BIN, write_executable, write_executable_in_checkout};
     use sha2::{Digest, Sha256};
     use std::fs;
     use std::path::PathBuf;
@@ -777,7 +777,8 @@ esac
             let installed = root.join(install).join("adlc-next");
             let original = fs::read(BIN).unwrap();
             fs::copy(BIN, &installed).unwrap();
-            write_executable(&root.join("stubs/gh"), GH, 0o755);
+            // Update runs gh from plain PATH, so a gh inside the checkout still runs.
+            write_executable_in_checkout(&root.join("stubs/gh"), GH, 0o755);
             write_executable(&root.join("stubs/cargo"), CARGO, 0o755);
             write_executable(&fixtures.join("new-adlc-next"), NEW_BINARY, 0o755);
             fs::write(

@@ -1,0 +1,5 @@
+{"id":"fixture-marker.panic-message","section":"6","issue":675,"output":["running 1 test","thread 'fetch_reaches_git' panicked at tests/fetch.rs:12:5:","ADLC-FIXTURE-NOT-RUN: the fake git sits inside the checkout","test fetch_reaches_git ... FAILED"],"expect":"refuse"}
+{"id":"fixture-marker.indented","section":"6","issue":675,"output":["    ADLC-FIXTURE-NOT-RUN: the fake curl was never called"],"expect":"refuse"}
+{"id":"fixture-marker.plain-failure","section":"6","issue":675,"output":["thread 'zero_weight_is_free' panicked at tests/free.rs:4:5:","assertion `left == right` failed","test result: FAILED. 0 passed; 1 failed"],"expect":"pass"}
+{"id":"fixture-marker.inside-a-line","section":"6","issue":675,"note":"Only a line that starts with the marker counts, so quoted source text in a compiler error does not refuse.","output":["4 |     panic!(\"ADLC-FIXTURE-NOT-RUN: never\");"],"expect":"pass"}
+{"id":"fixture-marker.lower-case","section":"6","issue":675,"output":["adlc-fixture-not-run: wrong case"],"expect":"pass"}

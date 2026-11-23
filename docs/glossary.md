@@ -12,7 +12,8 @@ Each term has one meaning in these docs.
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
-| **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them. |
+| **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
+| **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |

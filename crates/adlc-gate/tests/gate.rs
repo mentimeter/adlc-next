@@ -1951,24 +1951,144 @@ fn last_failed_test_first_overrides_prior_pass() {
     );
 }
 
-#[test]
-fn only_latest_test_first_freezes_files() {
+const REFREEZE_REASON: &str = "The fixture put its fake tool inside the checkout.";
+
+/// A run that froze `tests/behavior.rs`, then froze a revised version again at build.
+/// Returns the fixture and the first freeze's commit.
+fn refrozen_fixture(between: impl FnOnce(&Repo)) -> (Fixture, String) {
     let mut f = Fixture::standard();
     let old_first = f.first.clone();
+    between(&f.repo);
     f.first = f.repo.commit(
         "tests/behavior.rs",
         "#[test] fn revised_behavior() { assert!(false); }\n",
     );
     f.head = f.repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
+    (f, old_first)
+}
+
+fn refreeze_evidence(
+    f: &Fixture,
+    old_first: &str,
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> EvidenceRef {
+    let blob = |commit: &str| {
+        git(
+            &f.repo.0,
+            &["rev-parse", &format!("{commit}:tests/behavior.rs")],
+        )
+    };
+    let digest = refreeze_digest(&[("tests/behavior.rs".into(), blob(old_first), blob(&f.first))]);
+    let mut value = json!({"schema":REFREEZE_SCHEMA,"reason":REFREEZE_REASON,"previous":old_first,"head":f.first,"files":["tests/behavior.rs"],"digest":digest});
+    edit(&mut value);
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        value.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "refreeze".into();
+    evidence
+}
+
+fn refrozen_chain(f: &Fixture, old_first: &str, evidence: Option<EvidenceRef>) -> Report {
     let mut steps = STEPS.to_vec();
     steps.insert(1, "test-first");
     f.chain_steps(&steps, true, |index, st| {
         if index == 0 {
-            st.subject[0].digest = subject(&f.repo.0, &old_first, Some(&f.base)).unwrap();
+            st.subject[0].digest = subject(&f.repo.0, old_first, Some(&f.base)).unwrap();
+        }
+        if index == 1
+            && let Some(evidence) = &evidence
+        {
+            st.predicate.evidence.push(evidence.clone());
         }
     });
-    let r = f.report(Mode::Enforce);
+    f.report(Mode::Enforce)
+}
+
+#[test]
+fn only_latest_test_first_freezes_files() {
+    let (f, old_first) = refrozen_fixture(|_| {});
+    let evidence = refreeze_evidence(&f, &old_first, |_| {});
+    let r = refrozen_chain(&f, &old_first, Some(evidence));
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "Frozen tests changed at build with the owner's confirmation. Reason: `{REFREEZE_REASON}`"
+        )),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn a_later_test_first_without_refreeze_evidence_fails() {
+    let (f, old_first) = refrozen_fixture(|_| {});
+    let r = refrozen_chain(&f, &old_first, None);
+    assert_eq!(r.exit_code(), 1, "{}", r.text);
+    assert!(
+        r.text
+            .contains("re-freeze evidence is missing or does not match the statement"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn refreeze_evidence_must_match_the_change() {
+    for (edit, expected) in [
+        (
+            json!({"digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}),
+            "has a digest that does not match the change",
+        ),
+        (
+            json!({"files":["tests/other.rs"]}),
+            "names other files than the frozen tests that changed",
+        ),
+        (json!({"reason":"  "}), "it has no reason"),
+        (json!({"extra":true}), "is not readable"),
+    ] {
+        let (f, old_first) = refrozen_fixture(|_| {});
+        let evidence = refreeze_evidence(&f, &old_first, |value| {
+            for (key, field) in edit.as_object().unwrap() {
+                value[key] = field.clone();
+            }
+        });
+        let r = refrozen_chain(&f, &old_first, Some(evidence));
+        assert_eq!(r.exit_code(), 1, "{edit}: {}", r.text);
+        assert!(r.text.contains(expected), "{edit}: {}", r.text);
+    }
+    let (f, old_first) = refrozen_fixture(|_| {});
+    let evidence = refreeze_evidence(&f, &old_first, |value| {
+        value["previous"] = json!(f.head);
+    });
+    let r = refrozen_chain(&f, &old_first, Some(evidence));
+    assert!(
+        r.text.contains("names other test-first commits"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn refreeze_evidence_cannot_cover_a_config_change() {
+    let (f, old_first) = refrozen_fixture(|repo| {
+        repo.commit(
+            ".adlc/config.json",
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"true"}}"#,
+        );
+    });
+    let evidence = refreeze_evidence(&f, &old_first, |_| {});
+    let r = refrozen_chain(&f, &old_first, Some(evidence));
+    assert_eq!(r.exit_code(), 1, "{}", r.text);
+    assert!(
+        r.text
+            .contains("covers a change to the frozen config or ticket"),
+        "{}",
+        r.text
+    );
 }
 
 #[test]

@@ -734,9 +734,9 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
-| `test-first` | Writes the failing test | The test command fails, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
+| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
-| `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
+| `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
@@ -1136,6 +1136,22 @@ The core refuses the step and freezes nothing when:
 
 A skipped `test-first` runs none of these checks.
 
+#### Fixtures that did not run
+
+A test can say that its own fixture did not run. It prints a line that starts with `ADLC-FIXTURE-NOT-RUN:`, after
+optional leading whitespace. A failure for that reason is not proof of missing behavior.
+
+- The core looks for the line in each failing test run that it takes as proof: at HEAD, in the exported trees of
+  `test-first` and `base-proof`, and in the re-freeze run at `build`. It reads the output tail and the log.
+- When it finds the line, the core refuses the step and freezes nothing. The refusal shows the line. It counts as a try.
+- The line can only refuse. It never makes a step pass.
+- The [fixture-marker vectors](../conformance/vectors/test-first/fixture-marker.jsonl) pin which lines count.
+
+This repository's core tests use the marker in
+[`support::write_executable`](../crates/adlc-core/tests/support/mod.rs). The core finds `git`, `gh`, `curl` and
+`ssh-keygen` through its trusted lookup, which skips every PATH folder inside a checkout. So a fake one there never
+runs. The helper refuses to write one there and names `support::tool_dir`, a folder outside every checkout.
+
 #### Freezing
 
 `test-first` freezes the whole ticket, the tests and the repository config. Build preparation without `test-first`
@@ -1152,6 +1168,51 @@ Mutation requires tests when either of these requires them:
 
 A late test requirement still runs mutation when the frozen planning ticket records a skip. The core refuses an edit to
 the ticket that waives tests, before it can use a cache or a skip.
+
+#### Re-freezing at build
+
+A frozen test can be wrong, for example when it fails because its fixture did not run. The owner can then let the run
+fix the test at `build`, without stopping the run. This works only in a run that froze its tests at `test-first`. A run
+with `base-proof` refuses `refreeze-unavailable`; the owner stops it and starts a new one.
+
+The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2):
+
+1. **Unlock.** The request has a reason and `params.files`, the frozen test files to change. Each file must be a frozen
+   test, not the config or the ticket. The page shows the files and the reason. After the owner confirms, the guard
+   lets the builder change those files at `build`. The config and the ticket stay frozen.
+2. **Accept.** The builder commits the change. `done build` refuses `refreeze-pending` until the owner accepts it. The
+   accept request has a reason as a note and no `params.files`. The page shows the change digest, the changed files
+   and their diff, cut at 6000 characters. It always names the `git diff` command for the whole diff. When the diff
+   cannot be shown safely, the page shows the command only.
+
+The accept request refuses when the tree is not clean, when no frozen test changed, or when a changed frozen test is
+not one of the unlocked files. A deleted frozen test refuses at both stages.
+
+The **change digest** is the SHA-256 of one line for each changed frozen test, in path order. Each line holds the path,
+its blob id at the earlier freeze and its blob id at HEAD, each followed by a NUL byte. Commit ids are not part of it,
+so a clean rebase keeps the digest. The [digest vectors](../conformance/vectors/evidence/refreeze-digest.jsonl) pin it.
+
+At the next `done build`, the core freezes the tests again before the build checks:
+
+1. It requires the accepted digest to match the frozen tests at HEAD. A later change to them needs a new accept.
+2. It exports the tree of the earlier `test-first` subject commit, overlays the run's changed tests from HEAD and runs
+   the test command there. The run must fail with an exit code. If it passes, the core refuses: the changed tests no
+   longer show the missing behavior. A timeout or signal is not proof. The log is `output/build/test-refreeze.log`.
+3. It runs the `test-first` format checks, static checks and lint on the changed tests.
+4. It freezes every changed test file, the config and the ticket again, and records a passing `test-first` statement
+   with `refreeze` evidence (§9.2).
+5. It returns `not-ready` without a try, and the next `done` runs the build checks.
+
+A failure in steps 2 or 3 refuses `not-ready` and counts as a try. It records no statement. A passing `build` ends the
+unlock.
+
+These rules do not prove that a new assertion is as strong as the old one. Step 2 refuses a change that no longer fails
+without the code change. Beyond that, the owner reads the diff, review sees the final tests in the run's diff, and
+mutation still runs on the final tree. The gate shows the reason in its status comment (§10).
+
+The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
+`refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `test-first` without a test command
 
@@ -2562,7 +2623,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive or blocked resume. The request never acts. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive or blocked resume. The request never acts. |
 
 When qualifying unchecked commits exist, `start <request>` selects existing work with intent source `request`. Its
 reply then holds `plan` and an instruction to call `done`. Otherwise `start <request>` begins a normal run.
@@ -2800,8 +2861,8 @@ there.
 
 #### `confirm`
 
-`confirm` asks the owner to approve a stop, setting change, team-review skip, run archive or blocked resume. It never
-acts on the request.
+`confirm` asks the owner to approve a stop, setting change, team-review skip, change to frozen tests, run archive
+or blocked resume. It never acts on the request.
 
 Prompts and records:
 
@@ -2857,6 +2918,16 @@ Archive:
 - A concurrent writer in the Git directory can still race the rename.
 - Archive checks each path component, and the state and lock files, for links. It checks before and after locking.
 - Unix identity checks detect some swaps during path-based opens or the move. The move is not openat-based.
+
+Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
+
+- The run must be open at `build`. The requesting session follows the same rule as for `stop`.
+- With `params.files`, the request unlocks those frozen tests. The confirmed unlock records the request's reason.
+- Without `params.files`, the request accepts the committed change. The record binds its change digest. The click
+  refuses `confirmation-stale` when the frozen tests changed after the page was shown.
+- The buttons are `Yes, allow changing these frozen tests` or `Yes, freeze the changed tests`, and
+  `Keep the frozen tests`.
+- Each confirmed stage appends `{"op":"confirm","kind":"refreeze-tests","stage":"unlock"|"accept",…}` to the log.
 
 #### Away answers
 
@@ -6000,6 +6071,23 @@ the same `base-proof` evidence:
 
 The statement is still `test-first`, with its usual subject and freeze checks.
 
+#### Re-freeze evidence
+
+A `test-first` statement that the core records at `build`, after the owner's confirmed re-freeze (§6), carries one
+`refreeze` evidence entry (`adlc.refreeze/1`). It has exactly these fields:
+
+| Field | Value |
+|---|---|
+| `schema` | `adlc.refreeze/1` |
+| `reason` | The owner's reason from the unlock, nonblank and at most 2000 bytes |
+| `previous` | The subject commit of the `test-first` statement before it |
+| `head` | This statement's subject commit |
+| `files` | The frozen tests that changed, sorted and unique, at least one |
+| `digest` | The change digest of those files between `previous` and `head` |
+
+The [re-freeze vectors](../conformance/vectors/evidence/refreeze.jsonl) pin the shape. No other statement carries this
+entry.
+
 #### Close evidence
 
 An eval run's closing `certificate` or `minimal` statement carries one `eval-record` evidence entry. Its scrubbed JSON
@@ -6461,6 +6549,7 @@ steps:
    - It has a passing statement for every step the signals require.
    - Its subject matches the pull request's change.
    - Frozen tests were not edited after `test-first` or `base-proof`.
+   - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -6529,6 +6618,35 @@ Plan approved by the express lane; no person approved the plan.
 ```
 
 A chain with an owner approval gets neither message.
+
+#### Re-frozen tests
+
+The gate checks the frozen files of the latest passing `test-first` only. So each passing `test-first` after the first
+one must carry `refreeze` evidence (§9.2) that matches the history. The gate reads the bytes from the run's evidence
+ref and checks them against the statement digest. It then checks, against the statement before:
+
+- The record has the right shape: the schema, a reason, sorted files, and two different commits.
+- `previous` and `head` name the subject commits of the two statements, and both are in the pull request's history.
+- `files` are exactly the tests frozen at `previous` that differ at `head`. The gate derives those tests as it does for
+  any freeze. A frozen test missing at `head` is a finding.
+- `digest` is their change digest.
+- The config and the ticket are the same at both commits.
+
+Any failed check is one finding. It names the problem and asks to restart the run, or to freeze the tests again with
+the owner's confirmation at build.
+
+For each valid re-freeze, the status comment says:
+
+```text
+Frozen tests changed at build with the owner's confirmation. Reason: `<reason>`
+```
+
+The reason is scrubbed and cut at 200 characters. The pinning tests are `only_latest_test_first_freezes_files`,
+`a_later_test_first_without_refreeze_evidence_fails`, `refreeze_evidence_must_match_the_change` and
+`refreeze_evidence_cannot_cover_a_config_change` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
+The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
+confirmation, not that a person signed it.
 
 #### Existing work
 
@@ -7761,11 +7879,12 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 - A cancelled or refused stop leaves state and log unchanged.
 - A chat stop records the answering session and `source: chat`.
 - A team-review skip records its covered digest and the chat source.
+- A confirmed change to frozen tests records its stage, `unlock` or `accept`, and the chat source.
 
 #### Frozen and built state
 
 - Build checks and static checks take the frozen tests and config from the subject commit of the last passing
-  `test-first` or `base-proof` statement.
+  `test-first` or `base-proof` statement. A re-freeze at build (§6) adds a later `test-first` statement.
 - They take the built tree from the last passing `build` statement, or from a fresh checked minimal run.
 - When `test-first` or `base-proof` is scheduled, it needs a passing statement before build or static checks.
 
