@@ -782,6 +782,24 @@ fn record_test_scope(
     .map_err(failure)?;
     entry.name = "test-scope".into();
     evidence.push(entry);
+    if let Some(scopes) = scope["scopes"].as_array() {
+        let mut commands: Vec<String> = Vec::new();
+        for entry in scopes {
+            let command = entry["command"].as_str().expect("selected test command");
+            let command = format!("`{command}`");
+            if !commands.contains(&command) {
+                commands.push(command);
+            }
+        }
+        notices.push(match commands.as_slice() {
+            [command] => format!("Step `{step}` ran the scoped test command {command}."),
+            _ => format!(
+                "Step `{step}` ran the scoped test commands {}.",
+                commands.join(", ")
+            ),
+        });
+        return Ok(());
+    }
     let command = scope["command"].as_str().expect("selected test command");
     notices.push(format!(
         "Step `{step}` ran the scoped test command `{command}`."

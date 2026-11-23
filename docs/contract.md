@@ -6287,9 +6287,10 @@ core's planning and freeze checks are separate.
 
 A `test-first`, `build` or `static-checks` statement with a selected scope has one `test-scope` evidence entry.
 
-- Its digest pins scrubbed raw JSON with `command` and `paths`.
+- Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
+  `scopes`, a list of `{command, paths}` in config order.
 - The core rebuilds it from the verified frozen config and the changed files, not from a saved choice.
-- The core gives a notice naming the step and the command.
+- The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
@@ -6315,8 +6316,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | Field | Value |
 |---|---|
 | `base`, `head` | The base and head commits of the proof |
-| `command` | The proof command |
-| `scope` | The command and selected paths, or null |
+| `command` | The proof command. Several selected commands are joined with ` && ` |
+| `scope` | `{command, paths}` for one selected entry, `{scopes: […]}` for several, or null |
 | `testPaths` | At most 200 test paths |
 | `testPathCount` | The number of test paths |
 | `runA`, `runB` | Command exit codes, or null when not run |
@@ -7029,18 +7030,27 @@ The manifest:
 
 #### Scoped test commands
 
-Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step picks one test command
+Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step picks its test commands
 from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
 3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it.
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
-5. Otherwise, run `test.command`. This covers no remaining files, no covering entry and several covering entries.
+5. When several entries each cover every remaining file, run `test.command`.
+6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a
+   time. Each pick is the entry that covers the most files that are not covered yet. On a tie, the earlier entry
+   wins. Stop when every file is covered. Run the selected commands in config order, each once.
+7. Otherwise, run `test.command`. This covers no remaining files and a file that no entry covers.
+
+Several selected commands count as one command. The selection passes when every command passes. It fails with the
+first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
-The selected command is part of that key.
+Mutation runs one command: the selected command, or `test.command` when several are selected. That command is part
+of the key.
 
+- Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
 - The whole config still freezes at `test-first` or `base-proof`.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
@@ -7057,6 +7067,8 @@ A changed frozen config still refuses the check. A fix that reaches the rounds l
 review later passes, the final full build covers that fix.
 
 These quick checks are not statement evidence.
+
+This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 
 #### Static checks
 

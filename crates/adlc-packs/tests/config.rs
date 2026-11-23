@@ -79,11 +79,6 @@ fn test_scope_selection_needs_one_entry_covering_every_file() {
         ),
         (
             json!([gate, other]),
-            vec!["crates/gate/src/lib.rs", "crates/other/src/lib.rs"],
-            "full",
-        ),
-        (
-            json!([gate, other]),
             vec!["crates/gate/src/lib.rs", "Cargo.lock"],
             "full",
         ),
@@ -140,7 +135,150 @@ fn test_scope_selection_needs_one_entry_covering_every_file() {
             selected.paths,
             (expected == "gate").then(|| vec!["crates/gate/**".into()])
         );
+        assert!(selected.more.is_empty());
     }
+}
+
+#[test]
+fn test_scope_selection_covers_a_change_with_several_entries() {
+    use adlc_packs::config::select_test_command;
+    use serde_json::json;
+    let top = support::scratch("select-several-test-scopes");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let gate = json!({"paths":["crates/gate/**"],"command":"gate"});
+    let other = json!({"paths":["crates/other/**"],"command":"other"});
+    let a = json!({"paths":["a/**","shared/**"],"command":"A"});
+    let b = json!({"paths":["b/**","shared/**"],"command":"B"});
+    let c = json!({"paths":["shared/**"],"command":"C"});
+    let a_tie = json!({"paths":["a/**","s/**"],"command":"A"});
+    let b_tie = json!({"paths":["b/**","s/**"],"command":"B"});
+    let select = |scopes: serde_json::Value, files: &[&str]| {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        select_test_command(
+            &top,
+            &files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let gate_and_other = ["crates/gate/src/lib.rs", "crates/other/src/lib.rs"];
+    for (case, scopes, files, expected) in [
+        // (a) Two entries, each for part of the change.
+        (
+            "a",
+            json!([gate, other]),
+            gate_and_other.to_vec(),
+            vec!["gate", "other"],
+        ),
+        // (b) A file without a covering entry selects test.command.
+        (
+            "b",
+            json!([gate, other]),
+            [gate_and_other.as_slice(), &["Cargo.lock"]].concat(),
+            vec!["full"],
+        ),
+        // (c) A changed config selects test.command.
+        (
+            "c",
+            json!([gate, other]),
+            [gate_and_other.as_slice(), &[".adlc/config.json"]].concat(),
+            vec!["full"],
+        ),
+        // (d) The entry that covers the most uncovered files wins; C is not needed.
+        (
+            "d",
+            json!([a, b, c]),
+            vec!["a/x", "b/y", "shared/z"],
+            vec!["A", "B"],
+        ),
+        // (e) On a tie the earlier entry is picked first.
+        (
+            "e",
+            json!([a_tie, b_tie]),
+            vec!["s/z", "a/x", "b/y"],
+            vec!["A", "B"],
+        ),
+        // (f) Picks in reverse config order still run in config order.
+        (
+            "f",
+            json!([
+                {"paths":["x/**"],"command":"X"},
+                {"paths":["y/**","z/**"],"command":"YZ"}
+            ]),
+            vec!["y/1", "z/1", "x/1"],
+            vec!["X", "YZ"],
+        ),
+        // (h) Run data paths are ignored.
+        (
+            "h",
+            json!([gate, other]),
+            [
+                gate_and_other.as_slice(),
+                &[".adlc/changes/T-000/ticket.json"],
+            ]
+            .concat(),
+            vec!["gate", "other"],
+        ),
+    ] {
+        let selected = select(scopes, &files);
+        assert_eq!(selected.commands(), expected, "case ({case})");
+        assert_eq!(selected.label(), expected.join(" && "), "case ({case})");
+        if expected == ["full"] {
+            assert!(selected.paths.is_none(), "case ({case})");
+            assert!(selected.more.is_empty(), "case ({case})");
+            assert_eq!(selected.scope_evidence(), None, "case ({case})");
+        }
+    }
+    let selected = select(json!([gate, other]), &gate_and_other);
+    assert_eq!(selected.command, "gate");
+    assert_eq!(selected.paths, Some(vec!["crates/gate/**".to_string()]));
+    assert_eq!(selected.more.len(), 1);
+    assert_eq!(selected.more[0].command, "other");
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"scopes":[
+            {"command":"gate","paths":["crates/gate/**"]},
+            {"command":"other","paths":["crates/other/**"]}
+        ]}))
+    );
+    // (e) A tie whose winner changes the result: the earlier entry A covers 1 and 2,
+    // so B finishes the change and C is never needed. A later winner would add C.
+    let selected = select(
+        json!([
+            {"paths":["1","2"],"command":"A"},
+            {"paths":["3","4"],"command":"B"},
+            {"paths":["2","3"],"command":"C"}
+        ]),
+        &["1", "2", "3", "4"],
+    );
+    assert_eq!(selected.commands(), ["A", "B"]);
+    // (g) Two selected entries with one command string run it once and keep both entries.
+    let selected = select(
+        json!([
+            {"paths":["crates/gate/**"],"command":"same"},
+            {"paths":["crates/other/**"],"command":"same"}
+        ]),
+        &gate_and_other,
+    );
+    assert_eq!(selected.commands(), ["same"]);
+    assert_eq!(selected.label(), "same");
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"scopes":[
+            {"command":"same","paths":["crates/gate/**"]},
+            {"command":"same","paths":["crates/other/**"]}
+        ]}))
+    );
+    // One entry keeps today's evidence shape.
+    let selected = select(json!([gate, other]), &["crates/gate/src/lib.rs"]);
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"command":"gate","paths":["crates/gate/**"]}))
+    );
 }
 
 #[test]

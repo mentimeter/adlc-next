@@ -150,12 +150,83 @@ struct TestSettings {
     scopes: Vec<ScopedCommand>,
 }
 
-pub struct SelectedTest {
+/// One selected `test.scopes` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedScope {
     pub command: String,
-    pub paths: Option<Vec<String>>,
+    pub paths: Vec<String>,
 }
 
-/// Select only one entry covering the whole change, excluding run data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectedTest {
+    /// `test.command`, or the command of the first selected entry.
+    pub command: String,
+    /// The paths of the first selected entry. `None` when `test.command` runs.
+    pub paths: Option<Vec<String>>,
+    /// Further selected entries, in config order. Empty unless several entries cover the change.
+    pub more: Vec<SelectedScope>,
+}
+
+impl SelectedTest {
+    /// The commands to run, in config order, without repeats. Each command comes with
+    /// the paths of every selected entry that names it, or `None` for `test.command`.
+    pub fn runs(&self) -> Vec<(&str, Option<Vec<&str>>)> {
+        let mut runs: Vec<(&str, Option<Vec<&str>>)> = vec![(
+            self.command.as_str(),
+            self.paths
+                .as_ref()
+                .map(|paths| paths.iter().map(String::as_str).collect()),
+        )];
+        for scope in &self.more {
+            let paths = scope.paths.iter().map(String::as_str);
+            match runs
+                .iter_mut()
+                .find(|(command, _)| *command == scope.command)
+            {
+                Some((_, Some(known))) => known.extend(paths),
+                Some((_, None)) => {}
+                None => runs.push((scope.command.as_str(), Some(paths.collect()))),
+            }
+        }
+        runs
+    }
+
+    /// The commands to run, in config order, without repeats.
+    pub fn commands(&self) -> Vec<&str> {
+        self.runs()
+            .into_iter()
+            .map(|(command, _)| command)
+            .collect()
+    }
+
+    /// The commands for a message: one command, or `a && b`.
+    pub fn label(&self) -> String {
+        self.commands().join(" && ")
+    }
+
+    /// Statement evidence: `None` for `test.command`, `{"command","paths"}` for one entry,
+    /// `{"scopes":[{"command","paths"},…]}` for several.
+    pub fn scope_evidence(&self) -> Option<Value> {
+        let paths = self.paths.as_ref()?;
+        let first = serde_json::json!({"command":self.command,"paths":paths});
+        if self.more.is_empty() {
+            return Some(first);
+        }
+        let mut scopes = vec![first];
+        scopes.extend(
+            self.more
+                .iter()
+                .map(|scope| serde_json::json!({"command":scope.command,"paths":scope.paths})),
+        );
+        Some(serde_json::json!({"scopes":scopes}))
+    }
+}
+
+/// Select test commands for the change, excluding run data. One entry that covers every
+/// file runs alone. When no entry covers every file but each file has a covering entry,
+/// entries are picked greedily: each pick covers the most files not yet covered, and the
+/// earlier entry wins a tie. The picks run in config order. Every other case runs
+/// `test.command`.
 pub fn select_test_command(
     top: &Path,
     files: &[String],
@@ -170,23 +241,61 @@ pub fn select_test_command(
     let config_changed = files
         .iter()
         .any(|file| file.as_str() == ".adlc/config.json");
-    let mut covering = test.scopes.into_iter().filter(|scope| {
-        !config_changed
-            && !files.is_empty()
-            && files
-                .iter()
-                .all(|file| adlc_paths::glob::any_match(&scope.paths, file))
-    });
-    let selected = covering.next();
-    if let Some(scope) = selected.filter(|_| covering.next().is_none()) {
-        return Ok(Some(SelectedTest {
-            command: scope.command,
-            paths: Some(scope.paths),
-        }));
-    }
-    Ok(Some(SelectedTest {
-        command: test.command,
+    let full = || SelectedTest {
+        command: test.command.clone(),
         paths: None,
+        more: Vec::new(),
+    };
+    if config_changed || files.is_empty() {
+        return Ok(Some(full()));
+    }
+    let covers =
+        |scope: &ScopedCommand, file: &str| adlc_paths::glob::any_match(&scope.paths, file);
+    let mut covering = test
+        .scopes
+        .iter()
+        .enumerate()
+        .filter(|(_, scope)| files.iter().all(|file| covers(scope, file)));
+    let picked = match (covering.next(), covering.next()) {
+        (Some((index, _)), None) => vec![index],
+        (Some(_), Some(_)) => return Ok(Some(full())),
+        (None, _) => {
+            if !files
+                .iter()
+                .all(|file| test.scopes.iter().any(|scope| covers(scope, file)))
+            {
+                return Ok(Some(full()));
+            }
+            let mut uncovered = files.clone();
+            let mut picked = Vec::new();
+            while !uncovered.is_empty() {
+                let mut best: Option<(usize, usize)> = None;
+                for (index, scope) in test.scopes.iter().enumerate() {
+                    if picked.contains(&index) {
+                        continue;
+                    }
+                    let count = uncovered.iter().filter(|file| covers(scope, file)).count();
+                    if count > best.map_or(0, |(_, most)| most) {
+                        best = Some((index, count));
+                    }
+                }
+                let (index, _) = best.expect("every file has a covering entry");
+                uncovered.retain(|file| !covers(&test.scopes[index], file));
+                picked.push(index);
+            }
+            picked.sort_unstable();
+            picked
+        }
+    };
+    let mut scopes = picked.into_iter().map(|index| SelectedScope {
+        command: test.scopes[index].command.clone(),
+        paths: test.scopes[index].paths.clone(),
+    });
+    let first = scopes.next().expect("one selected entry");
+    Ok(Some(SelectedTest {
+        command: first.command,
+        paths: Some(first.paths),
+        more: scopes.collect(),
     }))
 }
 

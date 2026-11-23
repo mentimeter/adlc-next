@@ -123,10 +123,7 @@ pub fn statement_test_scope(
     let files = changes::changed_files(top, &changes::base(run_dir)?)?;
     let selected = config::select_test_command(top, &files)?;
     frozen.verify(top, run_dir)?;
-    Ok(selected.and_then(|test| {
-        test.paths
-            .map(|paths| serde_json::json!({"command":test.command,"paths":paths}))
-    }))
+    Ok(selected.and_then(|test| test.scope_evidence()))
 }
 impl From<PackError> for Verdict {
     fn from(e: PackError) -> Self {
@@ -204,6 +201,8 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
             Kind::Static
         } else if matches!(id, "test" | "run-a" | "run-b")
             || id.starts_with("test-")
+            || id.starts_with("run-a-")
+            || id.starts_with("run-b-")
             || step == "base-proof"
         {
             Kind::Test
@@ -291,7 +290,7 @@ fn test_first_check(
             // A later escalation can still have work left for build. If the
             // base is red, the ordinary failure at HEAD can prove that work.
             Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
-                match test_first_at_head(ctx, &selected.command) {
+                match test_first_at_head(ctx, &selected) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
@@ -302,7 +301,7 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &selected.command).map(|()| None),
+        None => test_first_at_head(ctx, &selected).map(|()| None),
     };
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(PackError::new(
@@ -316,32 +315,46 @@ fn test_first_check(
     Ok(proof)
 }
 
-fn test_first_at_head(ctx: &Ctx, command: &str) -> Result<(), PackError> {
-    let limits = limits(ctx, "test-first", "test")?;
-    let ran = command::run(ctx.top, command, &limits)
-        .map_err(|error| setup::program(error, None, "Test command", false))?;
-    setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
-    setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
-    match ran.exit {
-        Exit::Code(0) => {
-            return Err(PackError::new(
-                format!("The test command `{command}` passed; it must fail first."),
-                "Change the test so it fails for the missing behaviour, then call done.",
-            )
-            .with_cause("test-passed"));
-        }
-        Exit::Code(_) => {}
-        _ => {
-            return Err(PackError::new(
-                format!(
-                    "The test command `{command}` did not exit with a failing code: {:?}.\n{}",
-                    ran.exit, ran.tail
-                ),
-                "Fix the test command so it exits with a nonzero code for the missing behaviour, then call done.",
-            ).with_cause("test-failed"));
+/// The selected commands count as one: the first command that fails is the proof.
+fn test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
+    for (index, command) in selected.commands().into_iter().enumerate() {
+        let id = command_id("test", index);
+        let limits = limits(ctx, "test-first", &id)?;
+        let ran = command::run(ctx.top, command, &limits)
+            .map_err(|error| setup::program(error, None, "Test command", false))?;
+        setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
+        setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
+        match ran.exit {
+            Exit::Code(0) => {}
+            Exit::Code(_) => return Ok(()),
+            _ => {
+                return Err(PackError::new(
+                    format!(
+                        "The test command `{command}` did not exit with a failing code: {:?}.\n{}",
+                        ran.exit, ran.tail
+                    ),
+                    "Fix the test command so it exits with a nonzero code for the missing behaviour, then call done.",
+                ).with_cause("test-failed"));
+            }
         }
     }
-    Ok(())
+    Err(PackError::new(
+        format!(
+            "The test command `{}` passed; it must fail first.",
+            selected.label()
+        ),
+        "Change the test so it fails for the missing behaviour, then call done.",
+    )
+    .with_cause("test-passed"))
+}
+
+/// The log id of a selected command: `id` for the first, `{id}-{n}` after.
+pub(crate) fn command_id(id: &str, index: usize) -> String {
+    if index == 0 {
+        id.into()
+    } else {
+        format!("{id}-{}", index + 1)
+    }
 }
 
 pub(crate) fn test_file_checks(
@@ -955,10 +968,20 @@ fn build_checked<'a>(
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
-    let label = selected.paths.as_ref().map_or_else(
-        || "Test command".into(),
-        |paths| format!("Test command (scope `{}`)", paths.join(", ")),
-    );
+    let mut checks: Vec<_> = selected
+        .runs()
+        .into_iter()
+        .enumerate()
+        .map(|(index, (command, paths))| CheckCommand {
+            id: command_id("test", index),
+            label: paths.map_or_else(
+                || "Test command".into(),
+                |paths| format!("Test command (scope `{}`)", paths.join(", ")),
+            ),
+            command: command.into(),
+            source: CheckSource::Test,
+        })
+        .collect();
     let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
         PackError::new(
             format!("Cannot read spec.md: {e}."),
@@ -970,12 +993,6 @@ fn build_checked<'a>(
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
     }
-    let mut checks = vec![CheckCommand {
-        id: "test".into(),
-        label,
-        command: selected.command,
-        source: CheckSource::Test,
-    }];
     checks.extend(spec.checks().into_iter().map(|c| CheckCommand {
         id: format!("check-{}", c.number),
         label: format!("Check {}", c.number),

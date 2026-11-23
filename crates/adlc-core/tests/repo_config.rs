@@ -130,17 +130,8 @@ fn repository_config_is_accepted_by_every_reader() {
     assert_eq!(scripts.command, "node .github/scripts/run-tests.ts");
     for files in [
         vec![".github/workflows/ci.yml".into()],
-        vec![
-            "crates/adlc-gate/src/git.rs".into(),
-            "crates/adlc-core/src/main.rs".into(),
-        ],
         vec!["Cargo.toml".into()],
         vec![".adlc/config.json".into()],
-        vec![
-            "crates/adlc-gate/src/git.rs".into(),
-            "crates/adlc-core/src/main.rs".into(),
-            "docs/contract.md".into(),
-        ],
         vec![
             "crates/adlc-core/src/main.rs".into(),
             "docs/contract.md".into(),
@@ -150,6 +141,30 @@ fn repository_config_is_accepted_by_every_reader() {
         let selected = select_test_command(&root, &files).unwrap().unwrap();
         assert_eq!(selected.command, full_command);
         assert!(selected.paths.is_none());
+        assert!(selected.more.is_empty());
+    }
+    // No one scope covers gate and core changes, so the two covering scopes run in turn.
+    for files in [
+        vec![
+            "crates/adlc-gate/src/git.rs".into(),
+            "crates/adlc-core/src/main.rs".into(),
+        ],
+        vec![
+            "crates/adlc-gate/src/git.rs".into(),
+            "crates/adlc-core/src/main.rs".into(),
+            "docs/contract.md".into(),
+        ],
+    ] {
+        let selected = select_test_command(&root, &files).unwrap().unwrap();
+        assert_eq!(
+            selected.command,
+            "cargo test --offline -p adlc-conformance -p adlc-core"
+        );
+        assert_eq!(selected.more.len(), 1);
+        assert_eq!(
+            selected.more[0].command,
+            "cargo test --offline -p adlc-gate"
+        );
     }
     assert!(
         static_checks(&root, adlc_packs::manifest::builtin().unwrap())
@@ -304,11 +319,44 @@ fn repository_gate_and_decision_changes_use_gate_tests() {
 }
 
 #[test]
-fn repository_gate_and_contract_changes_use_full_tests() {
-    assert_selected_test_command(
-        &["crates/adlc-gate/src/git.rs", "docs/contract.md"],
-        "cargo test --workspace --offline",
-        None,
+fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
+    // No one scope covers both files: the core-and-conformance scope covers the
+    // contract and the gate scope covers the gate, so both run in turn.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let selected = select_test_command(
+        &root,
+        &[
+            "crates/adlc-gate/src/git.rs".into(),
+            "docs/contract.md".into(),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(selected.command, CORE_AND_CONFORMANCE_COMMAND);
+    assert_eq!(
+        selected.paths,
+        Some(
+            CORE_AND_CONFORMANCE_PATHS
+                .iter()
+                .map(|path| (*path).to_owned())
+                .collect()
+        )
+    );
+    assert_eq!(selected.more.len(), 1);
+    assert_eq!(
+        selected.more[0].command,
+        "cargo test --offline -p adlc-gate"
+    );
+    assert_eq!(
+        selected.more[0].paths,
+        ["crates/adlc-gate/**", "docs/decisions/**"]
+    );
+    assert_eq!(
+        selected.commands(),
+        [
+            CORE_AND_CONFORMANCE_COMMAND,
+            "cargo test --offline -p adlc-gate"
+        ]
     );
 }
 
@@ -321,4 +369,5 @@ fn assert_selected_test_command(files: &[&str], command: &str, paths: Option<&[&
         selected.paths,
         paths.map(|paths| paths.iter().map(|path| (*path).to_owned()).collect())
     );
+    assert!(selected.more.is_empty());
 }

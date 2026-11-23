@@ -1112,9 +1112,14 @@ fn check_inner(
         .iter()
         .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
         .collect::<Vec<_>>();
-    let command = config::select_test_command(ctx.top, &files)?
-        .ok_or_else(|| error("Set test.command before running mutation."))?
-        .command;
+    let missing = || error("Set test.command before running mutation.");
+    let selected = config::select_test_command(ctx.top, &files)?.ok_or_else(missing)?;
+    // Mutation runs one command. Several selected commands run test.command instead.
+    let command = if selected.commands().len() == 1 {
+        selected.command
+    } else {
+        config::test_command(ctx.top)?.ok_or_else(missing)?
+    };
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
     let snapshot = without_notes(ctx, before.clone());
