@@ -191,6 +191,62 @@ fn next_without_run_counts_unchecked_commits() {
 }
 
 #[test]
+fn next_without_run_on_a_dirty_tree_names_the_files() {
+    let mut f = Fixture::new("existing-next-dirty", "Add CSV export for invoices");
+    std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
+    std::fs::write(f.repo.join("notes.txt"), "local notes").unwrap();
+    let reply = f.ask("next", json!({}));
+    refused(&reply, "no-run");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "This branch already has 1 commits that no run has checked. Cannot start with uncommitted changes: README.md, notes.txt."
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    let dirty = adlc_core::existing_work::entry::DIRTY_NEXT;
+    assert_eq!(
+        next,
+        format!(
+            "{}Then call start with no request.",
+            dirty.strip_suffix("Then call start again.").unwrap()
+        )
+    );
+    for part in [
+        "git stash push -u",
+        "git commit",
+        "Do not move, delete or revert",
+    ] {
+        assert!(next.contains(part), "{part}: {next}");
+    }
+    assert!(!next.contains("<request>"), "{next}");
+}
+
+#[test]
+fn command_without_arguments_starts_existing_work() {
+    let mut f = Fixture::new("existing-command", "Add CSV export for invoices");
+    for arguments in [None, Some(""), Some("  ")] {
+        let mut request = json!({});
+        if let Some(arguments) = arguments {
+            request["arguments"] = json!(arguments);
+        }
+        let reply = f.ask("command", request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(
+            reply["text"],
+            adlc_core::engine::adapter::START_EXISTING_WORK,
+            "{reply}"
+        );
+        assert!(reply.get("request").is_none(), "{reply}");
+    }
+    f.start();
+    let reply = f.ask("command", json!({}));
+    assert_eq!(
+        reply["text"],
+        adlc_core::engine::adapter::command_text(""),
+        "{reply}"
+    );
+}
+
+#[test]
 fn planner_brief_names_known_gaps() {
     for request in [None, Some("Also export the invoice totals")] {
         let mut f = Fixture::new("existing-gaps-brief", "Add CSV export for invoices");
@@ -456,6 +512,9 @@ fn first_done_reads_owner_and_intent_once() {
     assert_eq!(work["owner"]["pullRequest"]["draft"], true);
     assert_eq!(work["intent"]["source"], "pull-request");
     assert_eq!(server.requests.lock().unwrap().len(), 2);
+    // The first plan refusal has only new problems, so it adds no try.
+    f.ask("done", json!({}));
+    assert_eq!(f.ask("status", json!({}))["flail"]["count"], 0);
     f.ask("done", json!({}));
     assert_eq!(server.requests.lock().unwrap().len(), 2);
     assert_eq!(f.ask("status", json!({}))["flail"]["count"], 1);

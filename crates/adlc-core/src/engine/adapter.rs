@@ -17,6 +17,10 @@ pub const CAPABILITIES: [&str; 11] = [
     "usage",
 ];
 
+/// The command text for `/adlc-next` with no argument when the branch has
+/// existing work and no run.
+pub const START_EXISTING_WORK: &str = "Call adlc_next with action start and no request, to check the commits on this branch. Then follow each packet and relay questions word for word.";
+
 pub fn command_text(arguments: &str) -> String {
     match arguments.trim() {
         "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
@@ -72,7 +76,10 @@ impl Engine {
     ) -> Option<Result<Value, Refusal>> {
         match op {
             "command" => Some(match obj.get("arguments") {
-                None => Ok(json!({"ok":true,"text":command_text("")})),
+                None => Ok(json!({"ok":true,"text":self.resume_text()})),
+                Some(Value::String(args)) if args.trim().is_empty() => {
+                    Ok(json!({"ok":true,"text":self.resume_text()}))
+                }
                 Some(Value::String(args))
                     if matches!(args.trim(), "settings" | "/adlc-next settings") =>
                 {
@@ -95,6 +102,22 @@ impl Engine {
             "turn-ended" => Some(self.turn_ended(session, obj)),
             "usage" => Some(self.usage(session, obj)),
             _ => None,
+        }
+    }
+
+    /// `/adlc-next` with no argument starts a run for existing work when the
+    /// branch has no run and qualifies. Otherwise it resumes.
+    fn resume_text(&self) -> String {
+        let existing = git::discover(&self.cwd).is_ok_and(|repo| {
+            repo.branch
+                .as_ref()
+                .is_some_and(|branch| state::find_run(&repo.common_dir, branch).is_none())
+                && crate::existing_work::local::gather(&repo).is_ok()
+        });
+        if existing {
+            START_EXISTING_WORK.into()
+        } else {
+            command_text("")
         }
     }
 
