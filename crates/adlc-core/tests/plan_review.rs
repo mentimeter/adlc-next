@@ -1045,7 +1045,25 @@ fn open_approval(model: &mut Model, committed: bool) -> Value {
     open_approval_with_capabilities(model, committed, json!({"approvalPrompt":true}))
 }
 
-fn open_approval_with_capabilities(model: &mut Model, committed: bool, capabilities: Value) -> Value {
+fn open_approval_with_capabilities(
+    model: &mut Model,
+    committed: bool,
+    capabilities: Value,
+) -> Value {
+    open_approval_with_spec(
+        model,
+        committed,
+        capabilities,
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+}
+
+fn open_approval_with_spec(
+    model: &mut Model,
+    committed: bool,
+    capabilities: Value,
+    spec: &str,
+) -> Value {
     let started = model.one(Call::send_with(
         "start",
         json!({"request":"Export rows", "capabilities":capabilities}),
@@ -1062,10 +1080,7 @@ fn open_approval_with_capabilities(model: &mut Model, committed: bool, capabilit
             format!(".adlc/changes/{run}/ticket.json"),
             ticket.to_string(),
         ),
-        Call::write(
-            format!(".adlc/changes/{run}/spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
-        ),
+        Call::write(format!(".adlc/changes/{run}/spec.md"), spec),
     ]);
     if committed {
         support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
@@ -1077,10 +1092,26 @@ fn open_approval_with_capabilities(model: &mut Model, committed: bool, capabilit
 #[test]
 fn approval_packet_has_one_form_for_the_reported_capabilities() {
     for (capabilities, page, prompt) in [
-        (json!({"approvalPrompt":true,"approvalPage":true}), true, false),
-        (json!({"approvalPrompt":false,"approvalPage":true}), true, false),
-        (json!({"approvalPrompt":true,"approvalPage":false}), false, true),
-        (json!({"approvalPrompt":false,"approvalPage":false}), false, false),
+        (
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            true,
+            false,
+        ),
+        (
+            json!({"approvalPrompt":false,"approvalPage":true}),
+            true,
+            false,
+        ),
+        (
+            json!({"approvalPrompt":true,"approvalPage":false}),
+            false,
+            true,
+        ),
+        (
+            json!({"approvalPrompt":false,"approvalPage":false}),
+            false,
+            false,
+        ),
     ] {
         let mut model = Model::builtin("approval-form-choice").with_personal_settings();
         let packet = open_approval_with_capabilities(&mut model, true, capabilities);
@@ -1088,10 +1119,30 @@ fn approval_packet_has_one_form_for_the_reported_capabilities() {
         assert_eq!(packet.get("approvalPage").is_some(), page, "{packet}");
         assert_eq!(packet.get("approvalPrompt").is_some(), prompt, "{packet}");
         if page {
-            assert!(packet["approvalPage"]["parameters"]["ui"].is_string(), "{packet}");
+            assert!(
+                packet["approvalPage"]["parameters"]["ui"].is_string(),
+                "{packet}"
+            );
             assert_eq!(packet["approvalPage"]["parameters"]["awaitAnswer"], true);
         }
     }
+}
+
+#[test]
+fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
+    let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md")
+        .replace("Keep exported rows readable.", "Keep refs/adlc readable.");
+    let reply = open_approval_with_spec(
+        &mut model,
+        true,
+        json!({"approvalPrompt":true,"approvalPage":true}),
+        &spec,
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "approval-page-content", "{reply}");
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+    assert!(reply.get("approvalPage").is_none(), "{reply}");
 }
 
 #[test]

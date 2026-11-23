@@ -3351,8 +3351,8 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     let text = args["questions"][0]["question"].as_str()?.to_string();
     // Keep the notice inside the exact body checked by approve --chat.
     args["questions"][0]["question"] = json!(text.replacen(
-        &crate::approve::prompt_body(&covered),
-        &crate::approve::required_prompt_body(&covered, repo, st).ok()?,
+        &crate::approve::question_body(&covered),
+        &crate::approve::required_question_body(&covered, repo, st).ok()?,
         1
     ));
     Some(json!({"tool": "question", "args": args}))

@@ -3555,12 +3555,13 @@ The sections follow these rules:
 
 - The Intent stays prose.
 - Every other covered line is a list item.
-- A section that already holds list items or a code fence stays as written.
+- A section that already holds list items or a code fence keeps that structure.
 - Decisions show the answers, without their ids.
 - A wrapped Done-when outcome stays one item.
 
-Each question-form line is at most 120 characters. The prompt shows no run id and no digest. The owner does nothing
-with them on screen. The session that holds the run, and the shown text, bind the answer to the plan.
+The question form wraps prose at 120 characters where it can preserve the text. Long code, links and other text that
+cannot be split without changing its meaning stay intact. The prompt shows no run id and no digest. The session that
+holds the run, and the shown text, bind the answer to the plan.
 
 The agent calls the tool once with `args` exactly. It never answers the prompt itself. If the owner approves in chat,
 the agent calls `approve` with the open approval question id and the owner's words. If the owner asks for changes, it
@@ -3571,7 +3572,8 @@ uses the change flow.
 `approvalPage` is present instead of `approvalPrompt` when the adapter reported `approvalPage` at `start`, the current
 covered plan's approval question is open, and the run is not an eval. It holds `render.page` arguments with `ui` and
 `awaitAnswer`. The native form shows the plan as Markdown, offers `Approve` and `Change`, and has its own note field.
-The agent sends the arguments unchanged and never answers the form itself.
+The agent sends the arguments unchanged and never answers the form itself. If the page fails the signing scan (§8), the
+core returns a refusal instead of silently omitting it.
 
 #### Packet field: `planReview`
 
