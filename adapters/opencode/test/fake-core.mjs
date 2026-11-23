@@ -8,6 +8,7 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   await new Promise(resolve => setTimeout(resolve, Number(process.argv[5] ?? 0)));
   if (mode === "chat-junk") { console.log("not JSON"); process.exit(0); }
   if (mode === "forward-test") { console.log(JSON.stringify({ ok: true, text: JSON.stringify(r.nonces) })); process.exit(0); }
+  if (mode === "capture-envelope") { console.log(JSON.stringify({ ok: true, text: JSON.stringify(r) })); process.exit(0); }
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : r.tool?.endsWith("openchamber_render") ? `page ${r.session} ${JSON.stringify(r.input)} ${JSON.stringify(r.data)}` : header === "Owner confirmation" ? `confirmation ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
 }
