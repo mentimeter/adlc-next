@@ -5526,17 +5526,19 @@ The signing check accepts these limits. The limit vectors live in
     or an earlier process.
   - Vectors `tool-before.sign-reply-*` pin the forms that the check reads.
 
-#### `gh pr` commands
+#### `gh` read commands and `gh pr`
 
-`gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step.
+`gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
+and `status` have none either.
 
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
 - `edit` accepts only the long title and body options. Instructions always use inline text.
-- `pr` must be the first argument.
+- `pr` or `issue` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api` and `close`.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
+  every other `gh issue` command.
 - Narrow or frozen steps deny unknown commands. The broad-step rule stays the same.
 - Redirects still get the normal path checks.
 - The separate shell restriction of the planning steps still applies, apart from the scoped commit forms.
@@ -5672,11 +5674,15 @@ writes there through its own commands.
 #### Known runners
 
 A known runner writes through its own code, so the core finds no targets for it. The known runners are `cargo`,
-`npm`/`pnpm`/`yarn` `test` or `run`, `go test` and `pytest`.
+`npm`/`pnpm`/`yarn` `test` or `run`, an install from the lockfile, `go test` and `pytest`.
 
 - `cargo` with `install`, `binstall`, `uninstall`, `login`, `logout`, `publish`, `owner` or `yank` is not a runner.
 - The cargo subcommand is the first word after `+toolchain` and the leading options. `-C`, `-Z`, `--config` and
   `--color` take the next word.
+- An install from the lockfile is `npm ci`, `pnpm install --frozen-lockfile`, or `yarn install` with `--immutable`
+  or `--frozen-lockfile`.
+- Every argument must be literal. `-g`, `--global` and `--no-frozen-lockfile` make the command unknown.
+- Other installs stay unknown, such as `npm install`. They can rewrite the lockfile.
 
 In every step, each word of the runner command gets the path checks of "Broad steps":
 

@@ -6444,6 +6444,30 @@ fn is_runner(program: &str) -> bool {
     matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
 }
 
+/// An install from the lockfile: `npm ci`, `pnpm install --frozen-lockfile`, or
+/// `yarn install` with `--immutable` or `--frozen-lockfile`. These forms do not
+/// rewrite the lockfile, so they count as runners.
+fn lockfile_install(program: &str, args: &[Word]) -> bool {
+    if args.iter().any(|word| word.literal().is_err())
+        || args.iter().any(|word| {
+            matches!(
+                word.text.as_str(),
+                "-g" | "--global" | "--no-frozen-lockfile"
+            )
+        })
+    {
+        return false;
+    }
+    let has = |flags: &[&str]| args.iter().any(|word| flags.contains(&word.text.as_str()));
+    let first = args.first().map(|word| word.text.as_str());
+    match program {
+        "npm" => first == Some("ci"),
+        "pnpm" => first == Some("install") && has(&["--frozen-lockfile"]),
+        "yarn" => first == Some("install") && has(&["--immutable", "--frozen-lockfile"]),
+        _ => false,
+    }
+}
+
 /// Cargo's global options precede its subcommand, and some consume a value.
 fn cargo_subcommand(args: &[Word]) -> Option<&str> {
     let mut words = args.iter();
@@ -6541,6 +6565,35 @@ mod runner_tests {
             assert!(read_checked(command, None, None).is_err(), "{command}");
         }
     }
+
+    #[test]
+    fn lockfile_installs_are_runners() {
+        for command in [
+            "npm ci",
+            "npm ci --ignore-scripts --no-audit --no-fund",
+            "pnpm install --frozen-lockfile",
+            "yarn install --immutable",
+            "yarn install --frozen-lockfile",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            let runner = line.commands[0].runner.as_ref().unwrap();
+            assert_eq!(runner.words.join(" "), command);
+        }
+        for command in [
+            "npm install",
+            "npm ci -g",
+            "npm ci --global",
+            "npm ci $FLAGS",
+            "pnpm install",
+            "pnpm install --frozen-lockfile -g",
+            "pnpm install --frozen-lockfile --no-frozen-lockfile",
+            "pnpm add x --frozen-lockfile",
+            "yarn install",
+            "yarn add x --immutable",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+    }
 }
 
 /// Git commands that only read.
@@ -6603,6 +6656,43 @@ mod gh_tests {
             "gh pr view 7 --editor",
             "gh pr view 7 -w",
             "gh pr view 7 --web",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+    }
+
+    #[test]
+    fn issue_reads_have_no_local_targets() {
+        for shell in [
+            "gh issue view 7 --comments",
+            "gh issue list --state open",
+            "gh issue status",
+        ] {
+            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
+        }
+        assert!(
+            matches!(targets("gh issue view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
+        );
+    }
+
+    #[test]
+    fn issue_writes_and_browser_flags_have_unknown_writes() {
+        for shell in [
+            "gh issue",
+            "gh issue create --title T",
+            "gh issue comment 7 --body x",
+            "gh issue close 7",
+            "gh issue edit 7 --body x",
+            "gh issue develop 7",
+            "gh issue view 7 --web",
+            "gh issue view 7 -w",
+            "gh issue $ACTION 7",
+            "PAGER=custom gh issue view 7",
+            "gh --repo x/y issue view 7",
+            "gh issues view 7",
         ] {
             assert!(
                 matches!(targets(shell, None), ShellTargets::Unknown { .. }),
@@ -6704,6 +6794,7 @@ fn program_targets(
         },
         "npm" | "pnpm" | "yarn" => match args.first() {
             Some(a) if a.text == "test" || a.text == "run" => Ok(Vec::new()),
+            Some(_) if lockfile_install(program, args) => Ok(Vec::new()),
             _ => Err(format!("{program} with a command that is not test or run")),
         },
         "go" => match args.first() {
@@ -6719,7 +6810,10 @@ fn program_targets(
 }
 
 fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<String>, String> {
-    let unknown = || "gh with a command that is not a read or open of a pull request".to_string();
+    let unknown = || {
+        "gh with a command that is not a read of an issue or a pull request, or an open of a pull request"
+            .to_string()
+    };
     if args.iter().any(|arg| {
         let option = arg.text.split('=').next().unwrap_or_default();
         matches!(option, "--editor" | "--web")
@@ -6732,6 +6826,12 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     let [group, command, rest @ ..] = args else {
         return Err(unknown());
     };
+    if group.text == "issue" {
+        return match command.text.as_str() {
+            "view" | "list" | "status" => Ok(Vec::new()),
+            _ => Err(unknown()),
+        };
+    }
     if group.text != "pr" {
         return Err(unknown());
     }
