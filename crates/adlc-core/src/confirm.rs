@@ -1129,9 +1129,17 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
                 "Request a new confirmation.",
             )
         })?;
-    if !request["data"]
-        .get("note")
+    let (data, answer_note) = crate::approve::page_answer(request).map_err(|()| {
+        refused(
+            "confirmation-invalid",
+            "The confirmation has no readable answer.",
+            "Request a new confirmation.",
+        )
+    })?;
+    if !data
+        .and_then(|data| data.get("note"))
         .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
+        || !answer_note.is_none_or(|note| note.is_null() || note.as_str() == Some(""))
     {
         return Err(refused(
             "confirmation-note",
@@ -1139,7 +1147,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             "Request a new confirmation without a note.",
         ));
     }
-    let answer = match request.get("data") {
+    let answer = match data {
         None | Some(Value::Null) => None,
         Some(data) if data["button"].is_string() => data["button"].as_str(),
         _ => {

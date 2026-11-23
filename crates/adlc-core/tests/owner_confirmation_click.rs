@@ -39,6 +39,66 @@ fn page(repo: &Path, prompt: &Value, button: &str) -> Value {
     )
 }
 
+fn captured_page(prompt: &Value, data: Value) -> Value {
+    let answer = json!({"answered":true,"summary":"Yes, stop this run · test","data":data});
+    let content = json!({"schemaVersion":1,"ok":true,"action":"render.page","data":{
+        "title":"Owner confirmation","answer":answer,"note":"The user answered on the page."
+    }});
+    json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],
+        "content":[{"type":"text","text":content.to_string()}],
+        "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page",
+            "description":"Show a page","ok":true,"answer":answer}},
+        "nonces":[prompt["forward"]]})
+}
+
+#[test]
+fn captured_confirmation_stop_requires_a_readable_answer_without_notes() {
+    let mut model = Model::new("confirmation-captured").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap();
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+    ));
+    let data = json!({"button":"Yes, stop this run"});
+    let mut invalid = Vec::new();
+    let mut unanswered = captured_page(&prompt, data.clone());
+    unanswered["metadata"]["openchamber"]["answer"]["answered"] = json!(false);
+    invalid.push(unanswered);
+    let mut missing = captured_page(&prompt, data.clone());
+    missing["metadata"]["openchamber"]["answer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("answered");
+    invalid.push(missing);
+    let mut malformed = captured_page(&prompt, data.clone());
+    malformed["metadata"]["openchamber"]["answer"]["data"] = json!(false);
+    invalid.push(malformed);
+    let mut error = captured_page(&prompt, data.clone());
+    error["metadata"]["openchamber"]["ok"] = json!(false);
+    invalid.push(error);
+    let mut field_note = captured_page(&prompt, data.clone());
+    field_note["metadata"]["openchamber"]["answer"]["data"]["values"]["note"] =
+        json!("Please wait");
+    invalid.push(field_note);
+    let mut extra_note = captured_page(&prompt, data.clone());
+    extra_note["metadata"]["openchamber"]["answer"]["note"] = json!("Please wait");
+    invalid.push(extra_note);
+    let mut with_note = data.clone();
+    with_note["note"] = json!("Please wait");
+    invalid.push(captured_page(&prompt, with_note));
+    let mut unreadable_note = data.clone();
+    unreadable_note["note"] = json!(17);
+    invalid.push(captured_page(&prompt, unreadable_note));
+    for mut request in invalid {
+        request["data"] = data.clone();
+        let reply = chat(&model.repo, request);
+        assert_eq!(run_status(&model.repo, run), "open", "{reply}");
+    }
+    let stopped = chat(&model.repo, captured_page(&prompt, data));
+    assert_eq!(run_status(&model.repo, run), "stopped", "{stopped}");
+}
+
 #[test]
 fn provenance_confirmation_page_needs_nonce() {
     let mut model = Model::new("confirmation-provenance").with_personal_settings();

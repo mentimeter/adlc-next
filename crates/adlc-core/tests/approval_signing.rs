@@ -1534,6 +1534,156 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
 }
 
 #[test]
+fn approval_question_wraps_prose_but_preserves_long_links_and_code() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let long_word = "x".repeat(250);
+    let emoji = "🟢 ".repeat(90);
+    covered.intent = format!("{}  ", emoji.trim_end());
+    covered.behavior_choices = format!("```text\n{long_word}  \n```");
+    let path = std::path::PathBuf::from(format!("/{}/spec.md", "path".repeat(55)));
+    let title = "Heading ".repeat(30);
+    let input = approve::prompt(&path, Some(&title), &covered);
+    let text = input["questions"][0]["question"].as_str().unwrap();
+    assert!(text.replace('\n', "").contains(emoji.trim_end()), "{text}");
+    assert!(
+        text.contains(&format!("```text\n{long_word}  \n```")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&approve::link("See the full spec", &path)),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line.encode_utf16().count() > 120),
+        "the unbreakable link and code stay intact: {text}"
+    );
+    assert!(text.contains("🟢 \n"), "Unicode prose should wrap: {text}");
+}
+
+#[test]
+fn approval_question_wraps_prose_around_inline_code_and_links() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let code = "`field_name with [brackets] and *marks*`";
+    let link = "[the short guide](https://example.org/a_(b))";
+    let prose = format!(
+        "{} {code} {} {link} {}",
+        "Before the example".repeat(5),
+        "and after it ".repeat(8),
+        "more explanation ".repeat(8)
+    );
+    let prose = prose.trim_end().to_string();
+    covered.intent = prose.clone();
+    let question = approve::prompt(Path::new("/spec.md"), Some("Plan"), &covered);
+    let text = question["questions"][0]["question"].as_str().unwrap();
+    let shown = text
+        .split("#### Intent\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\n####")
+        .next()
+        .unwrap();
+    assert!(
+        shown.lines().all(|line| line.encode_utf16().count() <= 120),
+        "{shown}"
+    );
+    assert_eq!(shown.replace('\n', ""), prose);
+    assert!(shown.contains(code), "{shown}");
+    assert!(shown.contains(link), "{shown}");
+}
+
+#[test]
+fn approval_question_can_wrap_immediately_before_inline_markup() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    for markup in [
+        "`short code`",
+        "``two ` ticks``",
+        "[short link](https://example.org/x)",
+    ] {
+        let prose = format!("{} {markup} {}", "a".repeat(118), "words ".repeat(10));
+        covered.intent = prose.trim_end().into();
+        let question = approve::prompt(Path::new("/spec.md"), None, &covered);
+        let text = question["questions"][0]["question"].as_str().unwrap();
+        let shown = text
+            .split("#### Intent\n")
+            .nth(1)
+            .unwrap()
+            .split("\n\n####")
+            .next()
+            .unwrap();
+        assert!(shown.contains(&format!(" \n{markup}")), "{shown}");
+        assert!(
+            shown.lines().all(|line| line.encode_utf16().count() <= 120),
+            "{shown}"
+        );
+        assert_eq!(shown.replace('\n', ""), prose.trim_end());
+    }
+}
+
+#[test]
+fn approval_question_preserves_long_inline_tokens_and_link_destinations() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let code = format!("`{}  `", "x".repeat(180));
+    let link = format!("[guide](https://example.org/{}_(end))", "y".repeat(180));
+    let prose = format!("Introductory words {code} additional words {link} at the end.");
+    covered.intent = prose.clone();
+    let question = approve::prompt(Path::new("/spec.md"), None, &covered);
+    let text = question["questions"][0]["question"].as_str().unwrap();
+    let shown = text
+        .split("#### Intent\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\n####")
+        .next()
+        .unwrap();
+    assert_eq!(shown.replace('\n', ""), prose);
+    assert!(shown.contains(&code), "{shown}");
+    assert!(shown.contains(&link), "{shown}");
+    assert!(
+        shown.lines().any(|line| line.encode_utf16().count() > 120),
+        "{shown}"
+    );
+}
+
+#[test]
+fn approval_question_does_not_turn_reference_text_into_a_definition() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let prose = format!("{} [id]: an explanation", "x".repeat(118));
+    covered.intent = prose.clone();
+    let question = approve::prompt(Path::new("/spec.md"), None, &covered);
+    let text = question["questions"][0]["question"].as_str().unwrap();
+    assert!(text.contains(&prose), "{text}");
+    assert!(!text.contains("\n[id]:"), "{text}");
+}
+
+#[test]
+fn approval_question_preserves_indentation_fences_and_uncertain_markup() {
+    let (_, repo, run, _) = setup_chat();
+    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let indented = format!("  {} `inline`", "indented prose ".repeat(12));
+    let code = format!("    {}", "code line ".repeat(20));
+    let fence = format!("```text\n{}\n```", "fenced code ".repeat(20));
+    let uncertain = format!("{} [not closed", "prose ".repeat(30));
+    covered.behavior_choices = format!("- First item\n{indented}\n{code}\n{fence}\n{uncertain}");
+    let title = "A long heading ".repeat(12);
+    let question = approve::prompt(Path::new("/spec.md"), Some(&title), &covered);
+    let text = question["questions"][0]["question"].as_str().unwrap();
+    for part in [
+        &indented,
+        &code,
+        &fence,
+        &uncertain,
+        &format!("### {}", title.trim_end()),
+    ] {
+        assert!(text.contains(part), "{part:?} was changed: {text}");
+    }
+}
+
+#[test]
 fn unrelated_rendered_pages_keep_their_results_without_a_run() {
     let repo = support::scratch_repo("approval-page-unrelated");
     let repository = git::discover(&repo).unwrap();
@@ -1558,6 +1708,144 @@ fn read_only_rendered_page_keeps_its_result_during_approval() {
         &json!({"session":"synthetic","tool":"openchamber_render","input":input}),
     );
     assert_eq!(reply, json!({"ok":true,"text":null}));
+}
+
+fn captured_page_answer(page: &Value, button: &str, note: Option<Value>) -> Value {
+    let mut data = json!({"button":button,"values":{},"value":"test"});
+    if let Some(note) = note {
+        data["note"] = note;
+    }
+    let answer = json!({"answered":true,"summary":format!("{button} · test"),"data":data});
+    let content = json!({"schemaVersion":1,"ok":true,"action":"render.page","data":{
+        "title":"Plan approval","answer":answer,"note":"The user answered on the page."
+    }});
+    json!({
+        "session":"synthetic", "tool":"openchamber_render", "input":page,
+        "content":[{"type":"text","text":content.to_string()}],
+        "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page",
+            "description":"Show a page","ok":true,"answer":answer}}
+    })
+}
+
+#[test]
+fn captured_approval_page_uses_native_ui_and_signs() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let page = &packet["approvalPage"];
+    assert_eq!(page["parameters"]["awaitAnswer"], true);
+    assert!(page["parameters"].get("html").is_none());
+    let ui = page["parameters"]["ui"].as_str().unwrap();
+    assert!(ui.contains("root = Stack([plan, actions])"), "{ui}");
+    assert!(ui.contains("plan = Text("), "{ui}");
+    assert!(ui.contains("Button(\"Approve\", \"primary\")"), "{ui}");
+    assert!(ui.contains("Button(\"Change\", \"secondary\")"), "{ui}");
+    let covered = planning::covered_plan(&repo, &run).unwrap();
+    let encoded = serde_json::to_string(&approve::prompt_body(&covered)).unwrap();
+    assert!(ui.contains(&encoded[1..encoded.len() - 1]), "{ui}");
+    let reply = forwarded_chat(
+        &git::discover(&repo).unwrap(),
+        &captured_page_answer(page, "Approve", None),
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+}
+
+#[test]
+fn captured_approval_change_and_invalid_answers_do_not_sign() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let page = &packet["approvalPage"];
+    let repository = git::discover(&repo).unwrap();
+    let mut forged = captured_page_answer(page, "Approve", None);
+    forged["nonces"] = json!([]);
+    let reply = forwarded_chat(&repository, &forged);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert!(
+        reply["text"]
+            .as_str()
+            .unwrap()
+            .contains("Nothing was signed or confirmed"),
+        "{reply}"
+    );
+    let mut stale = captured_page_answer(page, "Approve", None);
+    stale["input"]["parameters"]["ui"] = json!("root = Stack([])");
+    let reply = forwarded_chat(&repository, &stale);
+    assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    let change = forwarded_chat(
+        &repository,
+        &captured_page_answer(page, "Change", Some(json!("Revise this"))),
+    );
+    assert!(
+        change["text"].as_str().unwrap().contains("submit `change`"),
+        "{change}"
+    );
+    assert!(
+        change["text"]
+            .as_str()
+            .unwrap()
+            .contains("note was not submitted"),
+        "{change}"
+    );
+    let mut invalid = Vec::new();
+    let mut unanswered = captured_page_answer(page, "Approve", None);
+    unanswered["metadata"]["openchamber"]["answer"]["answered"] = json!(false);
+    invalid.push(unanswered);
+    let mut no_answered = captured_page_answer(page, "Approve", None);
+    no_answered["metadata"]["openchamber"]["answer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("answered");
+    invalid.push(no_answered);
+    let mut broken = captured_page_answer(page, "Approve", None);
+    broken["metadata"]["openchamber"]["answer"]["data"] = json!("bad");
+    invalid.push(broken);
+    let mut error = captured_page_answer(page, "Approve", None);
+    error["metadata"]["openchamber"]["ok"] = json!(false);
+    invalid.push(error);
+    let mut invalid_version = captured_page_answer(page, "Approve", None);
+    invalid_version["metadata"]["openchamber"]["schemaVersion"] = json!(2);
+    invalid.push(invalid_version);
+    let mut field_note = captured_page_answer(page, "Approve", None);
+    field_note["metadata"]["openchamber"]["answer"]["data"]["values"]["note"] =
+        json!("Change this");
+    invalid.push(field_note);
+    let mut extra_note = captured_page_answer(page, "Approve", None);
+    extra_note["metadata"]["openchamber"]["answer"]["note"] = json!("Change this");
+    invalid.push(extra_note);
+    invalid.push(captured_page_answer(page, "Approve", Some(json!(42))));
+    invalid.push(captured_page_answer(
+        page,
+        "Approve",
+        Some(json!("Change this")),
+    ));
+    for mut request in invalid {
+        // A plausible legacy result must not override a malformed envelope.
+        request["data"] = json!({"button":"Approve"});
+        let reply = forwarded_chat(&repository, &request);
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    }
+    let approved = forwarded_chat(&repository, &captured_page_answer(page, "Approve", None));
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{approved}");
+}
+
+#[test]
+fn captured_approval_note_goes_to_the_judge() {
+    let (_, repo, run, packet) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
+    );
+    let judge = fake_approval_judge(&repo, json!({"approve":true,"note":"Looks good"}));
+    let request = captured_page_answer(
+        &packet["approvalPage"],
+        "Approve",
+        Some(json!("Looks good")),
+    );
+    let reply = typed_chat(&repo, &request, Some(&judge));
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
+    assert_eq!(judge.requests().len(), 1);
 }
 
 #[test]
@@ -1597,8 +1885,8 @@ fn approval_page_rejects_a_stale_plan_and_passes_signing_scan() {
         json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
     );
     let page = &packet["approvalPage"];
-    let html = page["parameters"]["html"].as_str().unwrap();
-    assert!(!html.contains("adlc-next approve") && !html.contains("adlc-next stop"));
+    let ui = page["parameters"]["ui"].as_str().unwrap();
+    assert!(!ui.contains("adlc-next approve") && !ui.contains("adlc-next stop"));
     let decision = ask(
         &engine,
         "tool-before",

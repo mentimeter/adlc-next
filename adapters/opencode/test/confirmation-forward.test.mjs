@@ -11,6 +11,43 @@ import { fakeContext } from "./fake-context.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
+test("forwards the captured render result envelope to the core", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-render-envelope-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
+    const child = spawn(process.execPath, [fixture, "capture-envelope", ...args], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    const input = { action: "render.page", parameters: { title: "Example plan", ui: 'root = Stack([button])\nbutton = Button("Approve", "primary")', awaitAnswer: true } };
+    const answer = { answered: true, summary: "Approve", data: { button: "Approve", values: {} } };
+    const result = { content: [{ type: "text", text: JSON.stringify({ schemaVersion: 1, ok: true, action: "render.page", data: { title: "Example plan", answer } }) }], metadata: { openchamber: { schemaVersion: 1, action: "render.page", description: "Show a page", ok: true, answer } } };
+    const page = await fake.drive({ tool: "openchamber_render", args: input, result });
+    const forwarded = JSON.parse(page.result.content.at(-1).text);
+    assert.deepEqual(forwarded.content, result.content);
+    assert.deepEqual(forwarded.metadata, result.metadata);
+    assert.equal(forwarded.session, "s-1");
+    assert.deepEqual(forwarded.input, input);
+    const withOutput = { ...result, output: { extra: "unchanged" } };
+    const nextPage = await fake.drive({ tool: "openchamber_render", args: input, result: withOutput });
+    assert.deepEqual(JSON.parse(nextPage.result.content.at(-1).text).output, withOutput.output);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("forwards confirmation and completed rendered page results without deciding consent", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-confirm-forward-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -37,8 +74,11 @@ test("forwards confirmation and completed rendered page results without deciding
     for (const field of ["kind", "params", "reason", "question", "reply"]) assert.ok(schema.properties[field], field);
     const start = await fake.drive({ args: { action: "start", request: "Add a note" } });
     assert.equal(start.result.capabilities.confirmPrompt, true);
-    assert.equal(start.result.capabilities.approvalPage, true);
+    assert.equal(start.result.capabilities.approvalPage, false);
     assert.equal(start.result.capabilities.innerToolHooks, undefined);
+    fake.setAvailableTools(["client_openchamber_render"]);
+    const withRender = await fake.drive({ args: { action: "start", request: "Add a note" } });
+    assert.equal(withRender.result.capabilities.approvalPage, true);
     const confirm = await fake.drive({ args: { action: "confirm", kind: "stop", params: {}, reason: "Restart" } });
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});

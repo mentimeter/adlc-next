@@ -1042,9 +1042,31 @@ fn notification_off_leaves_approval_state_and_log_without_notification_fields() 
 }
 
 fn open_approval(model: &mut Model, committed: bool) -> Value {
+    open_approval_with_capabilities(model, committed, json!({"approvalPrompt":true}))
+}
+
+fn open_approval_with_capabilities(
+    model: &mut Model,
+    committed: bool,
+    capabilities: Value,
+) -> Value {
+    open_approval_with_spec(
+        model,
+        committed,
+        capabilities,
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+}
+
+fn open_approval_with_spec(
+    model: &mut Model,
+    committed: bool,
+    capabilities: Value,
+    spec: &str,
+) -> Value {
     let started = model.one(Call::send_with(
         "start",
-        json!({"request":"Export rows", "capabilities":{"approvalPrompt":true}}),
+        json!({"request":"Export rows", "capabilities":capabilities}),
     ));
     let run = started["run"].as_str().unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -1058,16 +1080,70 @@ fn open_approval(model: &mut Model, committed: bool) -> Value {
             format!(".adlc/changes/{run}/ticket.json"),
             ticket.to_string(),
         ),
-        Call::write(
-            format!(".adlc/changes/{run}/spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
-        ),
+        Call::write(format!(".adlc/changes/{run}/spec.md"), spec),
     ]);
     if committed {
         support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
     }
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     model.one(Call::send("done"))
+}
+
+#[test]
+fn approval_packet_has_one_form_for_the_reported_capabilities() {
+    for (capabilities, page, prompt) in [
+        (
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            true,
+            false,
+        ),
+        (
+            json!({"approvalPrompt":false,"approvalPage":true}),
+            true,
+            false,
+        ),
+        (
+            json!({"approvalPrompt":true,"approvalPage":false}),
+            false,
+            true,
+        ),
+        (
+            json!({"approvalPrompt":false,"approvalPage":false}),
+            false,
+            false,
+        ),
+    ] {
+        let mut model = Model::builtin("approval-form-choice").with_personal_settings();
+        let packet = open_approval_with_capabilities(&mut model, true, capabilities);
+        assert_eq!(packet["step"], "plan-approval", "{packet}");
+        assert_eq!(packet.get("approvalPage").is_some(), page, "{packet}");
+        assert_eq!(packet.get("approvalPrompt").is_some(), prompt, "{packet}");
+        if page {
+            assert!(
+                packet["approvalPage"]["parameters"]["ui"].is_string(),
+                "{packet}"
+            );
+            assert_eq!(packet["approvalPage"]["parameters"]["awaitAnswer"], true);
+        }
+    }
+}
+
+#[test]
+fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
+    let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md")
+        .replace("Keep exported rows readable.", "Keep refs/adlc readable.");
+    let reply = open_approval_with_spec(
+        &mut model,
+        true,
+        json!({"approvalPrompt":true,"approvalPage":true}),
+        &spec,
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "approval-page-content", "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
+    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
+    assert!(reply.get("approvalPage").is_none(), "{reply}");
 }
 
 #[test]
@@ -1120,7 +1196,7 @@ fn off_keeps_the_approval_packet() {
   "dispatch": null,
   "forward": "<forward>",
   "id": "r-3",
-  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
+  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [
     ".adlc/changes/<run>/**"
   ],

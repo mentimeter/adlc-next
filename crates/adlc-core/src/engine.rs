@@ -786,14 +786,16 @@ impl Engine {
             let governing = runs.governing_runs();
             if let Some(run) = governing.iter().find(|run| {
                 self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
-                    && approval_page(run, repo, Some("plan-approval")).is_none()
+                    && !matches!(approval_page(run, repo, Some("plan-approval")), Ok(Some(_)))
                     && open_covered_plan(run, repo).is_some()
             }) {
                 let mut reason = "This rendered page is not the core's approval page, so it cannot sign the plan.".to_string();
                 if governing.len() > 1 {
                     reason = format!("Run {}: {reason}", run.run);
                 }
-                let next = if run.capabilities.get("approvalPrompt") == Some(&true) {
+                let next = if run.capabilities.get("approvalPage") != Some(&true)
+                    && run.capabilities.get("approvalPrompt") == Some(&true)
+                {
                     "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
                 } else {
                     "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
@@ -3250,13 +3252,12 @@ impl Engine {
                 "Tell the owner: {} Then follow this instruction: {}",
                 refusal.message, refusal.next
             ));
-        } else {
-            if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
-                packet["approvalPrompt"] = prompt;
-            }
-            if let Some(page) = approval_page(st, repo, step.as_str()) {
+        } else if st.capabilities.get("approvalPage") == Some(&true) {
+            if let Some(page) = approval_page(st, repo, step.as_str())? {
                 packet["approvalPage"] = page;
             }
+        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+            packet["approvalPrompt"] = prompt;
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
@@ -3350,22 +3351,24 @@ fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Val
     let text = args["questions"][0]["question"].as_str()?.to_string();
     // Keep the notice inside the exact body checked by approve --chat.
     args["questions"][0]["question"] = json!(text.replacen(
-        &crate::approve::prompt_body(&covered),
-        &crate::approve::required_prompt_body(&covered, repo, st).ok()?,
+        &crate::approve::question_body(&covered),
+        &crate::approve::required_question_body(&covered, repo, st).ok()?,
         1
     ));
     Some(json!({"tool": "question", "args": args}))
 }
 
-fn approval_page(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
+fn approval_page(st: &RunState, repo: &Repo, step: Option<&str>) -> Result<Option<Value>, Refusal> {
     if st.eval
         || step != Some("plan-approval")
         || st.capabilities.get("approvalPage") != Some(&true)
     {
-        return None;
+        return Ok(None);
     }
-    let covered = open_covered_plan(st, repo)?;
-    crate::approve::page_args(repo, st, &covered).ok()
+    let Some(covered) = open_covered_plan(st, repo) else {
+        return Ok(None);
+    };
+    crate::approve::page_args(repo, st, &covered).map(Some)
 }
 
 fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval::Covered> {

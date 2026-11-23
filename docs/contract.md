@@ -817,7 +817,7 @@ A reviewer approves by submitting an approving review of that commit. The review
 
 While no review counts, the approval question stays open, and no approval path signs. Each refuses
 `team-review-pending`. The refusal names the pull request and the option to confirm `skip-team-review` in chat. The
-packet carries `planReview` (§7.2) and no `approvalPrompt`.
+packet carries `planReview` (§7.2), with neither `approvalPrompt` nor `approvalPage`.
 
 `next`, `done` and `approve` read the reviews again. A failed read keeps the wait and says why. A failed read is never
 an approval. Once a review counts, the approval paths sign as usual.
@@ -2114,8 +2114,9 @@ even when the owner then cancels approval. It is not part of the statement.
 
 #### Plan approval in the chat
 
-When the adapter reports `approvalPrompt` (§8), the step packet carries the prompt (§7.2). The agent shows it with
-the harness's own question prompt, which only the owner's client answers.
+The step packet carries one approval form (§7.2). When the adapter reports `approvalPage` (§8), it carries the native
+page. Otherwise, when the adapter reports `approvalPrompt`, it carries the harness's question form. Only the owner's
+client answers either form.
 
 The owner answers in the chat that holds the run, or in an ancestor of it. An ancestor is the chat that started the
 subagent that holds the run.
@@ -2224,6 +2225,8 @@ confirms. Eval runs and eval processes cannot use chat approval or confirmations
 - The harness has reported `approvalPage`: it receives the exact page arguments for the covered plan and its notices.
 - The core accepts `Approve` on the page path only from the completed render-tool result of that current page. It
   rechecks the result under the run lock. It rejects old or ambiguous pages.
+- The adapter forwards the render result's `output`, `content` and `metadata` to the core unchanged. The core reads the
+  answered button and note from `metadata.openchamber.answer.data`.
 - A nonempty note goes to the judge.
 - `Change` opens the normal change flow.
 - An unrelated page signs nothing. An approval in a chat message outside the current prompt or page signs only when the
@@ -3529,7 +3532,8 @@ Other rules:
 
 - the step is `plan-approval`;
 - the approval question of the current covered plan is open;
-- the adapter reported `approvalPrompt` at `start`.
+- the adapter reported `approvalPrompt` at `start`;
+- the adapter did not report `approvalPage` at `start`.
 
 Its shape is `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`.
 
@@ -3551,16 +3555,25 @@ The sections follow these rules:
 
 - The Intent stays prose.
 - Every other covered line is a list item.
-- A section that already holds list items or a code fence stays as written.
+- A section that already holds list items or a code fence keeps that structure.
 - Decisions show the answers, without their ids.
 - A wrapped Done-when outcome stays one item.
 
-The prompt shows no run id and no digest. The owner does nothing with them on screen. The session that holds the run,
-and the shown text, bind the answer to the plan.
+The question form wraps prose at 120 characters where it can preserve the text. Long code, links and other text that
+cannot be split without changing its meaning stay intact. The prompt shows no run id and no digest. The session that
+holds the run, and the shown text, bind the answer to the plan.
 
 The agent calls the tool once with `args` exactly. It never answers the prompt itself. If the owner approves in chat,
 the agent calls `approve` with the open approval question id and the owner's words. If the owner asks for changes, it
 uses the change flow.
+
+#### Packet field: `approvalPage`
+
+`approvalPage` is present instead of `approvalPrompt` when the adapter reported `approvalPage` at `start`, the current
+covered plan's approval question is open, and the run is not an eval. It holds `render.page` arguments with `ui` and
+`awaitAnswer`. The native form shows the plan as Markdown, offers `Approve` and `Change`, and has its own note field.
+The agent sends the arguments unchanged and never answers the form itself. If the page fails the signing scan (§8), the
+core returns a refusal instead of silently omitting it.
 
 #### Packet field: `planReview`
 
@@ -3570,7 +3583,7 @@ uses the change flow.
 - `state` is `waiting`, `approved`, `skipped` or `failed`.
 - When known, it also holds `approvedBy` or `error`.
 
-While `state` is `waiting` or `failed`, `approvalPrompt` is absent. The instruction asks the agent to tell the owner:
+While `state` is `waiting` or `failed`, `approvalPrompt` and `approvalPage` are absent. The instruction asks the agent to tell the owner:
 
 - where to review;
 - to call `next` to check again;
@@ -4646,6 +4659,7 @@ Some capabilities need more detail:
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `approvalPrompt`: see "Chat approval" below.
+- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`.
 - `usage`: see "Usage reports" below.
 
 #### The `harness` report

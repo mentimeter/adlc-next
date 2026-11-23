@@ -463,7 +463,7 @@ fn opencode_shim_drives_a_run() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"kind":"command","text":"Synthetic request"}),
+            json!({"kind":"command","text":"Synthetic request","harness":{"availableTools":["openchamber_render"]}}),
             json!({"args":{"action":"start","request":"Synthetic request"}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
             json!({"tool":"write","session":"child","parentSession":"s-1","args":{"filePath":"src/lib.rs","content":"x"}}),

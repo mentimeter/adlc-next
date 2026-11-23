@@ -131,6 +131,171 @@ pub fn prompt_body(covered: &Covered) -> String {
     blocks.join("\n\n")
 }
 
+// Find spaces outside inline code and links. When the markup is uncertain,
+// leave the entire line alone rather than risk changing what the owner reads.
+fn prose_breaks(line: &str) -> Option<(Vec<usize>, Vec<usize>)> {
+    let bytes = line.as_bytes();
+    let mut breaks = Vec::new();
+    let mut starts = Vec::new();
+    let mut code = 0;
+    let mut brackets = 0;
+    let mut label_start = 0;
+    let mut destination = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte == b'`' && destination == 0 {
+            let start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let count = i - start;
+            if code == 0 {
+                code = count;
+                if count < 3 && brackets == 0 {
+                    starts.push(start);
+                }
+            } else if code == count {
+                code = 0;
+            }
+            continue;
+        }
+        if code > 0 {
+            i += 1;
+            continue;
+        }
+        if destination > 0 {
+            match byte {
+                b'(' => destination += 1,
+                b')' => destination -= 1,
+                b' ' | b'\t' | b'\\' | b'\'' | b'"' | b'<' | b'>' => return None,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match byte {
+            b'[' => {
+                if brackets == 0 {
+                    label_start = i;
+                }
+                brackets += 1;
+            }
+            b']' => {
+                if brackets == 0 {
+                    return None;
+                }
+                brackets -= 1;
+                if brackets == 0 {
+                    if bytes.get(i + 1) != Some(&b':') {
+                        starts.push(label_start);
+                    }
+                    if bytes.get(i + 1) == Some(&b'(') {
+                        destination = 1;
+                        i += 1;
+                    }
+                }
+            }
+            b'\\' | b'\t' | b'<' | b'>' => return None,
+            b'*' | b'_' | b'|' if brackets == 0 => return None,
+            b' ' if brackets == 0 && i > 0 && bytes[i - 1] != b' ' => breaks.push(i + 1),
+            _ => {}
+        }
+        i += 1;
+    }
+    if code != 0 || brackets != 0 || destination != 0 {
+        return None;
+    }
+    starts.sort_unstable();
+    Some((breaks, starts))
+}
+
+// Break prose at single spaces outside markup. A long token, code, or link
+// cannot be split without changing its meaning; keep it intact past the limit.
+fn wrap_prompt_lines(text: &str) -> String {
+    let mut wrapped = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            wrapped.push('\n');
+        }
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
+        let count = marker.map_or(0, |c| trimmed.chars().take_while(|next| *next == c).count());
+        if let Some((open, length)) = fence {
+            wrapped.push_str(line);
+            if marker == Some(open) && count >= length && trimmed[count..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if count >= 3 {
+            fence = marker.map(|c| (c, count));
+            wrapped.push_str(line);
+            continue;
+        }
+        if line.chars().next().is_some_and(char::is_whitespace) || trimmed.starts_with('#') {
+            wrapped.push_str(line);
+            continue;
+        }
+        let Some((breaks, starts)) = prose_breaks(line) else {
+            wrapped.push_str(line);
+            continue;
+        };
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let list_prefix = if line.starts_with("- ") || line.starts_with("+ ") {
+            2
+        } else if digits > 0
+            && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
+            && line.as_bytes().get(digits + 1) == Some(&b' ')
+        {
+            digits + 2
+        } else {
+            0
+        };
+        let mut rest = line;
+        let mut consumed = 0;
+        while rest.encode_utf16().count() > 120 {
+            let mut units = 0;
+            let mut split = None;
+            for (offset, ch) in rest.char_indices() {
+                units += ch.len_utf16();
+                if units > 120 {
+                    break;
+                }
+                let boundary = consumed + offset + 1;
+                if ch == ' ' && boundary > list_prefix && breaks.binary_search(&boundary).is_ok() {
+                    let next = &rest[offset + 1..];
+                    let first = next.chars().next();
+                    let digits = next.bytes().take_while(u8::is_ascii_digit).count();
+                    let numbered = digits > 0
+                        && matches!(next.as_bytes().get(digits), Some(b'.' | b')'))
+                        && next.as_bytes().get(digits + 1) == Some(&b' ');
+                    let prose_start = first.is_some_and(|c| {
+                        !c.is_whitespace() && (c.is_alphanumeric() || !c.is_ascii())
+                    }) && !numbered;
+                    let markup_start = starts.binary_search(&boundary).is_ok();
+                    if prose_start || markup_start {
+                        split = Some(offset + 1);
+                    }
+                }
+            }
+            let Some(split) = split else { break };
+            wrapped.push_str(&rest[..split]);
+            wrapped.push('\n');
+            rest = &rest[split..];
+            consumed += split;
+        }
+        wrapped.push_str(rest);
+    }
+    wrapped
+}
+
+/// The plan body as shown in a question form.
+pub(crate) fn question_body(covered: &Covered) -> String {
+    wrap_prompt_lines(&prompt_body(covered))
+}
+
 /// A local file as a Markdown link destination, in angle brackets when it needs them.
 /// Windows paths use `/` only, as git reports the repository root that way.
 pub fn link(label: &str, path: &std::path::Path) -> String {
@@ -156,7 +321,7 @@ pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) ->
     json!({"questions": [{
         "question": format!(
             "{heading}{}\n\nApprove this plan? {}.",
-            prompt_body(covered),
+            question_body(covered),
             link("See the full spec", spec)
         ),
         "header": PROMPT_HEADER,
@@ -176,15 +341,15 @@ pub(crate) fn page_args(
     let id = format!("approval-{}", &covered.hash()[7..19]);
     let title = crate::planning::plan_title(&repo.top, &st.run).unwrap_or_else(|| "Plan".into());
     let body = format!(
-        "{title}\n\n{}\n\nApproval: {id}\nCovered digest: {}",
+        "### {title}\n\n{}\n\nApproval: {id}\nCovered digest: {}",
         required_prompt_body(covered, repo, st)?,
         covered.hash()
     );
-    let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}textarea{{display:block;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>{}</pre><label>Optional note<textarea id="note"></textarea></label><button data-choice="Approve">Approve</button><button data-choice="Change">Change</button><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{await openchamber.submit({{button:button.dataset.choice,note:document.querySelector('#note').value}},button.dataset.choice);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
-        crate::confirm::html_escape(&body)
+    let ui = format!(
+        "root = Stack([plan, actions])\nplan = Text({})\nactions = Row([approve, change])\napprove = Button(\"Approve\", \"primary\")\nchange = Button(\"Change\", \"secondary\")",
+        serde_json::to_string(&body).expect("plan text serializes")
     );
-    let page = json!({"action":"render.page","parameters":{"title":"Plan approval","html":html,"awaitAnswer":true}});
+    let page = json!({"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}});
     let context = adlc_paths::decide::StepContext {
         harness: "opencode".into(),
         root: repo.top.to_string_lossy().into(),
@@ -541,7 +706,7 @@ struct ChatConfirm<'a> {
 
 impl ChatConfirm<'_> {
     fn shows(&self, covered: &Covered, st: &state::RunState) -> bool {
-        required_prompt_body(covered, self.repo, st).is_ok_and(|body| self.shown.contains(&body))
+        required_question_body(covered, self.repo, st).is_ok_and(|body| self.shown.contains(&body))
     }
 }
 
@@ -551,6 +716,15 @@ pub(crate) fn required_prompt_body(
     st: &state::RunState,
 ) -> Result<String, Refusal> {
     Ok(prompt_body(covered) + &prompt_notices(repo, st)?)
+}
+
+/// The wrapped body and notices used by a question form.
+pub(crate) fn required_question_body(
+    covered: &Covered,
+    repo: &Repo,
+    st: &state::RunState,
+) -> Result<String, Refusal> {
+    Ok(question_body(covered) + &wrap_prompt_lines(&prompt_notices(repo, st)?))
 }
 
 fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
@@ -603,6 +777,18 @@ impl Confirm for ChatConfirm<'_> {
                         "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
                     ));
                 }
+            }
+        } else {
+            // A wrapped line can match an older plan with a real line break.
+            let id = format!("approval-{}", &covered.hash()[7..19]);
+            let dir = state::run_dir(&self.repo.common_dir, &st.run);
+            let wrapped = question_body(covered) != prompt_body(covered);
+            match approval::any_other_request(&dir, &id, |old| {
+                let body = question_body(old);
+                (wrapped || body != prompt_body(old)) && self.shown.contains(&body)
+            }) {
+                Ok(false) => {}
+                Ok(true) | Err(_) => return Err(prompt_mismatch()),
             }
         }
         Ok(())
@@ -742,6 +928,42 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     chat_question(repo, request, judge, None)
 }
 
+/// Prefer the render tool's structured answer when it is present. A broken or
+/// unanswered envelope must never fall back to a second, potentially stale result.
+pub(crate) fn page_answer(request: &Value) -> Result<(Option<&Value>, Option<&Value>), ()> {
+    if request
+        .get("metadata")
+        .is_some_and(|metadata| !metadata.is_null() && !metadata.is_object())
+    {
+        return Err(());
+    }
+    if let Some(envelope) = request.get("metadata").and_then(|m| m.get("openchamber")) {
+        if envelope["schemaVersion"] != 1
+            || envelope["action"] != "render.page"
+            || envelope["ok"] != true
+            || envelope["answer"]["answered"] != true
+        {
+            return Err(());
+        }
+        let answer = &envelope["answer"];
+        let data = answer
+            .get("data")
+            .filter(|data| data.is_object())
+            .ok_or(())?;
+        // Neither core page declares form fields. Do not ignore an unexpected
+        // value that might carry a condition or note.
+        if data
+            .get("values")
+            .is_some_and(|values| !values.as_object().is_some_and(|values| values.is_empty()))
+        {
+            return Err(());
+        }
+        Ok((Some(data), answer.get("note")))
+    } else {
+        Ok((request.get("data"), None))
+    }
+}
+
 fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
     let refusal = |message: &str| json!({"ok":true,"text":format!("{message} Nothing was signed. Call next for the current approval request.")});
     let unrelated = || json!({"ok":true,"text":null});
@@ -808,27 +1030,42 @@ fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
     {
         return refusal("This page is not the current approval page.");
     }
-    let Some(button) = request["data"]["button"].as_str() else {
+    let Ok((Some(data), answer_note)) = page_answer(request) else {
+        return refusal("The page returned no readable answer.");
+    };
+    let Some(button) = data["button"].as_str() else {
         return refusal("The page returned no choice.");
     };
     if !["Approve", "Change"].contains(&button) {
         return refusal("The page returned an unknown choice.");
     }
-    let note = match request["data"].get("note") {
-        None | Some(Value::Null) => "",
-        Some(Value::String(note)) => note.as_str(),
-        _ => return refusal("The page returned an unreadable note."),
+    fn read_note(note: Option<&Value>) -> Option<&str> {
+        match note {
+            None | Some(Value::Null) => Some(""),
+            Some(Value::String(note)) => Some(note.as_str()),
+            _ => None,
+        }
+    }
+    let Some(note) = read_note(data.get("note")) else {
+        return refusal("The page returned an unreadable note.");
     };
+    let Some(extra_note) = read_note(answer_note) else {
+        return refusal("The page returned an unreadable note.");
+    };
+    if !note.is_empty() && !extra_note.is_empty() && note != extra_note {
+        return refusal("The page returned conflicting notes.");
+    }
+    let note = if note.is_empty() { extra_note } else { note };
     let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
     let title = planning::plan_title(&repo.top, &st.run);
     let mut input = prompt(&spec, title.as_deref(), &covered);
     let Some(text) = input["questions"][0]["question"].as_str() else {
         return refusal("The approval prompt cannot be read.");
     };
-    let Ok(body) = required_prompt_body(&covered, repo, &st) else {
+    let Ok(body) = required_question_body(&covered, repo, &st) else {
         return refusal("The approval notice cannot be read.");
     };
-    input["questions"][0]["question"] = json!(text.replacen(&prompt_body(&covered), &body, 1));
+    input["questions"][0]["question"] = json!(text.replacen(&question_body(&covered), &body, 1));
     let answer = if button == "Approve" && !note.is_empty() {
         format!("Approve {note}")
     } else {
@@ -973,7 +1210,7 @@ fn chat_question(
         }
         let dir = state::run_dir(&repo.common_dir, &st.run);
         // The shown body is not an injective rendering of the covered bytes.
-        match approval::any_other_request(&dir, &approval.id, |old| shown.contains(&prompt_body(old))) {
+        match approval::any_other_request(&dir, &approval.id, |old| shown.contains(&question_body(old))) {
             Ok(false) => {}
             Ok(true) => return refuse("This prompt also matches an older covered plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
             Err(_) => return refuse("The core could not check whether this prompt matches an older plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
@@ -1270,6 +1507,92 @@ mod express_tests {
             ..Settings::default()
         };
         (repo, st, settings)
+    }
+
+    #[test]
+    fn wrapped_question_refuses_an_older_plan_with_the_same_rendering() {
+        let (repo, st, _) = fixture(|_, _| {});
+        let mut old = planning::covered_plan(&repo.top, &st.run).unwrap();
+        old.intent = format!("{} {}", "a".repeat(119), "b".repeat(20));
+        let mut current = old.clone();
+        current.intent = old.intent.replacen(' ', " \n", 1);
+        assert_ne!(old.hash(), current.hash());
+        assert_eq!(question_body(&old), question_body(&current));
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        approval::decide(&dir, &old, &[]).unwrap();
+        approval::decide(&dir, &current, &[]).unwrap();
+        let shown = question_body(&current);
+        let forwarded = json!({});
+        let confirm = ChatConfirm {
+            repo: &repo,
+            run: &st.run,
+            shown: &shown,
+            session: &st.session,
+            bound_digest: None,
+            page: None,
+            forwarded: &forwarded,
+        };
+        assert!(confirm.recheck(&st, &current).is_err());
+    }
+
+    #[test]
+    fn native_page_quotes_markdown_as_one_ui_string() {
+        let (repo, st, _) = fixture(|_, _| {});
+        let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        covered.intent = "A quote: \" and a slash: \\\n\n```text\nkeep  spaces\n```".into();
+        let raw = required_prompt_body(&covered, &repo, &st).unwrap();
+        let page = page_args(&repo, &st, &covered).unwrap();
+        let ui = page["parameters"]["ui"].as_str().unwrap();
+        let encoded = serde_json::to_string(&raw).unwrap();
+        assert!(ui.contains(&encoded[1..encoded.len() - 1]), "{ui}");
+    }
+
+    #[test]
+    fn native_page_keeps_the_existing_render_content_guard() {
+        let (repo, st, _) = fixture(|_, _| {});
+        let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        for text in [
+            "Describe refs/adlc in the guide.",
+            "Describe adlc-next in the guide.",
+        ] {
+            covered.intent = text.into();
+            let error = page_args(&repo, &st, &covered).unwrap_err();
+            assert_eq!(error.code, "approval-page-content");
+        }
+    }
+
+    #[test]
+    fn question_notices_wrap_and_still_bind_the_shown_body() {
+        let (repo, mut st, _) = fixture(|_, _| {});
+        let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
+        let note = "Detailed answer ".repeat(20);
+        st.answers.push(state::Answer {
+            question: "D2".into(),
+            text: note.clone(),
+            reply: None,
+            by: state::AnswerBy::Away,
+            at: 1,
+        });
+        let body = required_question_body(&covered, &repo, &st).unwrap();
+        assert!(body.lines().all(|line| line.encode_utf16().count() <= 120));
+        assert!(body.replace('\n', "").contains(note.trim_end()));
+        let forwarded = json!({});
+        let confirm = ChatConfirm {
+            repo: &repo,
+            run: &st.run,
+            shown: &body,
+            session: &st.session,
+            bound_digest: None,
+            page: None,
+            forwarded: &forwarded,
+        };
+        assert!(confirm.shows(&covered, &st));
+        let missing_notice = prompt_body(&covered);
+        let altered = ChatConfirm {
+            shown: &missing_notice,
+            ..confirm
+        };
+        assert!(!altered.shows(&covered, &st));
     }
 
     #[test]
