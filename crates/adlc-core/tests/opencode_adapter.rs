@@ -56,6 +56,39 @@ fn opencode_plugin_binary_selection() {
 }
 
 #[test]
+fn opencode_plugin_shared_turn_identity() {
+    let repo = scratch_repo("shim-turn-identity");
+    let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../adapters/opencode/test/turn-identity.test.mjs");
+    let output = match adlc_conformance::core::isolated_command("node")
+        .arg("--test")
+        .arg(test)
+        .current_dir(&repo)
+        .env("ADLC_NEXT_BIN", BIN)
+        .env("XDG_STATE_HOME", repo.join(".git/isolated-state"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .output()
+    {
+        Ok(output) => output,
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() =>
+        {
+            eprintln!("skipped: node not found (opencode_plugin_shared_turn_identity)");
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn opencode_plugin_phased_budgets() {
     let test = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../adapters/opencode/test/phased-budget.test.mjs");
