@@ -4677,6 +4677,7 @@ start" below. The adapter has these duties:
 | Expose the agent actions as one tool | `start`, `next`, `done`, `answer`, `approve`, `confirm` | A step packet, confirmation prompt or refusal |
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
+| Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
 | Supply the command text | `command` | The text of `/adlc-next` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 
@@ -4836,6 +4837,61 @@ The core reads each message:
   unknown role.
 - Messages outside the run are excluded from totals.
 
+#### Session undo
+
+At `start`, the adapter may send `startMessage`, the starting user message id, and `startedAt`, the start time in Unix
+milliseconds. It may send `startContext`, an ordered list of distinct message ids ending in `startMessage`, and
+`startCompaction`, the latest completed compaction id or null. Both context fields come from the same successful
+harness context read. A bad type, duplicate id or context without its final start message refuses `bad-request`
+within the limits below. Each context list holds at most 512 ids, each at most 512 UTF-8 bytes. The core ignores an
+oversized list and its start compaction watermark. It still starts the run with the starting message when one is available. The adapter may
+keep only the last 512 ids through that message; their relative order still proves an earlier boundary.
+
+The core saves the starting session and these fields with the run. Adoption and title ownership do not change them.
+Older runs can lack this identity. A staged undo remains an undo even when the harness later clears it.
+
+The adapter reports a staged undo with `session-reverted`, the starting `session`, `event: true`, a nonempty
+`message` boundary and, when known, `eventAt`, the event creation time in Unix milliseconds. It may include
+`messages`, an ordered list of current message ids, and `compaction`, the current compaction id or null. It may
+target a `run` id. A snapshot uses `event: false` and may carry a boundary or null. An omitted `event` counts as
+false. An oversized `messages` list is ignored, not treated as complete. Invalid fields refuse `bad-request` without
+changing a run. A snapshot reply includes `tracking: false` when no open run records a starting message for that
+session. If any run record is unreadable, the reply omits `tracking` rather than guessing.
+
+The core stops only when all these facts hold:
+
+- The run is open and its saved starting session matches the reporting session.
+- The event time is strictly later than `startedAt`. Equal milliseconds do not prove their order.
+- The boundary equals `startMessage`, or the saved `startContext` contains the boundary before its final
+  `startMessage`.
+- One run has this proof. When several runs match, an exact start-message match takes precedence. If several matches
+  remain, the core leaves them open.
+
+The timestamps must use the same reliable clock. The adapter must retain an undo that arrives during `start` and
+retry it after start saves the run. Without either timestamp, the core cannot prove the order.
+
+Current context can omit messages without a completed compaction. So a missing start message is not proof, even when
+the compaction id is unchanged. A snapshot never stops a run. A staged undo without proof returns `manualStop` with
+the existing owner-confirmed stop action, except when the reported ordered context shows that the boundary is later
+than every matching start message. An event strictly older than every matching start, an unrelated session and a
+snapshot receive no such notice.
+
+Before stopping, the core locks and reloads the run and checks the proof again. It clears open questions and keeps
+progress, answers and `waitingFor`, as for a confirmed stop. It records `stopped.policy: undo` and appends the
+request and reply to the log. Other open runs continue to guard their sessions.
+
+The reply includes `releaseTitle: true` only when the stopped run still owns the reporting session's title and no
+other open or newer run guards that session or owns its title. If another run cannot be read, the core does not
+release the title. The adapter releases only when the stopped run still owns its most recent title write; a new run
+can start between the core's check and the adapter's write.
+
+The shared git folder's `adlc-next/undo-events/log.jsonl` binds each handled session, boundary and event time to its
+selected run. It binds an ambiguous event to null. A lock serializes this choice across runs. The binding stays when a
+run is archived. A repeated event cannot stop a different run. For the same undo-stopped run, a repeat can return
+`stopped: false`, its `run`, `status: stopped` and `releaseTitle: true` when the same title safety check passes. This
+lets another adapter instance release the title. An unreadable or invalid event log refuses the operation rather than
+guessing.
+
 #### Session titles
 
 Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry `sessionTitle`. They carry it only
@@ -4846,6 +4902,7 @@ for the root session. `why` never carries a title.
   member, it becomes the root.
 - A child inside the run never becomes the root.
 - Old runs without a root get no title updates. Real runs with unreadable personal settings get none either.
+- An undo-stopped run sends no further title updates. Other stopped runs keep their stopped title.
 
 The adapter writes titles by these rules:
 
@@ -4855,6 +4912,9 @@ The adapter writes titles by these rules:
   a one-time check at the end of that window.
 - Any later difference means that someone renamed the session. The adapter then stops writing to it.
 - Title updates run in the background. Their failures do not delay or change replies.
+- On undo, the adapter restores the title from before its first write when its latest title still belongs to that run.
+  It keeps a manual rename. If an older title record has no saved previous title, it uses `New session`.
+- A failed undo title update is retried on a later tool call. A later run's title is not released by an earlier undo.
 - The adapter does not rename child sessions.
 - Worktree task names are not covered. The plugin API has no way to set them.
 

@@ -361,6 +361,9 @@ fn phase_cell(row: &Row, style: Style, digits: usize) -> String {
 }
 
 fn step_cell(row: &Row) -> String {
+    if row.status == crate::state::RunStatus::Stopped {
+        return "stopped".into();
+    }
     if !known_step(row) {
         return String::new();
     }
@@ -511,7 +514,18 @@ fn table_inner(
         .iter()
         .map(|row| width::display_width(&phase_cell(row, style, digits)))
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(
+            if view
+                .runs
+                .iter()
+                .any(|row| row.status == crate::state::RunStatus::Stopped)
+            {
+                "stopped".len()
+            } else {
+                0
+            },
+        );
     let step = view
         .runs
         .iter()
@@ -665,7 +679,17 @@ fn table_inner(
             });
             // The live view shows the session name on one line in place of the
             // wrapped request. The request shows in full when the row expands.
-            let mut request = if let Some(extra) = extra {
+            let mut request = if row.status == crate::state::RunStatus::Stopped
+                && widths[5] == 0
+                && widths[6] == 0
+                && widths[4] >= "stopped".len()
+            {
+                vec![vec![width::Piece {
+                    text: "stopped".into(),
+                    url: false,
+                    link: None,
+                }]]
+            } else if let Some(extra) = extra {
                 let name = extra
                     .titles
                     .get(&row.session.open)
@@ -713,7 +737,11 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 request_plain.clone(),
-                phase_cell(row, style, display_digits),
+                if widths[6] == 0 && row.status == crate::state::RunStatus::Stopped {
+                    "stopped".into()
+                } else {
+                    phase_cell(row, style, display_digits)
+                },
                 step_cell(row),
                 clock,
                 format!("{:>cost$}", cost_cell(row.session.cost)),

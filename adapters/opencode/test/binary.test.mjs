@@ -35,6 +35,7 @@ for (const [name, pinFile, override, retry] of [
     if (pinFile === "directory") await mkdir(pin);
     if (pinFile === "dangling") await symlink(replacement, pin);
     await copyFile(new URL("../index.ts", import.meta.url), entry);
+    await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
     if (pinFile) await writeFile(config, pinFile === '"relative/adlc-next"' ? pinFile : JSON.stringify(pin));
 
     const before = process.env.ADLC_NEXT_BIN;

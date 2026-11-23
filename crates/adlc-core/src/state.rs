@@ -167,6 +167,12 @@ pub(crate) struct PendingTurn {
     pub notification: Option<PendingNotification>,
 }
 
+fn optional_json_value<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -199,6 +205,35 @@ pub struct RunState {
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
+    /// The starting session and user message remain fixed when the run is adopted.
+    #[serde(
+        default,
+        rename = "startSession",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_session: Option<String>,
+    #[serde(
+        default,
+        rename = "startMessage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_message: Option<String>,
+    #[serde(
+        default,
+        rename = "startContext",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_context: Option<Vec<String>>,
+    /// Present only when the adapter reported the compaction watermark, including null.
+    #[serde(
+        default,
+        rename = "startCompaction",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_json_value"
+    )]
+    pub start_compaction: Option<Value>,
+    #[serde(default, rename = "startedAt", skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
     /// The title owner: set at start, or moved when next resumes from outside the run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session: Option<String>,
@@ -845,6 +880,11 @@ mod tests {
             request: "do a thing".into(),
             branch: Some("main".into()),
             session: "s-1".into(),
+            start_session: None,
+            start_message: None,
+            start_context: None,
+            start_compaction: None,
+            started_at: None,
             root_session: None,
             builder: None,
             builder_step: None,

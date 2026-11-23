@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
+import { loadPlugin } from "./load-plugin.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -39,8 +40,7 @@ test("separate plugins deliver one nudge per shared turn event", { timeout: 3000
   })();
   t.after(close);
   try {
-    const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-    const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+    const plugin = await loadPlugin();
     for (const fake of fakes) cleanups.push(await plugin.setup(fake.ctx));
     // A round trip through each child is a readiness barrier, not just a spawn event.
     const ready = await Promise.all(fakes.map(fake => fake.drive({ args: { action: "status" } })));
@@ -134,8 +134,7 @@ test("a duplicate event does not cancel the scheduled wake", { timeout: 30000 },
   })();
   t.after(close);
   try {
-    const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-    const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+    const plugin = await loadPlugin();
     cleanup = await plugin.setup(fake.ctx);
     const event = { kind: "turn", session: "s-1", eventID: "event-a", seq: 1, created: 1700000000001 };
     assert.deepEqual(await fake.drive(event), []);
@@ -205,8 +204,7 @@ test("a duplicate reporter survives failover and pauses its wake during a new tu
     syncBuiltinESMExports();
   };
   t.after(close);
-  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-  const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+  const plugin = await loadPlugin();
   for (const fake of fakes) cleanups.push(await plugin.setup(fake.ctx));
   const event = { kind: "turn", session: "s-1", eventID: "event-a" };
   for (const [index, fake] of fakes.entries()) {

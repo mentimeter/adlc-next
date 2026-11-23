@@ -1,0 +1,197 @@
+// Forward OpenCode's revert evidence. The core decides whether it proves an undo.
+export function observe(ctx, signal, wake, reportTurn, undo) {
+  void (async () => {
+    for await (const event of ctx.event.subscribe({
+      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed"], signal,
+    })) {
+      if (event.type === "session.execution.succeeded") {
+        await wake(event.data.sessionID, false, event.id);
+        reportTurn(event.data.sessionID);
+      } else void undo.event(event).catch(() => {});
+    }
+  })().catch(() => {});
+}
+
+export function sessionTitles(ctx, signal) {
+  const titles = new Map(), writes = new Map(), active = new Map();
+  const apply = (sessionID, title, run, check = false) => {
+    if (signal.aborted || (!check && typeof title !== "string")) return;
+    const key = `session-title:${sessionID}`;
+    writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
+      const stored = run ? await ctx.storage?.get(key) : undefined;
+      const last = stored?.released ? stored : titles.get(sessionID) ?? stored ?? await ctx.storage?.get(key);
+      const owner = run ?? last?.run;
+      if (owner && active.has(sessionID) && active.get(sessionID) !== owner) return;
+      if (owner && stored?.run && stored.run !== owner && active.get(sessionID) !== owner) return;
+      if ((last?.released && (!owner || last.run === owner)) || last?.locked ||
+          (check ? !last?.grace || last.run !== owner : last?.title === title && last.run === owner)) return;
+      if (check) title = last.title;
+      const { title: current } = await ctx.session.get({ sessionID });
+      const changed = last && current !== last.title;
+      const locked = !check && changed && Date.now() >= last.grace;
+      if (!locked && (!check || changed)) await ctx.session.update({ sessionID, title });
+      const saved = locked ? { ...last, locked } : {
+        title, run: owner, previous: last ? last.previous ?? "New session" : current,
+        grace: check || changed ? 0 : last?.grace ?? Date.now() + 30000,
+      };
+      titles.set(sessionID, saved);
+      if (!last) setTimeout(() => apply(sessionID, null, owner, true), 30000).unref();
+      await ctx.storage?.set(key, saved);
+    }).catch(() => {}));
+  };
+  const release = (sessionID, run) => {
+    const key = `session-title:${sessionID}`;
+    const job = (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
+      if (!run || (active.has(sessionID) && active.get(sessionID) !== run)) return true;
+      const last = await ctx.storage?.get(key) ?? titles.get(sessionID);
+      if (last?.run && last.run !== run) return true;
+      if (last?.released) return true;
+      if (last) {
+        const { title: current } = await ctx.session.get({ sessionID });
+        if (active.has(sessionID) && active.get(sessionID) !== run) return true;
+        if (!last.locked && current === last.title) {
+          await ctx.session.update({ sessionID, title: last.previous ?? "New session" });
+        }
+      }
+      const saved = { released: true, run };
+      titles.set(sessionID, saved);
+      await ctx.storage?.set(key, saved);
+      return true;
+    }).catch(() => false);
+    writes.set(sessionID, job);
+    return job;
+  };
+  const begin = (sessionID, run) => {
+    if (run) active.set(sessionID, run);
+    const key = `session-title:${sessionID}`;
+    const job = (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
+      const last = await ctx.storage?.get(key) ?? titles.get(sessionID);
+      if (last?.released && last.run !== run) {
+        titles.delete(sessionID);
+        await ctx.storage?.set(key, null);
+      }
+    });
+    writes.set(sessionID, job.catch(() => {}));
+    return job;
+  };
+  return { apply, release, begin };
+}
+
+function snapshot(messages) {
+  const compaction = messages.findLast(message => message.type === "compaction" && message.status === "completed");
+  const ids = messages.map(message => message.id);
+  const valid = ids.length <= 512 && ids.every(id => typeof id === "string" && id.trim() && Buffer.byteLength(id) <= 512)
+    && new Set(ids).size === ids.length;
+  return { ...(valid ? { messages: ids } : {}), compaction: compaction?.id ?? null };
+}
+
+export function undoReports(ctx, ask, titles) {
+  const known = new Map(), notified = new Set(), notifying = new Set(), gates = new Map(), events = new Map();
+  const pending = new Map(), retrying = new Set(), storageJobs = new Map();
+  const key = sessionID => `session-undo:${sessionID}`;
+  const releaseKey = sessionID => `session-undo-release:${sessionID}`;
+  const store = (sessionID, job) => {
+    const next = (storageJobs.get(sessionID) ?? Promise.resolve()).then(job).catch(() => {});
+    storageJobs.set(sessionID, next);
+  };
+  const clearTracking = (sessionID, run) => {
+    if (!run || known.get(sessionID) !== run) return;
+    known.delete(sessionID);
+    store(sessionID, async () => {
+      if (!known.has(sessionID) && await ctx.storage?.get(key(sessionID)) === run) await ctx.storage?.set(key(sessionID), false);
+    });
+  };
+  const retryRelease = (sessionID, run) => {
+    if (!run || retrying.has(sessionID)) return;
+    retrying.add(sessionID);
+    void titles.release(sessionID, run).then(done => {
+      if (!done || pending.get(sessionID) !== run) return;
+      pending.delete(sessionID);
+      store(sessionID, async () => {
+        if (await ctx.storage?.get(releaseKey(sessionID)) === run) await ctx.storage?.set(releaseKey(sessionID), null);
+      });
+    }).finally(() => retrying.delete(sessionID));
+  };
+  const capture = async context => {
+    const startedAt = Date.now();
+    try {
+      const messages = await ctx.session.context({ sessionID: context.sessionID });
+      const assistant = messages.findIndex(message => message.id === context.messageID && message.type === "assistant");
+      if (assistant < 0) return {};
+      const before = messages.slice(0, assistant), start = before.findLastIndex(message => message.type === "user");
+      if (start < 0) return {};
+      const startMessage = before[start].id;
+      if (typeof startMessage !== "string" || !startMessage.trim() || Buffer.byteLength(startMessage) > 512) return {};
+      const initial = snapshot(before.slice(Math.max(0, start - 511), start + 1));
+      const full = snapshot(before.slice(0, start + 1));
+      return { startMessage, startedAt, ...(initial.messages ? { startContext: initial.messages, startCompaction: full.compaction } : {}) };
+    } catch { return {}; }
+  };
+  const starting = sessionID => {
+    let finish;
+    const gate = new Promise(resolve => { finish = resolve; });
+    const group = gates.get(sessionID) ?? new Set();
+    group.add(gate); gates.set(sessionID, group);
+    return run => { group.delete(gate); if (!group.size) gates.delete(sessionID); finish(run); };
+  };
+  const started = (sessionID, captured, run) => {
+    if (typeof run !== "string") return;
+    void titles.begin(sessionID, run).catch(() => {});
+    notified.delete(sessionID);
+    if (!captured.startMessage) return;
+    known.set(sessionID, run);
+    store(sessionID, () => ctx.storage?.set(key(sessionID), run));
+  };
+  const report = async (sessionID, boundary, eventAt, event = false, run) => {
+    try {
+      const generation = known.get(sessionID);
+      let facts;
+      try { facts = snapshot(await ctx.session.context({ sessionID })); }
+      catch { if (boundary == null) return; }
+      const reply = await ask(sessionID, "session-reverted", {
+        message: boundary ?? null, ...facts, ...(eventAt == null ? {} : { eventAt }), event, ...(run ? { run } : {}),
+      });
+      if (reply.releaseTitle && typeof reply.run === "string") {
+        const released = reply.run;
+        pending.set(sessionID, released);
+        store(sessionID, () => ctx.storage?.set(releaseKey(sessionID), released));
+        retryRelease(sessionID, released);
+        clearTracking(sessionID, released);
+      } else if (reply.tracking === false) clearTracking(sessionID, generation);
+      if (typeof reply.manualStop === "string" && !notified.has(sessionID) && !notifying.has(sessionID)) {
+        notifying.add(sessionID);
+        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text: reply.manualStop, resume: false }))
+          .then(() => notified.add(sessionID)).catch(() => {}).finally(() => notifying.delete(sessionID));
+      }
+    } catch { /* An unavailable context or core is not proof of undo. */ }
+  };
+  const before = async sessionID => {
+    try {
+      await Promise.allSettled([...(events.get(sessionID) ?? [])]);
+      const saved = pending.get(sessionID) ?? await ctx.storage?.get(releaseKey(sessionID));
+      if (typeof saved === "string") { pending.set(sessionID, saved); retryRelease(sessionID, saved); }
+      let run = known.get(sessionID);
+      if (!run) {
+        run = await ctx.storage?.get(key(sessionID));
+        if (typeof run !== "string") return;
+        known.set(sessionID, run);
+      }
+      const session = await ctx.session.get({ sessionID });
+      await report(sessionID, session.revert?.messageID);
+    } catch { /* Keep the normal guard when reconciliation is unavailable. */ }
+  };
+  const event = e => {
+    const sessionID = e.data.sessionID;
+    const job = (async () => {
+      const boundary = e.type === "session.revert.staged" ? e.data.revert?.messageID : e.data.to;
+      if (typeof boundary !== "string") return;
+      const runs = (await Promise.all([...(gates.get(sessionID) ?? [])])).filter(run => typeof run === "string");
+      await report(sessionID, boundary, e.created, true, runs.length === 1 ? runs[0] : undefined);
+    })();
+    const group = events.get(sessionID) ?? new Set();
+    group.add(job); events.set(sessionID, group);
+    void job.finally(() => { group.delete(job); if (!group.size) events.delete(sessionID); }).catch(() => {});
+    return job;
+  };
+  return { capture, starting, started, before, event, current: sessionID => known.get(sessionID) };
+}

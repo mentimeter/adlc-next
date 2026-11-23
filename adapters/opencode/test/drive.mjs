@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { loadPlugin } from "./load-plugin.mjs";
 import { createInterface } from "node:readline";
 import { fakeContext } from "./fake-context.mjs";
 import childProcess from "node:child_process";
@@ -72,9 +72,7 @@ globalThis.setTimeout = (callback, ms, ...args) => {
   }
   return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
 };
-// A data URL runs plain JavaScript in index.ts on Node without a TS loader.
-const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-const plugin = (await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`)).default;
+const plugin = await loadPlugin();
 // Preserve a supplied project path: process.cwd() already resolves directory symlinks.
 const fake = fakeContext(options.directory ?? process.cwd(), { ...options, waitSlowDone: () => slowDone });
 const cleanup = await plugin.setup(fake.ctx);

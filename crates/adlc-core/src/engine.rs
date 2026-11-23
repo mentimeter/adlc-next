@@ -1338,6 +1338,53 @@ impl Engine {
         if let Some(mode) = &self.eval {
             mode.check(repo)?;
         }
+        let start_message = match obj.get("startMessage") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+            _ => {
+                return Err(bad_request(
+                    "`startMessage` must be non-empty text or null.",
+                    "Pass the starting user message id, or omit it.",
+                ));
+            }
+        };
+        let start_context = obj
+            .get("startContext")
+            .map(|value| adapter::message_ids(value, "startContext"))
+            .transpose()?
+            .flatten();
+        let context_discarded = obj.contains_key("startContext") && start_context.is_none();
+        if let Some(context) = &start_context
+            && start_message
+                .as_deref()
+                .is_none_or(|start| context.last().map(String::as_str) != Some(start))
+        {
+            return Err(bad_request(
+                "`startContext` must end with `startMessage`.",
+                "Pass the ordered context through the starting user message, or omit it.",
+            ));
+        }
+        let mut start_compaction = obj
+            .get("startCompaction")
+            .map(|value| adapter::compaction(value, "startCompaction"))
+            .transpose()?;
+        if context_discarded {
+            start_compaction = None;
+        } else if start_compaction.is_some() && start_context.is_none() {
+            return Err(bad_request(
+                "`startCompaction` needs `startContext`.",
+                "Pass both fields from the same context result, or omit them.",
+            ));
+        }
+        let started_at = match obj.get("startedAt") {
+            None => None,
+            Some(value) => Some(value.as_u64().ok_or_else(|| {
+                bad_request(
+                    "`startedAt` must be a Unix millisecond timestamp.",
+                    "Pass a non-negative integer timestamp, or omit it.",
+                )
+            })?),
+        };
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?;
         let harness_base_gateway = if approved_work.is_some() {
@@ -1678,6 +1725,11 @@ impl Engine {
                 request,
                 branch: Some(branch.clone()),
                 session: session.to_string(),
+                start_session: Some(session.to_string()),
+                start_message,
+                start_context,
+                start_compaction,
+                started_at,
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
@@ -1804,7 +1856,15 @@ impl Engine {
                 crate::run_documents::finish_start_repair(repo)?;
             }
             check_start_git_deadline(phased)?;
-            let request = Value::Object(obj.clone());
+            let request = Value::Object(
+                obj.iter()
+                    .filter(|(key, _)| {
+                        !context_discarded
+                            || !matches!(key.as_str(), "startContext" | "startCompaction")
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            );
             notifier::Transition::start(settings.notify_waiting)
                 .persist(repo, &dir, &mut st, &request, &mut reply, None)?;
             let _ = record_dispatch(&dir, &st, &reply);

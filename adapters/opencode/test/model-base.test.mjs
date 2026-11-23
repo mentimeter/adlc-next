@@ -16,6 +16,7 @@ test("forwards provider base without credentials, query or fragment", async t =>
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const requests = [], closed = [];
   const mock = t.mock.method(childProcess, "spawn", (_bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "capture", ...args], opts);

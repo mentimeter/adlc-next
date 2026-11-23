@@ -1,3 +1,4 @@
+import { observe, sessionTitles, undoReports } from "./undo.mjs";
 import { spawn } from "node:child_process"; import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs"; import { createHash } from
   "node:crypto"; import {dirname,isAbsolute,join,resolve} from "node:path"; import {createInterface} from "node:readline"; export default { id: "adlc-next",
   async setup(ctx) { const install = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
@@ -50,13 +51,14 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   await report(sessionID,parent,null,b);for(const raw of b){const key=JSON.stringify([sessionID,raw.id]);fingerprints.set(key,changed.get(key));}}
   }).catch(()=>{}).finally(()=>{if(reports.get(sessionID)===job)reports.delete(sessionID);});reports.set(sessionID,job);}; await ctx.tool.hook("execute.before",
   async e => { prune(); const { sessionID, tool } = e, id = callID(e), entry = calls.get(id) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
-  if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure; if (!parents.has(sessionID))
-  parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID ?? null); const r = await ask(sessionID, "tool-before", { tool, args: e.input,
-  parentSession: parents.get(sessionID) }, c); if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ?? r.refusal?.message ??
-  "The core did not allow this call.", r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) { const read =
-  isRead(tool); if (!((c?.failure && error === c.failure) || error?.late) || (!read && (tool === "adlc_next" || await openRun(sessionID)))) { finish(e);
-  throw error;}if(!read&&!notices.has(sessionID)){notices.add(sessionID);const text=`${error.message} Tools still work because no adlc-next run is open here.`;
-  void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true;
+  if (tracked(e)) { entry.count++; calls.set(id, entry); } let c; try { c = await connection(); if (c.failure) throw c.failure; await undo.before(sessionID);
+  if (!parents.has(sessionID)) parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID ?? null); const r = await ask(sessionID, "tool-before", {
+  tool, args: e.input, parentSession: parents.get(sessionID) }, c); if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ??
+  r.refusal?.message ?? "The core did not allow this call.", r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) {
+  const read=isRead(tool); if (!((c?.failure && error === c.failure) || error?.late) || (!read && (tool === "adlc_next" || await openRun(sessionID)))) {
+  finish(e); throw error;}if(!read&&!notices.has(sessionID)){notices.add(sessionID);
+  const text=`${error.message} Tools still work because no adlc-next run is open here.`; void Promise.resolve().then(() => ctx.session.synthetic({ sessionID,
+  text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true;
   calls.set(id, entry); } if (tool === "subagent") { const { agent, model, prompt } = e.input ?? {}; entry.dispatch = { call: e.id, startedAt: entry.at,
   agent: agent ?? null, model: model ?? null, briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null }; } });
 const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin(), ["approve", "--chat"], opts), t = setTimeout(() => p.kill(), 600000);
@@ -66,14 +68,8 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   result?.metadata?.sessionID); if(dispatch && typeof child === "string" && child) void report(child,sessionID,dispatch,[]).catch(()=>{}); if(e.status !==
   "completed" || !result || (e.tool !== "question" && !e.tool.toLowerCase().endsWith("openchamber_render"))) return; const r=await chat({...result.output,
   ...result,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool==="question" ? [] : result.content ?? []),
-  {type:"text",text:r.text}]; }); const titles = new Map(), writes = new Map(), applyTitle = (sessionID, title, check = false) => {
-  if (abort.signal.aborted || (!check && typeof title !== "string")) return; const key = `session-title:${sessionID}`; writes.set(sessionID,
-  (writes.get(sessionID) ?? Promise.resolve()).then(async () => { const last = titles.get(sessionID) ?? await ctx.storage?.get(key); if (last?.locked ||
-  (check ? !last?.grace : last?.title === title)) return; if (check) title = last.title; const { title: current } = await ctx.session.get({ sessionID }),
-  changed = last && current !== last.title; const locked = !check && changed && Date.now() >= last.grace; if (!locked && (!check || changed)) await
-  ctx.session.update({ sessionID, title }); const saved = locked ? { ...last, locked } : { title, grace: check || changed ? 0 : last?.grace ?? Date.now() +
-  30000 }; titles.set(sessionID, saved); if (!last) setTimeout(() => applyTitle(sessionID, null, true), 30000).unref(); await ctx.storage?.set(key, saved);
-  }).catch(() => {})); }; const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
+  {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal), applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter);
+  const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
  transform(e=>e.add({name:"adlc_next",options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
  "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
@@ -82,18 +78,22 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
  requests.has(sessionID))args.request=requests.get(sessionID);if(action==="done"){const key=scope(context),until=Date.now()+120000;try{await new Promise(
  resolve=>setTimeout(resolve,0));for(;;){prune();if(![...calls.values()].some(c=>c.key===key)||Date.now()>=until)break;if(context.signal.aborted)throw new
  Error("The call was cancelled. Call next to resume.");await new Promise(resolve=>setTimeout(resolve,10));}}finally{for(const[id,c]of calls)if(c.key===key)calls
- .delete(id);}}if(["start","next"].includes(action)){const{model}=await ctx.session.get({sessionID}),providerID=model?.providerID??ctx.options?.modelProvider;
+ .delete(id);}}
+  const finishStart=action === "start" ? undo.starting(sessionID) : ()=>{}; let startedRun; try { const captured=action === "start" ? await
+  undo.capture(context) : {}; if(["start","next"].includes(action)){
+  const {model}=await ctx.session.get({sessionID}),providerID=model?.providerID ?? ctx.options?.modelProvider;
   args.harness={modelProvider:providerID,modelNaming:"provider-prefix",agents:["general"],defaultAgent:"general"};let timer;try{const base=(await Promise.race([
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
-  ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const r=await ask(sessionID,action,args);if(typeof r.forward==="string"){
-  nonces.push(r.forward);if(nonces.length>64)nonces.shift()}delete r.forward;if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open"))requests.delete(
- sessionID);if(action!=="why")applyTitle(sessionID,r.sessionTitle);return{content:JSON.stringify(r)}}}));await ctx.command.transform(e=>e.add({name:"adlc-next",
+  ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const r=await ask(sessionID,action,{...args,...captured});
+  if(typeof r.forward==="string"){nonces.push(r.forward);if(nonces.length>64)nonces.shift()}delete r.forward;
+  if(action==="start"&&r.ok===true){startedRun=r.run;undo.started(sessionID,captured,r.run)}if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open"))
+ requests.delete(sessionID);if(action!=="why")applyTitle(sessionID,r.sessionTitle,r.run);return{content:JSON.stringify(r)}}finally{finishStart(startedRun)}}}));
+  await ctx.command.transform(e=>e.add({name:"adlc-next",
   description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
   if(r.request != null) requests.set(sessionID,r.request); else requests.delete(sessionID); if(!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
   await ctx.session.prompt({...prompt,sessionID,text:r.text,delivery}); } })); const wake=async(id,s=false,turnId,g)=>{try{const clear=()=>{clearTimeout(
   wakes.get(id));wakes.delete(id)};clear();const r=await ask(id,"turn-ended",{wake:s,turnId,wakeGeneration:g}),ms=r.wakeAfterMs;clear();if(Number.isFinite(ms)&&
-  ms>=0)wakes.set(id,setTimeout(()=>void wake(id,true,r.wakeId,r.wakeGeneration),ms));if(r.duplicate)return;applyTitle(id,r.sessionTitle);if(r.nudge){try{
-  await ctx.session.synthetic({sessionID:id,text:r.nudge,resume:true})}catch{await ctx.session.prompt({sessionID:id,text:r.nudge,delivery:"queue"})}}}catch{
-  /* The next write reports how to recover the core. */}};void(async()=>{for await(const e of ctx.event.subscribe({types:["session.execution.succeeded"],
-  signal:abort.signal})){await wake(e.data.sessionID,false,e.id);reportTurn(e.data.sessionID);}})().catch(()=>{});return()=>{abort.abort();core.stop();};} };
+ms>=0)wakes.set(id,setTimeout(()=>void wake(id,true,r.wakeId,r.wakeGeneration),ms));if(r.duplicate)return;applyTitle(id,r.sessionTitle,r.run||undo.current(id));
+  if(r.nudge){try{await ctx.session.synthetic({sessionID:id,text:r.nudge,resume:true})}catch{await ctx.session.prompt({sessionID:id,text:r.nudge,
+  delivery:"queue"})}}}catch{/* The next write reports recovery. */}};observe(ctx,abort.signal,wake,reportTurn,undo);return()=>{abort.abort();core.stop();};} };

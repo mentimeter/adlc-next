@@ -16,6 +16,7 @@ test("keeps serve nonces out of agent-visible results and forwards the last 64 o
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const closed = [], calls = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     calls.push({ args, env: opts.env });

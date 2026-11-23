@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { loadPlugin } from "./load-plugin.mjs";
 import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,8 +16,7 @@ test("chunks reports and remembers refused messages until they change", { timeou
     closed = new Promise(resolve => child.once("close", resolve)); return child;
   });
   syncBuiltinESMExports();
-  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-  const { default: plugin } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const plugin = await loadPlugin();
   const fake = fakeContext(process.cwd());
   const messages = Array.from({length: 401}, (_, i) => ({type:"assistant", id:`m${i}`, time:{created:i}}));
   fake.ctx.session.context = async ({sessionID}) => sessionID === "child" ? messages : [];
@@ -47,8 +46,7 @@ test("reports subagent dispatches and only new or changed assistant usage", { ti
     return child;
   });
   syncBuiltinESMExports();
-  const source = await readFile(new URL("../index.ts", import.meta.url), "utf8");
-  const { default: plugin } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  const plugin = await loadPlugin();
   const fake = fakeContext(process.cwd());
   const get = fake.ctx.session.get;
   fake.ctx.session.get = async ({ sessionID }) => sessionID === "child" ? { parentID: "s-1" } : get({ sessionID });

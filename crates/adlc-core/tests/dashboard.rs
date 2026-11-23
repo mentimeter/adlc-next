@@ -372,6 +372,99 @@ fn failed_clears_on_stop_and_newer_run_on_branch() {
 }
 
 #[test]
+fn undo_stopped_runs_remain_visible() {
+    let (path, common, mut st) = fixture("dashboard-undo-stopped");
+    let style = dashboard::render::Style::detect(false, true, true, None, None);
+    let open = dashboard::render::table(&snapshot(&path, false), 160, style);
+    assert!(open.contains("build"), "{open}");
+    assert!(!open.contains("stopped"), "{open}");
+    st.status = RunStatus::Stopped;
+    st.request = "Undo synthetic request".into();
+    st.stopped = Some(json!({
+        "by": "owner",
+        "moment": "start",
+        "policy": "undo",
+        "question": null,
+        "reason": "The starting message was undone."
+    }));
+    save(&common, &st, NOW - dashboard::ABANDON_AFTER);
+
+    let mut other = sample();
+    other.run = format!("T-{:026}", 2);
+    other.status = RunStatus::Stopped;
+    other.stopped = Some(json!({
+        "by": "owner",
+        "moment": "build",
+        "policy": "stop",
+        "question": null,
+        "reason": "The owner stopped this run."
+    }));
+    save(&common, &other, NOW);
+    other.run = format!("T-{:026}", 3);
+    other.stopped = None;
+    save(&common, &other, NOW);
+    other.run = format!("T-{:026}", 4);
+    other.status = RunStatus::Finished;
+    save(&common, &other, NOW - dashboard::DONE_AFTER);
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_millis(NOW - dashboard::DONE_AFTER);
+    std::fs::File::open(state::run_dir(&common, &other.run).join("state.json"))
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(old))
+        .unwrap();
+
+    for all in [false, true] {
+        let view = snapshot(&path, all);
+        let undo = view.runs.iter().find(|row| row.run == RUN).unwrap();
+        assert_eq!(undo.status, RunStatus::Stopped);
+        assert_eq!(undo.state, State::Failed);
+        assert_eq!(view.runs.len(), if all { 2 } else { 1 });
+        assert_eq!(view.hidden.done, usize::from(!all));
+        assert_eq!(view.hidden.abandoned, 0);
+        for cols in [40, 60, 80, 160] {
+            let table = dashboard::render::table(&view, cols, style);
+            assert!(
+                table
+                    .lines()
+                    .any(|line| line.split_whitespace().any(|word| word == "stopped")),
+                "{table}"
+            );
+            let mut live = dashboard::view::View::new(snapshot(&path, all), all);
+            let screen = live.draw(cols, 24, style);
+            assert!(
+                screen
+                    .lines()
+                    .any(|line| line.split_whitespace().any(|word| word == "stopped")),
+                "{screen}"
+            );
+        }
+        if all {
+            assert!(
+                view.runs
+                    .iter()
+                    .any(|row| row.status == RunStatus::Finished)
+            );
+        }
+    }
+
+    std::fs::write(state::run_dir(&common, RUN).join("signals.json"), "broken").unwrap();
+    let view = snapshot(&path, false);
+    assert!(view.runs[0].step.is_none());
+    for cols in [40, 80] {
+        let table = dashboard::render::table(&view, cols, style);
+        assert!(
+            table.split_whitespace().any(|word| word == "stopped"),
+            "{table}"
+        );
+        let mut live = dashboard::view::View::new(snapshot(&path, false), false);
+        let screen = live.draw(cols, 24, style);
+        assert!(
+            screen.split_whitespace().any(|word| word == "stopped"),
+            "{screen}"
+        );
+    }
+}
+
+#[test]
 fn stalled_clears_when_it_moves() {
     let (path, common, st) = fixture("dashboard-stall");
     save(&common, &st, NOW - dashboard::STALL_AFTER);
