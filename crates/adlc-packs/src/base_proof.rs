@@ -46,6 +46,11 @@ impl Decision {
                 "Rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action.",
             )
             .with_cause("base-proof-base-red")),
+            Self::Refuse("base-proof-command-failed") => Err(PackError::new(
+                "The test command failed on the base without a recognized test failure. It may have failed before tests ran.",
+                "Check the test command and its environment in the base-proof log, then call done.",
+            )
+            .with_cause("base-proof-command-failed")),
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
@@ -114,9 +119,13 @@ pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResul
             Exit::Signal => return Decision::Refuse("base-proof-signal"),
             Exit::Code(_) => {}
         }
-        // A red base takes precedence over a Run B that must not be run.
+        // Run B must not run when the base command fails.
         if index == 0 && a.exit != Exit::Code(0) {
-            return Decision::Refuse("base-proof-base-red");
+            return Decision::Refuse(if a.reported_test_failure {
+                "base-proof-base-red"
+            } else {
+                "base-proof-command-failed"
+            });
         }
     }
     if b.exit == Exit::Code(0) {
@@ -187,26 +196,79 @@ fn exit_code(exit: Exit) -> Option<i32> {
     }
 }
 
+// Jest can report failed tests separately from a suite that never loaded.
+fn jest_reports_failed_test(output: &str) -> bool {
+    let lines: Vec<_> = output
+        .lines()
+        .map(crate::mutation::test_report::strip_csi)
+        .collect();
+    let failed_count = |prefix: &str| {
+        lines.iter().any(|line| {
+            line.trim().strip_prefix(prefix).is_some_and(|summary| {
+                let words: Vec<_> = summary.split_whitespace().collect();
+                words.windows(2).any(|pair| {
+                    pair[0].parse::<u64>().is_ok_and(|count| count > 0)
+                        && pair[1].trim_end_matches(',') == "failed"
+                })
+            })
+        })
+    };
+    lines.iter().any(|line| line.trim().starts_with("FAIL "))
+        && !lines
+            .iter()
+            .any(|line| line.contains("Test suite failed to run"))
+        && failed_count("Test Suites:")
+        && failed_count("Tests:")
+}
+
 fn run_in_tree(
     ctx: &Ctx,
     step: &str,
     tree: &tree::Tree,
     id: &str,
     command: &str,
-) -> Result<RunResult, PackError> {
+) -> Result<(RunResult, Option<String>), PackError> {
     let limits = steps::limits(ctx, step, id)?;
     let target = tree.cargo_target()?;
-    let ran = command::run_with_env(
+    let (ran, first_stderr_line) = command::run_with_env(
         &tree.path(),
         command,
         None,
         &limits,
-        &[("CARGO_TARGET_DIR", target.as_os_str())],
+        &[
+            ("CARGO_TARGET_DIR", target.as_os_str()),
+            ("GIT_CONFIG_NOSYSTEM", std::ffi::OsStr::new("1")),
+            (
+                "GIT_CONFIG_GLOBAL",
+                std::ffi::OsStr::new(if cfg!(windows) { "NUL" } else { "/dev/null" }),
+            ),
+            ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("0")),
+            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_NO_LAZY_FETCH", std::ffi::OsStr::new("1")),
+            ("GIT_NO_REPLACE_OBJECTS", std::ffi::OsStr::new("1")),
+        ],
+        &[
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG",
+            "GIT_EXTERNAL_DIFF",
+            "GIT_ATTR_SOURCE",
+            "GIT_SHALLOW_FILE",
+            "GIT_NAMESPACE",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_GRAFT_FILE",
+        ],
     )?;
-    Ok(RunResult {
-        exit: ran.exit,
-        reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
-    })
+    Ok((
+        RunResult {
+            exit: ran.exit,
+            reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail)
+                || (id == "run-a" && jest_reports_failed_test(&ran.tail)),
+        },
+        first_stderr_line,
+    ))
 }
 
 fn run_ab(
@@ -216,14 +278,43 @@ fn run_ab(
     tests: &[String],
     command: &str,
 ) -> Result<(RunResult, RunResult, &'static str), PackError> {
-    let a = run_in_tree(ctx, step, tree, "run-a", command)?;
+    let (a, first_stderr_line) = run_in_tree(ctx, step, tree, "run-a", command)?;
     if a.exit != Exit::Code(0) {
-        decide(true, tests.len(), a, a).accepted()?;
+        let decision = decide(true, tests.len(), a, a);
+        if decision == Decision::Refuse("base-proof-command-failed") {
+            // The test-first base check keeps its existing fallback behavior.
+            if step == "test-first" {
+                Decision::Refuse("base-proof-base-red").accepted()?;
+            }
+            let mut error = decision.accepted().unwrap_err();
+            let line = first_stderr_line
+                .map(|line| ("First error output", line))
+                .or_else(|| {
+                    let path = ctx.run_dir.join("output").join(step).join("run-a.log");
+                    let bytes = std::fs::read(path).ok()?;
+                    let output = String::from_utf8_lossy(&bytes);
+                    output
+                        .split_inclusive('\n')
+                        .filter(|line| line.ends_with('\n') || bytes.len() < command::LOG_BYTES)
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(|line| ("First output line", line.to_owned()))
+                });
+            if let Some((label, line)) = line {
+                let known = adlc_evidence::known_from_env();
+                let known: Vec<_> = known.iter().map(String::as_str).collect();
+                let line = adlc_evidence::scrub(&line, &known);
+                let line: String = line.chars().take(512).collect();
+                error.message.push_str(&format!(" {label}: {line}"));
+            }
+            return Err(error);
+        }
+        decision.accepted()?;
     }
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let b = run_in_tree(ctx, step, tree, "run-b", command)?;
+    let (b, _) = run_in_tree(ctx, step, tree, "run-b", command)?;
     tree.verify_tree(tests, true)?;
     let kind = decide(true, tests.len(), a, b).accepted()?;
     Ok((a, b, kind))
@@ -432,14 +523,14 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
-        let c1 = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
+        let (c1, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
         if c1.exit != Exit::Code(0) {
             decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
         }
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
-        let c2 = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
+        let (c2, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
         tree.verify_tree(&tests, true)?;
         decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
         tree.validate_tests(&tests)?;

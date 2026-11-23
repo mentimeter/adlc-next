@@ -126,15 +126,26 @@ fn entries(view: &Path, commit: &str) -> Result<BTreeMap<String, Entry>, PackErr
 fn safe_path(path: &str) -> Result<(), PackError> {
     if path.is_empty()
         || path.contains(['\\', ':'])
-        || path
-            .split('/')
-            .any(|p| ["", ".", ".."].contains(&p) || p.eq_ignore_ascii_case(".git"))
+        || path.split('/').any(|p| {
+            ["", ".", ".."].contains(&p)
+                || p.eq_ignore_ascii_case(".git")
+                || (cfg!(windows)
+                    && (p.trim_end_matches(['.', ' ']).eq_ignore_ascii_case(".git")
+                        || p.eq_ignore_ascii_case("git~1")))
+        })
     {
         return Err(error(
             "Unsafe path in base-proof tree; rename the path, then retry.",
         ));
     }
     Ok(())
+}
+#[cfg(all(test, windows))]
+#[test]
+fn windows_metadata_aliases_are_unsafe() {
+    for path in [".git.", ".git ", "GIT~1", "nested/.git./file"] {
+        assert!(safe_path(path).is_err(), "{path}");
+    }
 }
 fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
     safe_path(path)?;
@@ -147,11 +158,13 @@ pub(super) struct Tree {
     head: BTreeMap<String, Entry>,
     checkout: PathBuf,
     blobs: BTreeMap<Vec<u8>, Vec<u8>>,
+    commit: String,
+    object_format: String,
 }
 impl Tree {
     pub(super) fn new(
         top: &Path,
-        base: &str,
+        base_commit: &str,
         head: &str,
         tests: &[String],
     ) -> Result<Self, PackError> {
@@ -191,7 +204,7 @@ impl Tree {
             format!("{common}/objects\n"),
         )
         .map_err(|e| error(e.to_string()))?;
-        let base = entries(&view, base)?;
+        let base = entries(&view, base_commit)?;
         let head = entries(&view, head)?;
         let ids: BTreeSet<_> = base
             .values()
@@ -208,8 +221,10 @@ impl Tree {
             temp,
             checkout: top.into(),
             blobs,
+            commit: base_commit.into(),
+            object_format: format.trim().into(),
         };
-        private_dir(&tree.path())?;
+        tree.init_tree()?;
         for (path, entry) in &tree.base {
             tree.write(path, entry)?;
         }
@@ -218,12 +233,48 @@ impl Tree {
     pub(super) fn path(&self) -> PathBuf {
         self.path.clone()
     }
+    fn init_tree(&self) -> Result<(), PackError> {
+        private_dir(&self.path)?;
+        let path = self
+            .path
+            .to_str()
+            .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
+        git(
+            &self.checkout,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={}", self.object_format),
+                path,
+            ],
+        )?;
+        let objects = self.temp.0.join("objects.git/objects");
+        let objects = objects
+            .to_str()
+            .ok_or_else(|| error("Set TMPDIR to a UTF-8 path, then retry base-proof."))?;
+        if objects.contains(['\n', '\r']) {
+            return Err(error(
+                "Set TMPDIR to a path without newlines, then retry base-proof.",
+            ));
+        }
+        std::fs::write(
+            self.path.join(".git/objects/info/alternates"),
+            format!("{objects}\n"),
+        )
+        .map_err(|e| error(e.to_string()))?;
+        std::fs::write(self.path.join(".git/HEAD"), format!("{}\n", self.commit))
+            .map_err(|e| error(e.to_string()))?;
+        // Populate only the index: checkout would apply attributes and filters.
+        git(&self.path, &["read-tree", &self.commit])?;
+        Ok(())
+    }
     /// Only cargo's build cache survives Run A; Run B gets a separate base export.
     pub(super) fn fresh(&mut self) -> Result<(), PackError> {
         let previous = self.path();
         let target = self.cargo_target()?;
         self.path = self.temp.0.join("tree-b");
-        private_dir(&self.path)?;
+        self.init_tree()?;
         for (path, entry) in &self.base {
             self.write(path, entry)?;
         }
@@ -373,7 +424,19 @@ impl Tree {
         for path in paths {
             if let Some(entry) = self.head.get(path) {
                 self.write(path, entry)?;
+                git(
+                    &self.path,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &entry.mode,
+                        &entry.oid,
+                        path,
+                    ],
+                )?;
             } else {
+                git(&self.path, &["update-index", "--force-remove", "--", path])?;
                 match std::fs::remove_file(self.path().join(path)) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
