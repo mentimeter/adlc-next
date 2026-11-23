@@ -331,7 +331,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                                 })
                                 .or_insert(run);
                         }
-                        if st.status == RunStatus::Stopped {
+                        if st.status == RunStatus::Stopped && !derive::undo_stopped(&st) {
                             continue;
                         }
                         if !all && st.status == RunStatus::Finished && state_file_is_old(&dir, now)
@@ -353,6 +353,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
     // A newer run clears failure even when that newer run has already stopped.
     rows.retain(|row| {
         if row.state == State::Failed
+            && row.status != RunStatus::Stopped
             && row.branch.as_ref().is_some_and(|b| {
                 newest
                     .get(&(row.common_dir.clone(), b.clone()))

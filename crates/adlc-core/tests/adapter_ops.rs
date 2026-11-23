@@ -26,6 +26,650 @@ fn started(e: &Engine) -> Value {
 }
 
 #[test]
+fn undo_of_starting_message_stops_the_run_and_releases_the_guard() {
+    let (repo, e) = engine();
+    let start = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change", "startMessage":"message-start", "startedAt":100}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    let guard = || {
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash", "args":{"command":"git fetch"}}),
+        )
+    };
+    assert_eq!(guard()["decision"], "deny");
+
+    let undo = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"message-start", "event":true, "eventAt":101}),
+    );
+    assert_eq!(undo["ok"], true, "{undo}");
+    assert_eq!(guard()["decision"], "allow");
+    let path = repo.join(format!(
+        ".git/adlc-next/runs/{}/state.json",
+        start["run"].as_str().unwrap()
+    ));
+    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["status"], "stopped");
+}
+
+fn undo_start(e: &Engine) -> Value {
+    let reply = ask(
+        e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change", "startMessage":"start", "startContext":["before", "start"], "startCompaction":null, "startedAt":100}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply
+}
+
+fn undo_state(repo: &Path, run: &Value) -> Value {
+    let path = repo.join(format!(
+        ".git/adlc-next/runs/{}/state.json",
+        run.as_str().unwrap()
+    ));
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn undo_proven_boundary_stops_and_keeps_stop_semantics() {
+    for boundary in ["start", "before"] {
+        let (repo, e) = engine();
+        let start = undo_start(&e);
+        let run = &start["run"];
+        let dir = repo.join(format!(".git/adlc-next/runs/{}", run.as_str().unwrap()));
+        let path = dir.join("state.json");
+        let mut before = undo_state(&repo, run);
+        assert_eq!(before["startSession"], "s-1");
+        assert_eq!(before["startMessage"], "start");
+        assert_eq!(before["startContext"], json!(["before", "start"]));
+        assert_eq!(before.get("startCompaction"), Some(&Value::Null));
+        assert_eq!(before["startedAt"], 100);
+        before["questions"] = json!([{"id":"Q1","text":"Which?","options":[]}]);
+        before["waiting_for"] = json!("owner");
+        std::fs::write(&path, before.to_string()).unwrap();
+        let reply = ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":boundary,"event":true,"eventAt":101}),
+        );
+        assert_eq!(reply["stopped"], true, "{reply}");
+        assert_eq!(reply["releaseTitle"], true);
+        assert_eq!(reply["run"], *run);
+        let after = undo_state(&repo, run);
+        assert_eq!(after["status"], "stopped");
+        assert_eq!(after["stopped"]["policy"], "undo");
+        assert_eq!(after["questions"], json!([]));
+        for field in ["request", "answers", "open", "waiting_for"] {
+            assert_eq!(after[field], before[field], "{field}");
+        }
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        assert!(log.lines().any(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["request"]["op"] == "session-reverted" && line["reply"]["releaseTitle"] == true
+        }));
+        assert_eq!(
+            ask(
+                &e,
+                "s-1",
+                "tool-before",
+                json!({"tool":"bash","args":{"command":"git fetch"}})
+            )["decision"],
+            "allow"
+        );
+        let duplicate = ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":boundary,"event":true,"eventAt":101}),
+        );
+        assert_eq!(duplicate["stopped"], false);
+        assert_eq!(duplicate["run"], *run);
+        assert_eq!(duplicate["releaseTitle"], true);
+        assert_eq!(std::fs::read_to_string(dir.join("log.jsonl")).unwrap(), log);
+        assert!(turn(&e, "s-1").get("sessionTitle").is_none());
+    }
+}
+
+#[test]
+fn undo_unproven_reports_never_stop_or_release_title() {
+    let (repo, e) = engine();
+    let start = undo_start(&e);
+    let run = &start["run"];
+    for report in [
+        json!({"message":null,"messages":["before"],"compaction":null}),
+        json!({"message":null,"messages":[],"compaction":"new"}),
+        json!({"message":"start","event":true}),
+        json!({"message":"start","event":false}),
+        json!({"message":"start","event":false,"eventAt":101}),
+        json!({"message":"start","event":true,"eventAt":99}),
+        json!({"message":"start","event":true,"eventAt":100}),
+        json!({"message":"unknown","event":true,"eventAt":101}),
+        json!({"message":"later","messages":["start","later"],"event":true,"eventAt":101}),
+    ] {
+        let reply = ask(&e, "s-1", "session-reverted", report.clone());
+        assert_eq!(reply["ok"], true, "{report}: {reply}");
+        assert_eq!(reply["stopped"], false, "{report}: {reply}");
+        assert!(reply.get("releaseTitle").is_none());
+        if report["message"].is_null()
+            || report["message"] == "later"
+            || report["eventAt"] == 99
+            || report["event"] == false
+        {
+            assert!(reply.get("manualStop").is_none());
+        } else {
+            assert!(reply["manualStop"].as_str().unwrap().contains("confirm"));
+        }
+        assert_eq!(undo_state(&repo, run)["status"], "open");
+    }
+    let wrong = ask(
+        &e,
+        "other",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(wrong["stopped"], false);
+    assert!(wrong.get("manualStop").is_none());
+    assert_eq!(
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash","args":{"command":"git fetch"}})
+        )["decision"],
+        "deny"
+    );
+}
+
+#[test]
+fn undo_same_millisecond_event_does_not_stop_replacement_run() {
+    let (repo, e) = engine();
+    let first = undo_start(&e);
+    let stopped = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(stopped["run"], first["run"], "{stopped}");
+    let replacement = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({
+            "request":"Another synthetic change", "startMessage":"new-start",
+            "startContext":["before", "new-start"], "startCompaction":null, "startedAt":101
+        }),
+    );
+    assert_eq!(replacement["ok"], true, "{replacement}");
+    let stale = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"before","event":true,"eventAt":101}),
+    );
+    assert_eq!(stale["stopped"], false, "{stale}");
+    assert_eq!(undo_state(&repo, &replacement["run"])["status"], "open");
+    let current = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"before","event":false,"messages":["before","new-start"],"compaction":null}),
+    );
+    assert_eq!(current["stopped"], false, "{current}");
+    assert!(current.get("manualStop").is_none());
+    assert_eq!(
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash","args":{"command":"git fetch"}})
+        )["decision"],
+        "deny"
+    );
+}
+
+#[test]
+fn undo_old_runs_without_identity_offer_manual_stop() {
+    let (repo, e) = engine();
+    let start = started(&e);
+    let reply = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"anything","event":true,"eventAt":101}),
+    );
+    assert!(
+        reply["manualStop"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-next stop")
+    );
+    assert_eq!(undo_state(&repo, &start["run"])["status"], "open");
+    assert!(
+        ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":null,"messages":[]})
+        )
+        .get("manualStop")
+        .is_none()
+    );
+}
+
+#[test]
+fn undo_rejects_invalid_reports_without_changing_state() {
+    let (repo, e) = engine();
+    for request in [
+        json!({"startMessage":42}),
+        json!({"startMessage":"start","startContext":["other"]}),
+        json!({"startMessage":"start","startContext":["start","start"]}),
+        json!({"startContext":[]}),
+        json!({"startCompaction":null}),
+        json!({"startedAt":"now"}),
+    ] {
+        let mut request = request;
+        request["request"] = json!("Synthetic change");
+        assert_eq!(ask(&e, "s-1", "start", request)["ok"], false);
+    }
+    let start = undo_start(&e);
+    for report in [
+        json!({}),
+        json!({"message":""}),
+        json!({"message":4}),
+        json!({"message":"start","event":true,"eventAt":-1}),
+        json!({"message":"start","messages":["x","x"]}),
+        json!({"message":"start","messages":[null]}),
+        json!({"message":null,"compaction":false}),
+        json!({"message":"start","run":"invalid"}),
+        json!({"message":"start","event":"invalid"}),
+    ] {
+        assert_eq!(
+            ask(&e, "s-1", "session-reverted", report.clone())["ok"],
+            false,
+            "{report}"
+        );
+        assert_eq!(undo_state(&repo, &start["run"])["status"], "open");
+    }
+}
+
+#[test]
+fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
+    let (repo, e) = engine();
+    let start = undo_start(&e);
+    let old_dir = repo.join(format!(
+        ".git/adlc-next/runs/{}",
+        start["run"].as_str().unwrap()
+    ));
+    let new_id = "T-7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
+    let new_dir = repo.join(format!(".git/adlc-next/runs/{new_id}"));
+    std::fs::create_dir(&new_dir).unwrap();
+    for entry in std::fs::read_dir(&old_dir).unwrap().flatten() {
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), new_dir.join(entry.file_name())).unwrap();
+        }
+    }
+    let mut other = undo_state(&repo, &start["run"]);
+    other["run"] = json!(new_id);
+    other["startMessage"] = json!("other");
+    other["startContext"] = json!(["start", "other"]);
+    other["startedAt"] = json!(100);
+    std::fs::write(new_dir.join("state.json"), other.to_string()).unwrap();
+    let reply = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(reply["run"], start["run"], "{reply}");
+    assert!(reply.get("releaseTitle").is_none(), "{reply}");
+    let duplicate = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(duplicate["stopped"], false, "{duplicate}");
+    assert!(duplicate.get("releaseTitle").is_none(), "{duplicate}");
+    assert_eq!(undo_state(&repo, &json!(new_id))["status"], "open");
+    other["status"] = json!("stopped");
+    other["stopped"] = json!({"by":"owner","policy":"stop"});
+    std::fs::write(new_dir.join("state.json"), other.to_string()).unwrap();
+    let newer_stopped = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert!(
+        newer_stopped.get("releaseTitle").is_none(),
+        "{newer_stopped}"
+    );
+    other["status"] = json!("open");
+    other["stopped"] = Value::Null;
+    std::fs::write(new_dir.join("state.json"), other.to_string()).unwrap();
+    std::fs::remove_dir_all(&old_dir).unwrap();
+    let after_archive = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(after_archive["stopped"], false, "{after_archive}");
+    assert_eq!(undo_state(&repo, &json!(new_id))["status"], "open");
+    assert_eq!(
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash","args":{"command":"git fetch"}})
+        )["decision"],
+        "deny"
+    );
+    other["status"] = json!("stopped");
+    other["stopped"] = json!({"by":"owner","policy":"stop"});
+    std::fs::write(new_dir.join("state.json"), other.to_string()).unwrap();
+    let title = turn(&e, "s-1");
+    assert!(
+        title["sessionTitle"]
+            .as_str()
+            .is_some_and(|title| title.contains("stopped")),
+        "{title}"
+    );
+}
+
+#[test]
+fn undo_oversized_context_does_not_block_start_or_claim_missing_messages() {
+    let long_id = "x".repeat(513);
+    let many: Vec<String> = (0..513).map(|i| format!("message-{i}")).collect();
+    for context in [json!([long_id, "start"]), json!(many)] {
+        let (repo, e) = engine();
+        let start = ask(
+            &e,
+            "s-1",
+            "start",
+            json!({"request":"Synthetic change", "startMessage":"start", "startContext":context, "startCompaction":null, "startedAt":100}),
+        );
+        assert_eq!(start["ok"], true, "{start}");
+        let state = undo_state(&repo, &start["run"]);
+        assert!(state.get("startContext").is_none());
+        assert!(state.get("startCompaction").is_none());
+        let dir = repo.join(format!(
+            ".git/adlc-next/runs/{}",
+            start["run"].as_str().unwrap()
+        ));
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+        assert!(first["request"].get("startContext").is_none());
+        let huge: Vec<String> = (0..513).map(|i| format!("item-{i}")).collect();
+        let unproven = ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":"earlier","event":true,"eventAt":101,"messages":huge}),
+        );
+        assert_eq!(unproven["stopped"], false, "{unproven}");
+        assert!(unproven["manualStop"].is_string());
+        let stopped = ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":"start","event":true,"eventAt":102,"messages":huge}),
+        );
+        assert_eq!(stopped["stopped"], true, "{stopped}");
+        let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+        let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert!(last["request"].get("messages").is_none());
+    }
+}
+
+#[test]
+fn undo_context_at_size_limit_keeps_order_proof() {
+    let (repo, e) = engine();
+    let boundary = "x".repeat(512);
+    let mut context: Vec<String> = (0..510).map(|i| format!("id-{i}")).collect();
+    context.insert(0, boundary.clone());
+    context.push("start".into());
+    let start = ask(
+        &e,
+        "s-1",
+        "start",
+        json!({"request":"Synthetic change","startMessage":"start","startContext":context,"startCompaction":null,"startedAt":100}),
+    );
+    assert_eq!(start["ok"], true, "{start}");
+    assert_eq!(
+        undo_state(&repo, &start["run"])["startContext"]
+            .as_array()
+            .unwrap()
+            .len(),
+        512
+    );
+    let stopped = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":boundary,"event":true,"eventAt":101}),
+    );
+    assert_eq!(stopped["stopped"], true, "{stopped}");
+}
+
+#[test]
+fn undo_does_not_release_title_when_another_run_is_unreadable() {
+    let (repo, e) = engine();
+    undo_start(&e);
+    std::fs::create_dir(repo.join(".git/adlc-next/runs/T-7ZZZZZZZZZZZZZZZZZZZZZZZZZ")).unwrap();
+    let stopped = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(stopped["stopped"], true, "{stopped}");
+    assert!(stopped.get("releaseTitle").is_none(), "{stopped}");
+}
+
+#[test]
+fn undo_does_not_release_title_after_outside_adoption() {
+    let (repo, e) = engine();
+    let start = undo_start(&e);
+    let adopted = ask(&e, "outside", "next", json!({}));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    assert_eq!(undo_state(&repo, &start["run"])["root_session"], "outside");
+    let stopped = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(stopped["stopped"], true, "{stopped}");
+    assert!(stopped.get("releaseTitle").is_none(), "{stopped}");
+}
+
+#[test]
+fn undo_snapshot_tracking_stops_only_when_no_known_identity_is_open() {
+    let (repo, e) = engine();
+    let snapshot = |session| {
+        ask(
+            &e,
+            session,
+            "session-reverted",
+            json!({"message":null,"event":false}),
+        )
+    };
+    assert_eq!(snapshot("s-1")["tracking"], false);
+    let start = undo_start(&e);
+    assert!(snapshot("s-1").get("tracking").is_none());
+    assert_eq!(snapshot("other")["tracking"], false);
+    let path = repo.join(format!(
+        ".git/adlc-next/runs/{}/state.json",
+        start["run"].as_str().unwrap()
+    ));
+    let mut state = undo_state(&repo, &start["run"]);
+    state["status"] = json!("stopped");
+    state["stopped"] = json!({"by":"owner","policy":"stop"});
+    std::fs::write(&path, state.to_string()).unwrap();
+    assert_eq!(snapshot("s-1")["tracking"], false);
+    state["status"] = json!("finished");
+    std::fs::write(&path, state.to_string()).unwrap();
+    assert_eq!(snapshot("s-1")["tracking"], false);
+    std::fs::create_dir(repo.join(".git/adlc-next/runs/T-7ZZZZZZZZZZZZZZZZZZZZZZZZZ")).unwrap();
+    assert!(snapshot("s-1").get("tracking").is_none());
+}
+
+#[test]
+fn undo_invalid_event_ledger_fails_closed() {
+    let (repo, e) = engine();
+    let start = undo_start(&e);
+    let ledger = repo.join(".git/adlc-next/undo-events");
+    std::fs::create_dir_all(&ledger).unwrap();
+    std::fs::write(ledger.join("log.jsonl"), "invalid\n").unwrap();
+    let reply = ask(
+        &e,
+        "s-1",
+        "session-reverted",
+        json!({"message":"start","event":true,"eventAt":101}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(undo_state(&repo, &start["run"])["status"], "open");
+    assert_eq!(
+        ask(
+            &e,
+            "s-1",
+            "tool-before",
+            json!({"tool":"bash","args":{"command":"git fetch"}})
+        )["decision"],
+        "deny"
+    );
+}
+
+#[test]
+fn undo_uses_starting_session_after_adoption() {
+    let (repo, e) = engine();
+    let start = undo_start(&e);
+    ask(
+        &e,
+        "child",
+        "tool-before",
+        json!({"parentSession":"s-1","tool":"read","args":{}}),
+    );
+    let adopted = ask(&e, "child", "next", json!({}));
+    assert_eq!(adopted["ok"], true, "{adopted}");
+    let before = undo_state(&repo, &start["run"]);
+    assert_eq!(before["session"], "child");
+    assert_eq!(before["startSession"], "s-1");
+    assert_eq!(
+        ask(
+            &e,
+            "child",
+            "session-reverted",
+            json!({"message":"start","event":true,"eventAt":101})
+        )["stopped"],
+        false
+    );
+    assert_eq!(
+        ask(
+            &e,
+            "s-1",
+            "session-reverted",
+            json!({"message":"start","event":true,"eventAt":101})
+        )["stopped"],
+        true
+    );
+}
+
+#[test]
+fn undo_concurrent_duplicates_stop_only_once() {
+    use std::sync::{Arc, Barrier};
+    let (repo, e) = engine();
+    let e = Arc::new(e);
+    let start = undo_start(&e);
+    let barrier = Arc::new(Barrier::new(3));
+    let mut threads = Vec::new();
+    for _ in 0..2 {
+        let engine = Arc::clone(&e);
+        let barrier = Arc::clone(&barrier);
+        threads.push(std::thread::spawn(move || {
+            barrier.wait();
+            ask(
+                &engine,
+                "s-1",
+                "session-reverted",
+                json!({"message":"start","event":true,"eventAt":101}),
+            )
+        }));
+    }
+    barrier.wait();
+    let replies: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert_eq!(
+        replies
+            .iter()
+            .filter(|reply| reply["stopped"] == true)
+            .count(),
+        1,
+        "{replies:?}"
+    );
+    let ledger =
+        std::fs::read_to_string(repo.join(".git/adlc-next/undo-events/log.jsonl")).unwrap();
+    assert_eq!(ledger.lines().count(), 1);
+    assert_eq!(
+        undo_state(&repo, &start["run"])["stopped"]["policy"],
+        "undo"
+    );
+}
+
+#[test]
+fn undo_reload_does_not_overwrite_a_concurrent_stop() {
+    use std::sync::{Arc, mpsc};
+    let (repo, e) = engine();
+    let e = Arc::new(e);
+    let start = undo_start(&e);
+    let dir = repo.join(format!(
+        ".git/adlc-next/runs/{}",
+        start["run"].as_str().unwrap()
+    ));
+    let guard = adlc_core::state::lock(&dir).unwrap();
+    let (send, recv) = mpsc::channel();
+    let worker = Arc::clone(&e);
+    let handle = std::thread::spawn(move || {
+        send.send(()).unwrap();
+        ask(
+            &worker,
+            "s-1",
+            "session-reverted",
+            json!({"message":"start","event":true,"eventAt":101}),
+        )
+    });
+    recv.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let path = dir.join("state.json");
+    let mut current = undo_state(&repo, &start["run"]);
+    current["status"] = json!("stopped");
+    current["stopped"] = json!({"by":"owner","policy":"stop"});
+    std::fs::write(path, current.to_string()).unwrap();
+    drop(guard);
+    let reply = handle.join().unwrap();
+    assert_eq!(reply["stopped"], false, "{reply}");
+    assert_eq!(
+        undo_state(&repo, &start["run"])["stopped"]["policy"],
+        "stop"
+    );
+}
+
+#[test]
 fn usage_accepts_descendants_and_late_reports_but_refuses_unrelated_sessions() {
     let (repo, e) = engine();
     let start = started(&e);
@@ -1150,6 +1794,18 @@ fn dispatch_vectors_pass() {
 #[test]
 fn serve_adapter_vectors_pass() {
     core::run_serve_vectors(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")));
+}
+
+#[test]
+fn serve_undo_conformance() {
+    for id in [
+        "serve.undo-direct",
+        "serve.undo-before-start",
+        "serve.undo-ambiguous",
+        "serve.undo-invalid",
+    ] {
+        core::run_serve_vector(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")), id);
+    }
 }
 
 #[test]

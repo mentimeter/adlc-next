@@ -90,8 +90,17 @@ impl LogFacts {
     }
 }
 
+pub(super) fn undo_stopped(st: &RunState) -> bool {
+    st.status == RunStatus::Stopped
+        && st
+            .stopped
+            .as_ref()
+            .is_some_and(|stop| stop["policy"] == "undo")
+}
+
 pub fn classify(st: &RunState, facts: &LogFacts, now: u64) -> Option<State> {
     match st.status {
+        RunStatus::Stopped if undo_stopped(st) => return Some(State::Failed),
         RunStatus::Stopped => return None,
         RunStatus::Finished => return Some(State::Done),
         RunStatus::Open => {}

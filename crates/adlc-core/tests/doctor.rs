@@ -589,6 +589,10 @@ fn doctor_installs_then_reports_ok() {
         std::fs::read_to_string(plugin.join("index.ts")).unwrap(),
         adlc_core::doctor::OPENCODE_PLUGIN
     );
+    assert_eq!(
+        std::fs::read_to_string(plugin.join("undo.mjs")).unwrap(),
+        adlc_core::doctor::OPENCODE_UNDO
+    );
     let package: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(plugin.join("package.json")).unwrap())
             .unwrap();

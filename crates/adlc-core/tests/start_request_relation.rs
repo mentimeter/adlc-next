@@ -402,6 +402,32 @@ fn status_keeps_a_pending_request_question_without_starting_a_run() {
 }
 
 #[test]
+fn resumed_existing_work_keeps_start_message_for_undo() {
+    let mut f = Fixture::new("relation-undo-start");
+    let packet = f.ask(
+        "start",
+        json!({"request":AMBIGUOUS,"startMessage":"start-message","startContext":["earlier","start-message"],"startCompaction":null,"startedAt":100}),
+    );
+    let question = question_id(&packet);
+    f.assert_no_run();
+    let answer = f.answer(&question, "These commits");
+    let run = f.assert_existing_run(&answer, AMBIGUOUS);
+    let state = f.state(&run);
+    assert_eq!(state["startMessage"], "start-message");
+    assert_eq!(state["startContext"], json!(["earlier", "start-message"]));
+    assert_eq!(state.get("startCompaction"), Some(&Value::Null));
+    assert_eq!(state["startedAt"], 100);
+    let undone = f.ask(
+        "session-reverted",
+        json!({"message":"start-message","event":true,"eventAt":101}),
+    );
+    assert_eq!(undone["stopped"], true, "{undone}");
+    assert_eq!(f.state(&run)["status"], "stopped");
+    let stale = f.answer(&question, "These commits");
+    assert!(is_refusal(&stale), "{stale}");
+}
+
+#[test]
 fn ambiguous_request_can_select_new_work_without_touching_the_branch() {
     let mut f = Fixture::new("relation-new");
     let before = f.snapshot();

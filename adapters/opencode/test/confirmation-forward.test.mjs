@@ -16,6 +16,7 @@ test("forwards the captured render result envelope to the core", async t => {
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "capture-envelope", ...args], opts);
@@ -53,6 +54,7 @@ test("forwards confirmation and completed rendered page results without deciding
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const calls = [], closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     calls.push(args);

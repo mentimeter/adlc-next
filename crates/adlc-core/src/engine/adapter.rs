@@ -1,7 +1,7 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 3] = ["command", "turn-ended", "usage"];
+pub const ADAPTER_OPS: [&str; 4] = ["command", "turn-ended", "usage", "session-reverted"];
 pub const NUDGE_LIMIT: u32 = 3;
 pub const CAPABILITIES: [&str; 11] = [
     "toolHook",
@@ -27,6 +27,99 @@ pub fn command_text(arguments: &str) -> String {
         "bug-report" => "Load the adlc-next-report-issue skill and follow it. Do not start a run.".into(),
         _ => format!("Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{arguments}"),
     }
+}
+
+const MESSAGE_LIST_LIMIT: usize = 512;
+const MESSAGE_ID_LIMIT: usize = 512;
+
+/// An oversized optional list is unknown, not evidence of a missing message.
+pub(super) fn message_ids(value: &Value, field: &str) -> Result<Option<Vec<String>>, Refusal> {
+    let invalid = || {
+        bad_request(
+            &format!("`{field}` must be an ordered list of distinct non-empty message ids."),
+            "Pass message ids in their reported order, or omit the list.",
+        )
+    };
+    let ids = value.as_array().ok_or_else(invalid)?;
+    if ids.len() > MESSAGE_LIST_LIMIT {
+        return Ok(None);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::with_capacity(ids.len());
+    for value in ids {
+        let id = value
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(invalid)?;
+        if id.len() > MESSAGE_ID_LIMIT {
+            return Ok(None);
+        }
+        if !seen.insert(id) {
+            return Err(invalid());
+        }
+        result.push(id.to_owned());
+    }
+    Ok(Some(result))
+}
+
+pub(super) fn compaction(value: &Value, field: &str) -> Result<Value, Refusal> {
+    match value {
+        Value::Null => Ok(Value::Null),
+        Value::String(id) if !id.trim().is_empty() => Ok(value.clone()),
+        _ => Err(bad_request(
+            &format!("`{field}` must be a non-empty compaction id or null."),
+            "Pass the reported compaction id or null.",
+        )),
+    }
+}
+
+fn tracks_undo(repo: &Repo, session: &str) -> Option<bool> {
+    let entries = match std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    for entry in entries {
+        let entry = entry.ok()?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !crate::ids::is_ticket_id(&id) {
+            continue;
+        }
+        let st = state::load(&repo.common_dir, &id).ok()?;
+        if st.run != id {
+            return None;
+        }
+        if st.status == RunStatus::Open
+            && st.start_session.as_deref() == Some(session)
+            && st.start_message.is_some()
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+fn release_title_safe(repo: &Repo, st: &RunState, session: &str) -> bool {
+    st.root_session.as_deref() == Some(session)
+        && std::fs::read_dir(state::runs_dir(&repo.common_dir)).is_ok_and(|entries| {
+            entries.into_iter().all(|entry| {
+                let Ok(entry) = entry else {
+                    return false;
+                };
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if !crate::ids::is_ticket_id(&id) || id == st.run {
+                    return true;
+                }
+                state::load(&repo.common_dir, &id).is_ok_and(|other| {
+                    if other.run != id {
+                        return false;
+                    }
+                    let related = other.root_session.as_deref() == Some(session)
+                        || other.includes_session(&repo.common_dir, session);
+                    !related || (other.status != RunStatus::Open && other.run < st.run)
+                })
+            })
+        })
 }
 
 pub fn parse_capabilities(value: Option<&Value>) -> Result<BTreeMap<String, bool>, Refusal> {
@@ -339,6 +432,7 @@ impl Engine {
                 result => result,
             }),
             "usage" => Some(self.usage(session, obj)),
+            "session-reverted" => Some(self.session_reverted(session, obj)),
             _ => None,
         }
     }
@@ -357,6 +451,281 @@ impl Engine {
         } else {
             command_text("")
         }
+    }
+
+    fn session_reverted(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let boundary = match obj.get("message") {
+            Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() => Some(id.as_str()),
+            _ => {
+                return Err(bad_request(
+                    "`message` must be a non-empty boundary id or null.",
+                    "Pass the reported undo boundary, or null for a snapshot.",
+                ));
+            }
+        };
+        let messages = obj
+            .get("messages")
+            .map(|value| message_ids(value, "messages"))
+            .transpose()?
+            .flatten();
+        let messages_discarded = obj.contains_key("messages") && messages.is_none();
+        obj.get("compaction")
+            .map(|value| compaction(value, "compaction"))
+            .transpose()?;
+        let event_at = match obj.get("eventAt") {
+            None => None,
+            Some(value) => Some(value.as_u64().ok_or_else(|| {
+                bad_request(
+                    "`eventAt` must be a Unix millisecond timestamp.",
+                    "Pass the event creation timestamp, or omit it.",
+                )
+            })?),
+        };
+        let event = match obj.get("event") {
+            None => false,
+            Some(Value::Bool(event)) => *event,
+            _ => {
+                return Err(bad_request(
+                    "`event` must be a boolean.",
+                    "Pass true for a reported undo event or false for a snapshot.",
+                ));
+            }
+        };
+        let requested_run = match obj.get("run") {
+            None => None,
+            Some(Value::String(id)) if crate::ids::is_ticket_id(id) => Some(id.as_str()),
+            _ => return Err(bad_request("Invalid `run`.", "Pass a run id or omit it.")),
+        };
+        let silent = json!({"ok":true,"stopped":false});
+        if !event {
+            // Context is not a complete history. Only stop polling when the
+            // run records prove that no matching start identity remains open.
+            return Ok(
+                match git::discover(&self.cwd)
+                    .ok()
+                    .and_then(|repo| tracks_undo(&repo, session))
+                {
+                    Some(false) => json!({"ok":true,"stopped":false,"tracking":false}),
+                    _ => silent,
+                },
+            );
+        }
+        let Some(boundary) = boundary else {
+            return Ok(silent);
+        };
+        let repo = git::discover(&self.cwd)?;
+        let matching_runs = || -> Vec<RunState> {
+            state::open_runs(&repo.common_dir)
+                .into_iter()
+                .filter(|st| requested_run.is_none_or(|run| run == st.run))
+                .filter(|st| {
+                    st.start_session.as_deref() == Some(session)
+                        || (st.start_session.is_none()
+                            && (st.session == session
+                                || st.root_session.as_deref() == Some(session)))
+                })
+                .filter(|st| {
+                    event_at
+                        .zip(st.started_at)
+                        .is_none_or(|(event, started)| event >= started)
+                })
+                .collect()
+        };
+        // A duplicate may need to release the same title after the run closed.
+        let ledger = repo.common_dir.join("adlc-next").join("undo-events");
+        if matching_runs().is_empty() && (event_at.is_none() || !ledger.join("log.jsonl").exists())
+        {
+            return Ok(silent);
+        }
+        // Serialize event selection across runs, and keep the binding even if a
+        // run is later archived. A retry may finish only its original target.
+        let mut seen = None;
+        let _event_lock = if let Some(at) = event_at {
+            std::fs::create_dir_all(&ledger).map_err(|error| state_io(&ledger, &error))?;
+            if let Some(parent) = ledger.parent() {
+                state::sync_dir(parent);
+            }
+            let lock = state::lock(&ledger)?;
+            match std::fs::read_to_string(ledger.join("log.jsonl")) {
+                Ok(text) => {
+                    for line in text.lines() {
+                        let record: Value = serde_json::from_str(line).map_err(|error| {
+                            state_io(&ledger, &io::Error::new(io::ErrorKind::InvalidData, error))
+                        })?;
+                        if record["session"]
+                            .as_str()
+                            .is_none_or(|s| s.trim().is_empty())
+                            || record["message"]
+                                .as_str()
+                                .is_none_or(|s| s.trim().is_empty())
+                            || record["eventAt"].as_u64().is_none()
+                            || !record.get("run").is_some_and(|run| {
+                                run.is_null() || run.as_str().is_some_and(crate::ids::is_ticket_id)
+                            })
+                        {
+                            return Err(state_io(
+                                &ledger,
+                                &io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "invalid undo event record",
+                                ),
+                            ));
+                        }
+                        if record["session"] == session
+                            && record["message"] == boundary
+                            && record["eventAt"] == at
+                        {
+                            if seen.as_ref().is_some_and(|prior| prior != &record["run"]) {
+                                return Err(state_io(
+                                    &ledger,
+                                    &io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "conflicting undo event bindings",
+                                    ),
+                                ));
+                            }
+                            seen = Some(record["run"].clone());
+                        }
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(state_io(&ledger, &error)),
+            }
+            Some(lock)
+        } else {
+            None
+        };
+        let mut candidates = matching_runs();
+        if let Some(target) = &seen {
+            let Some(target) = target.as_str().filter(|id| crate::ids::is_ticket_id(id)) else {
+                return Ok(silent);
+            };
+            if requested_run.is_some_and(|run| run != target) {
+                return Ok(silent);
+            }
+            if let Ok(prior) = state::load(&repo.common_dir, target)
+                && prior.status == RunStatus::Stopped
+            {
+                let dir = state::run_dir(&repo.common_dir, target);
+                let _lock = state::lock(&dir)?;
+                let st = state::load(&repo.common_dir, target)?;
+                if st.run == target
+                    && st.status == RunStatus::Stopped
+                    && st.stopped.as_ref().is_some_and(|stop| {
+                        stop["policy"] == "undo"
+                            && stop["session"] == session
+                            && stop["message"] == boundary
+                            && stop["eventAt"].as_u64() == event_at
+                    })
+                    && release_title_safe(&repo, &st, session)
+                {
+                    return Ok(
+                        json!({"ok":true,"stopped":false,"run":target,"status":"stopped","releaseTitle":true}),
+                    );
+                }
+                return Ok(silent);
+            }
+            candidates.retain(|st| st.run == target);
+        }
+        if candidates.is_empty() {
+            return Ok(silent);
+        }
+        let record_event = |run: Value| -> Result<(), Refusal> {
+            if seen.is_none()
+                && let Some(at) = event_at
+            {
+                state::append_log(
+                    &ledger,
+                    &json!({"session":session,"message":boundary,"eventAt":at,"run":run}),
+                )
+                .map_err(|error| state_io(&ledger, &error))?;
+                state::sync_dir(&ledger);
+            }
+            Ok(())
+        };
+        let proves = |st: &RunState| {
+            let Some(start) = st.start_message.as_deref() else {
+                return false;
+            };
+            if st.start_session.as_deref() != Some(session)
+                || event_at
+                    .zip(st.started_at)
+                    .is_none_or(|(event, started)| event <= started)
+            {
+                return false;
+            }
+            boundary == start
+                || st.start_context.as_ref().is_some_and(|context| {
+                    context.last().map(String::as_str) == Some(start)
+                        && context.iter().any(|id| id == boundary)
+                })
+        };
+        // A shared session can hold several open runs. Do not guess which of
+        // several matching runs an event intended to stop.
+        let exact: Vec<_> = candidates
+            .iter()
+            .filter(|st| st.start_message.as_deref() == Some(boundary) && proves(st))
+            .collect();
+        let proven: Vec<_> = if exact.is_empty() {
+            candidates.iter().filter(|st| proves(st)).collect()
+        } else {
+            exact
+        };
+        if proven.len() != 1 {
+            if proven.len() > 1 {
+                record_event(Value::Null)?;
+            }
+            let clearly_later = candidates.iter().all(|st| {
+                let Some(start) = st.start_message.as_deref() else {
+                    return false;
+                };
+                let Some(messages) = &messages else {
+                    return false;
+                };
+                let start = messages.iter().position(|id| id == start);
+                let boundary = messages.iter().position(|id| id == boundary);
+                start
+                    .zip(boundary)
+                    .is_some_and(|(start, boundary)| start < boundary)
+            });
+            return if proven.is_empty() && clearly_later {
+                Ok(silent)
+            } else {
+                Ok(
+                    json!({"ok":true,"stopped":false,"manualStop":"Undo may include the run's starting message. To stop the run, use the confirm action or run adlc-next stop in a terminal."}),
+                )
+            };
+        }
+        let run = proven[0].run.clone();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let _lock = state::lock(&dir)?;
+        let mut st = state::load(&repo.common_dir, &run)?;
+        if st.run != run || st.status != RunStatus::Open || !proves(&st) {
+            return Ok(silent);
+        }
+        crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        record_event(json!(run))?;
+        let step = state::step_id(&dir, st.open);
+        let sessions = st.session_members(&mut |id| state::parent_of(&repo.common_dir, id));
+        st.status = RunStatus::Stopped;
+        st.stopped = Some(
+            json!({"by":"owner","moment":step,"policy":"undo","question":null,"reason":"The owner undid the starting message.","session":session,"message":boundary,"eventAt":event_at}),
+        );
+        st.questions.clear();
+        let release_title = release_title_safe(&repo, &st, session);
+        let mut reply = json!({"ok":true,"stopped":true,"run":run,"status":"stopped","step":step,"sessions":sessions,"notice":crate::restart::stop_notice(&repo, &run)});
+        if release_title {
+            reply["releaseTitle"] = json!(true);
+        }
+        let request = Value::Object(
+            obj.iter()
+                .filter(|(key, _)| !messages_discarded || key.as_str() != "messages")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
+        persist(&dir, &st, &request, &reply, None)?;
+        Ok(reply)
     }
 
     fn usage(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {

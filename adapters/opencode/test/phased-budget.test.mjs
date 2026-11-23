@@ -15,6 +15,7 @@ async function exercise(t, mode) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-phased-budget-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);

@@ -66,7 +66,13 @@ impl Engine {
         session: &str,
         settings: &Settings,
     ) {
-        if st.root_session.as_deref() != Some(session) {
+        if st.root_session.as_deref() != Some(session)
+            || (st.status == RunStatus::Stopped
+                && st
+                    .stopped
+                    .as_ref()
+                    .is_some_and(|stop| stop["policy"] == "undo"))
+        {
             return;
         }
         let deadline = Instant::now() + TITLE_BUDGET;

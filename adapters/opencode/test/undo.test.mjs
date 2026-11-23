@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough, Writable } from "node:stream";
+import test from "node:test";
+import { sessionTitles, undoReports } from "../undo.mjs";
+import { fakeContext } from "./fake-context.mjs";
+import { loadPlugin } from "./load-plugin.mjs";
+
+function fixture() {
+  const storage = new Map(), requests = [], updates = [], notes = [];
+  let title = "Original title", messages = [], revert;
+  const ctx = {
+    storage: { get: async key => storage.get(key), set: async (key, value) => storage.set(key, value) },
+    session: {
+      get: async () => ({ title, revert }),
+      update: async input => { updates.push(input); title = input.title; },
+      context: async () => messages,
+      synthetic: async input => { notes.push(input); },
+    },
+  };
+  let answer = {};
+  const ask = async (session, op, args) => { requests.push({ session, op, ...args }); return answer; };
+  const titles = sessionTitles(ctx, new AbortController().signal), undo = undoReports(ctx, ask, titles);
+  return { ctx, ask, titles, undo, requests, updates, notes, setMessages: value => { messages = value; },
+    setRevert: value => { revert = value; }, answer: value => { answer = value; }, getTitle: () => title };
+}
+
+test("captures the initiating user before the tool's assistant, not a later prompt", async () => {
+  const f = fixture();
+  f.setMessages([{ type: "compaction", status: "completed", id: "compact" },
+    { type: "user", id: "start" }, { type: "assistant", id: "assistant" }, { type: "user", id: "later" }]);
+  const captured = await f.undo.capture({ sessionID: "session", messageID: "assistant" });
+  assert.equal(captured.startMessage, "start");
+  assert.deepEqual(captured.startContext, ["compact", "start"]);
+  assert.equal(captured.startCompaction, "compact");
+  assert.equal(typeof captured.startedAt, "number");
+  assert.deepEqual(await f.undo.capture({ sessionID: "session", messageID: "missing" }), {});
+});
+
+test("forwards the staged boundary and reconciles before the next tool", async () => {
+  const f = fixture();
+  f.setMessages([{ type: "user", id: "start" }, { type: "assistant", id: "assistant" }]);
+  const captured = await f.undo.capture({ sessionID: "session", messageID: "assistant" });
+  await f.undo.started("session", captured, "run-a");
+  f.setRevert({ messageID: "start" });
+  await f.undo.event({ type: "session.revert.staged", created: captured.startedAt + 1,
+    data: { sessionID: "session", revert: { messageID: "start" } } });
+  await f.undo.before("session");
+  assert.deepEqual(f.requests.map(({ session, op, message, messages, compaction, event }) =>
+    ({ session, op, message, messages, compaction, event })), [
+    { session: "session", op: "session-reverted", message: "start", messages: ["start", "assistant"], compaction: null, event: true },
+    { session: "session", op: "session-reverted", message: "start", messages: ["start", "assistant"], compaction: null, event: false },
+  ]);
+});
+
+test("reconciles the stored session after the plugin reloads", async () => {
+  const f = fixture();
+  f.setMessages([{ type: "user", id: "start" }, { type: "assistant", id: "assistant" }]);
+  const captured = await f.undo.capture({ sessionID: "session", messageID: "assistant" });
+  f.undo.started("session", captured, "run-a");
+  await new Promise(setImmediate);
+  f.setMessages([]);
+  const reloaded = undoReports(f.ctx, f.ask, f.titles);
+  await reloaded.before("session");
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].message, null);
+  assert.deepEqual(f.requests[0].messages, []);
+  assert.equal(f.requests[0].compaction, null);
+});
+
+test("reports an unreadable context as unknown rather than missing", async () => {
+  const f = fixture();
+  await f.undo.started("session", { startMessage: "start" }, "run-a");
+  f.ctx.session.context = async () => { throw new Error("offline"); };
+  await f.undo.before("session");
+  await f.undo.event({ type: "session.revert.committed", created: 10, data: { sessionID: "session", to: "start" } });
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.requests[0].message, "start");
+  assert.equal(f.requests[0].messages, undefined);
+});
+
+test("restores the previous title after a release without overwriting a manual rename", async () => {
+  const f = fixture();
+  await f.titles.begin("session", "run-a");
+  f.titles.apply("session", "Run · plan", "run-a");
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Run · plan");
+  await f.titles.release("session", "run-a");
+  assert.equal(f.getTitle(), "Original title");
+  f.titles.apply("session", "Run · plan", "run-a");
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Original title");
+  await f.titles.begin("session", "run-b");
+  f.titles.apply("session", "Another run · plan", "run-b");
+  await new Promise(setImmediate);
+  await f.ctx.session.update({ sessionID: "session", title: "Owner title" });
+  await f.titles.release("session", "run-b");
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Owner title");
+});
+
+test("remembering a start does not wait for title or storage writes", async () => {
+  const f = fixture();
+  f.ctx.storage.get = () => new Promise(() => {});
+  f.ctx.storage.set = () => new Promise(() => {});
+  const result = f.undo.started("session", { startMessage: "start" }, "run-a");
+  assert.equal(result, undefined);
+});
+
+test("a release before the first title write prevents a stale title", async () => {
+  const f = fixture();
+  void f.titles.release("session", "run-a");
+  f.titles.apply("session", "Run · plan", "run-a");
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Original title");
+});
+
+test("an event during start waits for and names the admitted run", async () => {
+  const f = fixture(), finish = f.undo.starting("session");
+  f.setMessages([{ type: "user", id: "start" }]);
+  const handled = f.undo.event({ type: "session.revert.staged", created: 10,
+    data: { sessionID: "session", revert: { messageID: "start" } } });
+  await new Promise(setImmediate);
+  assert.equal(f.requests.length, 0);
+  finish("run-a");
+  await handled;
+  assert.equal(f.requests[0].run, "run-a");
+});
+
+test("an undo during an existing-work answer follows the admitted run", async t => {
+  const fake = fakeContext(process.cwd()), requests = [];
+  fake.ctx.session.context = async () => [{ type: "user", id: "start" }, { type: "assistant", id: "m-1" }];
+  let child, readyAnswer;
+  const answering = new Promise(resolve => { readyAnswer = resolve; });
+  const run = "T-00000000000000000000000001";
+  const mock = t.mock.method(childProcess, "spawn", () => {
+    child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stdin = new Writable({ write(chunk, _encoding, done) {
+      const request = JSON.parse(chunk.toString());
+      requests.push(request);
+      if (request.op === "answer") readyAnswer(request);
+      else {
+        const reply = { id: request.id, ok: true, decision: "allow" };
+        if (request.op === "start") reply.questions = [{ id: "existing-work-choice-example" }];
+        child.stdout.write(`${JSON.stringify(reply)}\n`);
+      }
+      done();
+    } });
+    child.kill = () => { child.emit("exit", 0); child.stdout.end(); child.stdin.end(); };
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const cleanup = await (await loadPlugin()).setup(fake.ctx);
+  try {
+    await fake.drive({ args: { action: "start", request: "Synthetic request" } });
+    const answer = fake.drive({ args: { action: "answer", question: "existing-work-choice-example", text: "These commits" } });
+    const request = await answering;
+    await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1,
+      data: { sessionID: "s-1", revert: { messageID: "start" } } } });
+    assert.equal(requests.some(item => item.op === "session-reverted"), false);
+    child.stdout.write(`${JSON.stringify({ id: request.id, ok: true, run })}\n`);
+    await answer;
+    await fake.drive({ tool: "read" });
+    const reported = requests.find(item => item.op === "session-reverted" && item.event);
+    assert.equal(reported?.run, run);
+    assert.equal(reported?.message, "start");
+  } finally {
+    fake.stop(); await cleanup(); mock.mock.restore(); syncBuiltinESMExports();
+  }
+});
+
+test("a delayed release cannot overwrite a newer run title or tracking", async () => {
+  const f = fixture();
+  await f.titles.begin("session", "run-a");
+  f.titles.apply("session", "Run A", "run-a");
+  await new Promise(setImmediate);
+  f.undo.started("session", { startMessage: "start-b" }, "run-b");
+  f.titles.apply("session", "Run B", "run-b");
+  await new Promise(setImmediate);
+  f.answer({ releaseTitle: true, run: "run-a" });
+  await f.undo.event({ type: "session.revert.committed", created: 10, data: { sessionID: "session", to: "start-a" } });
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Run B");
+  assert.equal(await f.ctx.storage.get("session-undo:session"), "run-b");
+});
+
+test("a delayed release in another plugin cannot replace the newer title", async () => {
+  const f = fixture(), other = sessionTitles(f.ctx, new AbortController().signal);
+  await f.titles.begin("session", "run-a");
+  f.titles.apply("session", "Run A", "run-a");
+  await new Promise(setImmediate);
+  await other.begin("session", "run-b");
+  other.apply("session", "Run B", "run-b");
+  await new Promise(setImmediate);
+  await f.titles.release("session", "run-a");
+  assert.equal(f.getTitle(), "Run B");
+});
+
+test("an old title record without an original uses a neutral title", async () => {
+  const f = fixture();
+  await f.ctx.session.update({ sessionID: "session", title: "Old run" });
+  await f.ctx.storage.set("session-title:session", { title: "Old run", grace: 0 });
+  await f.titles.begin("session", "run-a");
+  f.titles.apply("session", "Run A", "run-a");
+  await new Promise(setImmediate);
+  await f.titles.release("session", "run-a");
+  assert.equal(f.getTitle(), "New session");
+});
+
+test("a failed title restoration is retried before a later tool", async () => {
+  const f = fixture(), update = f.ctx.session.update;
+  let fail = true;
+  f.ctx.session.update = async input => {
+    if (input.title === "Original title" && fail) { fail = false; throw new Error("title unavailable"); }
+    await update(input);
+  };
+  f.undo.started("session", { startMessage: "start" }, "run-a");
+  f.titles.apply("session", "Run A", "run-a");
+  await new Promise(setImmediate);
+  f.answer({ releaseTitle: true, run: "run-a" });
+  await f.undo.event({ type: "session.revert.staged", created: 10,
+    data: { sessionID: "session", revert: { messageID: "start" } } });
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Run A");
+  f.answer({});
+  await f.undo.before("session");
+  await new Promise(setImmediate);
+  assert.equal(f.getTitle(), "Original title");
+});
+
+test("tracking stops after an ordinary run ends", async () => {
+  const f = fixture();
+  f.undo.started("session", { startMessage: "start" }, "run-a");
+  await new Promise(setImmediate);
+  f.answer({ tracking: false });
+  await f.undo.before("session");
+  await new Promise(setImmediate);
+  await f.undo.before("session");
+  assert.equal(f.requests.length, 1);
+});
+
+test("a failed manual-stop notice can be retried", async () => {
+  const f = fixture(), deliver = f.ctx.session.synthetic;
+  let attempts = 0;
+  f.ctx.session.synthetic = async input => { if (++attempts === 1) throw new Error("offline"); await deliver(input); };
+  f.answer({ manualStop: "Confirm a stop." });
+  const event = { type: "session.revert.staged", created: 10, data: { sessionID: "session", revert: { messageID: "start" } } };
+  await f.undo.event(event);
+  await new Promise(setImmediate);
+  await f.undo.event(event);
+  await new Promise(setImmediate);
+  assert.equal(attempts, 2);
+  assert.equal(f.notes.length, 1);
+});
+
+test("warns once when the core cannot prove the revert", async () => {
+  const f = fixture();
+  f.answer({ manualStop: "The undo could not be checked. Confirm a stop to release this run." });
+  f.setMessages([{ type: "user", id: "start" }]);
+  const event = { type: "session.revert.staged", created: 10, data: { sessionID: "session", revert: { messageID: "earlier" } } };
+  await f.undo.event(event);
+  await f.undo.event(event);
+  assert.equal(f.notes.length, 1);
+  assert.equal(f.notes[0].resume, false);
+});

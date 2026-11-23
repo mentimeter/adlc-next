@@ -111,6 +111,10 @@ export function fakeContext(directory, options = {}) {
     if (action.kind === "turn") {
       await turn(action.session ?? "s-1", action); return prompts.splice(0);
     }
+    if (action.kind === "event") {
+      await new Promise(handled => { events.push({ event: action.event, handled }); wake?.(); });
+      return prompts.splice(0);
+    }
     if (action.kind === "turn-and-wake") {
       const prompted = new Promise(resolve => { onPrompt = resolve; });
       await turn(action.session ?? "s-1", action); await prompted; onPrompt = undefined;

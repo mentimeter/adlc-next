@@ -1,5 +1,6 @@
 //! Install the user-level adapter.
 pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
+pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
@@ -379,21 +380,33 @@ fn install_plugin_files_ordered(
         [
             ("package.json", PACKAGE),
             ("binary.json", pin),
+            ("undo.mjs", OPENCODE_UNDO),
             ("index.ts", OPENCODE_PLUGIN),
         ]
     } else {
         [
+            ("undo.mjs", OPENCODE_UNDO),
             ("index.ts", OPENCODE_PLUGIN),
             ("package.json", PACKAGE),
             ("binary.json", pin),
         ]
     };
+    let mut new_helper = false;
     for (name, content) in files {
         let target = dir.join(name);
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
             continue;
         }
-        write_plugin_file(&target, content, &temp_name(&target))?;
+        let was_missing = !target.exists();
+        if let Err(error) = write_plugin_file(&target, content, &temp_name(&target)) {
+            if name == "index.ts" && new_helper {
+                let _ = std::fs::remove_file(dir.join("undo.mjs"));
+            }
+            return Err(error);
+        }
+        if name == "undo.mjs" && was_missing {
+            new_helper = true;
+        }
         changed = true;
     }
     Ok(if !changed {
@@ -565,8 +578,9 @@ fn disabled(config: &Path) -> io::Result<bool> {
     }
 }
 
-const INTEGRATION_FILES: [&str; 5] = [
+const INTEGRATION_FILES: [&str; 6] = [
     "plugins/adlc-next/index.ts",
+    "plugins/adlc-next/undo.mjs",
     "plugins/adlc-next/package.json",
     "plugins/adlc-next/binary.json",
     "skills/adlc-next-report-issue/SKILL.md",
