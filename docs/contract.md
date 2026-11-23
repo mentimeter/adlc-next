@@ -5758,6 +5758,8 @@ Other rules:
 - The first program of the line may be a literal absolute or home path outside the worktree, such as
   `~/tools/slot.sh`. Running a program reads its file and does not write it. So the scan reads that word as the
   program's file name, and the rest of the line keeps every check. `/usr/bin/git stash` is read as `git stash`.
+- While `ADLC_NEXT_CARGO_TEST_WRAPPER` is active, a line with any word that names Cargo is not a plain call, such as
+  `slot.sh cargo test`. Cargo then runs only through the listed wrapper form ("Listed commands in review steps").
 - Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
 - The test-command repair guard (§6) still denies.
 - A scan denial uses the reason and the next actions of "Broad steps".

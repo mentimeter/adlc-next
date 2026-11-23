@@ -1,7 +1,7 @@
 //! Plain calls to unlisted programs in `test-first`, `build`, `static-checks`
 //! and `mutation` get the broad-step scan instead of a flat denial.
 
-use adlc_paths::decide::{Decision, StepContext, decide};
+use adlc_paths::decide::{Decision, Listed, ListedWord, StepContext, decide, decide_with};
 use serde_json::json;
 
 const BUILD_STEPS: [&str; 4] = ["test-first", "build", "static-checks", "mutation"];
@@ -258,4 +258,38 @@ fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
         reason.contains("Cannot find what this shell command writes"),
         "{reason}"
     );
+}
+
+#[test]
+fn an_active_cargo_wrapper_keeps_cargo_out_of_unlisted_programs() {
+    let listed = [Listed {
+        words: vec![
+            ListedWord::Fixed("/work/wrap".into()),
+            ListedWord::Cargo,
+            ListedWord::Fixed("test".into()),
+        ],
+        assignments: 0,
+        runner_prefix: 1,
+        requires_wrapper: true,
+    }];
+    for ctx in [frozen_build(), narrow_test_first()] {
+        let run = |command: &str| decide_with(&ctx, &listed, "bash", &json!({"command": command}));
+        for command in [
+            "slot.sh cargo test -p demo",
+            "./other-wrapper /opt/rust/bin/cargo test",
+            "make test && slot.sh cargo.exe test",
+        ] {
+            assert!(
+                matches!(run(command), Decision::Deny { .. }),
+                "{command} in {}",
+                ctx.step
+            );
+        }
+        assert_eq!(
+            run("make test"),
+            Decision::Allow,
+            "make test in {}",
+            ctx.step
+        );
+    }
 }

@@ -2961,6 +2961,23 @@ pub(crate) fn has_cargo_command(command: &str) -> bool {
         .any(|command| cargo_command_words(skip_assignments(&command.words)))
 }
 
+/// Whether any word of the line names Cargo, also as an argument of another
+/// program, such as `slot.sh cargo test`. A line it cannot read counts as one.
+pub(crate) fn names_cargo_anywhere(command: &str) -> bool {
+    let Ok(commands) =
+        tokenise(command.strip_suffix('\n').unwrap_or(command)).and_then(split_commands)
+    else {
+        return true;
+    };
+    commands
+        .iter()
+        .flat_map(|command| &command.words)
+        .any(|word| {
+            let text = word.literal().unwrap_or(&word.text);
+            cargo_program_name(text.rsplit(['/', '\\']).next().unwrap_or(text))
+        })
+}
+
 fn cargo_command_words(words: &[Word]) -> bool {
     let Some(program) = words.first() else {
         return false;

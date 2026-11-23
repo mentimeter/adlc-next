@@ -232,6 +232,7 @@ pub(crate) fn decide_guarded(
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
+    let wrapper_active = listed.iter().any(|entry| entry.requires_wrapper);
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(denial) = args
             .get("command")
@@ -510,7 +511,7 @@ pub(crate) fn decide_guarded(
                 }
                 return check_runners(ctx, runners).unwrap_or(Decision::Allow);
             }
-            decide_unknown(ctx, tool, &why, args)
+            decide_unknown(ctx, tool, &why, args, wrapper_active)
         }
         Access::Write(targets) => {
             let line = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
@@ -555,6 +556,7 @@ pub(crate) fn decide_guarded(
                             tool,
                             "the workdir is not inside the worktree",
                             args,
+                            wrapper_active,
                         );
                     }
                     Ok(line) => {
@@ -573,7 +575,7 @@ pub(crate) fn decide_guarded(
                     }
                     Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
-                        return decide_unknown(ctx, tool, &why, args);
+                        return decide_unknown(ctx, tool, &why, args, wrapper_active);
                     }
                 }
             } else {
@@ -1325,7 +1327,13 @@ fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
 /// `test-first`, `build`, `static-checks` and `mutation`, a shell line whose only
 /// unknown parts are plain calls to unlisted programs passes when its known
 /// writes pass their own checks and the line passes the broad-step scan.
-fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Decision {
+fn decide_unknown(
+    ctx: &StepContext,
+    tool: &str,
+    why: &str,
+    args: &Value,
+    wrapper_active: bool,
+) -> Decision {
     let narrow = is_narrow(&ctx.may_write);
     if !narrow && ctx.frozen.is_empty() {
         if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
@@ -1343,6 +1351,8 @@ fn decide_unknown(ctx: &StepContext, tool: &str, why: &str, args: &Value) -> Dec
     if runs_unlisted_programs(&ctx.step)
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(command) = named.as_deref().or(args["command"].as_str())
+        // While a Cargo test wrapper is active, Cargo runs only through it.
+        && !(wrapper_active && shell::names_cargo_anywhere(command))
         && let Some(line) = shell::plain_unlisted_line(command, args["workdir"].as_str(), &ctx.root)
     {
         if let Some(denial) = check_runners(
