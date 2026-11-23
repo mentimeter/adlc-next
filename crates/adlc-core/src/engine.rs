@@ -87,16 +87,21 @@ fn lock_start(
     repo: &Repo,
     announce: &mut dyn FnMut(ReplyBudget),
     phased: bool,
-) -> Result<(Option<state::RunLock>, bool), Refusal> {
+) -> Result<(Option<std::fs::File>, bool), Refusal> {
     let Some(branch) = &repo.branch else {
         return Ok((None, false));
     };
     let digest = format!("{:x}", Sha256::digest(branch.as_bytes()));
-    let dir = repo.common_dir.join("adlc-next/start-locks").join(digest);
+    let dir = repo.common_dir.join("adlc-next");
     std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
-    match state::try_lock(&dir) {
-        Ok(lock) => Ok((Some(lock), false)),
-        Err(error) if error.code == "run-busy" => {
+    let path = dir.join(format!("start-{digest}.lock"));
+    let lock = open_start_lock(&path).map_err(|error| state_io(&path, &error))?;
+    match lock.try_lock() {
+        Ok(()) => {
+            verify_start_lock(&lock, &path).map_err(|error| state_io(&path, &error))?;
+            Ok((Some(lock), false))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
             // Wait only for another start, never for an open run's operation.
             // Legacy adapters get one combined window for the wait and this start.
             let limit = (HOST_REPLY_LIMIT
@@ -109,7 +114,8 @@ fn lock_start(
             } else {
                 ReplyBudget::Work(limit)
             });
-            let lock = state::lock(&dir)?;
+            lock.lock().map_err(|error| state_io(&path, &error))?;
+            verify_start_lock(&lock, &path).map_err(|error| state_io(&path, &error))?;
             if git::discover(&repo.top)?.branch.as_ref() != Some(branch) {
                 return Err(Refusal::new(
                     "start-branch-changed",
@@ -122,8 +128,54 @@ fn lock_start(
             }
             Ok((Some(lock), true))
         }
-        Err(error) => Err(error),
+        Err(std::fs::TryLockError::Error(error)) => Err(state_io(&path, &error)),
     }
+}
+
+// A lock is an empty file in the existing state directory. Opening an existing
+// lock read-only also works when the creator's umask removed write permission.
+fn open_start_lock(path: &Path) -> io::Result<std::fs::File> {
+    let mut create = std::fs::OpenOptions::new();
+    create.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        create
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match create.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let mut read = std::fs::OpenOptions::new();
+            read.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                read.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            }
+            read.open(path)?
+        }
+        Err(error) => return Err(error),
+    };
+    verify_start_lock(&file, path)?;
+    Ok(file)
+}
+
+fn verify_start_lock(file: &std::fs::File, path: &Path) -> io::Result<()> {
+    let opened = file.metadata()?;
+    let current = std::fs::symlink_metadata(path)?;
+    if !opened.is_file() || !current.file_type().is_file() {
+        return Err(io::Error::other("the start lock is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("the start lock changed while opening"));
+        }
+    }
+    Ok(())
 }
 
 fn unrelated_existing_work() -> Refusal {
@@ -155,6 +207,30 @@ fn pending_ancestor(repo: &Repo, session: &str) -> Result<Option<String>, Refusa
         }
     }
     Ok(None)
+}
+
+fn check_pending_ancestor(repo: &Repo, session: &str, starting: bool) -> Result<(), Refusal> {
+    match pending_ancestor(repo, session) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(Refusal::new(
+            "existing-work-choice-ancestor",
+            "An ancestor session has a pending question about unchecked commits.",
+            "Return to that session and relay the question. Do not resume another run for this request.",
+        )),
+        Err(error)
+            if starting
+                && error.code == "state-unreadable"
+                && repo.branch.as_deref().is_some_and(|branch| {
+                    state::find_run(&repo.common_dir, branch)
+                        .is_some_and(|run| run.status == RunStatus::Open)
+                }) =>
+        {
+            // The open-run start path records a durable adoption block if the
+            // caller's ancestry cannot be read. Do not refuse before it runs.
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn pending_existing_work_conflict() -> Refusal {
@@ -414,13 +490,8 @@ impl Engine {
                 op,
                 "start" | "next" | "done" | "answer" | "approve" | "status" | "why"
             )
-            && pending_ancestor(&repo, &session)?.is_some()
         {
-            return Err(Refusal::new(
-                "existing-work-choice-ancestor",
-                "An ancestor session has a pending question about unchecked commits.",
-                "Return to that session and relay the question. Do not resume another run for this request.",
-            ));
+            check_pending_ancestor(&repo, &session, op == "start")?;
         }
         let (_start_lock, waited_for_start) = if op == "start"
             || (op == "answer"
@@ -433,12 +504,8 @@ impl Engine {
         } else {
             (None, false)
         };
-        if waited_for_start && pending_ancestor(&repo, &session)?.is_some() {
-            return Err(Refusal::new(
-                "existing-work-choice-ancestor",
-                "An ancestor session has a pending question about unchecked commits.",
-                "Return to that session and relay the question. Do not resume another run for this request.",
-            ));
+        if waited_for_start {
+            check_pending_ancestor(&repo, &session, op == "start")?;
         }
         let harness = if op == "next" {
             adapter::parse_harness(obj.get("harness"))?
@@ -1283,7 +1350,10 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
-        if approved_work.is_none() {
+        let unreadable_open_ancestry = state::find_run(&repo.common_dir, branch)
+            .is_some_and(|run| run.status == RunStatus::Open)
+            && crate::adoption::checked_chain(&repo.common_dir, session).is_err();
+        if approved_work.is_none() && !unreadable_open_ancestry {
             if state::find_run(&repo.common_dir, branch)
                 .is_some_and(|run| run.status == RunStatus::Open)
                 && crate::existing_work::pending::exists(repo, session)?
@@ -1293,6 +1363,7 @@ impl Engine {
             crate::existing_work::pending::discard_stale_on_start(repo, session)?;
         }
         if approved_work.is_none()
+            && !unreadable_open_ancestry
             && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
         {
             if state::find_run(&repo.common_dir, branch)
