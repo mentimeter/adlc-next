@@ -1468,6 +1468,23 @@ fn flail_counter_hands_over_to_owner() {
 }
 
 #[test]
+fn answer_uses_reply_when_text_is_missing() {
+    let mut model = Model::new("lifecycle-answer-reply");
+    let run = start(&mut model);
+    for _ in 0..3 {
+        model.one(Call::send("done"));
+    }
+    let answer = model.one(Call::send_with(
+        "answer",
+        json!({ "question": "handover-stub-one", "reply": "retry" }),
+    ));
+    assert_eq!(answer["ok"], true, "{answer}");
+    let path = model.repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(state["answers"][0]["text"], "retry", "{state}");
+}
+
+#[test]
 fn every_request_and_answer_is_logged() {
     let mut model = Model::new("lifecycle-log");
     let run = start(&mut model);
