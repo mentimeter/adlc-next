@@ -2745,7 +2745,8 @@ This leaves 60 s for output draining, state checks and the reply.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
 
-`start` and `done` use a longer reply limit from the core (§7.3). Other operations keep their 10 s limit.
+`start` and `done` use a longer reply limit from the core (§7.3). An answer to an existing-work choice can resume
+`start` and gets a combined limit. Other operations keep their 10 s limit.
 
 For `start`:
 
@@ -3121,7 +3122,8 @@ The core binds it to the session, worktree, branch, request and committed work. 
 request returns it again in that session, without a new judgment. A different start in that session waits for the
 pending answer.
 
-- A changed branch, HEAD or merge-base makes the answer stale. A new `start` discards the stale question.
+- A changed branch, HEAD or merge-base, or a missing origin HEAD, makes the answer stale. A new `start` discards the
+  stale question.
 - If another run opens, the pending session refuses to resume that run for this request. It names a new worktree as an
   option.
 - If a related answer starts a run but that start fails, the question remains. The same answer can be retried while

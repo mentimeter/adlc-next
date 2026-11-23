@@ -379,6 +379,54 @@ pub(crate) fn ask(
     Ok(packet(&pending))
 }
 
+// Unlike archive_lock, a presence check must not recreate a missing lock file.
+// Use the same file lock and reject a replaced or linked file on Unix.
+fn lock_existing(dir: &Path) -> Result<fs::File, Refusal> {
+    let path = dir.join("state.lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(&path).map_err(io_error)?;
+    let verify = || -> Result<(), Refusal> {
+        let opened = file.metadata().map_err(io_error)?;
+        let current = fs::symlink_metadata(&path).map_err(io_error)?;
+        if !opened.is_file() || !current.file_type().is_file() {
+            return Err(io_error("the pending state lock is not a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+                return Err(io_error("the pending state lock changed while opening"));
+            }
+        }
+        Ok(())
+    };
+    verify()?;
+    file.lock().map_err(io_error)?;
+    verify()?;
+    Ok(file)
+}
+
+/// Check for a valid pending question without comparing its Git snapshot.
+/// Missing state creates no directories or lock. The caller must serialize this
+/// check with starts and answers when using it to decide what to do next.
+pub(crate) fn exists(repo: &Repo, session: &str) -> Result<bool, Refusal> {
+    let Some((dir, tree)) = find_folder(repo, session)? else {
+        return Ok(false);
+    };
+    let _lock = lock_existing(&dir)?;
+    let Some(pending) = read(&dir)? else {
+        return Ok(false);
+    };
+    validate(&pending, session, &tree)?;
+    Ok(true)
+}
+
 /// Return the same pending question after a restart. Missing state creates no
 /// directories or lock. A stale or invalid record refuses instead of showing
 /// a question about different commits.
@@ -506,10 +554,41 @@ pub(crate) fn finish(repo: &Repo, session: &str, question_id: &str) -> Result<()
     sync_dir(&dir)
 }
 
+// A missing ref or a ref that does not peel to a commit cannot identify the
+// saved base. Do not treat Git failures or malformed refs as missing.
+fn base_available(repo: &Repo) -> Result<bool, Refusal> {
+    let failed = || {
+        Refusal::new(
+            "existing-work-read",
+            "Cannot read the origin HEAD ref.",
+            "Check the local Git refs and objects, then retry.",
+        )
+    };
+    let symbolic = local::output(&repo.top, &["symbolic-ref", "--quiet", local::BASE_REF])?;
+    if !symbolic.status.success() && symbolic.status.code() != Some(1) {
+        return Err(failed());
+    }
+    let reference = local::output(
+        &repo.top,
+        &["show-ref", "--verify", "--quiet", local::BASE_REF],
+    )?;
+    match reference.status.code() {
+        Some(1) if reference.stderr.is_empty() => return Ok(false),
+        Some(0) => {}
+        _ => return Err(failed()),
+    }
+    let kind = local::read(
+        &repo.top,
+        &["cat-file", "-t", &format!("{}^{{}}", local::BASE_REF)],
+    )?;
+    Ok(kind == "commit")
+}
+
 /// On an explicit new start only, discard a valid question whose branch, HEAD,
-/// or merge-base has changed. Never apply its answer. The caller must serialize
-/// this with take/start/finish and other starts using the branch-wide lock.
-/// Read failures and invalid records refuse without discarding the question.
+/// or merge-base has changed or whose origin HEAD cannot identify a commit.
+/// Never apply its answer. The caller must serialize this with take/start/finish
+/// and other starts using the branch-wide lock. Read failures and invalid
+/// records refuse without discarding the question.
 pub(crate) fn discard_stale_on_start(repo: &Repo, session: &str) -> Result<bool, Refusal> {
     let Some((dir, tree)) = find_folder(repo, session)? else {
         return Ok(false);
@@ -533,6 +612,7 @@ pub(crate) fn discard_stale_on_start(repo: &Repo, session: &str) -> Result<bool,
     let current_head = local::read(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     let stale = branch != pending.branch
         || current_head != head
+        || !base_available(repo)?
         || local::merge_bases(&repo.top, &current_head)? != [base];
     if !stale {
         return Ok(false);
@@ -609,6 +689,81 @@ mod tests {
         assert!(!dir.join("state.lock").exists());
         assert_eq!(peek(&repo, "s").unwrap(), None);
         assert!(!dir.join("state.lock").exists());
+    }
+
+    #[test]
+    fn exists_without_pending_creates_no_state_or_lock() {
+        let (repo, _, _) = fixture();
+        let root = repo.common_dir.join("adlc-next");
+        assert!(!root.exists());
+        assert!(!exists(&repo, "s").unwrap());
+        assert!(!root.exists());
+
+        let (dir, _) = folder(&repo, "s").unwrap();
+        assert!(!exists(&repo, "s").unwrap());
+        assert!(!dir.join("state.lock").exists());
+        assert_eq!(exists(&repo, " ").unwrap_err().code, "bad-request");
+    }
+
+    #[test]
+    fn exists_detects_a_pending_question_after_git_moves_without_consuming_it() {
+        let (repo, start, work) = fixture();
+        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+        assert!(exists(&repo, "s").unwrap());
+        assert!(!exists(&repo, "other").unwrap());
+
+        run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
+        assert_eq!(
+            peek(&repo, "s").unwrap_err().code,
+            "existing-work-choice-stale"
+        );
+        assert!(exists(&repo, "s").unwrap());
+        run(&repo.top, &["switch", "-qc", "other"]);
+        let other = git::discover(&repo.top).unwrap();
+        assert!(exists(&other, "s").unwrap());
+        run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        assert!(exists(&other, "s").unwrap());
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+
+        finish(&other, "s", &question_id).unwrap();
+        assert!(!exists(&other, "s").unwrap());
+    }
+
+    #[test]
+    fn exists_does_not_recreate_a_missing_lock() {
+        let (repo, start, work) = fixture();
+        ask(&repo, "s", &start, &work).unwrap();
+        let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+        fs::remove_file(dir.join("state.lock")).unwrap();
+        assert!(exists(&repo, "s").is_err());
+        assert!(!dir.join("state.lock").exists());
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn exists_refuses_corrupt_pending_without_consuming_it() {
+        let (repo, start, work) = fixture();
+        ask(&repo, "s", &start, &work).unwrap();
+        let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
+        let mut pending = read(&dir).unwrap().unwrap();
+        pending.question.options.reverse();
+        save(&dir, &pending).unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+        assert_eq!(
+            exists(&repo, "s").unwrap_err().code,
+            "existing-work-pending-invalid"
+        );
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+
+        fs::write(dir.join(FILE), b"not json").unwrap();
+        assert_eq!(
+            exists(&repo, "s").unwrap_err().code,
+            "existing-work-pending-invalid"
+        );
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), b"not json");
     }
 
     #[test]
@@ -883,20 +1038,106 @@ mod tests {
             "existing-work-pending-invalid"
         );
         assert!(dir.join(FILE).exists());
-        pending.question.options.reverse();
-        save(&dir, &pending).unwrap();
-        run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
-        assert!(discard_stale_on_start(&repo, "s").is_err());
+        run(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]);
+        assert_eq!(
+            discard_stale_on_start(&repo, "s").unwrap_err().code,
+            "existing-work-pending-invalid"
+        );
         assert!(dir.join(FILE).exists());
         run(
             &repo.top,
-            &[
-                "update-ref",
-                "refs/remotes/origin/main",
-                work["base"].as_str().unwrap(),
-            ],
+            &["symbolic-ref", local::BASE_REF, "refs/remotes/origin/main"],
         );
+        pending.question.options.reverse();
+        save(&dir, &pending).unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+        let target = repo.common_dir.join("refs/remotes/origin/main");
+        fs::write(&target, "invalid ref\n").unwrap();
+        assert_eq!(
+            discard_stale_on_start(&repo, "s").unwrap_err().code,
+            "existing-work-read"
+        );
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+        fs::write(&target, format!("{}\n", work["base"].as_str().unwrap())).unwrap();
         assert!(peek(&repo, "s").unwrap().is_some());
+    }
+
+    #[test]
+    fn explicit_start_discards_missing_origin_head_without_using_old_answer() {
+        for delete_symbolic in [true, false] {
+            let (repo, start, work) = fixture();
+            let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
+            if delete_symbolic {
+                run(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]);
+            } else {
+                run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
+            }
+            assert_eq!(
+                local::gather(&repo).unwrap_err().code,
+                "existing-work-no-base"
+            );
+            assert_eq!(
+                peek(&repo, "s").unwrap_err().code,
+                "existing-work-choice-stale"
+            );
+            assert_eq!(
+                take(&repo, "s", &answer(&first_id, EXISTING))
+                    .unwrap_err()
+                    .code,
+                "existing-work-choice-stale"
+            );
+            assert!(exists(&repo, "s").unwrap());
+            assert!(discard_stale_on_start(&repo, "s").unwrap());
+            assert!(!exists(&repo, "s").unwrap());
+            assert_eq!(
+                take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
+                "unknown-question"
+            );
+            if delete_symbolic {
+                run(
+                    &repo.top,
+                    &["symbolic-ref", local::BASE_REF, "refs/remotes/origin/main"],
+                );
+            } else {
+                run(
+                    &repo.top,
+                    &[
+                        "update-ref",
+                        "refs/remotes/origin/main",
+                        work["base"].as_str().unwrap(),
+                    ],
+                );
+            }
+            let next = ask(&repo, "s", &start, &work).unwrap();
+            assert_ne!(first_id, id(&next));
+            assert_eq!(
+                take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
+                "unknown-question"
+            );
+            assert_eq!(peek(&repo, "s").unwrap(), Some(next));
+        }
+    }
+
+    #[test]
+    fn explicit_start_discards_origin_head_that_is_not_a_commit() {
+        let (repo, start, work) = fixture();
+        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
+        let blob = run(&repo.top, &["hash-object", "-w", "file"]);
+        run(
+            &repo.top,
+            &["update-ref", "refs/remotes/origin/main", &blob],
+        );
+        assert_eq!(
+            local::gather(&repo).unwrap_err().code,
+            "existing-work-no-base"
+        );
+        assert!(discard_stale_on_start(&repo, "s").unwrap());
+        assert_eq!(
+            take(&repo, "s", &answer(&question_id, EXISTING))
+                .unwrap_err()
+                .code,
+            "unknown-question"
+        );
     }
 
     #[test]
@@ -917,6 +1158,8 @@ mod tests {
             ],
         );
         let other = git::discover(&sibling).unwrap();
+        assert!(!exists(&other, "s").unwrap());
+        assert!(exists(&repo, "s").unwrap());
         assert_eq!(peek(&other, "s").unwrap(), None);
         assert_eq!(
             take(&other, "s", &answer(&question_id, NEW))

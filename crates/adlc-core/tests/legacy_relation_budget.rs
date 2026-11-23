@@ -232,8 +232,7 @@ fn related_legacy_start_covers_relation_and_signal_judgments_in_one_frame() {
     run(REQUEST, false);
 }
 
-#[test]
-fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
+fn answer_resumes_start_with_one_unmarked_frame_and_publishes(phased: bool) {
     let (repo, base, head) = repo("legacy-answer-budget");
     let remote = repo.join(".git/remote.git");
     git(
@@ -262,28 +261,38 @@ fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    writeln!(
-        input,
-        "{}",
-        json!({"id":"start", "session":"budget-test", "op":"start", "request":REQUEST, "replyBudget":true})
-    )
-    .unwrap();
+    let mut start = json!({"id":"start", "session":"budget-test", "op":"start", "request":REQUEST, "replyBudget":true});
+    if phased {
+        start["replyPhases"] = json!(true);
+    }
+    writeln!(input, "{start}").unwrap();
     input.flush().unwrap();
-    let mut line = String::new();
-    assert_ne!(output.read_line(&mut line).unwrap(), 0);
-    let pending: Value = serde_json::from_str(&line).unwrap();
+    let mut start_frames = Vec::new();
+    let pending = loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame.get("ok").is_some() {
+            break frame;
+        }
+        start_frames.push(frame);
+    };
+    if phased {
+        assert_eq!(start_frames[0]["stage"], "git", "{start_frames:?}");
+    } else {
+        assert!(start_frames.is_empty(), "{start_frames:?}");
+    }
     assert_eq!(pending["id"], "start", "{pending}");
     assert_eq!(pending["ok"], true, "{pending}");
     assert!(pending["run"].is_null(), "{pending}");
     let question = pending["questions"][0]["id"].as_str().unwrap();
     assert!(question.starts_with("existing-work-choice-"), "{pending}");
 
-    writeln!(
-        input,
-        "{}",
-        json!({"id":"answer", "session":"budget-test", "op":"answer", "question":question, "text":"These commits", "replyBudget":true})
-    )
-    .unwrap();
+    let mut answer = json!({"id":"answer", "session":"budget-test", "op":"answer", "question":question, "text":"These commits", "replyBudget":true});
+    if phased {
+        answer["replyPhases"] = json!(true);
+    }
+    writeln!(input, "{answer}").unwrap();
     drop(input);
     let mut remaining = String::new();
     output.read_to_string(&mut remaining).unwrap();
@@ -325,6 +334,16 @@ fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
     let local = adlc_evidence::local_refs(&repo, run).unwrap();
     assert!(!local.is_empty(), "the resumed start must create evidence");
     assert_eq!(adlc_evidence::local_refs(&remote, run).unwrap(), local);
+}
+
+#[test]
+fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
+    answer_resumes_start_with_one_unmarked_frame_and_publishes(false);
+}
+
+#[test]
+fn phased_adapter_answer_still_uses_one_unmarked_frame_and_publishes() {
+    answer_resumes_start_with_one_unmarked_frame_and_publishes(true);
 }
 
 #[cfg(unix)]

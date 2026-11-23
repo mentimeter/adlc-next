@@ -409,15 +409,16 @@ impl Engine {
         if matches!(
             op,
             "next" | "done" | "answer" | "approve" | "status" | "why"
-        ) && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
-        {
+        ) {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
-            }) {
+            }) && crate::existing_work::pending::exists(&repo, &session)? {
                 return Err(pending_existing_work_conflict());
             }
-            if op == "next" {
+            if op == "next"
+                && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
+            {
                 return Ok(reply);
             }
         }
@@ -1180,6 +1181,12 @@ impl Engine {
             ));
         };
         if approved_work.is_none() {
+            if state::find_run(&repo.common_dir, branch)
+                .is_some_and(|run| run.status == RunStatus::Open)
+                && crate::existing_work::pending::exists(repo, session)?
+            {
+                return Err(pending_existing_work_conflict());
+            }
             crate::existing_work::pending::discard_stale_on_start(repo, session)?;
         }
         if approved_work.is_none()

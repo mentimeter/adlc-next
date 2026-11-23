@@ -801,6 +801,32 @@ fn concurrent_starts_on_one_branch_refuse_while_the_judge_is_blocked() {
 }
 
 #[test]
+fn a_moved_run_cannot_turn_a_pending_start_into_a_resume() {
+    let mut f = Fixture::new("relation-run-open-moved");
+    let question = question_id(&f.start_ambiguous());
+    let opened = f.ask_from(
+        "another-session",
+        "start",
+        json!({"request": "Check these commits"}),
+    );
+    let run = f.assert_existing_run(&opened, "Check these commits");
+    let original = f.state(&run);
+    std::fs::write(f.repo.join("plan.txt"), "Synthetic planning note\n").unwrap();
+    git(&f.repo, &["add", "plan.txt"]);
+    git(&f.repo, &["commit", "-m", "Add planning note"]);
+    for (op, fields) in [
+        ("next", json!({})),
+        ("start", json!({"request": AMBIGUOUS})),
+        ("answer", json!({"question": question, "text": "These commits"})),
+        ("next", json!({})),
+    ] {
+        let reply = f.ask(op, fields);
+        assert_eq!(reply["refusal"]["code"], "existing-work-choice-run-open", "{reply}");
+    }
+    assert_eq!(f.state(&run), original);
+}
+
+#[test]
 fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
     let mut f = Fixture::new("relation-run-open");
     let question = question_id(&f.start_ambiguous());
