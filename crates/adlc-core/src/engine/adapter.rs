@@ -67,6 +67,24 @@ pub(super) fn harness_base_gateway(harness: &adlc_models::Harness) -> bool {
         })
 }
 
+/// What an owner question adds when the holder's own dispatch record for the
+/// step has expired (#569). The core never stops a child, so the text does not
+/// say that stopping the run does.
+fn expiry_warning(role: &str) -> String {
+    format!(
+        "\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\n- If you reply `retry`, the next packet can offer to dispatch that {role} again.\n- If you reply `stop`, the run ends, but the core does not stop a {role} that is still running."
+    )
+}
+
+/// The whole spent-nudges question when the holder's own record for the step
+/// has expired (#569). Every line is short. `retry` and `stop` mean what they
+/// mean in the usual text. The core never stops a child.
+fn expired_spent_nudges_text(step: &str, role: &str) -> String {
+    format!(
+        "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
+    )
+}
+
 impl Engine {
     pub(super) fn adapter_handle(
         &self,
@@ -346,12 +364,38 @@ impl Engine {
             )?;
             return Ok(reply);
         }
-        // #613: a scheduled wake after a running child's record expired takes
-        // the normal unscheduled path, so the holder hears about the step again.
-        let expired_child = scheduled
-            && crate::dispatch_state::stale(&dir, st.open, now_millis())
-                .is_some_and(|flight| flight.held_by(session));
-        if (scheduled && !expired_child) || st.waiting_for != WaitingFor::Agent {
+        // #613, #569: classify the dispatch record once, from one snapshot and
+        // one clock reading, so a record is never both running and expired. A
+        // scheduled wake after the holder's record expired takes the normal
+        // unscheduled path, so the holder hears about the step again.
+        let now = now_millis();
+        let record = crate::dispatch_state::snapshot(&dir);
+        let phase = record
+            .as_ref()
+            .and_then(|record| record.phase(st.open, now));
+        let held = record.as_ref().filter(|record| record.held_by(session));
+        let expired_child =
+            scheduled && held.is_some() && phase == Some(crate::dispatch_state::Phase::Expired);
+        if scheduled && !expired_child {
+            let mut reply = silent;
+            // #569: a child's tool call can refresh the expiry after the wake
+            // was set. The early wake spends nothing and sends no nudge. It only
+            // sets the timer again for the refreshed expiry, so the run does not
+            // stall. It never dispatches, and it needs a run that waits for the
+            // agent.
+            if st.waiting_for == WaitingFor::Agent
+                && phase == Some(crate::dispatch_state::Phase::Live)
+                && let Some(flight) = held
+                && self
+                    .open_step(&st, &repo)
+                    .is_some_and(|step| step.id == flight.step)
+                && let Some(wake) = flight.wake_after_ms(now)
+            {
+                reply["wakeAfterMs"] = json!(wake);
+            }
+            return Ok(titled_open(&st, reply));
+        }
+        if st.waiting_for != WaitingFor::Agent {
             return Ok(titled_open(&st, silent));
         }
         let Some(step) = self.open_step(&st, &repo) else {
@@ -360,15 +404,21 @@ impl Engine {
         // #613: harnesses run subagents in the background, so the holder's turn
         // ends while its planner or builder still works. That turn is no try and
         // needs no nudge; the child's return wakes the holder.
-        let now = now_millis();
-        if let Some(flight) = crate::dispatch_state::in_flight(&dir, st.open, now)
-            .filter(|flight| flight.dispatched_by(session) && flight.step == step.id)
+        let running = phase == Some(crate::dispatch_state::Phase::Live);
+        // #569: the session's own record for this step, expired in the same
+        // snapshot. Expiry does not prove that the child stopped.
+        let expired_flight = held.filter(|flight| {
+            phase == Some(crate::dispatch_state::Phase::Expired) && flight.step == step.id
+        });
+        if let Some(flight) = record
+            .as_ref()
+            .filter(|flight| running && flight.dispatched_by(session) && flight.step == step.id)
         {
             // A child that fails or is aborted reports no turn end. Wake the
             // holder when the record expires, so the run does not stall.
             let mut reply = silent;
-            if let Some(expires) = flight.expires_at() {
-                reply["wakeAfterMs"] = json!(expires.saturating_sub(now).saturating_add(1_000));
+            if let Some(wake) = flight.wake_after_ms(now) {
+                reply["wakeAfterMs"] = json!(wake);
             }
             return Ok(titled_open(&st, reply));
         }
@@ -386,6 +436,11 @@ impl Engine {
             } else if current.is_some() {
                 let failure = st.counted_refusal.take().expect("matched refusal");
                 if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
+                    if let Some(flight) = expired_flight
+                        && let Some(question) = st.questions.iter_mut().find(|q| q.id == id)
+                    {
+                        question.text.push_str(&expiry_warning(&flight.role));
+                    }
                     let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
@@ -409,14 +464,17 @@ impl Engine {
                 && !st.eval
                 && st.questions.is_empty()
                 && !crate::confirm::pending(&repo, session)
-                && crate::dispatch_state::in_flight(&dir, st.open, now_millis()).is_none()
+                && !running
                 && !crate::second_opinion_step::review_like(step.id)
                 && !fingerprint_changed
             {
-                let text = format!(
-                    "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
-                    step.id
-                );
+                let text = match expired_flight {
+                    Some(flight) => expired_spent_nudges_text(step.id, &flight.role),
+                    None => format!(
+                        "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done. Reply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                        step.id
+                    ),
+                };
                 let (id, _) = Self::open_handover(&mut st, step.id, text);
                 let mut reply = titled_open(
                     &st,
@@ -447,8 +505,17 @@ impl Engine {
                 personal.is_some_and(|s| s.pull_request_draft),
             );
         }
+        // #569: an expired record does not prove the child stopped.
+        let expired_warning = expired_flight
+            .map(|flight| {
+                format!(
+                    " The {} for this step made no tool call for 10 minutes. It may still be running. Do not dispatch another one unless you know it has stopped.",
+                    flight.role
+                )
+            })
+            .unwrap_or_default();
         let mut nudge = format!(
-            "The open step is `{}`. {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
+            "The open step is `{}`.{expired_warning} {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
             step.id
         );
         if matches!(step.id, "minimal" | "pull-request")

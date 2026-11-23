@@ -14,6 +14,13 @@ const REFRESH_MS: u64 = 30_000;
 const TIMEOUT_MS: u64 = 10 * 60_000;
 const ENDED_LIMIT: usize = 16;
 
+/// What one record says at one clock reading (#569).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Live,
+    Expired,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InFlight {
@@ -46,6 +53,22 @@ impl InFlight {
             .is_some_and(|seen| now.saturating_sub(seen) >= TIMEOUT_MS)
     }
 
+    /// Classifies the record for the open step at `now`. Live and expired
+    /// split at one instant, so a caller that holds one record and one clock
+    /// reading never sees both or neither. `None`: another open step, or no
+    /// start yet.
+    pub(crate) fn phase(&self, open: usize, now: u64) -> Option<Phase> {
+        if self.open != open {
+            None
+        } else if self.expired(now) {
+            Some(Phase::Expired)
+        } else if self.started_at.is_some() {
+            Some(Phase::Live)
+        } else {
+            None
+        }
+    }
+
     /// The holder dispatched this child with its own subagent call.
     pub(crate) fn dispatched_by(&self, session: &str) -> bool {
         self.dispatched && self.holder == session
@@ -54,6 +77,15 @@ impl InFlight {
     /// When the record expires without another tool call.
     pub(crate) fn expires_at(&self) -> Option<u64> {
         self.last_seen.map(|seen| seen.saturating_add(TIMEOUT_MS))
+    }
+
+    /// The wake to set at `now`: the time until the record expires, never more
+    /// than the timeout, and a second of margin (#569). A `lastSeen` in the
+    /// future, from a clock step, must not give a delay beyond what a timer
+    /// accepts. This changes neither expiry nor liveness.
+    pub(crate) fn wake_after_ms(&self, now: u64) -> Option<u64> {
+        let remaining = self.expires_at()?.saturating_sub(now).min(TIMEOUT_MS);
+        Some(remaining + 1_000)
     }
 
     pub(crate) fn waiting_packet(&self, packet: &mut Value) {
@@ -248,6 +280,11 @@ fn record_start_inner(
     Ok(())
 }
 
+/// The record as it is now, for a caller that classifies it with `phase`.
+pub(crate) fn snapshot(dir: &Path) -> Option<InFlight> {
+    read(dir)
+}
+
 pub(crate) fn in_flight(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
     read(dir).filter(|r| r.open == open && r.started_at.is_some() && !r.expired(now))
 }
@@ -368,6 +405,74 @@ mod tests {
         record_start_at(&dir, "holder", None, "subagent", expires + 3).unwrap();
         assert!(in_flight(&dir, 2, expires + 3).is_some());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn phase_splits_live_and_expired_at_one_instant() {
+        let dir = crate::testutil::temp_dir("dispatch-phase");
+        record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
+        let offered = snapshot(&dir).unwrap();
+        assert_eq!(offered.phase(2, 5), None, "an offer alone is not a start");
+        record_start_at(&dir, "holder", None, "subagent", 10).unwrap();
+        let record = snapshot(&dir).unwrap();
+        let expires = record.expires_at().unwrap();
+        assert_eq!(expires, 10 + TIMEOUT_MS);
+        assert_eq!(record.phase(2, 10), Some(Phase::Live));
+        assert_eq!(record.phase(2, expires - 1), Some(Phase::Live));
+        assert_eq!(record.phase(2, expires), Some(Phase::Expired));
+        assert_eq!(record.phase(2, expires + 1), Some(Phase::Expired));
+        for now in [0, 10, expires - 1, expires, expires + 1] {
+            let live = in_flight(&dir, 2, now).is_some();
+            let expired = stale(&dir, 2, now).is_some();
+            assert_eq!(record.phase(2, now) == Some(Phase::Live), live, "now {now}");
+            assert_eq!(
+                record.phase(2, now) == Some(Phase::Expired),
+                expired,
+                "now {now}"
+            );
+            assert!(!(live && expired), "now {now}");
+        }
+        assert_eq!(record.phase(3, 10), None, "another open step");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wake_delay_is_the_time_left_and_never_more_than_the_timeout() {
+        let day = 24 * 3_600_000;
+        let dir = crate::testutil::temp_dir("dispatch-wake");
+        record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
+        assert_eq!(snapshot(&dir).unwrap().wake_after_ms(5), None);
+        record_start_at(&dir, "holder", None, "subagent", 1_000).unwrap();
+        let record = snapshot(&dir).unwrap();
+        let expires = 1_000 + TIMEOUT_MS;
+        assert_eq!(record.wake_after_ms(1_000), Some(TIMEOUT_MS + 1_000));
+        assert_eq!(
+            record.wake_after_ms(1_000 + 5 * 60_000),
+            Some(5 * 60_000 + 1_000)
+        );
+        assert_eq!(record.wake_after_ms(expires - 1), Some(1 + 1_000));
+        assert_eq!(record.wake_after_ms(expires), Some(1_000));
+        assert_eq!(record.wake_after_ms(expires + day), Some(1_000));
+        // A clock that moved back: the record looks as if it is from the future.
+        assert_eq!(record.wake_after_ms(0), Some(TIMEOUT_MS + 1_000));
+        fs::remove_dir_all(dir).unwrap();
+
+        for (label, seen) in [("30 days", 30 * day), ("u64 maximum", u64::MAX)] {
+            let dir = crate::testutil::temp_dir("dispatch-wake-future");
+            record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
+            record_start_at(&dir, "holder", None, "subagent", seen).unwrap();
+            let record = snapshot(&dir).unwrap();
+            assert_eq!(record.last_seen, Some(seen), "{label}");
+            for now in [0, 1_000, seen / 2] {
+                assert_eq!(
+                    record.wake_after_ms(now),
+                    Some(TIMEOUT_MS + 1_000),
+                    "{label} {now}"
+                );
+                assert_eq!(record.phase(2, now), Some(Phase::Live), "{label} {now}");
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

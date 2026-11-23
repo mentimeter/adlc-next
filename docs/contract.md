@@ -3504,7 +3504,8 @@ What clears the saved refusal:
 
 These turns add no try:
 
-- scheduled wakes;
+- scheduled wakes, except one that finds the holder's own dispatch record expired (see the running planner or builder
+  rules below);
 - builder turns, even while the builder holds the run;
 - turns from sessions that do not hold the run.
 
@@ -3527,8 +3528,24 @@ Other rules:
 
 - Opening the handover adds no try.
 - A saved counted refusal that sees the checkout change keeps the turn silent, as in the saved-refusal rule above.
-- Scheduled wakes, builder turns, other sessions and eval runs never open it.
+- Scheduled wakes, builder turns, other sessions and eval runs never open it. The exception is a wake that finds the
+  holder's own dispatch record expired. It is handled as an unscheduled turn end.
 - `retry` starts a new nudge count.
+- When the holder's own dispatch record for the open step is expired in the one read of the record that this turn
+  uses, the question has different text. It is a short sentence about the step, a sentence saying that the planner or
+  builder for the step made no tool call for 10 minutes and may still be running, and the two choices on their own
+  lines. Every line is at most 120 characters. `retry` gives the agent 3 more reminders, and the next packet can offer
+  to dispatch that role again. `stop` ends the run, and the core does not stop a child that is still running. The
+  options are still `retry` and `stop`. Without such a record the question keeps its usual one-line text, unchanged.
+  The answer rules and the dispatch record stay the same.
+- A handover that a saved counted refusal opens at a turn end (§7.2, turn end with a saved refusal) keeps its usual
+  text. When the same condition holds, a note follows it. The note has short lines. It says that the child may still be
+  running, that a `retry` reply lets the next packet offer to dispatch that role again, and that a `stop` reply ends the
+  run but the core does not stop a child that is still running. The usual text of that handover can have long lines.
+- [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) pins both texts, in
+  `expired_wake_handover_tells_the_owner_the_child_may_still_be_running`,
+  `every_line_of_the_expired_spent_nudge_question_is_short` and
+  `a_counted_refusal_handover_warns_only_for_a_matching_expired_record`.
 
 A failed away take also stays silent once the step's nudges are spent. It opens no handover.
 
@@ -3565,9 +3582,20 @@ A planner or builder may be running that the holder dispatched for the open step
 runs:
 
 - the holder's turn end adds no try, spends no nudge and keeps the saved refusal;
-- the reply carries `wakeAfterMs` until the dispatch record expires, after 10 minutes without a child tool call.
+- the reply carries `wakeAfterMs` until the dispatch record expires, after 10 minutes without a child tool call. The
+  delay is the time left plus one second, and never more than the 10 minute timeout plus one second. A record that
+  claims a later time than now, after a clock change, gets that same upper delay. This changes neither when the
+  record expires nor whether the child counts as running.
 
-A scheduled wake after expiry nudges as an unscheduled turn end would.
+A child's tool call can refresh the record after the wake was set. A scheduled wake that finds the record still running
+stays silent: it adds no nudge, try, count or dispatch. If the run waits for the agent, and the record is the
+session's own for the open step, the reply carries a new `wakeAfterMs` for the refreshed expiry. Otherwise it carries
+none. The core classifies the record once, from one read and one clock reading, so a record is never both running and
+expired.
+
+A scheduled wake after expiry nudges as an unscheduled turn end would. An expired record does not prove that the child
+stopped, so that nudge, and each unscheduled nudge while the record stays expired, says the child may still be
+running. The core does not dispatch on its own. It never starts a second child from expiry.
 
 For the holder's `done`, a `not-ready` or refused step-check result adds no try for the first 10 in a row. The limit is
 `WAIT_LIMIT`, the same limit as for verifier waits below.
@@ -4610,10 +4638,11 @@ lists an idle event but never emits it.
 A reply can schedule a wake:
 
 - A `turn-ended` reply may include `wakeAfterMs`. It is the remaining wait for the earliest eligible planning
-  question.
+  question, or for the holder's running planner or builder record to expire (§7.2).
 - After that interval, the adapter calls `turn-ended` with `wake: true`. The adapter has no policy of its own.
-- A scheduled wake never falls through to ordinary step nudges. It never uses their budget. This holds after an
-  owner answer too.
+- A scheduled wake does not fall through to ordinary step nudges, and does not use their budget. This holds after an
+  owner answer too. One exception: a wake that finds the holder's own dispatch record expired nudges as an unscheduled
+  turn end would (§7.2, a running planner or builder).
 - When away mode is off, or the request is not relevant, the core keeps the normal silent or step-nudge behaviour.
   This holds with unreadable settings too.
 - Unreadable settings with a relevant planning question are reported as an away failure.
