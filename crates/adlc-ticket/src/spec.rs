@@ -294,14 +294,24 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
                 format!("Remove the empty section, or fill it in. {next}"),
             ));
         }
+        let mut has_parent = false;
         for (offset, line) in body.lines().enumerate() {
-            if !line.trim().is_empty() && changed_test_entry(line).is_none() {
-                errors.push(problem(
-                    Some(start + offset),
-                    "## Changed tests needs a test path and a reason.".into(),
-                    next.into(),
-                ));
+            if line.trim().is_empty() {
+                continue;
             }
+            if !line.starts_with([' ', '\t']) {
+                has_parent = changed_test_entry(line).is_some();
+                if has_parent {
+                    continue;
+                }
+            } else if has_parent && readability::list_marker(line.trim_start()) {
+                continue;
+            }
+            errors.push(problem(
+                Some(start + offset),
+                "## Changed tests needs a test path and a reason.".into(),
+                next.into(),
+            ));
         }
     }
     if let Some(body) = spec.section(Section::OutsideStates) {
@@ -498,6 +508,7 @@ impl Spec {
                 if was_fenced || fence.is_some() {
                     return None;
                 }
+                let line = line.strip_prefix("- ").unwrap_or(line);
                 let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
                 let number = number.parse().ok()?;
                 let command = command.trim().strip_prefix('`')?.strip_suffix('`')?;
@@ -533,11 +544,11 @@ impl Spec {
                 problems.push(problem(
                     Some(outcome.line),
                     format!(
-                        "Done-when line {} (`{}`) needs exactly one check.",
-                        outcome.number, outcome.text
+                        "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`.",
+                        outcome.number, outcome.text, outcome.number
                     ),
                     format!(
-                        "Add Check {}: `<command>` once under ### Checks in the Appendix, then call done.",
+                        "Add or keep exactly one Check {}: `<command>` under ### Checks in the Appendix, then call done.",
                         outcome.number
                     ),
                 ));
