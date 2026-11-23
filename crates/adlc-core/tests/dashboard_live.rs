@@ -311,7 +311,7 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
     let selected: Vec<_> = drawn
         .lines()
         .skip(first)
-        .take_while(|l| l.starts_with("\x1b[7m"))
+        .take(3)
         .map(|l| visible(l).0)
         .collect();
     assert_eq!(selected.len(), 3, "{drawn}");
@@ -322,22 +322,20 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
     for line in &selected[1..] {
         assert!(!line.contains("topic/12") && !line.contains('%'), "{drawn}");
         assert!(
-            line.trim_start()
-                .trim_start_matches("- ")
-                .starts_with(|c: char| c.is_alphanumeric()),
+            line.starts_with("  ") && line.trim_start().starts_with(|c: char| c.is_alphanumeric()),
             "{drawn}"
         );
     }
     assert!(
-        selected[1].starts_with("- Request 12 with words"),
+        selected[1].starts_with("  Request 12 with words"),
         "{drawn}"
     );
     // Every visible row is whole: its first line, then its two request lines.
     for (i, line) in shown.iter().enumerate() {
-        let part =
-            line.starts_with("- ") || (line.starts_with("  ") && line.contains("wrap over lines"));
+        let part = line.starts_with("  Request")
+            || (line.starts_with("  ") && line.contains("wrap over lines"));
         if line.contains("topic/") {
-            assert!(shown[i + 1].starts_with("- Request"), "{drawn}");
+            assert!(shown[i + 1].starts_with("  Request"), "{drawn}");
             assert!(
                 shown[i + 2].starts_with("  ") && !shown[i + 2].contains("topic/"),
                 "{drawn}"
@@ -373,13 +371,16 @@ fn a_selected_wrapped_request_keeps_all_its_lines_on_screen() {
             .iter()
             .position(|line| line.starts_with("\x1b[7m"))
             .unwrap();
-        let selected: Vec<_> = lines[first..]
-            .iter()
-            .take_while(|line| line.starts_with("\x1b[7m"))
-            .collect();
         // A tall row shows the lines that fit beside its group title, header
         // and the two control lines, and ends with the shortening mark.
         let room = height - 5;
+        let selected: Vec<_> = lines[first..].iter().take(1 + room.min(8)).collect();
+        assert!(
+            selected[1..]
+                .iter()
+                .all(|line| { line.starts_with("  ") && !line.contains("\x1b[7m") }),
+            "{height}: {drawn}"
+        );
         assert_eq!(selected.len(), 1 + room.min(8), "{height}: {drawn}");
         assert!(visible(selected[0]).0.contains("topic/12"), "{drawn}");
         let last = visible(selected.last().unwrap()).0;
@@ -420,7 +421,7 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
         .lines()
         .find(|line| line.starts_with("\x1b[7m"))
         .unwrap();
-    assert!(selected.starts_with("\x1b[7m> *"), "{screen:?}");
+    assert!(selected.starts_with("\x1b[7m>\x1b[27m *"), "{screen:?}");
     assert!(selected.contains("feature/selected"), "{screen:?}");
     let footer: Vec<_> = screen.rsplit("\r\n").take(2).collect();
     assert!(footer[0].starts_with("9 runs"), "{screen:?}");
@@ -431,7 +432,10 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
     let occupied: usize = screen
         .split("\r\n")
         .map(|line| {
-            let plain = line.replace("\x1b[7m", "").replace("\x1b[0m", "");
+            let plain = line
+                .replace("\x1b[7m", "")
+                .replace("\x1b[27m", "")
+                .replace("\x1b[0m", "");
             adlc_core::dashboard::width::display_width(&plain)
                 .max(1)
                 .div_ceil(cols)
@@ -441,7 +445,10 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
     assert!(adlc_core::dashboard::width::display_width(waiting) > cols);
     assert!(
         adlc_core::dashboard::width::display_width(
-            &selected.replace("\x1b[7m", "").replace("\x1b[0m", "")
+            &selected
+                .replace("\x1b[7m", "")
+                .replace("\x1b[27m", "")
+                .replace("\x1b[0m", "")
         ) > cols
     );
 }
@@ -545,7 +552,7 @@ fn selected_row_is_drawn_on_small_screens_across_groups() {
         let mut view = View::new(snapshot(rows.clone()), true);
         for selected in 1..=5 {
             let screen = view.draw(100, height, style);
-            let highlighted = screen.lines().find(|line| line.starts_with("\x1b[7m"));
+            let highlighted = screen.lines().find(|line| line.contains("\x1b[7m"));
             assert!(
                 highlighted.is_some_and(|line| line.contains(&format!("topic/{selected}"))),
                 "height {height}, row {selected}: {screen:?}"
@@ -577,7 +584,7 @@ fn selection_is_highlighted_when_number_or_state_columns_are_dropped() {
 }
 
 #[test]
-fn selected_row_stays_highlighted_after_a_coloured_cell() {
+fn selected_caret_does_not_highlight_a_coloured_cell() {
     let mut selected = row(1, State::Working);
     selected.session.gone = Some(true);
     let mut view = View::new(snapshot(vec![selected]), false);
@@ -588,10 +595,9 @@ fn selected_row_stays_highlighted_after_a_coloured_cell() {
             .lines()
             .find(|line| line.starts_with("\x1b[7m"))
             .unwrap();
-        assert!(
-            line.contains("\x1b[31msession gone\x1b[0m\x1b[7m"),
-            "{line:?}"
-        );
+        assert!(line.starts_with("\x1b[7m>\x1b[27m"), "{line:?}");
+        assert!(line.contains("\x1b[31msession gone\x1b[0m"), "{line:?}");
+        assert_eq!(line.matches("\x1b[7m").count(), 1, "{line:?}");
     }
 }
 
@@ -603,10 +609,27 @@ fn an_oversized_branch_does_not_scroll_the_selection_off_screen() {
     let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
     let screen = view.draw(20, 2, style);
     assert!(
-        screen.lines().any(|line| line.starts_with("\x1b[7m#1 ")),
+        screen
+            .lines()
+            .any(|line| line.starts_with("\x1b[7m>\x1b[27m #1 ")),
         "{screen:?}"
     );
     assert!(screen.lines().count() <= 2);
+}
+
+#[test]
+fn tiny_oversized_row_keeps_the_caret_and_number_when_they_fit() {
+    let mut selected = row(12, State::Working);
+    selected.branch = Some("topic/".to_owned() + &"long-".repeat(20));
+    let mut view = View::new(snapshot(vec![selected]), false);
+    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
+    for cols in 3..=5 {
+        let screen = view.draw(cols, 1, style);
+        assert!(screen.contains("\x1b[7m>\x1b[27m12"), "{cols}: {screen:?}");
+    }
+    view.handle(Key::Right);
+    let screen = view.draw(3, 1, style);
+    assert!(screen.contains("\x1b[7mv\x1b[27m12"), "{screen:?}");
 }
 
 #[test]
@@ -1427,7 +1450,7 @@ fn expand_keys_decode_right_and_left_arrows() {
 fn row_marks_show_whether_a_row_is_expanded() {
     let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7m> *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m>\x1b[27m *"), "{screen:?}");
     let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
     assert!(
         header.contains("Session") && !header.contains("Request"),
@@ -1435,17 +1458,62 @@ fn row_marks_show_whether_a_row_is_expanded() {
     );
     view.handle(Key::Right);
     let screen = view.draw(120, 20, plain_style());
-    assert!(screen.contains("\x1b[7mv *"), "{screen:?}");
+    assert!(screen.contains("\x1b[7mv\x1b[27m *"), "{screen:?}");
 
     let emoji = Style {
         emoji: true,
         ..plain_style()
     };
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▾ ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▾\x1b[27m ⚙️"), "{screen:?}");
     view.handle(Key::Left);
     let screen = view.draw(120, 20, emoji);
-    assert!(screen.contains("\x1b[7m▸ ⚙️"), "{screen:?}");
+    assert!(screen.contains("\x1b[7m▸\x1b[27m ⚙️"), "{screen:?}");
+}
+
+#[test]
+fn selection_highlights_only_the_caret_for_collapsed_and_expanded_rows() {
+    for emoji in [false, true] {
+        let style = Style {
+            emoji,
+            ..plain_style()
+        };
+        let mut view = View::new(
+            snapshot(vec![row(1, State::Working), row(2, State::Working)]),
+            false,
+        );
+        for (expanded, mark) in [
+            (false, if emoji { '▸' } else { '>' }),
+            (true, if emoji { '▾' } else { 'v' }),
+        ] {
+            if expanded {
+                view.handle(Key::Right);
+            }
+            let screen = view.draw(120, 20, style);
+            let lines: Vec<_> = screen.split("\r\n").collect();
+            let selected = lines
+                .iter()
+                .position(|line| line.contains("topic/1"))
+                .unwrap();
+            assert!(
+                lines[selected].starts_with(&format!("\x1b[7m{mark}\x1b[27m ")),
+                "{screen:?}"
+            );
+            assert_eq!(screen.matches("\x1b[7m").count(), 1, "{screen:?}");
+            assert!(
+                !lines
+                    .iter()
+                    .find(|line| line.contains("topic/2"))
+                    .unwrap()
+                    .contains("\x1b[7m"),
+                "{screen:?}"
+            );
+            if expanded {
+                assert!(lines[selected + 1].contains("Request 1"), "{screen:?}");
+                assert!(!lines[selected + 1].contains("\x1b[7m"), "{screen:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -1532,7 +1600,7 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
     let lines: Vec<_> = screen.split("\r\n").collect();
     let start = lines.iter().position(|l| l.contains("topic/1")).unwrap();
     assert!(
-        lines[start + 1].starts_with("\x1b[7m- Fix the thing in /tmp/a b/file.md"),
+        lines[start + 1].starts_with("  Fix the thing in /tmp/a b/file.md"),
         "{screen:?}"
     );
     let joined: String = lines[start + 1..]
@@ -1558,6 +1626,20 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         screen.contains("\x1b]8;;https://example.test/a/very"),
         "{screen:?}"
     );
+    let emoji = Style {
+        emoji: true,
+        ..style
+    };
+    let screen = view.draw(60, 20, emoji);
+    assert!(
+        screen.contains("\n  Fix the thing in /tmp/a b/file.md"),
+        "{screen:?}"
+    );
+    assert!(
+        screen.contains("\n  ◦ \x1b]8;;file:///work/tree%20with%20space"),
+        "{screen:?}"
+    );
+    assert!(!screen.contains("\n• "), "{screen:?}");
 
     // A run without a folder has no folder bullet.
     let mut view = View::new(
@@ -1569,7 +1651,7 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
     );
     view.handle(Key::Right);
     let screen = view.draw(60, 20, plain_style());
-    assert!(screen.contains("- Request 1"), "{screen:?}");
+    assert!(screen.contains("  Request 1"), "{screen:?}");
     assert!(!screen.contains("  - "), "{screen:?}");
 }
 

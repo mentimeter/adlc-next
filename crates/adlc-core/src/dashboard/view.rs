@@ -542,9 +542,9 @@ impl View {
         let header = lines.get(1).map(|line| line.text.clone());
         let is_header = |line: &Line| Some(&line.text) == header.as_ref();
         let budget = height.saturating_sub(controls);
-        let selected_line = lines
-            .iter()
-            .position(|line| line.text.starts_with("\x1b[7m"));
+        let selected_line = lines.iter().position(|line| {
+            line.part == 0 && line.row.is_some_and(|row| table.rows[row].selected)
+        });
         let heading = try_heading
             && selected_line.is_none_or(|index| {
                 let waiting = |line: &Line| line.row.is_some_and(|row| table.rows[row].waiting);
@@ -565,12 +565,8 @@ impl View {
         }
         let budget = budget.saturating_sub(if heading { 2 } else { 0 });
         if let Some(index) = selected_line {
-            // A wrapped request gives the selected row more highlighted lines.
-            let end = index
-                + lines[index + 1..]
-                    .iter()
-                    .take_while(|line| line.text.starts_with("\x1b[7m"))
-                    .count();
+            // Keep the selected row's expanded content with its first line.
+            let end = index + table.rows[lines[index].row.expect("selected row")].lines - 1;
             let row_height: usize = lines[index..=end]
                 .iter()
                 .map(|line| line_height(&line.text, cols))
@@ -628,11 +624,29 @@ impl View {
             // not present a clipped branch as a usable branch name.
             let summary = format!("#{} row too wide; use --once", row.n);
             let mark = if style.emoji { '…' } else { '~' };
+            let expanded = self.is_expanded(row);
+            let caret = match (expanded, style.emoji) {
+                (false, true) => '▸',
+                (true, true) => '▾',
+                (false, false) => '>',
+                (true, false) => 'v',
+            };
+            let number = row.n.to_string();
+            let text = if cols == 0 {
+                String::new()
+            } else if cols < number.len() + 4 {
+                format!(
+                    "\x1b[7m{caret}\x1b[27m{}",
+                    width::cut_end_with(&number, cols - 1, mark)
+                )
+            } else {
+                format!(
+                    "\x1b[7m{caret}\x1b[27m {}",
+                    width::cut_end_with(&width::clean(&summary), cols - 2, mark)
+                )
+            };
             lines.push(Line {
-                text: format!(
-                    "\x1b[7m{}\x1b[0m",
-                    width::cut_end_with(&width::clean(&summary), cols, mark)
-                ),
+                text,
                 row: None,
                 part: 0,
             });

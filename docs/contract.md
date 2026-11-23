@@ -2315,9 +2315,10 @@ it scrolls, waiting runs stay at the top when space permits.
   of two rows or fewer shows only the question.
 
 **Expanded rows.** Each live row takes one line and starts with a mark: `▸` when collapsed, `▾` when expanded. In
-ASCII mode the marks are `>` and `v`.
+ASCII mode the marks are `>` and `v`. Only the selected row's mark is highlighted. The rest of the row and its
+expanded content keep their normal styling.
 
-- An expanded row shows two bullets below its line. The first holds the full request, wrapped to the screen width.
+- An expanded row shows the full request below its line, indented without a bullet and wrapped to the screen width.
   URLs in it follow the rules for Request in table output.
 - A nested bullet below the request holds the full path of the run's folder. On a capable Unix terminal, it is an
   OSC 8 hyperlink to a `file://` URL of that path. A run without a folder has no path bullet.

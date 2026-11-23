@@ -199,23 +199,11 @@ fn file_url(path: &Path) -> Option<String> {
     Some(url)
 }
 
-/// The lines below an expanded live row: a bullet with the full request, then a
-/// nested bullet with the run's folder. Together they take at most `max_lines`
-/// lines, except that a URL is never cut short.
+/// The lines below an expanded live row: the indented request, then a nested
+/// bullet with the run's folder. Together they take at most `max_lines` lines,
+/// except that a URL is never cut short.
 fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec<String> {
-    let (bullet, nested) = if style.emoji {
-        ('•', '◦')
-    } else {
-        ('-', '-')
-    };
-    let indent = |level: usize, first: bool, mark: char| {
-        let pad = " ".repeat(2 * level);
-        if first {
-            format!("{pad}{mark} ")
-        } else {
-            format!("{pad}  ")
-        }
-    };
+    let nested = if style.emoji { '◦' } else { '-' };
     let folder = row.folder.as_deref().map(|folder| {
         let text = width::clean(&folder.to_string_lossy());
         let room = cols.saturating_sub(4).max(1);
@@ -228,7 +216,11 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec
                     Some(target) => format!("\x1b]8;;{target}\x1b\\{part}\x1b]8;;\x1b\\"),
                     None => part,
                 };
-                format!("{}{text}", indent(1, i == 0, nested))
+                if i == 0 {
+                    format!("  {nested} {text}")
+                } else {
+                    format!("    {text}")
+                }
             })
             .collect::<Vec<_>>()
     });
@@ -241,14 +233,7 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec
     );
     let mut lines: Vec<String> = request
         .iter()
-        .enumerate()
-        .map(|(i, pieces)| {
-            format!(
-                "{}{}",
-                indent(0, i == 0, bullet),
-                request_text(pieces, style)
-            )
-        })
+        .map(|pieces| format!("  {}", request_text(pieces, style)))
         .collect();
     lines.extend(folder.into_iter().flatten());
     lines
@@ -439,6 +424,7 @@ pub(crate) struct SelectedRow {
     pub lines: usize,
     pub digits: Option<usize>,
     pub waiting: bool,
+    pub selected: bool,
 }
 
 pub(crate) struct SelectedTable {
@@ -761,12 +747,15 @@ fn table_inner(
             if line.is_empty() {
                 continue;
             }
+            let highlighted = selected
+                .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
             if let Some(options) = &mut live_options {
                 options.rows.push(SelectedRow {
                     offset: output.len(),
                     lines: 0,
                     digits: percentage(row).map(|percent| percent.to_string().len()),
                     waiting: row.state == State::Waiting,
+                    selected: highlighted,
                 });
             }
             // Link the URL parts of the first line after fields() has measured it.
@@ -801,22 +790,20 @@ fn table_inner(
             if let Some(row) = live_options.as_mut().and_then(|o| o.rows.last_mut()) {
                 row.lines = 1 + more.len();
             }
-            let highlighted = selected
-                .is_some_and(|(path, run)| row.common_dir.as_path() == path && row.run == run);
-            for line in std::iter::once(line).chain(more) {
-                if highlighted {
-                    output.push_str("\x1b[7m");
-                }
+            for (part, line) in std::iter::once(line).chain(more).enumerate() {
                 if dim {
                     output.push_str("\x1b[2m");
                 }
-                if highlighted {
-                    // Cell colours reset styling; restore the row highlight after each reset.
-                    output.push_str(&line.replace("\x1b[0m", "\x1b[0m\x1b[7m"));
+                if highlighted && part == 0 {
+                    let mark_end = line.chars().next().map_or(0, char::len_utf8);
+                    output.push_str("\x1b[7m");
+                    output.push_str(&line[..mark_end]);
+                    output.push_str("\x1b[27m");
+                    output.push_str(&line[mark_end..]);
                 } else {
                     output.push_str(&line);
                 }
-                if dim || highlighted {
+                if dim {
                     output.push_str("\x1b[0m");
                 }
                 output.push('\n');
