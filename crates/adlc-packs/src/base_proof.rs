@@ -205,7 +205,7 @@ fn run_in_tree(
 ) -> Result<(RunResult, Option<String>), PackError> {
     let limits = steps::limits(ctx, step, id)?;
     let target = tree.cargo_target()?;
-    let ran = command::run_with_env(
+    let (ran, first_stderr_line) = command::run_with_env(
         &tree.path(),
         command,
         None,
@@ -240,7 +240,7 @@ fn run_in_tree(
             exit: ran.exit,
             reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail),
         },
-        ran.first_stderr_line,
+        first_stderr_line,
     ))
 }
 

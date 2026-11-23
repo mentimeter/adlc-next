@@ -42,7 +42,6 @@ pub enum Exit {
 pub struct Ran {
     pub exit: Exit,
     pub tail: String,
-    pub(crate) first_stderr_line: Option<String>,
     pub took: Duration,
 }
 impl Ran {
@@ -192,7 +191,7 @@ fn run_command(
     files: Option<&[String]>,
     limits: &Limits,
 ) -> Result<Ran, PackError> {
-    run_with_env(top, command, files, limits, &[], &[])
+    run_with_env(top, command, files, limits, &[], &[]).map(|(ran, _)| ran)
 }
 
 pub(crate) fn run_with_env(
@@ -202,7 +201,7 @@ pub(crate) fn run_with_env(
     limits: &Limits,
     env: &[(&str, &std::ffi::OsStr)],
     remove_env: &[&str],
-) -> Result<Ran, PackError> {
+) -> Result<(Ran, Option<String>), PackError> {
     let mut started = false;
     let result = execute(top, command, files, limits, env, remove_env, &mut started);
     if let Err(error) = &result {
@@ -224,7 +223,7 @@ fn execute(
     env: &[(&str, &std::ffi::OsStr)],
     remove_env: &[&str],
     did_start: &mut bool,
-) -> Result<Ran, PackError> {
+) -> Result<(Ran, Option<String>), PackError> {
     let parsed = parse(command)?;
     let program = Lookup::from_env(top).find(command).map_err(unavailable)?;
     let mut words = parsed.into_iter().peekable();
@@ -391,10 +390,5 @@ fn execute(
         .map(str::to_owned);
     let took = started.elapsed();
     record.took = Some(took);
-    Ok(Ran {
-        exit,
-        tail,
-        first_stderr_line,
-        took,
-    })
+    Ok((Ran { exit, tail, took }, first_stderr_line))
 }
