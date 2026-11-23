@@ -1474,12 +1474,21 @@ fn answer_uses_reply_when_text_is_missing() {
     for _ in 0..3 {
         model.one(Call::send("done"));
     }
+    for text in [Value::Null, json!(["retry"])] {
+        let invalid = model.one(Call::send_with(
+            "answer",
+            json!({ "question": "handover-stub-one", "text": text, "reply": "retry" }),
+        ));
+        assert_refusal(&invalid, "bad-request");
+    }
     let answer = model.one(Call::send_with(
         "answer",
         json!({ "question": "handover-stub-one", "reply": "retry" }),
     ));
     assert_eq!(answer["ok"], true, "{answer}");
-    let path = model.repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
     let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(state["answers"][0]["text"], "retry", "{state}");
 }

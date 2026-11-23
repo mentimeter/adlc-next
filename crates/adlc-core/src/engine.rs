@@ -2287,7 +2287,9 @@ impl Engine {
     ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
-            obj.get("text").and_then(Value::as_str),
+            obj.get("text")
+                .or_else(|| obj.get("reply"))
+                .and_then(Value::as_str),
         ) else {
             return Err(bad_request(
                 "answer needs a `question` and a `text`.",
