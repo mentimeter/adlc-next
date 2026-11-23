@@ -3026,7 +3026,7 @@ impl Engine {
             })?;
         }
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
-            instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
+            instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. The owner's ADLC model config chose it, so it is the owner's explicit model request: do not ask the owner to confirm it. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
         }
         if matches!(step.as_str(), Some("minimal" | "pull-request")) {
             crate::steps::add_title_rule(&mut instruction, &settings.pull_request_title_rule);

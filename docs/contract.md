@@ -3291,6 +3291,8 @@ value in run state.
 
 - The agent passes `model`, `agent`, `effort` and `brief` to the harness's subagent tool as given.
 - Each packet with a non-null `dispatch.model` instructs the agent to pass it exactly as given.
+- The model config chose `dispatch.model`, so it counts as the owner's explicit model request. The agent does not ask
+  the owner to confirm it.
 - The agent never searches the model list. It never substitutes another model or variant, even when a search does
   not show the model.
 - If the harness refuses that model, the agent calls `next` and relays the refusal.
