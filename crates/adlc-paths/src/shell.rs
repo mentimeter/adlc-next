@@ -2220,8 +2220,8 @@ pub fn names_setting_only_as_data(command: &str) -> bool {
         })
 }
 
-/// Planning may inspect files, but may not execute code from the plan folder
-/// through git, assignments or a runner. Writes and redirects still go through targets.
+/// Planning may inspect files, but not use assignments or a runner.
+/// Git reads and redirects still pass the normal target checks.
 pub(crate) fn read_only_programs(command: &str) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
@@ -2237,8 +2237,57 @@ pub(crate) fn read_only_programs(command: &str) -> bool {
         let Ok(name) = program_name(first) else {
             return false;
         };
-        READ_ONLY.contains(&name)
+        READ_ONLY.contains(&name) || (name == "git" && planning_git_read(words))
     })
+}
+
+fn planning_git_read(words: &[Word]) -> bool {
+    if words.iter().any(|word| word.literal().is_err()) {
+        return false;
+    }
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        match word.text.as_str() {
+            "-P" | "--no-pager" | "--no-optional-locks" => i += 1,
+            "-C" if words
+                .get(i + 1)
+                .is_some_and(|dir| matches!(dir.text.as_str(), "" | ".")) =>
+            {
+                i += 2;
+            }
+            _ => break,
+        }
+    }
+    let args = &words[i..];
+    let Some(sub) = args.first().map(|word| word.text.as_str()) else {
+        return false;
+    };
+    if !(GIT_READ_ONLY.contains(&sub)
+        || (sub == "branch" && args.len() == 2 && args[1].text == "--show-current")
+        || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
+    {
+        return false;
+    }
+    for word in &args[1..] {
+        let text = word.text.as_str();
+        if text == "--" {
+            break;
+        }
+        if let Some(option) = text.strip_prefix("--") {
+            let name = option.split('=').next().unwrap_or(option);
+            if !name.is_empty()
+                && (["ext-diff", "textconv", "help"]
+                    .iter()
+                    .any(|full| full.starts_with(name))
+                    || (sub == "grep" && "open-files-in-pager".starts_with(name)))
+            {
+                return false;
+            }
+        } else if sub == "grep" && text.starts_with('-') && text.contains('O') {
+            return false;
+        }
+    }
+    true
 }
 
 /// Planning alone may stage and commit literal pathspecs. Keep this separate
@@ -7113,9 +7162,12 @@ fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err(format!("git {sub} with an output file"));
         }
         Ok(Vec::new())
-    } else if sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current" {
-        Ok(Vec::new())
-    } else if sub == "worktree" && rest.first().is_some_and(|word| word.literal() == Ok("list")) {
+    } else if (sub == "branch" && rest.len() == 1 && rest[0].literal()? == "--show-current")
+        || (sub == "worktree"
+            && rest
+                .first()
+                .is_some_and(|word| word.literal() == Ok("list")))
+    {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)

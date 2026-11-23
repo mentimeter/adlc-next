@@ -4989,7 +4989,10 @@ In a linked worktree, `minimal` is broad and keeps the broad rule.
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
 commit forms are the exception.
 
-- No git. Git can run configured helpers even for inspection. So read tools replace git inspection in these steps.
+- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
+  is read-only too. Git can run configured helpers even for inspection, so this is not a sandbox.
+- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
+- Git arguments must be literal. Options that explicitly run a pager or diff helper are denied.
 - No leading `NAME=value` assignments.
 - The working directory must resolve to the repository root.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.

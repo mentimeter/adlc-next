@@ -371,7 +371,7 @@ pub(crate) fn decide_guarded(
                 SCOPED_COMMIT_NEXT.into(),
             );
         }
-        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without git or environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
+        return deny(format!("Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.", ctx.step), "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
     }
     let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
     let access = crate::tools::classify_for_step(&ctx.harness, tool, args, pull_request);

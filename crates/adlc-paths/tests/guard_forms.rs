@@ -113,6 +113,15 @@ fn read_only_git_passes_every_step() {
             "git worktree list --verbose",
             "git worktree list --expire=now",
             "git -C . --no-pager worktree list",
+            "git status --short",
+            "git diff",
+            "git log --oneline -5",
+            "git show HEAD",
+            "git blame -- src/lib.rs",
+            "git grep pattern",
+            "git ls-files",
+            "git rev-parse --show-toplevel",
+            "git branch --show-current",
             "git for-each-ref refs/heads/",
             "git show-ref",
         ] {
@@ -133,10 +142,37 @@ fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
             "git worktree lock other",
             "git worktree unlock other",
             "git worktree repair other",
+            "git -C . worktree add other",
+            "git -C . worktree prune",
             "git worktree",
             "git worktree $ACTION",
             "git worktree list > src/output",
             "git worktree list; git worktree prune",
+        ] {
+            assert!(
+                matches!(run(&ctx, command), Decision::Deny { .. }),
+                "{step}: {command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn planning_git_reads_keep_program_and_directory_guards() {
+    for step in ["questions", "plan-approval"] {
+        let ctx = context(step);
+        for command in [
+            "HOME=. git status",
+            "git -c core.pager=helper status",
+            "git -C .adlc/changes/T-x status",
+            "git grep -Ohelper pattern",
+            "git grep -nOhelper pattern",
+            "git grep --open-files-in-pager=helper pattern",
+            "git grep --open-files=helper pattern",
+            "git worktree list --help",
+            "git diff --ext-diff",
+            "git log --textconv",
+            "git grep $OPTIONS pattern",
         ] {
             assert!(
                 matches!(run(&ctx, command), Decision::Deny { .. }),
