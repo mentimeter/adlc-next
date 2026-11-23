@@ -198,9 +198,9 @@ fn save_base_proof(
 pub(crate) fn base_proof_step() -> Step {
     Step {
         id: "base-proof",
-        instruction: "The core now runs your tests on the base commit, without your changes, and then with the branch's tests. Call done.",
+        instruction: "The core checks the committed existing work. When test proof is needed, it runs the base commit alone and with the branch's tests. Call done.",
         may_write: steps::may_write_test_first(),
-        why: "Existing work needs proof against its merge-base, not a claim that tests were written first.",
+        why: "Existing work is checked against its merge-base, without claiming tests were written first.",
         check: base_proof,
         dispatch: None,
     }
@@ -493,7 +493,36 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
             intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
         });
     }
-    run(&pack)
+    if matches!(step, "base-proof" | "build" | "static-checks" | "mutation") {
+        let frozen_config = match frozen_config_proof(ctx, &pack) {
+            Ok(found) => found,
+            Err(outcome) => return outcome,
+        };
+        if step == "base-proof" || frozen_config {
+            pack.config_only_no_test = match config_only_eligible(ctx, &mut pack) {
+                Ok(eligible) => eligible,
+                Err(outcome) => return outcome,
+            };
+            if frozen_config && !pack.config_only_no_test {
+                return Outcome::NotReady {
+                    message: "The config-only base proof no longer matches the approved plan and committed change.".into(),
+                    next: "Restore the approved plan and config-only change, or ask the owner to start a new run.".into(),
+                };
+            }
+        }
+    }
+    let result = run(&pack);
+    if pack.config_only_no_test {
+        match config_only_eligible(ctx, &mut pack) {
+            Ok(true) => {}
+            Ok(false) => return Outcome::NotReady {
+                message: "The config-only proof's approval or committed change moved during the check.".into(),
+                next: "Restore the approved plan and config-only change, or ask the owner to start a new run.".into(),
+            },
+            Err(outcome) => return outcome,
+        }
+    }
+    result
 }
 
 fn pack_outcome(verdict: Verdict) -> Outcome {
@@ -556,12 +585,304 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         run_dir: ctx.state_dir,
         deadline: std::time::Instant::now() + steps::STEP_BUDGET,
         tests_required: false,
+        config_only_no_test: false,
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
         existing_work: None,
     }
 }
+/// Static checks rerun build's tests only when the build tree has moved.
+pub(crate) fn config_only_static_without_test(ctx: &CheckCtx, tree: &str) -> Result<bool, Outcome> {
+    let mut pack = pack_context(ctx);
+    statement_state(ctx, &mut pack)?;
+    Ok(pack.built_tree.as_deref() == Some(tree) && frozen_config_proof(ctx, &pack)?)
+}
+
+// Read the evidence named by the immutable passing statement, not base-proof.json.
+fn frozen_config_proof(ctx: &CheckCtx, pack: &Ctx) -> Result<bool, Outcome> {
+    if pack.frozen_at.is_none() {
+        return Ok(false);
+    }
+    let failure = || Outcome::NotReady {
+        message: "Cannot verify the frozen base-proof evidence.".into(),
+        next: "Restore the original evidence ref, then call done.".into(),
+    };
+    let entries = adlc_evidence::read_chain(ctx.top, ctx.run).map_err(|_| failure())?;
+    for (_, bytes) in entries.iter().rev() {
+        let statement: adlc_evidence::Statement =
+            serde_json::from_slice(bytes).map_err(|_| failure())?;
+        if statement.predicate.step != "base-proof"
+            || statement.predicate.result != adlc_evidence::StepResult::Pass
+        {
+            continue;
+        }
+        if statement
+            .subject
+            .first()
+            .map(|subject| subject.digest.git_commit.as_str())
+            != pack.frozen_at.as_deref()
+        {
+            return Err(failure());
+        }
+        let Some(entry) = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|e| e.name == "base-proof")
+        else {
+            // Fixed lifecycle fixtures do not record structured evidence. An
+            // existing-work run must independently verify its frozen proof.
+            let state =
+                crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|_| failure())?;
+            return if state.existing_work.is_some() {
+                legacy_frozen_proof(ctx, pack).map(|()| false)
+            } else {
+                Ok(false)
+            };
+        };
+        let hex = entry
+            .digest
+            .strip_prefix("sha256:")
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(failure)?;
+        let reference = format!(
+            "refs/adlc/evidence/{}/{}:sha256/{hex}",
+            adlc_evidence::shard(ctx.run),
+            ctx.run
+        );
+        let Some(data) = read_git(ctx.top, &["cat-file", "blob", &reference]) else {
+            return legacy_frozen_proof(ctx, pack).map(|()| false);
+        };
+        if adlc_evidence::sha256(&data) != entry.digest {
+            return Err(failure());
+        }
+        let proof: serde_json::Value = serde_json::from_slice(&data).map_err(|_| failure())?;
+        if proof["schema"] != "adlc.base-proof/1" {
+            return Err(failure());
+        }
+        if proof["kind"] == "config-only-no-test" {
+            if proof["head"].as_str() != pack.frozen_at.as_deref()
+                || proof["base"].as_str() != pack.frozen_base.as_deref()
+                || proof["testPathCount"] != 0
+                || proof["testPaths"] != serde_json::json!([])
+                || !proof["command"].is_null()
+                || !proof["runA"].is_null()
+                || !proof["runB"].is_null()
+                || !proof["runC"].is_null()
+            {
+                return Err(failure());
+            }
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    Ok(false)
+}
+
+// A missing raw evidence blob must not break older runs. The passing statement,
+// checked signals, immutable test objects and sealed freeze remain authoritative.
+// Never use this fallback for a test-required proof without a live changed test.
+fn legacy_frozen_proof(ctx: &CheckCtx, pack: &Ctx) -> Result<(), Outcome> {
+    let failure = || Outcome::NotReady {
+        message: "Cannot verify the frozen base-proof evidence.".into(),
+        next: "Restore the original evidence ref and frozen state, then call done.".into(),
+    };
+    let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|_| failure())?;
+    if state.existing_work.is_none() || state.signal_base.is_none() {
+        return Err(failure());
+    }
+    let required =
+        crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir).map_err(|_| failure())?;
+    let base = pack.frozen_base.as_deref().ok_or_else(failure)?;
+    let commit = pack.frozen_at.as_deref().ok_or_else(failure)?;
+    let mut checked = pack_context(ctx);
+    checked.tests_required = required;
+    checked.frozen_at = Some(commit.into());
+    checked.frozen_base = Some(base.into());
+    steps::verify_frozen(&checked).map_err(|_| failure())?;
+    let ticket = adlc_ticket::ticket::load(
+        &ctx.top
+            .join(format!(".adlc/changes/{}/ticket.json", ctx.run)),
+        ctx.run,
+    )
+    .map_err(|_| failure())?;
+    if required || ticket["tests"]["required"] != false {
+        let diff = adlc_signals::diff_between(ctx.top, base, commit).map_err(|_| failure())?;
+        let packs = adlc_packs::manifest::builtin().map_err(|_| failure())?;
+        if !diff.files.iter().any(|file| {
+            file.status != adlc_signals::Status::Deleted
+                && packs.iter().any(|pack| pack.is_test(&file.path))
+        }) {
+            return Err(failure());
+        }
+    }
+    Ok(())
+}
+
+fn read_git(top: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = adlc_evidence::git_read_command(top).ok()?;
+    let out = adlc_evidence::git_output(command.args(args), &[]).ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome> {
+    let mut failed = None;
+    let work = {
+        let mut checked = || -> Option<steps::ExistingWork> {
+            if ctx.eval.is_some() || !pack.tests_required {
+                return None;
+            }
+            // Most runs do not opt in. Avoid Git and chain reads for those plans.
+            let spec_path = format!(".adlc/changes/{}/spec.md", ctx.run);
+            let text = std::fs::read_to_string(ctx.top.join(&spec_path)).ok()?;
+            adlc_ticket::spec::parse(&text)
+                .ok()?
+                .config_no_test_reason()?;
+            let signals = crate::signals::load(ctx.state_dir).ok()??;
+            let behavior = signals
+                .signals
+                .contains(adlc_signals::SignalId::BehaviorChange)
+                || adlc_evidence::chain_signals(ctx.top, ctx.run)
+                    .ok()?
+                    .iter()
+                    .any(|id| id == "behavior-change");
+            if !behavior {
+                return None;
+            }
+            let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).ok()?;
+            if state.eval {
+                return None;
+            }
+            crate::signals::check_existing_work_ticket(ctx.top, ctx.state_dir, &state).ok()?;
+            adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir).ok()?;
+            let work = state.existing_work.as_ref()?;
+            let base = crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).ok()??;
+            if work["base"].as_str()? != base {
+                return None;
+            }
+            let head = work["head"].as_str()?;
+            let current = adlc_evidence::subject(ctx.top, "HEAD", None)
+                .ok()?
+                .git_commit;
+            let proof_head = pack.frozen_at.as_deref().unwrap_or(&current);
+            let ancestor = |a: &str, b: &str| {
+                read_git(ctx.top, &["merge-base", "--is-ancestor", a, b]).is_some()
+            };
+            if !ancestor(&base, head)
+                || !ancestor(head, proof_head)
+                || !ancestor(proof_head, &current)
+            {
+                return None;
+            }
+            for tree in [head, proof_head, current.as_str()] {
+                let config_only =
+                    match adlc_signals::config_only_between(ctx.top, &base, tree, ctx.run) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            failed = Some(Outcome::NotReady {
+                                message: format!(
+                                    "Cannot read the committed config-only change: {error}."
+                                ),
+                                next: "Restore the base and head objects, then call done.".into(),
+                            });
+                            return None;
+                        }
+                    };
+                if !config_only {
+                    return None;
+                }
+            }
+            // The proof is an ancestor of current, so this also checks every
+            // intermediate proof snapshot, including merged side branches.
+            let metadata_only = match adlc_packs::base_proof::only_run_metadata_between(
+                ctx.top, ctx.run, head, &current,
+            ) {
+                Ok(value) => value,
+                Err(error) => {
+                    failed = Some(Outcome::NotReady {
+                        message: error.message,
+                        next: error.next,
+                    });
+                    return None;
+                }
+            };
+            if !metadata_only {
+                return None;
+            }
+            let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
+            let spec_path = format!(".adlc/changes/{}/spec.md", ctx.run);
+            for path in [&ticket_path, &spec_path] {
+                adlc_packs::freeze::verify_committed_metadata(ctx.top, &current, path, true)
+                    .ok()?;
+            }
+            let plan = crate::planning::checked_plan(ctx.top, ctx.run).ok()?;
+            plan.spec.config_no_test_reason()?;
+            let current_digest =
+                adlc_ticket::approval::covered_ticket(&plan.spec, &plan.ticket).hash();
+            let proof_spec = read_git(
+                ctx.top,
+                &["cat-file", "blob", &format!("{proof_head}:{spec_path}")],
+            )?;
+            let proof_spec =
+                adlc_ticket::spec::parse(std::str::from_utf8(&proof_spec).ok()?).ok()?;
+            proof_spec.config_no_test_reason()?;
+            let proof_digest =
+                adlc_ticket::approval::covered_ticket(&proof_spec, &plan.ticket).hash();
+            let entries = adlc_evidence::read_chain(ctx.top, ctx.run).ok()?;
+            let person_approved = |digest: &str, before_proof: bool| -> Option<bool> {
+                if !crate::planning::has_approval_for_digest(ctx.top, ctx.run, None, digest).ok()? {
+                    return Some(false);
+                }
+                let signer = crate::signing::load_for_approval(ctx.top).ok()?.signer;
+                let mut last = None;
+                for (commit, bytes) in &entries {
+                    let statement: adlc_evidence::Statement = serde_json::from_slice(bytes).ok()?;
+                    if before_proof
+                        && statement.predicate.step == "base-proof"
+                        && statement.predicate.result == adlc_evidence::StepResult::Pass
+                    {
+                        break;
+                    }
+                    if statement.predicate.step == "plan-approval" {
+                        last = Some((commit, statement));
+                    }
+                }
+                let Some((commit, statement)) = last else {
+                    return Some(false);
+                };
+                Some(
+                    !statement.predicate.eval
+                        && statement.predicate.result == adlc_evidence::StepResult::Pass
+                        && matches!(statement.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
+                        && adlc_evidence::actor(ctx.top, commit).ok()? == "person"
+                        && (matches!(signer, adlc_evidence::Signer::Unsigned)
+                            || adlc_evidence::signature_shaped(ctx.top, commit).ok()?),
+                )
+            };
+            if !person_approved(&current_digest, false)?
+                || !person_approved(&proof_digest, pack.frozen_at.is_some())?
+            {
+                return None;
+            }
+            Some(steps::ExistingWork {
+                head: head.into(),
+                intent_source: work["intent"]["source"].as_str()?.into(),
+            })
+        };
+        checked()
+    };
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    if let Some(work) = work {
+        pack.existing_work = Some(work);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Outcome> {
     let failure = |error: adlc_evidence::Error| Outcome::NotReady {
         message: error.message,

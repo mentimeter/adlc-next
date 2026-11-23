@@ -60,6 +60,106 @@ fn invalid_decision_section_suggests_changed_tests() {
 }
 
 #[test]
+fn config_no_test_reason_requires_one_explicit_behavior_choice() {
+    let text = fixture("good");
+    let with = |body: &str| {
+        text.replace(
+            "- Rows export as plain text.",
+            &format!("- Rows export as plain text.\n{body}"),
+        )
+    };
+    for (body, expected) in [
+        (
+            "- No new test: Existing checks cover the configuration.",
+            Some("Existing checks cover the configuration."),
+        ),
+        (
+            "- No new test:  Existing checks cover it.  ",
+            Some("Existing checks cover it."),
+        ),
+        (
+            "- No new test:\tExisting checks cover it.",
+            Some("Existing checks cover it."),
+        ),
+        ("- No new test:", None),
+        ("- No new test:   ", None),
+        ("- No new test:No space", None),
+        ("- No new test: One.\n- No new test: Two.", None),
+        ("- No new test: One.\n- No new test:", None),
+        ("- No new test: One.\n  - No new test: Two.", None),
+        ("- No new test: One.\n* No new test: Two.", None),
+        ("- No new test: Covered.\n  But not in CI.", None),
+        ("- No new test: Covered.\nBut not in CI.", None),
+        (
+            "- No new test: Covered.\n- Another choice.",
+            Some("Covered."),
+        ),
+        ("- No new tests: Not an entry.", None),
+        ("  - No new test: Nested item.", None),
+        ("> - No new test: Quoted item.", None),
+        ("```md\n- No new test: An example.\n```", None),
+        (
+            "~~~\n- No new test: An example.\n~~~\n- No new test: Covered.",
+            Some("Covered."),
+        ),
+        (
+            "- No new test: Covered.\n```\n- No new test: An example.\n```",
+            Some("Covered."),
+        ),
+        ("<!--\n- No new test: Hidden.\n-->", None),
+        ("<div>\n- No new test: Not a list.\n</div>", None),
+        ("- No new test: <!-- hidden -->", None),
+    ] {
+        let plan = with(body);
+        assert_eq!(
+            spec::parse(&plan).unwrap().config_no_test_reason(),
+            expected,
+            "{body:?}"
+        );
+    }
+    let crlf = with("- No new test: Covered.").replace('\n', "\r\n");
+    assert_eq!(
+        spec::parse(&crlf).unwrap().config_no_test_reason(),
+        Some("Covered.")
+    );
+    assert_eq!(spec::parse(&text).unwrap().config_no_test_reason(), None);
+    let without_choices = text.replace("## Behavior choices\n- Rows export as plain text.\n\n", "");
+    assert_eq!(
+        spec::parse(&without_choices)
+            .unwrap()
+            .config_no_test_reason(),
+        None
+    );
+    let elsewhere = text
+        .replace(
+            "Remote storage.",
+            "Remote storage.\n- No new test: Wrong section.",
+        )
+        .replace(
+            "One test per outcome.",
+            "One test per outcome.\n- No new test: Not approved.",
+        );
+    assert_eq!(
+        spec::parse(&elsewhere).unwrap().config_no_test_reason(),
+        None
+    );
+
+    let plan = with("- No new test: Existing checks cover it.");
+    let parsed = spec::parse(&plan).unwrap();
+    let covered = adlc_ticket::approval::covered(&parsed, &[]);
+    assert!(
+        covered
+            .text()
+            .contains("- No new test: Existing checks cover it.")
+    );
+    let changed = spec::parse(&plan.replace("Existing checks", "Other checks")).unwrap();
+    assert_ne!(
+        covered.hash(),
+        adlc_ticket::approval::covered(&changed, &[]).hash()
+    );
+}
+
+#[test]
 fn changed_tests_requires_a_covered_path_and_reason() {
     let text = fixture("good");
     let plan =

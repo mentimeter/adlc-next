@@ -229,6 +229,92 @@ fn run_ab(
     Ok((a, b, kind))
 }
 
+/// The original existing work must not acquire new non-metadata work after its head.
+pub fn only_run_metadata_between(
+    top: &std::path::Path,
+    run: &str,
+    base: &str,
+    head: &str,
+) -> Result<bool, PackError> {
+    let base = tree::resolve(top, base)?;
+    let head = tree::resolve(top, head)?;
+    let read = |args: &[&str]| -> Result<std::process::Output, PackError> {
+        adlc_evidence::git_output(
+            adlc_evidence::git_read_command(top)
+                .map_err(|e| error(e.message))?
+                .args(args),
+            &[],
+        )
+        .map_err(|e| error(format!("Cannot read existing-work history: {e}.")))
+    };
+    let ancestor = read(&["merge-base", "--is-ancestor", &base, &head])?;
+    if !ancestor.status.success() {
+        if ancestor.status.code() == Some(1) {
+            return Ok(false);
+        }
+        return Err(error("Cannot check existing-work history."));
+    }
+    let history = read(&["rev-list", "--parents", &format!("{base}..{head}")])?;
+    if !history.status.success() {
+        return Err(error("Cannot read existing-work history."));
+    }
+    let history = std::str::from_utf8(&history.stdout)
+        .map_err(|e| error(format!("Invalid existing-work history: {e}.")))?;
+    let prefix = format!(".adlc/changes/{run}/");
+    for line in history.lines() {
+        let mut ids = line.split_whitespace();
+        let commit = ids
+            .next()
+            .ok_or_else(|| error("Invalid existing-work history."))?;
+        let parents: Vec<_> = ids.collect();
+        let Some(&first_parent) = parents.first() else {
+            return Ok(false);
+        };
+        let valid =
+            |id: &str| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit());
+        if !valid(commit) || !parents.iter().all(|parent| valid(parent)) {
+            return Err(error("Invalid existing-work commit in history."));
+        }
+        // A merge can put the recorded branch on either side. Compare it with
+        // a parent that contains the recorded head, if there is one. Each side
+        // commit is checked separately against its own parent below.
+        let mut parent = first_parent;
+        if parents.len() > 1 {
+            for candidate in parents {
+                let ancestor = read(&["merge-base", "--is-ancestor", &base, candidate])?;
+                if ancestor.status.success() {
+                    parent = candidate;
+                    break;
+                }
+                if ancestor.status.code() != Some(1) {
+                    return Err(error("Cannot check existing-work merge history."));
+                }
+            }
+        }
+        let diff = adlc_signals::diff_between(top, parent, commit).map_err(|e| {
+            error(format!(
+                "Cannot read paths after the existing-work head: {e}."
+            ))
+        })?;
+        if diff.files.iter().any(|file| {
+            file.binary
+                || file.mode_changed
+                || file.symlink_changed
+                || matches!(
+                    file.status,
+                    adlc_signals::Status::ModeOnly | adlc_signals::Status::Renamed { .. }
+                )
+                || !file
+                    .path
+                    .strip_prefix(&prefix)
+                    .is_some_and(adlc_evidence::run_data::listed)
+        }) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The core supplies its checked merge-base and the same frozen context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
@@ -275,6 +361,20 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     } else {
         None
     };
+    if head_run.is_none()
+        && ctx.tests_required
+        && ctx.config_only_no_test
+        && let Some(work) = &ctx.existing_work
+        && adlc_signals::config_only_between(ctx.top, &proof.base, &work.head, ctx.run)
+            .map_err(|e| error(format!("Cannot check existing config changes: {e}.")))?
+        && adlc_signals::config_only_between(ctx.top, &proof.base, &proof.head, ctx.run)
+            .map_err(|e| error(format!("Cannot check current config changes: {e}.")))?
+        && only_run_metadata_between(ctx.top, ctx.run, &work.head, &proof.head)?
+    {
+        steps::freeze_config_only(ctx, &proof.head)?;
+        proof.kind = "config-only-no-test";
+        return Ok(proof);
+    }
     if head_run.is_none() && !ctx.tests_required && ticket["tests"]["required"] == false {
         steps::freeze_without_tests(ctx, &ticket)?;
         return Ok(proof);

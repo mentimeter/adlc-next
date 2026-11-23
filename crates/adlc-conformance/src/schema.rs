@@ -352,6 +352,16 @@ pub const SPECS: &[Spec] = &[
         check: existing_work::intent,
     },
     Spec {
+        file: "existing-work/config-only.jsonl",
+        id_prefix: "config-only.",
+        fields: &[
+            req("run", Ty::Str),
+            req("files", Ty::List),
+            req("expect", Ty::Bool),
+        ],
+        check: existing_work::config_only,
+    },
+    Spec {
         file: "existing-work/base-proof.jsonl",
         id_prefix: "proof.",
         fields: &[

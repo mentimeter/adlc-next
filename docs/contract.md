@@ -731,7 +731,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
-| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
+| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
@@ -916,7 +916,19 @@ Static checks, lint, test scopes and mutation measure from `B`, not from the sta
 `base-proof` runs only on `done`. Its tests are the changed paths in `B..HEAD` that match the packs' `testFiles`. These
 include deleted and renamed-away paths.
 
-A behavior change needs at least one changed test that still exists at HEAD. Both the core and the gate check this.
+A behavior change needs at least one changed test that still exists at HEAD, except for the config-only case below. Both
+the core and the gate check this.
+
+A config-only existing-work run may proceed without a new test when the owner approves a nonblank reason in the
+`## Behavior choices` section, written as `- No new test: <reason>`. The committed change must contain only supported
+config paths and this run's own recognized data files. The supported config paths are `.adlc/config.json`, `.gitignore`,
+`.prettierignore`, `biome.json` and `biome.jsonc` at the repository root. Each changed file must be a regular,
+non-executable file in each tree where it exists. After the recorded head and through certification, only this run's
+recognized data files may change; extra requested work does not qualify.
+
+The core and gate check the committed changes independently; a change to source code or a test does not qualify. This
+exception does not remove the behavior-change signal, mutation, review or other required steps. It makes no claim that a
+test failed on the base.
 
 The core exports raw base objects through an isolated git folder. That folder shares only the object store. The export
 follows these rules:
@@ -925,8 +937,8 @@ follows these rules:
 - LFS objects stay pointers.
 - Submodules stay empty folders.
 
-The selected test command comes from the current config and the scope of the whole diff (§11.1). It runs without a
-shell in the temporary tree.
+When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
+(§11.1). It runs without a shell in the temporary tree.
 
 - **Run A** uses the base alone.
 - **Run B** uses a fresh base export. It overlays the committed regular test files from HEAD, including deletions. Only
@@ -980,6 +992,7 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
+| The config-only exception applies | Neither run executes | `config-only-no-test`; freeze ticket and config, with no test claim |
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
@@ -5774,8 +5787,8 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 - The core rebuilds it from the verified frozen config and the changed files, not from a saved choice.
 - The core gives a notice naming the step and the command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
-- The `static-checks` statement records the scope for its final checked tree. This holds also when it reruns build
-  after the tree changes.
+- The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
+  tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
 - Post-review full builds and their static checks have no `test-scope` entry.
 
 #### Replaced check evidence
@@ -5804,10 +5817,11 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `testPathCount` | The number of test paths |
 | `runA`, `runB` | Command exit codes, or null when not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
-| `kind` | `test-report`, `no-test-report` or `no-tests-required` |
+| `kind` | `test-report`, `no-test-report`, `no-tests-required` or `config-only-no-test` |
 
 - Raw command output is not in this JSON.
-- The statement records a selected `test-scope` entry and notice by the same rule as `test-first`.
+- The statement records a selected `test-scope` entry and notice by the same rule as `test-first`, except for
+  `config-only-no-test`, where no test command ran.
 
 `base-proof` and `certificate` statements also carry matching `existing-work` evidence. It is the ticket's
 `existingWork` object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. In a run for
@@ -6374,6 +6388,7 @@ The gate trusts the signed proof result. It does not execute the tests. It check
 - the recorded base and head against history and patch id.
 - the approval digest.
 - the frozen tests, config and ticket.
+- for a config-only exception, the person's approval, the committed change paths and the signed proof evidence (§6).
 
 Rebase rules:
 
@@ -6408,7 +6423,8 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For `runner`, the owner line is `Owner: the person who ran it (<reason>).`
 - The intent line can instead name the commit messages or the owner's answer. With source `request`, the line is
   `Intent: from the request.`
-- The tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
+- For `config-only-no-test`, the tests line says the owner approved no new test and no base test proof was made.
+- For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
 [Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
 ## 11. Packs

@@ -18,6 +18,20 @@ pub trait GitRead {
         run(view, &["update-ref", &reference, &sha], &[])?;
         Ok(())
     }
+    fn evidence(&self, view: &Path, id: &str) -> Result<(), Error> {
+        let reference = evidence_ref(id);
+        let sha = resolve(self.repo(), &reference).map_err(|_| {
+            error(
+                "Missing base-proof evidence ref; publish the run's evidence and retry.",
+                "Publish the run's evidence ref, then retry verify.",
+            )
+        })?;
+        run(view, &["update-ref", &reference, &sha], &[])?;
+        Ok(())
+    }
+}
+fn evidence_ref(id: &str) -> String {
+    format!("refs/adlc/evidence/{}/{id}", adlc_evidence::shard(id))
 }
 pub struct SafeGit(pub PathBuf);
 impl GitRead for SafeGit {
@@ -311,6 +325,14 @@ impl GitRead for FetchingGit {
         &self.top
     }
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
+        self.fetch_reference(view, id, false)
+    }
+    fn evidence(&self, view: &Path, id: &str) -> Result<(), Error> {
+        self.fetch_reference(view, id, true)
+    }
+}
+impl FetchingGit {
+    fn fetch_reference(&self, view: &Path, id: &str, evidence: bool) -> Result<(), Error> {
         if !self
             .remote
             .bytes()
@@ -327,7 +349,14 @@ impl GitRead for FetchingGit {
         // Offline/local repositories can already hold the required cert ref.
         let url = match configured {
             Ok(url) => url,
-            Err(_) => return SafeGit(self.top.clone()).certificate(view, id),
+            Err(_) => {
+                let local = SafeGit(self.top.clone());
+                return if evidence {
+                    local.evidence(view, id)
+                } else {
+                    local.certificate(view, id)
+                };
+            }
         };
         let url = url
             .strip_prefix("git@github.com:")
@@ -350,7 +379,11 @@ impl GitRead for FetchingGit {
                 "Set the certificate remote to an https://github.com/ URL, then retry verify.",
             ));
         }
-        let reference = format!("refs/adlc/cert/{id}");
+        let reference = if evidence {
+            evidence_ref(id)
+        } else {
+            format!("refs/adlc/cert/{id}")
+        };
         let mut cmd = fetch_command(view, &url, &reference, self.token.as_deref())?;
         let out = cmd
             .stdin(Stdio::null())
@@ -545,6 +578,30 @@ mod tests {
             e.next,
             "Fetch the base, head and certificate objects, fix the trusted base settings, then retry verify."
         );
+    }
+
+    #[test]
+    fn evidence_fetch_uses_the_run_evidence_ref() {
+        let repo = repo::Repo::new();
+        let run = "T-00000000000000000000000000";
+        let reference = evidence_ref(run);
+        let cmd = fetch_command(
+            &repo.0,
+            "https://github.com/example/synthetic.git",
+            &reference,
+            None,
+        )
+        .unwrap();
+        let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(args.ends_with(&[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            "https://github.com/example/synthetic.git",
+            &format!("+{reference}:{reference}"),
+        ]));
     }
 
     #[test]

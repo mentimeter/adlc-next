@@ -116,7 +116,7 @@ The core still checks the diff, and new signals can add steps.
 | `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec or is marked as no change. |
 | `plan-approval` | Shows the plan to the owner. | The owner's signature covers the exact plan text. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
-| `base-proof` | Writes tests for existing work. | The tests fail on the base branch and pass on the work. Then the core freezes them. |
+| `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code. | The tests and every check pass. The frozen tests are unchanged. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
 | `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |

@@ -35,7 +35,7 @@ pub struct ExistingCommit {
 }
 
 impl ExistingWork {
-    pub(crate) fn text(&self) -> String {
+    pub(crate) fn text(&self, config_only_no_test: bool) -> String {
         let mut text = format!(
             "Existing work: {} commits on base {}, up to {}.\n",
             self.commit_count,
@@ -51,7 +51,12 @@ impl ExistingWork {
                 self.commit_count - self.commits.len()
             ));
         }
-        text.push_str(&format!("{}\nIntent: from {}.\nTests were not written first. The core proved them against the base (base-proof).\n", self.owner, self.intent));
+        text.push_str(&format!("{}\nIntent: from {}.\n", self.owner, self.intent));
+        if config_only_no_test {
+            text.push_str("No new test was required for this approved config-only change; no base-test proof was made.\n");
+        } else {
+            text.push_str("Tests were not written first. The core proved them against the base (base-proof).\n");
+        }
         text
     }
 }

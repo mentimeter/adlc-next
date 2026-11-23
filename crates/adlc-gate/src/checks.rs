@@ -27,8 +27,10 @@ pub(crate) struct Checked {
     pub findings: Vec<String>,
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
+    pub config_only_no_test: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check(
     view: &git::View,
     id: &str,
@@ -37,6 +39,7 @@ pub(crate) fn check(
     host: &dyn HostVerifier,
     diff: &adlc_signals::Diff,
     secret: &Secret,
+    reader: &dyn git::GitRead,
 ) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
@@ -247,6 +250,8 @@ pub(crate) fn check(
     let change_context = adlc_evidence::Change { base, run: id };
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
+    let mut approved_config_reason = false;
+    let mut proof_subject = None;
     for statement in latest.values() {
         let changes: Vec<_> = statement
             .subject
@@ -294,21 +299,24 @@ pub(crate) fn check(
             ));
             continue;
         };
-        if matches!(
-            statement.predicate.step.as_str(),
-            "test-first" | "base-proof"
-        ) && statement.predicate.result == StepResult::Pass
-        {
-            frozen(
-                top,
-                change_context,
-                &subject,
-                head,
-                &statement.predicate.step,
-                signals.contains(SignalId::BehaviorChange),
-                &mut findings,
-                secret,
-            )?;
+        if statement.predicate.result == StepResult::Pass {
+            match statement.predicate.step.as_str() {
+                "test-first" => {
+                    frozen(
+                        top,
+                        change_context,
+                        &subject,
+                        head,
+                        "test-first",
+                        signals.contains(SignalId::BehaviorChange),
+                        false,
+                        &mut findings,
+                        secret,
+                    )?;
+                }
+                "base-proof" => proof_subject = Some((subject, *statement)),
+                _ => {}
+            }
         }
         if statement.predicate.step == "plan-approval"
             && statement.predicate.result == StepResult::Pass
@@ -351,6 +359,19 @@ pub(crate) fn check(
                 );
             } else {
                 express_approved = express_signed;
+                if existing
+                    && spec
+                        .config_no_test_reason()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+                    && let Some((_, entry)) = statements
+                        .iter()
+                        .zip(&report.signatures.commits)
+                        .rfind(|(s, _)| s.predicate.step == "plan-approval")
+                    && entry.outcome == adlc_evidence::Outcome::Certified
+                    && adlc_evidence::actor(top, &entry.sha)? == "person"
+                {
+                    approved_config_reason = true;
+                }
             }
         }
     }
@@ -359,10 +380,63 @@ pub(crate) fn check(
     } else {
         None
     };
+    let mut config_only_no_test = false;
+    if let Some((subject, proof_statement)) = proof_subject {
+        let mut frozen_subject = subject;
+        let mut config_only = false;
+        if approved_config_reason
+            && signals.contains(SignalId::BehaviorChange)
+            && let Some(work) = &summary
+            && let Some(plan) = preceding_approval_digest(&statements)
+            && statements
+                .iter()
+                .zip(&report.signatures.commits)
+                .rfind(|(s, _)| s.predicate.step == "base-proof")
+                .is_some_and(|(_, entry)| entry.outcome == adlc_evidence::Outcome::Certified)
+            && let [change] = proof_statement.subject.as_slice()
+            && let Some(anchor) = matching_subject_with_plan(
+                top,
+                change_context,
+                head,
+                &change.digest,
+                false,
+                Some(&format!(".adlc/changes/{id}/ticket.json")),
+                Some(plan),
+            )?
+            && approved_config_at_proof(
+                top,
+                change_context,
+                head,
+                &anchor,
+                &statements,
+                &report.signatures.commits,
+            )?
+            && config_only_exemption(top, base, head, &anchor, &work.head, id)?
+        {
+            if config_proof_evidence(reader, top, id, ticket, proof_statement) {
+                config_only = true;
+                frozen_subject = anchor;
+            } else {
+                findings.push("Missing or invalid base-proof evidence for the config-only exemption; restore and publish the run's original evidence ref, then retry verify.".into());
+            }
+        }
+        config_only_no_test = frozen(
+            top,
+            change_context,
+            &frozen_subject,
+            head,
+            "base-proof",
+            signals.contains(SignalId::BehaviorChange),
+            config_only,
+            &mut findings,
+            secret,
+        )?;
+    }
     Ok(Checked {
         findings,
         existing_work: summary,
         express_approved,
+        config_only_no_test,
     })
 }
 
@@ -374,9 +448,28 @@ pub(crate) fn matching_subject(
     allow_base: bool,
     frozen_ticket: Option<&str>,
 ) -> Result<Option<String>, Error> {
+    matching_subject_with_plan(top, change, head, digest, allow_base, frozen_ticket, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn matching_subject_with_plan(
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    digest: &adlc_evidence::Digest,
+    allow_base: bool,
+    frozen_ticket: Option<&str>,
+    approved_plan: Option<&str>,
+) -> Result<Option<String>, Error> {
     let base = change.base;
     // Resolve before invoking merge-base so a subject can never become an option.
     let recorded = git::resolve(top, &digest.git_commit).ok();
+    if let Some(plan) = approved_plan
+        && let Some(original) = recorded.as_deref()
+        && !config_plan_at(top, change.run, original, plan)?
+    {
+        return Ok(None);
+    }
     if let Some(subject) = recorded.as_deref()
         && git::is_ancestor(top, subject, head)?
     {
@@ -386,9 +479,17 @@ pub(crate) fn matching_subject(
             return Ok(None);
         }
         let actual = adlc_evidence::subject(top, subject, Some(change))?;
-        return Ok((actual.git_tree == digest.git_tree
-            && (digest.patch_id.is_none() || actual.patch_id == digest.patch_id))
-            .then(|| subject.into()));
+        if actual.git_tree != digest.git_tree
+            || (digest.patch_id.is_some() && actual.patch_id != digest.patch_id)
+        {
+            return Ok(None);
+        }
+        if let Some(plan) = approved_plan
+            && !config_plan_at(top, change.run, subject, plan)?
+        {
+            return Ok(None);
+        }
+        return Ok(Some(subject.into()));
     }
     // Rebase changes commit and tree ids. When old objects remain, also require
     // their whitespace-exact diff; a pruned subject has only the signed stable id.
@@ -427,10 +528,249 @@ pub(crate) fn matching_subject(
                     continue;
                 }
             }
+            if let Some(plan) = approved_plan
+                && !config_plan_at(top, change.run, candidate, plan)?
+            {
+                continue;
+            }
             return Ok(Some(candidate.into()));
         }
     }
     Ok(None)
+}
+
+fn config_plan_at(top: &Path, run: &str, commit: &str, digest: &str) -> Result<bool, Error> {
+    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/spec.md"))? else {
+        return Ok(false);
+    };
+    let Some(spec) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| adlc_ticket::spec::parse(s).ok())
+    else {
+        return Ok(false);
+    };
+    if spec.config_no_test_reason().is_none() {
+        return Ok(false);
+    }
+    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/ticket.json"))? else {
+        return Ok(false);
+    };
+    let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, run) else {
+        return Ok(false);
+    };
+    Ok(adlc_ticket::approval::covered_ticket(&spec, &ticket).hash() == digest)
+}
+
+fn preceding_approval_digest(statements: &[Statement]) -> Option<&str> {
+    let proof = statements
+        .iter()
+        .rposition(|s| s.predicate.step == "base-proof")?;
+    let approval = statements[..proof]
+        .iter()
+        .rfind(|s| s.predicate.step == "plan-approval")?;
+    if approval.predicate.result != StepResult::Pass {
+        return None;
+    }
+    let [entry] = approval.predicate.evidence.as_slice() else {
+        return None;
+    };
+    (entry.name == "approved-plan").then_some(entry.digest.as_str())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConfigProofEvidence {
+    schema: String,
+    base: String,
+    head: String,
+    command: Value,
+    scope: Value,
+    test_paths: Vec<Value>,
+    test_path_count: u64,
+    run_a: Value,
+    run_b: Value,
+    run_c: Value,
+    kind: String,
+}
+
+// The signed statement binds the evidence bytes, not the mutable evidence ref.
+fn config_proof_evidence(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    ticket: &Value,
+    proof: &Statement,
+) -> bool {
+    let check = || -> Option<()> {
+        let refs: Vec<_> = proof
+            .predicate
+            .evidence
+            .iter()
+            .filter(|e| e.name == "base-proof")
+            .collect();
+        let [reference] = refs.as_slice() else {
+            return None;
+        };
+        let hex = reference.digest.strip_prefix("sha256:")?;
+        if hex.len() != 64
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return None;
+        }
+        reader.evidence(top, run).ok()?;
+        let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
+        let commit = git::resolve(top, &evidence_ref).ok()?;
+        let path = format!("sha256/{hex}");
+        let entry = git::run(top, &["ls-tree", "-z", &commit, "--", &path], &[]).ok()?;
+        if !entry.starts_with(b"100644 blob ") {
+            return None;
+        }
+        let oid = git::text(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{commit}:{path}"),
+            ],
+        )
+        .ok()?;
+        let size: usize = git::text(top, &["cat-file", "-s", &oid])
+            .ok()?
+            .parse()
+            .ok()?;
+        if size > 64 * 1024 {
+            return None;
+        }
+        let bytes = git::file(top, &commit, &path).ok()??;
+        if adlc_evidence::sha256(&bytes) != reference.digest {
+            return None;
+        }
+        let data: ConfigProofEvidence = serde_json::from_slice(&bytes).ok()?;
+        let [subject] = proof.subject.as_slice() else {
+            return None;
+        };
+        if data.schema != "adlc.base-proof/1"
+            || data.kind != "config-only-no-test"
+            || ticket["existingWork"]["base"].as_str() != Some(data.base.as_str())
+            || data.head != subject.digest.git_commit
+            || !data.command.is_null()
+            || !data.scope.is_null()
+            || !data.test_paths.is_empty()
+            || data.test_path_count != 0
+            || !data.run_a.is_null()
+            || !data.run_b.is_null()
+            || !data.run_c.is_null()
+        {
+            return None;
+        }
+        Some(())
+    };
+    check().is_some()
+}
+
+// The current approval cannot authorize a reason added after the proof. Read
+// the proof's plan and require the last preceding approval to cover it.
+fn approved_config_at_proof(
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    proof: &str,
+    statements: &[Statement],
+    signatures: &[adlc_evidence::SignatureEntry],
+) -> Result<bool, Error> {
+    let Some(proof_index) = statements
+        .iter()
+        .rposition(|s| s.predicate.step == "base-proof")
+    else {
+        return Ok(false);
+    };
+    let Some((approval, entry)) = statements[..proof_index]
+        .iter()
+        .zip(&signatures[..proof_index])
+        .rfind(|(s, _)| s.predicate.step == "plan-approval")
+    else {
+        return Ok(false);
+    };
+    if approval.predicate.result != StepResult::Pass
+        || entry.outcome != adlc_evidence::Outcome::Certified
+        || adlc_evidence::actor(top, &entry.sha)? != "person"
+    {
+        return Ok(false);
+    }
+    let changes: Vec<_> = approval
+        .subject
+        .iter()
+        .filter(|s| s.name == "change")
+        .collect();
+    let [subject] = changes.as_slice() else {
+        return Ok(false);
+    };
+    let Some(approval_subject) = matching_subject(top, change, head, &subject.digest, true, None)?
+    else {
+        return Ok(false);
+    };
+    if !git::is_ancestor(top, &approval_subject, proof)? {
+        return Ok(false);
+    }
+    let path = format!(".adlc/changes/{}/spec.md", change.run);
+    let Some(bytes) = git::file(top, proof, &path)? else {
+        return Ok(false);
+    };
+    let Some(spec) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|s| adlc_ticket::spec::parse(s).ok())
+    else {
+        return Ok(false);
+    };
+    if spec.config_no_test_reason().is_none() {
+        return Ok(false);
+    }
+    let path = format!(".adlc/changes/{}/ticket.json", change.run);
+    let Some(bytes) = git::file(top, proof, &path)? else {
+        return Ok(false);
+    };
+    let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, change.run) else {
+        return Ok(false);
+    };
+    let digest = adlc_ticket::approval::covered_ticket(&spec, &ticket).hash();
+    Ok(approval.predicate.evidence
+        == [adlc_evidence::EvidenceRef {
+            name: "approved-plan".into(),
+            digest,
+        }])
+}
+
+// Evaluate only committed objects, not the pack's base-proof evidence or the
+// ticket's test setting.
+fn config_only_exemption(
+    top: &Path,
+    base: &str,
+    head: &str,
+    proof: &str,
+    recorded: &str,
+    run: &str,
+) -> Result<bool, Error> {
+    let merge = git::text(top, &["merge-base", base, head])?;
+    let config_only = |to| {
+        adlc_signals::config_only_between(top, &merge, to, run).map_err(|_| {
+            error(
+                "Cannot read config-only diff objects; fetch base, head and proof history.",
+                git::HISTORY_NEXT,
+            )
+        })
+    };
+    if !config_only(recorded)? || !config_only(proof)? || !config_only(head)? {
+        return Ok(false);
+    }
+    // Recompute from the committed history. No pack evidence is used here.
+    let only_metadata = |end| {
+        adlc_packs::base_proof::only_run_metadata_between(top, run, recorded, end)
+            .map_err(|e| error(e.message, e.next))
+    };
+    Ok(only_metadata(proof)? && only_metadata(head)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -441,9 +781,10 @@ fn frozen(
     head: &str,
     step: &str,
     tests_required: bool,
+    config_only: bool,
     findings: &mut Vec<String>,
     secret: &Secret,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let merge = git::text(top, &["merge-base", change.base, first])?;
     let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
         error(
@@ -459,12 +800,13 @@ fn frozen(
         .filter(|f| globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)))
         .map(|f| f.path.clone())
         .collect();
-    if (step == "test-first" || tests_required)
+    let needs_test = (step == "test-first" || tests_required)
         && !diff
             .files
             .iter()
-            .any(|f| f.status != Status::Deleted && paths.contains(&f.path))
-    {
+            .any(|f| f.status != Status::Deleted && paths.contains(&f.path));
+    let skipped = step == "base-proof" && needs_test && config_only;
+    if needs_test && !skipped {
         findings.push(format!(
             "No changed frozen test at {step}; write the failing test and restart the run."
         ));
@@ -479,7 +821,7 @@ fn frozen(
             crate::report::name(&secret.scrub(&path))
         ));
     }
-    Ok(())
+    Ok(skipped)
 }
 
 #[cfg(test)]
@@ -534,6 +876,7 @@ mod tests {
             &Host,
             &adlc_signals::Diff::default(),
             &Secret::new(String::new()),
+            &git::SafeGit(repo.0.clone()),
         ) {
             Err(error) => error,
             Ok(_) => panic!("invalid statement was accepted"),

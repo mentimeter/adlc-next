@@ -68,6 +68,7 @@ impl Scenario {
             run_dir: &self.state,
             deadline: Instant::now() + steps::STEP_BUDGET,
             tests_required: true,
+            config_only_no_test: false,
             frozen_base: Some(self.base.clone()),
             frozen_at: last("test-first")
                 .map(|statement| statement.subject[0].digest.git_commit.clone()),

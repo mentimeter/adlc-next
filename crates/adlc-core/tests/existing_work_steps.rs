@@ -160,6 +160,225 @@ fn red_base_is_refused_not_counted_as_proof() {
 }
 
 #[test]
+fn approved_config_only_existing_work_reaches_build_without_test_proof() {
+    if fixture::isolated("approved_config_only_existing_work_reaches_build_without_test_proof") {
+        return;
+    }
+    let run = Run::open_config_only(true);
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert!(
+        !reply["notice"].to_string().contains("scoped test command"),
+        "{reply}"
+    );
+    assert!(
+        adlc_packs::steps::statement_test_scope(&run.repo.0, &run.dir())
+            .unwrap()
+            .is_some()
+    );
+    let statement = run
+        .chain()
+        .into_iter()
+        .find(|s| s.predicate.step == "base-proof")
+        .unwrap();
+    assert!(
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .all(|e| e.name != "test-scope")
+    );
+    let proof = run.evidence("base-proof", "base-proof");
+    assert_eq!(proof["kind"], "config-only-no-test");
+    assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
+    assert_eq!(proof["testPathCount"], 0);
+    let frozen: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("frozen.json")).unwrap()).unwrap();
+    assert!(frozen.to_string().contains(".adlc/config.json"));
+    assert!(frozen.to_string().contains("ticket.json"));
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert!(
+        reply["notice"].to_string().contains("scoped test command"),
+        "{reply}"
+    );
+    assert!(
+        run.chain()
+            .iter()
+            .find(|s| s.predicate.step == "build")
+            .unwrap()
+            .predicate
+            .evidence
+            .iter()
+            .any(|e| e.name == "test-scope")
+    );
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["step"], "mutation", "{reply}");
+    assert!(
+        !reply["notice"].to_string().contains("scoped test command"),
+        "{reply}"
+    );
+    assert!(
+        run.chain()
+            .iter()
+            .find(|s| s.predicate.step == "static-checks")
+            .unwrap()
+            .predicate
+            .evidence
+            .iter()
+            .all(|e| e.name != "test-scope")
+    );
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 9 }\n");
+    let reply = run.call(&["done"]);
+    assert!(reply["refusal"].is_object(), "{reply}");
+}
+
+fn remove_raw_evidence(run: &Run) {
+    for (reference, _) in adlc_evidence::local_refs(&run.repo.0, &run.id).unwrap() {
+        if reference.starts_with("refs/adlc/evidence/") {
+            git(&run.repo.0, &["update-ref", "-d", &reference]);
+        }
+    }
+}
+
+#[test]
+fn legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_verified() {
+    if fixture::isolated(
+        "legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_verified",
+    ) {
+        return;
+    }
+    for required in [true, false] {
+        let run = Run::open(required, false, false, false);
+        run.prove();
+        remove_raw_evidence(&run);
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["step"], "static-checks", "{reply}");
+    }
+}
+
+#[test]
+fn missing_raw_evidence_never_waives_tests_or_accepts_a_broken_freeze() {
+    if fixture::isolated("missing_raw_evidence_never_waives_tests_or_accepts_a_broken_freeze") {
+        return;
+    }
+    let config = Run::open_config_only(true);
+    config.prove();
+    remove_raw_evidence(&config);
+    let reply = config.call(&["done"]);
+    assert!(reply["refusal"].is_object(), "{reply}");
+    assert!(config.chain().iter().all(|s| s.predicate.step != "build"));
+
+    let legacy = Run::open(false, false, false, false);
+    legacy.prove();
+    remove_raw_evidence(&legacy);
+    std::fs::write(legacy.dir().join("frozen.json"), r#"{"files":[]}"#).unwrap();
+    let reply = legacy.call(&["done"]);
+    assert!(reply["refusal"].is_object(), "{reply}");
+    assert!(legacy.chain().iter().all(|s| s.predicate.step != "build"));
+}
+
+#[test]
+fn config_only_proof_rechecks_approval_and_history_after_freeze() {
+    if fixture::isolated("config_only_proof_rechecks_approval_and_history_after_freeze") {
+        return;
+    }
+    let stale = Run::open_config_only(true);
+    assert_eq!(stale.call(&["done"])["step"], "build");
+    let path = format!(".adlc/changes/{}/spec.md", stale.id);
+    let text = std::fs::read_to_string(stale.repo.0.join(&path)).unwrap();
+    stale.repo.commit(
+        &path,
+        &text.replace(
+            "The existing checks cover the configuration.",
+            "The revised checks cover the configuration.",
+        ),
+    );
+    let reply = stale.call(&["done"]);
+    assert_ne!(reply["step"], "static-checks", "{reply}");
+    assert!(stale.chain().iter().all(|s| s.predicate.step != "build"));
+
+    let restored = Run::open_config_only(true);
+    assert_eq!(restored.call(&["done"])["step"], "build");
+    restored.repo.commit("src/lib.rs", "temporary change\n");
+    restored
+        .repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 0 }\n");
+    let reply = restored.call(&["done"]);
+    assert_ne!(reply["step"], "static-checks", "{reply}");
+    assert!(restored.chain().iter().all(|s| s.predicate.step != "build"));
+}
+
+#[test]
+fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
+    if fixture::isolated("config_only_proof_requires_current_person_approval_and_no_mixed_work") {
+        return;
+    }
+    let unapproved = Run::open_config_only(false);
+    let reply = unapproved.call(&["done"]);
+    assert_ne!(reply["step"], "build", "{reply}");
+    assert!(!unapproved.dir().join("frozen.json").exists());
+    assert!(
+        unapproved
+            .chain()
+            .iter()
+            .all(|s| s.predicate.step != "base-proof")
+    );
+
+    let stale = Run::open_config_only(true);
+    let path = format!(".adlc/changes/{}/spec.md", stale.id);
+    let text = std::fs::read_to_string(stale.repo.0.join(&path)).unwrap();
+    stale.repo.commit(
+        &path,
+        &text.replace(
+            "The existing checks cover the configuration.",
+            "The existing checks cover a revised configuration.",
+        ),
+    );
+    let reply = stale.call(&["done"]);
+    assert_ne!(reply["step"], "build", "{reply}");
+    assert!(!stale.dir().join("frozen.json").exists());
+    assert!(
+        stale
+            .chain()
+            .iter()
+            .all(|s| s.predicate.step != "base-proof")
+    );
+
+    let mixed = Run::open_config_only(true);
+    mixed
+        .repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 9 }\n");
+    let reply = mixed.call(&["done"]);
+    assert_ne!(reply["step"], "build", "{reply}");
+    assert!(!mixed.dir().join("frozen.json").exists());
+    assert!(
+        mixed
+            .chain()
+            .iter()
+            .all(|s| s.predicate.step != "base-proof")
+    );
+    for (path, original) in [
+        (".gitignore", "/target/\n"),
+        ("src/lib.rs", "pub fn answer() -> u32 { 0 }\n"),
+    ] {
+        let restored = Run::open_config_only(true);
+        restored.repo.commit(path, "temporary change\n");
+        restored.repo.commit(path, original);
+        let reply = restored.call(&["done"]);
+        assert_ne!(reply["step"], "build", "{reply}");
+        assert!(!restored.dir().join("frozen.json").exists());
+        assert!(
+            restored
+                .chain()
+                .iter()
+                .all(|s| s.predicate.step != "base-proof")
+        );
+    }
+}
+
+#[test]
 fn no_tests_required_base_proof_only_freezes() {
     if fixture::isolated("no_tests_required_base_proof_only_freezes") {
         return;

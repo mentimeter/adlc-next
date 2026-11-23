@@ -255,6 +255,34 @@ impl Record {
             }
             let diff = adlc_signals::diff_between(top, base, commit)
                 .map_err(|e| error(format!("Cannot read frozen test objects: {e}.")))?;
+            if ctx.config_only_no_test {
+                let work = ctx
+                    .existing_work
+                    .as_ref()
+                    .ok_or_else(|| error("Config-only proof has no existing-work record."))?;
+                let config_only = |head: &str| {
+                    adlc_signals::config_only_between(top, base, head, ctx.run)
+                        .map_err(|e| error(format!("Cannot check config-only proof: {e}.")))
+                };
+                if !base_proof
+                    || !config_only(&work.head)?
+                    || !config_only(commit)?
+                    || !config_only("HEAD")?
+                    || !crate::base_proof::only_run_metadata_between(
+                        top, ctx.run, &work.head, commit,
+                    )?
+                    || !crate::base_proof::only_run_metadata_between(
+                        top, ctx.run, &work.head, "HEAD",
+                    )?
+                {
+                    return Err(error(
+                        "The config-only base proof no longer matches the committed change.",
+                    ));
+                }
+                verify_ticket(top, ctx.run, run_dir)?;
+                verify_committed_metadata(top, commit, ".adlc/config.json", false)?;
+                verify_committed_metadata(top, commit, &ticket_path(ctx.run), true)?;
+            }
             let globs = crate::steps::may_write_test_first();
             let mut paths: Vec<_> = diff
                 .files
@@ -283,10 +311,11 @@ impl Record {
             }
             let ticket = sealed_ticket(run_dir);
             let required = !base_proof
-                || ctx.tests_required
-                || ticket
-                    .as_ref()
-                    .is_none_or(|ticket| ticket["tests"]["required"] != false);
+                || (!ctx.config_only_no_test
+                    && (ctx.tests_required
+                        || ticket
+                            .as_ref()
+                            .is_none_or(|ticket| ticket["tests"]["required"] != false)));
             if !required {
                 paths.clear();
             }
@@ -345,6 +374,49 @@ impl Record {
         }
         self.verify(top, run_dir)
     }
+}
+
+/// The exception freezes only regular, committed metadata, never a link or draft.
+pub fn verify_committed_metadata(
+    top: &Path,
+    commit: &str,
+    path: &str,
+    required: bool,
+) -> Result<(), PackError> {
+    no_symlink(top, path)?;
+    let entry = frozen_git(top, &["ls-tree", "-z", commit, "--", path])?;
+    if entry.is_empty() {
+        if required
+            || !std::fs::symlink_metadata(top.join(path))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err(error(format!(
+                "Metadata `{path}` does not match the committed tree."
+            )));
+        }
+        return Ok(());
+    }
+    let suffix = format!("\t{path}\0");
+    if !entry.starts_with(b"100644 blob ")
+        || !entry.ends_with(suffix.as_bytes())
+        || entry.iter().filter(|&&b| b == 0).count() != 1
+    {
+        return Err(error(format!(
+            "Metadata `{path}` is not a regular non-executable file."
+        )));
+    }
+    let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+    let checkout = read(top, path)?;
+    if bytes != checkout {
+        let (_, autocrlf) = adlc_evidence::GitReader::open_with_checkout(top)
+            .map_err(|e| error(format!("Cannot read frozen checkout settings: {e}.")))?;
+        if !autocrlf || !adlc_evidence::crlf_checkout(&bytes, &checkout) {
+            return Err(error(format!(
+                "Metadata `{path}` does not match the committed tree."
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
