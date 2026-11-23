@@ -40,6 +40,10 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.equal(confirm.result.request.kind, "stop");
     assert.deepEqual(confirm.result.request.params, {});
     assert.equal(confirm.result.request.reason, "Restart");
+    const approve = await fake.drive({ args: { action: "approve", question: "approval-1", reply: "looks good, go" } });
+    assert.equal(approve.result.request.op, "approve");
+    assert.equal(approve.result.request.question, "approval-1");
+    assert.equal(approve.result.request.reply, "looks good, go");
     const question = await fake.drive({ tool: "question", args: { questions: [{ header: "Owner confirmation" }] }, result: { content: [], output: { answers: [["Yes, stop this run"]] } } });
     assert.equal(question.result.content[0].text, 'confirmation s-1 [["Yes, stop this run"]]');
     const input = { action: "render.page", parameters: { awaitAnswer: true, html: "<p>Plan</p>" } };
