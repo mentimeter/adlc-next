@@ -35,6 +35,10 @@ pub struct Line {
     pub commands: Vec<CommandWrites>,
     /// Concurrent commands can change the selected git worktree after inspection.
     pub(crate) protected_worktree_unknown: bool,
+    /// Plain calls to unlisted programs. Set only when known writes are kept.
+    pub(crate) unlisted: usize,
+    /// Another part of the line cannot be read. Set only when known writes are kept.
+    pub(crate) unread: bool,
 }
 
 /// Writes from one simple command, including its redirects.
@@ -2957,6 +2961,23 @@ pub(crate) fn has_cargo_command(command: &str) -> bool {
         .any(|command| cargo_command_words(skip_assignments(&command.words)))
 }
 
+/// Whether any word of the line names Cargo, also as an argument of another
+/// program, such as `slot.sh cargo test`. A line it cannot read counts as one.
+pub(crate) fn names_cargo_anywhere(command: &str) -> bool {
+    let Ok(commands) =
+        tokenise(command.strip_suffix('\n').unwrap_or(command)).and_then(split_commands)
+    else {
+        return true;
+    };
+    commands
+        .iter()
+        .flat_map(|command| &command.words)
+        .any(|word| {
+            let text = word.literal().unwrap_or(&word.text);
+            cargo_program_name(text.rsplit(['/', '\\']).next().unwrap_or(text))
+        })
+}
+
 fn cargo_command_words(words: &[Word]) -> bool {
     let Some(program) = words.first() else {
         return false;
@@ -3165,6 +3186,49 @@ pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> 
     }
 }
 
+/// A line whose only unknown parts are plain calls to unlisted programs, with the
+/// writes of its known commands. `None` when any other part cannot be read.
+pub(crate) fn plain_unlisted_line(
+    command: &str,
+    workdir: Option<&str>,
+    root: &str,
+) -> Option<Line> {
+    if visible_git_c_writer(command) {
+        return None;
+    }
+    let line = read_checked_inner(command, workdir, Some(root), None, true).ok()?;
+    (line.unlisted > 0
+        && !line.unread
+        && !line.protected_worktree_unknown
+        && !line
+            .commands
+            .iter()
+            .any(|command| command.protected_worktree_unknown))
+    .then_some(line)
+}
+
+/// The line with its first word, a literal absolute or home path to a program such
+/// as `~/bin/slot.sh`, spelled as the program's file name. Running a program reads
+/// its file and does not write it, so the build-step rule for unlisted programs
+/// reads this form. `None` when the first word is not such a path.
+pub(crate) fn program_path_as_name(command: &str) -> Option<String> {
+    let line = command.trim_start();
+    let end = line.find(char::is_whitespace).unwrap_or(line.len());
+    let (word, rest) = line.split_at(end);
+    let path = word.strip_prefix("~/").or_else(|| word.strip_prefix('/'))?;
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-+".contains(&b))
+    {
+        return None;
+    }
+    let name = path.rsplit('/').next()?;
+    if name.is_empty() || name.bytes().all(|b| b == b'.') {
+        return None;
+    }
+    Some(format!("{name}{rest}"))
+}
+
 fn unreadable_git_c_writer() -> ReadError {
     ReadError::Directory(
         "cannot fully read a line containing a git -C writer; run the git command separately"
@@ -3268,7 +3332,10 @@ fn read_checked_inner(
         for (kind, file) in &cmd.redirects {
             let text = match file.literal() {
                 Ok(text) => text,
-                Err(_) if keep_known => continue,
+                Err(_) if keep_known => {
+                    line.unread = true;
+                    continue;
+                }
                 Err(why) => return Err(why.into()),
             };
             let is_descriptor = text == "-" || text.bytes().all(|b| b.is_ascii_digit());
@@ -3302,6 +3369,7 @@ fn read_checked_inner(
                     Err(ReadError::Unknown(why)) => {
                         unknown.get_or_insert(why);
                         if keep_known {
+                            line.unread = true;
                             line.commands.push(found);
                         }
                         continue;
@@ -3350,6 +3418,13 @@ fn read_checked_inner(
                 Err(why) => {
                     unknown.get_or_insert(why);
                     if keep_known {
+                        // A program spelled as a path: judge it by its base name.
+                        let base = program.text.rsplit('/').next().unwrap_or_default();
+                        if !listed_program(base) && plain_call(base, program, &words[1..]) {
+                            line.unlisted += 1;
+                        } else {
+                            line.unread = true;
+                        }
                         line.commands.push(found);
                     }
                     continue;
@@ -3376,6 +3451,7 @@ fn read_checked_inner(
                 if name == "gh" && cmd.words.len() != words.len() {
                     unknown.get_or_insert("gh after an environment assignment".into());
                     if keep_known {
+                        line.unread = true;
                         line.commands.push(found);
                     }
                     continue;
@@ -3387,6 +3463,11 @@ fn read_checked_inner(
                         // earlier program's writes are unknown.
                         unknown.get_or_insert(why);
                         if keep_known {
+                            if !listed_program(name) && plain_call(name, &words[0], &words[1..]) {
+                                line.unlisted += 1;
+                            } else {
+                                line.unread = true;
+                            }
                             line.commands.push(found);
                         }
                         continue;
@@ -6609,6 +6690,30 @@ fn is_runner(program: &str) -> bool {
     matches!(program, "cargo" | "npm" | "pnpm" | "yarn" | "go" | "pytest")
 }
 
+/// An install from the lockfile: `npm ci`, `pnpm install --frozen-lockfile`, or
+/// `yarn install` with `--immutable` or `--frozen-lockfile`. These forms do not
+/// rewrite the lockfile, so they count as runners.
+fn lockfile_install(program: &str, args: &[Word]) -> bool {
+    if args.iter().any(|word| word.literal().is_err())
+        || args.iter().any(|word| {
+            matches!(
+                word.text.as_str(),
+                "-g" | "--global" | "--no-frozen-lockfile"
+            )
+        })
+    {
+        return false;
+    }
+    let has = |flags: &[&str]| args.iter().any(|word| flags.contains(&word.text.as_str()));
+    let first = args.first().map(|word| word.text.as_str());
+    match program {
+        "npm" => first == Some("ci"),
+        "pnpm" => first == Some("install") && has(&["--frozen-lockfile"]),
+        "yarn" => first == Some("install") && has(&["--immutable", "--frozen-lockfile"]),
+        _ => false,
+    }
+}
+
 /// Cargo's global options precede its subcommand, and some consume a value.
 fn cargo_subcommand(args: &[Word]) -> Option<&str> {
     let mut words = args.iter();
@@ -6745,6 +6850,98 @@ mod runner_tests {
             assert!(read_checked(command, None, None).is_err(), "{command}");
         }
     }
+
+    #[test]
+    fn lockfile_installs_are_runners() {
+        for command in [
+            "npm ci",
+            "npm ci --ignore-scripts --no-audit --no-fund",
+            "pnpm install --frozen-lockfile",
+            "yarn install --immutable",
+            "yarn install --frozen-lockfile",
+        ] {
+            let line = read_checked(command, None, None).unwrap();
+            let runner = line.commands[0].runner.as_ref().unwrap();
+            assert_eq!(runner.words.join(" "), command);
+        }
+        for command in [
+            "npm install",
+            "npm ci -g",
+            "npm ci --global",
+            "npm ci $FLAGS",
+            "pnpm install",
+            "pnpm install --frozen-lockfile -g",
+            "pnpm install --frozen-lockfile --no-frozen-lockfile",
+            "pnpm add x --frozen-lockfile",
+            "yarn install",
+            "yarn add x --immutable",
+        ] {
+            assert!(read_checked(command, None, None).is_err(), "{command}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod unlisted_tests {
+    use super::{plain_unlisted_line, program_path_as_name};
+
+    #[test]
+    fn program_path_as_name_renames_only_a_literal_first_path() {
+        for (command, named) in [
+            ("~/tools/slot.sh cargo test", "slot.sh cargo test"),
+            ("  /opt/x/run --fast", "run --fast"),
+            ("/usr/bin/git stash", "git stash"),
+            ("~/tools/slot.sh", "slot.sh"),
+        ] {
+            assert_eq!(program_path_as_name(command).as_deref(), Some(named));
+        }
+        for command in [
+            "slot.sh cargo test",
+            "./scripts/x.sh",
+            "$HOME/x.sh",
+            "~user/x.sh",
+            "\"/opt/x\" y",
+            "/opt/$X/run",
+            "/opt/x/ y",
+            "/opt/x/.. y",
+            "~/",
+        ] {
+            assert_eq!(program_path_as_name(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn plain_unlisted_line_counts_only_plain_calls() {
+        let line = plain_unlisted_line("make test", None, "/work/repo").unwrap();
+        assert_eq!(line.unlisted, 1);
+        assert!(!line.unread);
+        for command in [
+            "cargo test",
+            "git stash",
+            "env make",
+            "bash -c x",
+            "make > \"$OUT\"",
+            "make $(x)",
+        ] {
+            assert!(
+                plain_unlisted_line(command, None, "/work/repo").is_none(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_unlisted_line_keeps_known_targets() {
+        let line =
+            plain_unlisted_line("make gen > out.txt && touch a b", None, "/work/repo").unwrap();
+        let targets: Vec<_> = line
+            .commands
+            .iter()
+            .flat_map(|command| &command.targets)
+            .map(|target| target.raw.as_str())
+            .collect();
+        assert_eq!(targets, ["out.txt", "a", "b"]);
+    }
 }
 
 /// Git commands that only read.
@@ -6816,6 +7013,43 @@ mod gh_tests {
     }
 
     #[test]
+    fn issue_reads_have_no_local_targets() {
+        for shell in [
+            "gh issue view 7 --comments",
+            "gh issue list --state open",
+            "gh issue status",
+        ] {
+            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
+        }
+        assert!(
+            matches!(targets("gh issue view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
+        );
+    }
+
+    #[test]
+    fn issue_writes_and_browser_flags_have_unknown_writes() {
+        for shell in [
+            "gh issue",
+            "gh issue create --title T",
+            "gh issue comment 7 --body x",
+            "gh issue close 7",
+            "gh issue edit 7 --body x",
+            "gh issue develop 7",
+            "gh issue view 7 --web",
+            "gh issue view 7 -w",
+            "gh issue $ACTION 7",
+            "PAGER=custom gh issue view 7",
+            "gh --repo x/y issue view 7",
+            "gh issues view 7",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+    }
+
+    #[test]
     fn pull_request_redirects_still_have_local_targets() {
         assert!(
             matches!(targets("gh pr view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
@@ -6844,7 +7078,125 @@ fn adlc_help_or_version(args: &[Word]) -> bool {
             }))
 }
 
+/// A program with a rule in the guard: `cd`, the link commands, every program
+/// with an arm in [`program_targets`] and the read-only programs. Any other
+/// program is unlisted. Keep both lists in step.
+fn listed_program(name: &str) -> bool {
+    matches!(
+        name,
+        "cd" | "ln"
+            | "link"
+            | "mklink"
+            | "ditto"
+            | "tee"
+            | "touch"
+            | "mkdir"
+            | "rm"
+            | "rmdir"
+            | "truncate"
+            | "chmod"
+            | "chown"
+            | "chgrp"
+            | "cp"
+            | "mv"
+            | "install"
+            | "sed"
+            | "perl"
+            | "git"
+            | "gh"
+            | "find"
+            | "sort"
+            | "uniq"
+            | "rg"
+            | "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "go"
+            | "pytest"
+            | "adlc-next"
+    ) || READ_ONLY.contains(&name)
+}
+
+/// Programs and shell words that run another command line, or change how
+/// later commands run. A call to one of them is never a plain call.
+const NOT_PLAIN: &[&str] = &[
+    "env",
+    "command",
+    "builtin",
+    "exec",
+    "sudo",
+    "doas",
+    "nice",
+    "timeout",
+    "nohup",
+    "xargs",
+    "time",
+    "xcrun",
+    "script",
+    "stdbuf",
+    "arch",
+    "caffeinate",
+    "noglob",
+    "nocorrect",
+    "coproc",
+    "eval",
+    "source",
+    ".",
+    "export",
+    "set",
+    "shopt",
+    "alias",
+    "unalias",
+    "declare",
+    "typeset",
+    "local",
+    "readonly",
+    "unset",
+    "trap",
+    "enable",
+    "hash",
+    "!",
+    "if",
+    "then",
+    "elif",
+    "else",
+    "fi",
+    "case",
+    "esac",
+    "for",
+    "select",
+    "while",
+    "until",
+    "do",
+    "done",
+    "function",
+    "{",
+    "}",
+    "[[",
+];
+
+/// An unlisted program with a literal name or path and its arguments, with no
+/// second command line hidden in it: no wrapper, no shell word, and no inline
+/// code or code from standard input. `name` is the base name of the program.
+fn plain_call(name: &str, program: &Word, args: &[Word]) -> bool {
+    if !program.literal().is_ok_and(|text| !text.is_empty())
+        || name.is_empty()
+        || NOT_PLAIN.contains(&name)
+    {
+        return false;
+    }
+    match code_runner(name) {
+        Some(kind) => {
+            let (code, encoded) = inline_code(name, kind, args);
+            code.is_empty() && !encoded && !stdin_code(name, kind, args)
+        }
+        None => true,
+    }
+}
+
 /// What the program of a simple command writes, by its arguments.
+/// Keep this list in step with [`listed_program`].
 fn program_targets(
     words: &[Word],
     pull_request: Option<PullRequest>,
@@ -6908,6 +7260,7 @@ fn program_targets(
         },
         "npm" | "pnpm" | "yarn" => match args.first() {
             Some(a) if a.text == "test" || a.text == "run" => Ok(Vec::new()),
+            Some(_) if lockfile_install(program, args) => Ok(Vec::new()),
             _ => Err(format!("{program} with a command that is not test or run")),
         },
         "go" => match args.first() {
@@ -6923,7 +7276,10 @@ fn program_targets(
 }
 
 fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<String>, String> {
-    let unknown = || "gh with a command that is not a read or open of a pull request".to_string();
+    let unknown = || {
+        "gh with a command that is not a read of an issue or a pull request, or an open of a pull request"
+            .to_string()
+    };
     if args.iter().any(|arg| {
         let option = arg.text.split('=').next().unwrap_or_default();
         matches!(option, "--editor" | "--web")
@@ -6936,6 +7292,12 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     let [group, command, rest @ ..] = args else {
         return Err(unknown());
     };
+    if group.text == "issue" {
+        return match command.text.as_str() {
+            "view" | "list" | "status" => Ok(Vec::new()),
+            _ => Err(unknown()),
+        };
+    }
     if group.text != "pr" {
         return Err(unknown());
     }

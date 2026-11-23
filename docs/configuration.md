@@ -34,8 +34,9 @@ Commit the file before you start a run.
 ```
 
 - `test.command` runs the whole test suite.
-- `test.scopes` is optional. When every changed file matches the `paths` of one scope, the run uses that scope's
-  command. Otherwise it uses `test.command`.
+- `test.scopes` is optional. When one scope covers every changed file, the run uses that scope's command. When
+  several scopes together cover every changed file, the run uses their commands in turn. Otherwise it uses
+  `test.command`. [The contract](contract.md#scoped-test-commands) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.

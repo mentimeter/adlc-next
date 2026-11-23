@@ -187,6 +187,77 @@ fn build_falls_back_when_the_change_leaves_every_scope() {
     );
 }
 
+/// Two scopes, one over `src/**` and one over `tests/**`, so a change in both folders
+/// selects both commands. The change holds `src/start.rs` and the test `tests/new.rs`.
+fn two_scope_scenario(label: &str, src: &str, tests: &str) -> Scenario {
+    let s = Scenario::new(label, true, &support::file_check("missing-full-command"));
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{
+            "command":support::file_check("missing-full-command"),
+            "scopes":[
+                {"paths":["src/**"],"command":src},
+                {"paths":["tests/**"],"command":tests}
+            ]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("src/start.rs"), "// Synthetic start.\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn test_first_fails_when_one_selected_scope_command_fails() {
+    let s = two_scope_scenario(
+        "two-scopes-one-fails",
+        &support::file_check("Cargo.toml"),
+        &support::file_check("missing-in-tests"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(s.state.join("frozen.json").exists());
+    let output = s.state.join("output/test-first");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-2.log").exists());
+}
+
+#[test]
+fn test_first_refuses_when_every_selected_scope_command_passes() {
+    let (a, b) = (
+        support::file_check("Cargo.toml"),
+        support::file_check("Cargo.lock"),
+    );
+    let s = two_scope_scenario("two-scopes-both-pass", &a, &b);
+    let message = refusal(steps::test_first(&s.ctx()), &format!("`{a} && {b}`"));
+    assert!(message.contains("must fail first"), "{message}");
+    assert!(!s.state.join("frozen.json").exists());
+}
+
+#[test]
+fn build_runs_every_selected_scope_command() {
+    let s = two_scope_scenario(
+        "two-scopes-build",
+        &support::file_check("src/done.rs"),
+        &support::file_check("Cargo.toml"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("src/done.rs"), "// Synthetic implementation.\n").unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-2.log").exists());
+    std::fs::remove_file(s.top.join("src/done.rs")).unwrap();
+    let message = refusal(steps::build(&s.ctx()), "Test command (scope `src/**`)");
+    assert!(!message.contains("scope `tests/**`"), "{message}");
+}
+
 fn refusal(verdict: Verdict, text: &str) -> String {
     let Verdict::NotReady { message, next } = verdict else {
         panic!("expected refusal naming {text}");

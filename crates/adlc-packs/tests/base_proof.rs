@@ -862,6 +862,44 @@ fn scopes_cover_the_merge_base_diff_and_are_recorded() {
 
 #[cfg(unix)]
 #[test]
+fn several_scopes_run_in_turn_and_are_recorded() {
+    // `./check b` fails once the new test is in the tree; `./check a` always passes.
+    let mut s = scripted("if test \"$1\" = b && test -f tests/new.rs; then exit 1; fi");
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{
+            "command":"unavailable-synthetic-command", "scopes":[
+                {"paths":["src/**"],"command":"./check a"},
+                {"paths":["tests/**"],"command":"./check b"}
+            ]
+        }})
+        .to_string(),
+    );
+    // Keep the checked configuration at the base so the scopes may be selected.
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let e = s.proof().evidence();
+    assert_eq!(e["command"], "./check a && ./check b");
+    assert_eq!(
+        e["scope"],
+        json!({"scopes":[
+            {"command":"./check a","paths":["src/**"]},
+            {"command":"./check b","paths":["tests/**"]}
+        ]})
+    );
+    assert_eq!(e["runA"], 0);
+    assert_eq!(e["runB"], 1);
+    let output = s.state.join("output/base-proof");
+    for log in ["run-a.log", "run-a-2.log", "run-b.log", "run-b-2.log"] {
+        assert!(output.join(log).exists(), "{log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn deleted_and_renamed_tests_are_overlaid_and_frozen() {
     let s = scripted("if test -f tests/old.rs; then exit 0; fi\nexit 1");
     support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);

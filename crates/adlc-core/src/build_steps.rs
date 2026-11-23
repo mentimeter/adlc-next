@@ -8,6 +8,12 @@ macro_rules! test_quality_checks {
     };
 }
 
+macro_rules! done_checks_note {
+    () => {
+        "The checks at done are the core's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done."
+    };
+}
+
 macro_rules! test_brief {
     (head, $caller:literal, $tail:literal) => {
         test_brief!($caller, "and requires a nonzero exit code.", $tail)
@@ -17,8 +23,8 @@ macro_rules! test_brief {
     };
     ($caller:literal, $proof:literal, $tail:literal) => {
         concat!("Write the failing test for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Write only files matching the pack's testFiles globs. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. ", test_quality_checks!(), " Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done", $caller,
-        "; the core runs test.command, or the test.scopes command that covers the whole change, ", $proof,
-        " At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation", $tail)
+        "; the core runs the test.scopes commands that cover the change, or test.command, ", $proof,
+        " At test-first, it freezes the tests, .adlc/config.json and ticket.json. Do not change the implementation", $tail, " ", done_checks_note!())
     };
 }
 macro_rules! joined_test_brief {
@@ -30,12 +36,19 @@ const TEST_BRIEF: &str = test_brief!(head, "", ".");
 const JOINED_TEST_BRIEF: &str = joined_test_brief!(head);
 const TEST_BRIEF_AT_START: &str = test_brief!(start, "", ".");
 const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
-const BUILD_BRIEF: &str = "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. If a frozen test itself is wrong, do not edit it: stop and report which test and why, so the owner can allow a fix. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
-const STATIC_FIX_BRIEF: &str = "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line.";
+const BUILD_BRIEF: &str = concat!(
+    "Build the approved change for run {run}. Read .adlc/changes/{run}/ticket.json and spec.md. Keep the tests, .adlc/config.json and ticket.json unchanged; they were frozen at test-first. If a frozen test itself is wrong, do not edit it: stop and report which test and why, so the owner can allow a fix. Change the implementation so the test command and every Check N in the Appendix pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    done_checks_note!()
+);
+const STATIC_FIX_BRIEF: &str = concat!(
+    "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing the frozen tests, .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+    done_checks_note!()
+);
 pub(crate) const JOINED_TEST_INSTRUCTION: &str = concat!(
     "Dispatch the builder once to write the failing test for the approved plan. It calls done itself and continues in its own session through build, static-checks and mutation while told \"Continue as the builder\". It must not change the implementation before test-first passes; the tests, .adlc/config.json and ticket.json are then frozen. The builder follows these rules: ",
     test_quality_checks!(),
-    " Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet."
+    " Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done. A skip needs tests.skipReason in the ticket. When the builder returns, call next and follow that packet. ",
+    done_checks_note!()
 );
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
@@ -60,7 +73,7 @@ pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str = concat!(
 );
 macro_rules! mutation_brief {
     () => {
-        "Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. Survivors or request:\n{request}"
+        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " Survivors or request:\n{request}")
     };
 }
 const MUTATION_BRIEF: &str = mutation_brief!();
@@ -114,10 +127,10 @@ pub(crate) fn builder_packet(
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "test-first", instruction: "Dispatch the builder to write a failing test for the approved plan. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and freezes the test files. A skip needs tests.skipReason in the ticket.", may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
-        Step { id: "build", instruction: "Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs test.command, or the test.scopes command that covers the whole change, and every Appendix check itself. When the builder returns, call next and follow that packet.", may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
-        Step { id: "static-checks", instruction: "Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it without changing frozen tests. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again.", may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
-        Step { id: "mutation", instruction: "Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again.", may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
+        Step { id: "test-first", instruction: concat!("Dispatch the builder to write a failing test for the approved plan. Format the test files with the pack's formatter before committing; the core runs the packs' format checks on them before freezing. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and freezes the test files. A skip needs tests.skipReason in the ticket. ", done_checks_note!()), may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
+        Step { id: "build", instruction: concat!("Dispatch the builder to change the implementation, not the frozen tests or test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and every Appendix check itself. ", done_checks_note!(), " When the builder returns, call next and follow that packet."), may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
+        Step { id: "static-checks", instruction: concat!("Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it without changing frozen tests. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
+        Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or to write a reason for each in `.adlc/changes/{run}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
 fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
@@ -962,6 +975,38 @@ mod tests {
                 assert!(brief.contains(required), "missing {required}: {brief}");
             }
         }
+    }
+
+    #[test]
+    fn build_step_texts_say_the_done_checks_are_the_cores_own() {
+        let note = done_checks_note!();
+        let steps = table();
+        let instructions = ["test-first", "build", "static-checks", "mutation"].map(|id| {
+            steps
+                .steps()
+                .iter()
+                .find(|step| step.id == id)
+                .unwrap()
+                .instruction
+        });
+        let texts = [
+            test_first_brief(false, false),
+            test_first_brief(false, true),
+            test_first_brief(true, false),
+            test_first_brief(true, true),
+            JOINED_TEST_INSTRUCTION,
+            BUILD_BRIEF,
+            STATIC_FIX_BRIEF,
+            MUTATION_BRIEF,
+            CONTINUE_MUTATION_BRIEF,
+        ]
+        .into_iter()
+        .chain(instructions);
+        for text in texts {
+            assert!(text.contains(note), "missing the done checks note: {text}");
+            assert!(crate::steps::word_count(text) <= 293, "{text}");
+        }
+        assert!(!EXISTING_BUILD_BRIEF.contains(note));
     }
 
     #[test]

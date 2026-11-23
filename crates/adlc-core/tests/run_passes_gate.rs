@@ -1330,6 +1330,81 @@ fn scoped_test_command_is_named_in_test_first_and_build_statements() {
 }
 
 #[test]
+fn several_scoped_test_commands_are_named_in_test_first_and_build_statements() {
+    if fixture::isolated(
+        "several_scoped_test_commands_are_named_in_test_first_and_build_statements",
+    ) {
+        return;
+    }
+    // test-first changes only the test, so one scope covers it. build also changes
+    // src/, which no single scope covers, so both scopes run in turn.
+    let code = json!({"paths":["src/**"],"command":"cargo test --offline --quiet"});
+    let tests = json!({"paths":["tests/**"],"command":"cargo test --offline"});
+    let run = Run::open_with(
+        true,
+        json!({
+            "command":"cargo test --offline --no-such-flag", "scopes":[code.clone(), tests.clone()]
+        }),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    assert!(
+        red["notice"]
+            .as_str()
+            .unwrap()
+            .contains("Step `test-first` ran the scoped test command `cargo test --offline`."),
+        "{red}"
+    );
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    assert!(
+        built["notice"].as_str().unwrap().contains(
+            "Step `build` ran the scoped test commands `cargo test --offline --quiet`, `cargo test --offline`."
+        ),
+        "{built}"
+    );
+    let chain = run.chain();
+    for (step, expected) in [
+        ("test-first", tests.clone()),
+        ("build", json!({"scopes":[code, tests]})),
+    ] {
+        let statement = &chain
+            .iter()
+            .find(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(statement.predicate.evidence.len(), 1);
+        let entry = &statement.predicate.evidence[0];
+        assert_eq!(entry.name, "test-scope");
+        let digest = entry.digest.strip_prefix("sha256:").unwrap();
+        let raw = git(
+            &run.repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{}:sha256/{digest}",
+                    adlc_evidence::shard(&run.id),
+                    run.id
+                ),
+            ],
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            expected,
+            "{step}"
+        );
+    }
+}
+
+#[test]
 fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
     if fixture::isolated("static_checks_record_the_scope_selected_after_the_build_tree_changes") {
         return;

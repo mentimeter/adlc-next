@@ -762,6 +762,25 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
 }
 
 #[test]
+fn mutation_runs_test_command_when_several_scopes_are_selected() {
+    // test-first selects only the tests scope. build and mutation see a change in
+    // src/ and tests/, so both scopes are selected, and mutation runs test.command.
+    let full = "git diff --no-index --quiet -- ./.git/green ./.git/green";
+    let scenario = Scenario::with_test(
+        false,
+        Some(json!({
+            "command":full,
+            "scopes":[
+                {"paths":["src/**"],"command":"git diff --no-index --quiet -- src/value.unit src/value.unit"},
+                {"paths":["tests/**"],"command":"git diff --no-index --quiet -- .git/green .git/green"}
+            ]
+        })),
+    );
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    assert_eq!(scenario.report()["testCommand"], full);
+}
+
+#[test]
 fn mutation_step_reports_unmatched_source_in_result_and_summary() {
     let scenario = Scenario::new(false);
     assert_eq!(scenario.check(false), Verdict::Pass);

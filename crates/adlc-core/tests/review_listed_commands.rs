@@ -657,7 +657,14 @@ fn plan_approval_still_denies_test_command() {
 
 #[test]
 fn narrow_build_still_denies_configured_test_command() {
-    with_test("build", TEST).assert_unknown(TEST);
+    // The review listing does not reach build steps: a configured command that a
+    // build step cannot read stays unknown there, although review lists it.
+    let wrapped = format!("nice {TEST}");
+    with_test("review", &wrapped).assert_shell(&wrapped, "allow");
+    with_test("build", &wrapped).assert_unknown(&wrapped);
+    // A plain call to an unlisted program passes in build steps, configured or
+    // not (contract 8, "Unlisted programs in build steps").
+    with_test("build", TEST).assert_shell(TEST, "allow");
 }
 
 #[test]

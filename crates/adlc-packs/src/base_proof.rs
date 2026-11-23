@@ -145,7 +145,8 @@ pub struct Proof {
     base: String,
     head: String,
     command: Option<String>,
-    scope: Option<Vec<String>>,
+    /// The scrubbed scope evidence of the selection.
+    scope: Option<Value>,
     tests: Vec<String>,
     run_a: Option<i32>,
     run_b: Option<i32>,
@@ -157,11 +158,29 @@ impl Proof {
         let scrub = |s: &str| adlc_evidence::scrub(s, &[]);
         json!({"schema":"adlc.base-proof/1", "base":self.base, "head":self.head,
             "command":self.command.as_deref().map(scrub),
-            "scope":self.scope.as_ref().map(|paths| json!({"command":self.command.as_deref().map(scrub), "paths":paths.iter().map(|p| scrub(p)).collect::<Vec<_>>()})),
+            "scope":self.scope,
             "testPaths":self.tests.iter().take(200).map(|p| scrub(p)).collect::<Vec<_>>(),
             "testPathCount":self.tests.len(), "runA":self.run_a, "runB":self.run_b,
             "runC":self.run_c.map(|(base, with_tests)| json!({"base":base,"withTests":with_tests})), "kind":self.kind})
     }
+}
+
+/// The selection's scope evidence with every command and path scrubbed.
+fn scrubbed_scope(selected: &config::SelectedTest) -> Option<Value> {
+    fn scrub(value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(adlc_evidence::scrub(&text, &[])),
+            Value::Array(items) => Value::Array(items.into_iter().map(scrub).collect()),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key, scrub(value)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    selected.scope_evidence().map(scrub)
 }
 
 pub(crate) fn test_first(
@@ -174,13 +193,13 @@ pub(crate) fn test_first(
     let head = tree::resolve(ctx.top, "HEAD")?;
     let mut tree = tree::Tree::new(ctx.top, &base, &head, tests)?;
     tree.validate_tests(tests)?;
-    let (a, b, kind) = run_ab(ctx, "test-first", &mut tree, tests, &selected.command)?;
+    let (a, b, kind) = run_ab(ctx, "test-first", &mut tree, tests, &selected.commands())?;
     tree.validate_tests(tests)?;
     Ok(Proof {
         base,
         head,
-        command: Some(selected.command.clone()),
-        scope: selected.paths.clone(),
+        command: Some(selected.label()),
+        scope: scrubbed_scope(selected),
         tests: tests.to_vec(),
         run_a: exit_code(a.exit),
         run_b: exit_code(b.exit),
@@ -232,12 +251,12 @@ pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), Pac
     let tree = tree::Tree::new(ctx.top, &previous, &head, &tests)?;
     tree.validate_tests(&tests)?;
     tree.overlay(&tests)?;
-    let (ran, _) = run_in_tree(ctx, "build", &tree, "test-refreeze", &selected.command)?;
+    let (ran, _, _) = run_in_tree(ctx, "build", &tree, "test-refreeze", &selected.commands())?;
     tree.verify_tree(&tests, true)?;
     match ran.exit {
         Exit::Code(0) => {
             return Err(PackError::new(
-                format!("The test command `{}` passes with the changed tests on the code frozen at test-first, so they no longer show the missing behaviour.", selected.command),
+                format!("The test command `{}` passes with the changed tests on the code frozen at test-first, so they no longer show the missing behaviour.", selected.label()),
                 "Make the tests fail without the change again, commit them, ask the owner to accept the new change with the `confirm` action, kind `refreeze-tests`, then call done.",
             )
             .with_cause("refreeze-passes"));
@@ -292,10 +311,34 @@ fn jest_reports_failed_test(output: &str) -> bool {
         && failed_count("Tests:")
 }
 
+/// Run the selected commands in turn, as one command joined with `&&`. The result is
+/// that of the first command that does not pass, or of the last one, with the log id
+/// of that command: `id` for the first, `{id}-{n}` after.
 fn run_in_tree(
     ctx: &Ctx,
     step: &str,
     tree: &tree::Tree,
+    id: &str,
+    commands: &[&str],
+) -> Result<(RunResult, Option<String>, String), PackError> {
+    let mut last = None;
+    for (index, command) in commands.iter().enumerate() {
+        let run_id = steps::command_id(id, index);
+        let (result, first_stderr_line) = run_one_in_tree(ctx, step, tree, id, &run_id, command)?;
+        let passed = result.exit == Exit::Code(0);
+        last = Some((result, first_stderr_line, run_id));
+        if !passed {
+            break;
+        }
+    }
+    last.ok_or_else(|| error("No test command was selected."))
+}
+
+fn run_one_in_tree(
+    ctx: &Ctx,
+    step: &str,
+    tree: &tree::Tree,
+    base_id: &str,
     id: &str,
     command: &str,
 ) -> Result<(RunResult, Option<String>), PackError> {
@@ -340,7 +383,7 @@ fn run_in_tree(
         RunResult {
             exit: ran.exit,
             reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail)
-                || (id == "run-a" && jest_reports_failed_test(&ran.tail)),
+                || (base_id == "run-a" && jest_reports_failed_test(&ran.tail)),
         },
         first_stderr_line,
     ))
@@ -351,9 +394,9 @@ fn run_ab(
     step: &str,
     tree: &mut tree::Tree,
     tests: &[String],
-    command: &str,
+    commands: &[&str],
 ) -> Result<(RunResult, RunResult, &'static str), PackError> {
-    let (a, first_stderr_line) = run_in_tree(ctx, step, tree, "run-a", command)?;
+    let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
     if a.exit != Exit::Code(0) {
         let decision = decide(true, tests.len(), a, a);
         if decision == Decision::Refuse("base-proof-command-failed") {
@@ -365,7 +408,11 @@ fn run_ab(
             let line = first_stderr_line
                 .map(|line| ("First error output", line))
                 .or_else(|| {
-                    let path = ctx.run_dir.join("output").join(step).join("run-a.log");
+                    let path = ctx
+                        .run_dir
+                        .join("output")
+                        .join(step)
+                        .join(format!("{a_id}.log"));
                     let bytes = std::fs::read(path).ok()?;
                     let output = String::from_utf8_lossy(&bytes);
                     output
@@ -389,7 +436,7 @@ fn run_ab(
     tree.verify_tree(tests, false)?;
     tree.fresh()?;
     tree.overlay(tests)?;
-    let (b, _) = run_in_tree(ctx, step, tree, "run-b", command)?;
+    let (b, _, _) = run_in_tree(ctx, step, tree, "run-b", commands)?;
     tree.verify_tree(tests, true)?;
     let kind = decide(true, tests.len(), a, b).accepted()?;
     Ok((a, b, kind))
@@ -578,8 +625,9 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         ));
     }
     let selected = steps::selected_test(ctx.top, &paths)?;
-    proof.command = Some(selected.command.clone());
-    proof.scope = selected.paths;
+    proof.command = Some(selected.label());
+    proof.scope = scrubbed_scope(&selected);
+    let commands = selected.commands();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
@@ -587,25 +635,19 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     frozen_paths.extend(steps::config_freeze(ctx));
     frozen_paths.push(ticket_path);
     let frozen = freeze::freeze_with_deletions(ctx.top, &frozen_paths)?;
-    let (a, b, kind) = run_ab(
-        ctx,
-        "base-proof",
-        &mut tree,
-        &proof.tests,
-        &selected.command,
-    )?;
+    let (a, b, kind) = run_ab(ctx, "base-proof", &mut tree, &proof.tests, &commands)?;
     proof.kind = kind;
     if let Some((head, tests)) = head_run {
         let mut tree = tree::Tree::new(ctx.top, head, &proof.head, &tests)?;
         tree.validate_tests(&tests)?;
-        let (c1, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &selected.command)?;
+        let (c1, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c1", &commands)?;
         if c1.exit != Exit::Code(0) {
             decide_with_head(true, proof.tests.len(), a, b, Some((c1, dummy))).accepted()?;
         }
         tree.verify_tree(&tests, false)?;
         tree.fresh()?;
         tree.overlay(&tests)?;
-        let (c2, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &selected.command)?;
+        let (c2, _, _) = run_in_tree(ctx, "base-proof", &tree, "run-c2", &commands)?;
         tree.verify_tree(&tests, true)?;
         decide_with_head(true, proof.tests.len(), a, b, Some((c1, c2))).accepted()?;
         tree.validate_tests(&tests)?;

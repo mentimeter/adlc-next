@@ -747,6 +747,18 @@ gets a `not-run` statement with its reason, and the run asks a person.
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
+#### The core's checks and the agent's own runs
+
+The check of a step is the core's own run. It is not a command that the agent runs.
+
+- Rules from the owner or the project about what the agent runs locally apply to the agent's shell commands. They do
+  not apply to the core's check, and they are no reason to delay `done`.
+- The instructions and the builder briefs of `test-first`, `build`, `static-checks` and `mutation` say so. The
+  end-of-turn nudge repeats the instruction (§7.2).
+- The pinning tests are `build_step_texts_say_the_done_checks_are_the_cores_own` in
+  [`build_steps.rs`](../crates/adlc-core/src/build_steps.rs) and `done_checks_note_contract` in
+  [`done_checks_note.rs`](../crates/adlc-conformance/tests/done_checks_note.rs).
+
 #### A named issue
 
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as
@@ -5514,18 +5526,21 @@ The signing check accepts these limits. The limit vectors live in
     or an earlier process.
   - Vectors `tool-before.sign-reply-*` pin the forms that the check reads.
 
-#### `gh pr` commands
+#### `gh` read commands and `gh pr`
 
-`gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step.
+`gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
+and `status` have none either.
 
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
 - `edit` accepts only the long title and body options. Instructions always use inline text.
-- `pr` must be the first argument.
+- `pr` or `issue` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api` and `close`.
-- Narrow or frozen steps deny unknown commands. The broad-step rule stays the same.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
+  every other `gh issue` command.
+- Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
+  rule stays the same.
 - Redirects still get the normal path checks.
 - The separate shell restriction of the planning steps still applies, apart from the scoped commit forms.
 
@@ -5552,7 +5567,8 @@ The core also denies a workdir outside the worktree. These do not count as risks
 - Words made only of `/` characters, and `~` followed by a digit. They are not home or absolute path risks. Ordinary
   disk checks still apply to paths that start with `~` and a digit.
 
-Narrow steps, frozen files and unknown non-shell tools keep their own rules.
+Narrow steps, frozen files and unknown non-shell tools keep their own rules. See "Unlisted programs in build steps"
+for `test-first`, `build`, `static-checks` and `mutation`.
 
 #### Broad steps: variables and escapes
 
@@ -5660,11 +5676,15 @@ writes there through its own commands.
 #### Known runners
 
 A known runner writes through its own code, so the core finds no targets for it. The known runners are `cargo`,
-`npm`/`pnpm`/`yarn` `test` or `run`, `go test` and `pytest`.
+`npm`/`pnpm`/`yarn` `test` or `run`, an install from the lockfile, `go test` and `pytest`.
 
 - `cargo` with `install`, `binstall`, `uninstall`, `login`, `logout`, `publish`, `owner` or `yank` is not a runner.
 - The cargo subcommand is the first word after `+toolchain` and the leading options. `-C`, `-Z`, `--config` and
   `--color` take the next word.
+- An install from the lockfile is `npm ci`, `pnpm install --frozen-lockfile`, or `yarn install` with `--immutable`
+  or `--frozen-lockfile`.
+- Every argument must be literal. `-g`, `--global` and `--no-frozen-lockfile` make the command unknown.
+- Other installs stay unknown, such as `npm install`. They can rewrite the lockfile.
 
 In every step, each word of the runner command gets the path checks of "Broad steps":
 
@@ -5700,6 +5720,59 @@ The next actions:
 
 Known gaps: config-file options, inherited environment values, and encoded separators such as the 0x1F of
 `CARGO_ENCODED_RUSTFLAGS`.
+
+#### Unlisted programs in build steps
+
+A **listed program** has a rule in the guard: `cd`, the link commands, the file writers, `git`, `gh`, `adlc-next`,
+the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`, `make` or a
+repository script.
+
+`test-first`, `build`, `static-checks` and `mutation` are narrow or have frozen files. The core checks their result
+again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these four steps a
+shell line with unlisted programs passes when all of these hold:
+
+- The core can read the whole line.
+- Each unlisted program is a **plain call**: a literal name or a literal path, with its arguments.
+- Every other command on the line passes its own rule. Redirects, file writers, links, runners and `cd` get the
+  checks they get on any line.
+- The line passes the scan of "Broad steps": no link command, no `..` segment, no path outside the worktree, no
+  home or variable path, and no `.git` path.
+
+These are not plain calls. They stay unknown:
+
+- a wrapper: `env`, `command`, `builtin`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `xargs`, `time`,
+  `xcrun`, `script`, `stdbuf`, `arch`, `caffeinate`, `noglob`, `nocorrect` and `coproc`;
+- `eval`, `source` and `.`;
+- a builtin that changes later commands: `export`, `set`, `shopt`, `alias`, `unalias`, `declare`, `typeset`,
+  `local`, `readonly`, `unset`, `trap`, `enable` and `hash`;
+- a shell control word, such as `if`, `for` or `while`;
+- an interpreter with inline code or code from standard input, such as `bash -c`, `python3 -c`, `node -e`, an
+  `awk` program, or `sh` after a pipe. An interpreter with a script file is a plain call.
+
+Other rules:
+
+- A listed program in a form that its rule does not accept stays unknown, such as `git stash`, `gh pr merge` or
+  `npm install`.
+- A program called by a path outside the system folders is judged by its last path segment. So `./scripts/check.sh`
+  is a plain call, and `./tools/git` stays unknown.
+- The first program of the line may be a literal absolute or home path outside the worktree, such as
+  `~/tools/slot.sh`. Running a program reads its file and does not write it. So the scan reads that word as the
+  program's file name, and the rest of the line keeps every check. `/usr/bin/git stash` is read as `git stash`.
+- While `ADLC_NEXT_CARGO_TEST_WRAPPER` is active, a line with any word that names Cargo is not a plain call, such as
+  `slot.sh cargo test`. Cargo then runs only through the listed wrapper form ("Listed commands in review steps").
+- Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
+- The test-command repair guard (§6) still denies.
+- A scan denial uses the reason and the next actions of "Broad steps".
+
+This rule accepts these limits:
+
+- An unlisted program can change a frozen file or a file outside the step's scope. The guard does not see it. The
+  core refuses the step at `done`, and the gate checks the frozen tests again (§10).
+- An unlisted program can start any other program, also one that the guard denies by name.
+- The list of wrappers and builtins is not complete.
+
+The `tool-before.unlisted-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### Listed commands in review steps
 
@@ -6042,6 +6115,7 @@ The path rules accept these limits:
 - A move through a wrapper or a find action is denied, because it moves links as they are.
 - The core does not decode ANSI-C escapes inside `bash -c`, `eval`, backticks or `$(…)` text.
 - Unix roots compare frozen paths in the case written. Disk roots canonicalize existing paths.
+- In build steps, an unlisted program's own writes are not read. See "Unlisted programs in build steps".
 ## 9. Statements and the certificate
 
 ### 9.1 Refs
@@ -6224,9 +6298,10 @@ core's planning and freeze checks are separate.
 
 A `test-first`, `build` or `static-checks` statement with a selected scope has one `test-scope` evidence entry.
 
-- Its digest pins scrubbed raw JSON with `command` and `paths`.
+- Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
+  `scopes`, a list of `{command, paths}` in config order.
 - The core rebuilds it from the verified frozen config and the changed files, not from a saved choice.
-- The core gives a notice naming the step and the command.
+- The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
@@ -6252,8 +6327,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | Field | Value |
 |---|---|
 | `base`, `head` | The base and head commits of the proof |
-| `command` | The proof command |
-| `scope` | The command and selected paths, or null |
+| `command` | The proof command. Several selected commands are joined with ` && ` |
+| `scope` | `{command, paths}` for one selected entry, `{scopes: […]}` for several, or null |
 | `testPaths` | At most 200 test paths |
 | `testPathCount` | The number of test paths |
 | `runA`, `runB` | Command exit codes, or null when not run |
@@ -6966,18 +7041,27 @@ The manifest:
 
 #### Scoped test commands
 
-Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step picks one test command
+Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step picks its test commands
 from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
 3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it.
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
-5. Otherwise, run `test.command`. This covers no remaining files, no covering entry and several covering entries.
+5. When several entries each cover every remaining file, run `test.command`.
+6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a
+   time. Each pick is the entry that covers the most files that are not covered yet. On a tie, the earlier entry
+   wins. Stop when every file is covered. Run the selected commands in config order, each once.
+7. Otherwise, run `test.command`. This covers no remaining files and a file that no entry covers.
+
+Several selected commands count as one command. The selection passes when every command passes. It fails with the
+first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
-The selected command is part of that key.
+Mutation runs one command: the selected command, or `test.command` when several are selected. That command is part
+of the key.
 
+- Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
 - The whole config still freezes at `test-first` or `base-proof`.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
@@ -7005,6 +7089,8 @@ A changed frozen config still refuses the check. A fix that reaches the rounds l
 review later passes, the final full build covers that fix.
 
 These quick checks are not statement evidence.
+
+This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 
 #### Static checks
 
