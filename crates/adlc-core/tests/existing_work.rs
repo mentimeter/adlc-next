@@ -250,7 +250,16 @@ fn command_without_arguments_starts_existing_work() {
 fn planner_brief_names_known_gaps() {
     for request in [None, Some("Also export the invoice totals")] {
         let mut f = Fixture::new("existing-gaps-brief", "Add CSV export for invoices");
-        f.ask("start", json!({"request":request}));
+        let start = f.ask("start", json!({"request":request}));
+        if start["questions"][0]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("existing-work-choice-"))
+        {
+            f.ask(
+                "answer",
+                json!({"question":start["questions"][0]["id"],"text":"These commits"}),
+            );
+        }
         let reply = f.ask("done", json!({}));
         let brief = reply["dispatch"]["brief"].as_str().unwrap();
         for expected in [
@@ -352,6 +361,20 @@ fn change_planner_brief_for_existing_work_says_checks_may_quote() {
         "{brief}"
     );
 }
+#[test]
+fn start_for_explicitly_unrelated_new_work_keeps_the_commits() {
+    let mut f = Fixture::new("existing-unrelated-request", "Add CSV export for invoices");
+    let reply = f.ask(
+        "start",
+        json!({"request":"Start new unrelated work: add a payment retry"}),
+    );
+    refused(&reply, "existing-work-unrelated-request");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("worktree"), "{reply}");
+    assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.head);
+    assert_eq!(f.ask("next", json!({}))["refusal"]["code"], "no-run");
+}
+
 #[test]
 fn start_without_request_asks_nothing() {
     let mut f = Fixture::new("existing-start", "Add CSV export for invoices");
