@@ -135,6 +135,18 @@ impl Fixture {
 }
 
 #[test]
+fn duplicate_holder_turn_does_not_clear_a_later_dispatch() {
+    let (f, _) = Fixture::new("planner");
+    let first = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(first["nudge"].is_string(), "{first}");
+    f.tool("holder", None, "subagent");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    let duplicate = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+}
+
+#[test]
 fn offered_then_started_waits_until_child_ends_for_both_roles() {
     for role in ["planner", "builder"] {
         let (f, start) = Fixture::new(role);

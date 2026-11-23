@@ -219,22 +219,22 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
-        if obj.get("wake").and_then(Value::as_bool) != Some(true) {
-            // A child can return without adopting the run. Read dispatch
-            // records without a second scan of run state before the nudge path.
-            let runs_dir = state::runs_dir(&repo.common_dir);
-            if let Ok(entries) = std::fs::read_dir(&runs_dir) {
-                for entry in entries.flatten() {
-                    let dir = entry.path();
-                    let _ = crate::dispatch_state::record_turn_end(&dir, session);
+        let record_dispatch_turn_end = || {
+            if obj.get("wake").and_then(Value::as_bool) != Some(true) {
+                // A child can return without adopting the run.
+                if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
+                    for entry in entries.flatten() {
+                        let _ = crate::dispatch_state::record_turn_end(&entry.path(), session);
+                    }
                 }
             }
-        }
+        };
         let titled = |st: &RunState, mut reply, settings: Option<&Result<Settings, Refusal>>| {
             self.add_session_title(&mut reply, st, &repo, session, settings);
             reply
         };
         let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+            record_dispatch_turn_end();
             if let Some(st) = repo
                 .branch
                 .as_deref()
@@ -255,9 +255,11 @@ impl Engine {
             Err(error) => return Err(error),
         };
         let Ok(mut st) = state::load(&repo.common_dir, &st.run) else {
+            record_dispatch_turn_end();
             return Ok(silent);
         };
         if st.session != session {
+            record_dispatch_turn_end();
             return Ok(
                 if st.root_session.as_deref() == Some(session)
                     && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
@@ -292,6 +294,7 @@ impl Engine {
         {
             return Ok(json!({"ok":true,"nudge":null,"duplicate":true}));
         }
+        record_dispatch_turn_end();
         let result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj);
         if turn_id.is_some() && result.is_ok() {
             state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
