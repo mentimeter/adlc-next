@@ -63,6 +63,27 @@ fn conflicting_start_cannot_adopt_an_eval_run() {
 }
 
 #[test]
+fn conflicting_start_does_not_write_policy_with_mismatched_eval_mode() {
+    use support::model::{Call, Model};
+    let mut model = Model::new("eval-conflicting-start-mismatch");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
+    let refused = model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2","request":"Fix a chart"}),
+    ));
+    assert_eq!(refused["refusal"]["code"], "eval-mismatch", "{refused}");
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/adoption-policy.json"))
+            .exists()
+    );
+}
+
+#[test]
 fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
     let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
