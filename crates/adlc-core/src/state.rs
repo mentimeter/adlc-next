@@ -138,6 +138,20 @@ pub(crate) struct TurnWake {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingTurn {
+    pub turn_id: String,
+    pub generation: Option<u64>,
+    pub open: usize,
+    pub waiting_for: WaitingFor,
+    pub nudges: BTreeMap<String, u32>,
+    pub flail: BTreeMap<String, u32>,
+    pub questions: Vec<Question>,
+    pub request: Value,
+    pub reply: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunState {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub eval: bool,
@@ -249,6 +263,9 @@ pub struct RunState {
     /// The active shared timer for each session, if any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) turn_wakes: BTreeMap<String, TurnWake>,
+    /// Replies saved with their effects, until their log entry is durable.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) pending_turns: BTreeMap<String, Vec<PendingTurn>>,
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
@@ -846,6 +863,7 @@ mod tests {
             nudges: BTreeMap::new(),
             ended_turns: BTreeMap::new(),
             turn_wakes: BTreeMap::new(),
+            pending_turns: BTreeMap::new(),
             signal_base: None,
             minimal_head: None,
             minimal_head_advanced: false,

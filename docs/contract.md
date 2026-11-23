@@ -4665,6 +4665,9 @@ lists an idle event but never emits it.
   forwards the top-level ID of its `session.execution.succeeded` event.
 - The core saves handled identities with the run state. A repeated identity for the holder returns `duplicate: true`
   and `nudge: null`. It does not count the turn again, even after another turn or a core restart.
+- If the core saves a nudge but cannot append its log entry, a repeat finishes the log and returns the saved nudge
+  once, if the step and nudge state still match. It does not count the turn again. Otherwise the core drops the stale
+  nudge.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.

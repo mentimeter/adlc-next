@@ -92,6 +92,9 @@ struct WakePlan {
 
 struct WakeCommit {
     plan: Option<WakePlan>,
+    identity: Option<(String, Option<u64>)>,
+    request: Value,
+    staged: bool,
     persisted: bool,
 }
 
@@ -114,13 +117,116 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
     }
 }
 
-fn duplicate_turn_reply(st: &RunState, session: &str) -> Value {
-    let mut reply = json!({"ok":true,"nudge":null,"duplicate":true});
+fn stage_turn_reply(st: &mut RunState, session: &str, commit: &mut WakeCommit, reply: &mut Value) {
+    prepare_turn_wake(st, session, commit.plan.as_ref(), reply);
+    if let Some((id, generation)) = &commit.identity
+        && reply.get("nudge").and_then(Value::as_str).is_some()
+    {
+        st.pending_turns
+            .entry(session.to_owned())
+            .or_default()
+            .push(state::PendingTurn {
+                turn_id: id.clone(),
+                generation: *generation,
+                open: st.open,
+                waiting_for: st.waiting_for,
+                nudges: st.nudges.clone(),
+                flail: st.flail.clone(),
+                questions: st.questions.clone(),
+                request: commit.request.clone(),
+                reply: reply.clone(),
+            });
+        commit.staged = true;
+    }
+}
+
+fn remove_pending_turn(st: &mut RunState, session: &str, id: &str, generation: Option<u64>) {
+    if let Some(pending) = st.pending_turns.get_mut(session) {
+        pending.retain(|turn| turn.turn_id != id || turn.generation != generation);
+        if pending.is_empty() {
+            st.pending_turns.remove(session);
+        }
+    }
+}
+
+fn finish_turn_reply(
+    dir: &Path,
+    st: &mut RunState,
+    session: &str,
+    commit: &mut WakeCommit,
+) -> Result<(), Refusal> {
+    if commit.staged
+        && let Some((id, generation)) = &commit.identity
+    {
+        remove_pending_turn(st, session, id, *generation);
+        state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+    }
+    commit.persisted = true;
+    Ok(())
+}
+
+fn recover_pending_turn(
+    dir: &Path,
+    st: &mut RunState,
+    session: &str,
+    id: &str,
+    generation: Option<u64>,
+) -> Result<Option<Value>, Refusal> {
+    let Some(pending) = st
+        .pending_turns
+        .get(session)
+        .and_then(|turns| {
+            turns
+                .iter()
+                .find(|turn| turn.turn_id == id && turn.generation == generation)
+        })
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    if pending.open != st.open
+        || pending.waiting_for != st.waiting_for
+        || pending.nudges != st.nudges
+        || pending.flail != st.flail
+        || pending.questions != st.questions
+    {
+        remove_pending_turn(st, session, id, generation);
+        state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+        return Ok(None);
+    }
+    let logged = match std::fs::read_to_string(dir.join("log.jsonl")) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|line| line.get("request") == Some(&pending.request)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(state_io(dir, &error)),
+    };
+    if !logged {
+        persist(dir, st, &pending.request, &pending.reply, None)?;
+    }
+    remove_pending_turn(st, session, id, generation);
+    state::save_atomic(dir, st).map_err(|error| state_io(dir, &error))?;
+    let mut reply = pending.reply;
+    current_turn_wake(st, session, &mut reply);
+    Ok(Some(reply))
+}
+
+fn current_turn_wake(st: &RunState, session: &str, reply: &mut Value) {
     if let Some(wake) = st.turn_wakes.get(session) {
         reply["wakeAfterMs"] = json!(wake.deadline.saturating_sub(now_millis()).min(wake.delay));
         reply["wakeId"] = json!(wake.turn_id);
         reply["wakeGeneration"] = json!(wake.generation);
+    } else if let Some(reply) = reply.as_object_mut() {
+        reply.remove("wakeAfterMs");
+        reply.remove("wakeId");
+        reply.remove("wakeGeneration");
     }
+}
+
+fn duplicate_turn_reply(st: &RunState, session: &str) -> Value {
+    let mut reply = json!({"ok":true,"nudge":null,"duplicate":true});
+    current_turn_wake(st, session, &mut reply);
     reply
 }
 
@@ -346,6 +452,12 @@ impl Engine {
             }
         };
         let tracked_wake = scheduled && turn_id.is_some() && generation.is_some();
+        if (!scheduled || tracked_wake)
+            && let Some(id) = turn_id
+            && let Some(reply) = recover_pending_turn(&dir, &mut st, session, id, generation)?
+        {
+            return Ok(reply);
+        }
         if tracked_wake
             && !st.turn_wakes.get(session).is_some_and(|wake| {
                 Some(&wake.turn_id) == turn_id && Some(wake.generation) == generation
@@ -398,8 +510,16 @@ impl Engine {
             }
         }
         record_dispatch_turn_end();
+        let identity = if !scheduled || tracked_wake {
+            turn_id.map(|id| (id.clone(), generation))
+        } else {
+            None
+        };
         let mut commit = WakeCommit {
             plan,
+            identity,
+            request: Value::Object(obj.clone()),
+            staged: false,
             persisted: false,
         };
         let mut result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj, &mut commit);
@@ -429,9 +549,9 @@ impl Engine {
         };
         if let Some(reply) = self.eval_turn_reply(repo, st) {
             let mut reply = titled(st, reply, None);
-            prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+            stage_turn_reply(st, session, commit, &mut reply);
             persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
-            commit.persisted = true;
+            finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
         if st.status != RunStatus::Open {
@@ -494,7 +614,7 @@ impl Engine {
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
-                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+                stage_turn_reply(st, session, commit, &mut reply);
                 notifications.persist(
                     repo,
                     dir,
@@ -503,7 +623,7 @@ impl Engine {
                     &mut reply,
                     None,
                 )?;
-                commit.persisted = true;
+                finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
         };
@@ -516,9 +636,9 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             let mut reply = titled_open(st, reply);
-            prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+            stage_turn_reply(st, session, commit, &mut reply);
             notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
-            commit.persisted = true;
+            finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
         // #613, #569: classify the dispatch record once, from one snapshot and
@@ -602,7 +722,7 @@ impl Engine {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
                     let mut reply = titled_open(st, reply);
-                    prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+                    stage_turn_reply(st, session, commit, &mut reply);
                     notifications.persist(
                         repo,
                         dir,
@@ -611,7 +731,7 @@ impl Engine {
                         &mut reply,
                         None,
                     )?;
-                    commit.persisted = true;
+                    finish_turn_reply(dir, st, session, commit)?;
                     return Ok(reply);
                 }
             }
@@ -639,7 +759,7 @@ impl Engine {
                     st,
                     json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                 );
-                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+                stage_turn_reply(st, session, commit, &mut reply);
                 notifications.persist(
                     repo,
                     dir,
@@ -648,14 +768,14 @@ impl Engine {
                     &mut reply,
                     None,
                 )?;
-                commit.persisted = true;
+                finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
             let mut silent = titled_open(st, silent);
             if fingerprint_changed {
-                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut silent);
+                stage_turn_reply(st, session, commit, &mut silent);
                 persist(dir, st, &Value::Object(obj.clone()), &silent, None)?;
-                commit.persisted = true;
+                finish_turn_reply(dir, st, session, commit)?;
             }
             return Ok(silent);
         }
@@ -687,9 +807,9 @@ impl Engine {
             crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
         }
         let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
-        prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
+        stage_turn_reply(st, session, commit, &mut reply);
         persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
-        commit.persisted = true;
+        finish_turn_reply(dir, st, session, commit)?;
         Ok(reply)
     }
 

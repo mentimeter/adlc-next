@@ -1633,6 +1633,87 @@ fn turn_ended_counts_each_identity_once() {
 }
 
 #[test]
+fn turn_ended_retries_a_nudge_after_a_log_failure() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(first["ok"], false, "{first}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let retry = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(retry["nudge"].is_string(), "{retry}");
+    let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    let text = std::fs::read_to_string(log).unwrap();
+    let logged = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| line["request"]["turnId"] == "event-a")
+        .count();
+    assert_eq!(logged, 1);
+}
+
+#[test]
+fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(first["ok"], false, "{first}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let next = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(next["nudge"].is_string(), "{next}");
+    let stale = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(stale["duplicate"], true, "{stale}");
+    assert!(stale["nudge"].is_null(), "{stale}");
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&2));
+}
+
+#[test]
+fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(first["nudge"].is_string(), "{first}");
+    let (dir, _) = nudge_state(&repo, &run);
+    let log = dir.join("log.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let entry = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["request"]["turnId"] == "event-a")
+        .unwrap();
+    let path = dir.join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["pending_turns"] = json!({"s-1":[{"turnId":"event-a","generation":null,
+        "open":state["open"],"waitingFor":state["waiting_for"],"nudges":state["nudges"],
+        "flail":state["flail"],"questions":state["questions"],"request":entry["request"],"reply":entry["reply"]}]});
+    std::fs::write(&path, state.to_string()).unwrap();
+    let recovered = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(recovered["nudge"], first["nudge"], "{recovered}");
+    assert_eq!(std::fs::read_to_string(log).unwrap(), text);
+    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
+    assert_eq!(
+        ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["duplicate"],
+        true
+    );
+}
+
+#[test]
 fn turn_ended_remembers_silent_identities_after_restart() {
     let (repo, e) = engine();
     let run = started(&e);
