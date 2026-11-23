@@ -63,7 +63,6 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
                 .unwrap_or_else(|e| panic!("cannot read {}: {e}", manifest.display())),
         )
         .unwrap_or_else(|e| panic!("cannot parse the {pack} pack manifest: {e}"));
-        let fix = manifest["setup"]["fix"].as_str().unwrap_or("");
         let ci = std::env::var_os("CI").is_some();
         let mut repos = cases
             .iter()
@@ -73,7 +72,7 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
         repos.dedup();
         for repo in repos {
             let missing = missing_fixture_tools(&manifest, &vectors::repo_root().join(repo));
-            if !fixture_tools_ready("mutator vectors", repo, &missing, fix, ci) {
+            if !fixture_tools_ready("mutator vectors", repo, &missing, ci) {
                 return;
             }
         }
@@ -163,12 +162,12 @@ pub fn missing_fixture_tools(pack: &Value, fixture: &Path) -> Vec<String> {
         .collect()
 }
 /// Whether the vectors can run. Outside CI, missing tools skip them with a note. In CI they fail.
-fn fixture_tools_ready(name: &str, repo: &str, missing: &[String], fix: &str, ci: bool) -> bool {
+fn fixture_tools_ready(name: &str, repo: &str, missing: &[String], ci: bool) -> bool {
     if missing.is_empty() {
         return true;
     }
     let message = format!(
-        "{} is missing in {repo}. {fix} Run the install in {repo}. ({name})",
+        "{} is missing in {repo}. Install the fixture dependencies there, as conformance/README.md says. ({name})",
         missing.join(", ")
     );
     assert!(!ci, "{message}");
@@ -262,24 +261,18 @@ mod tests {
 
     #[test]
     fn missing_fixture_tools_skip_outside_ci() {
-        assert!(!fixture_tools_ready(
-            "test",
-            "repo",
-            &["x".into()],
-            "fix",
-            false
-        ));
+        assert!(!fixture_tools_ready("test", "repo", &["x".into()], false));
     }
 
     #[test]
     #[should_panic(expected = "is missing in")]
     fn missing_fixture_tools_fail_in_ci() {
-        fixture_tools_ready("test", "repo", &["x".into()], "fix", true);
+        fixture_tools_ready("test", "repo", &["x".into()], true);
     }
 
     #[test]
     fn present_fixture_tools_run_everywhere() {
-        assert!(fixture_tools_ready("test", "repo", &[], "fix", true));
-        assert!(fixture_tools_ready("test", "repo", &[], "fix", false));
+        assert!(fixture_tools_ready("test", "repo", &[], true));
+        assert!(fixture_tools_ready("test", "repo", &[], false));
     }
 }
