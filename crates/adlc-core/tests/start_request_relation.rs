@@ -382,6 +382,26 @@ fn ambiguous_request_can_select_these_commits_once() {
 }
 
 #[test]
+fn status_keeps_a_pending_request_question_without_starting_a_run() {
+    let mut f = Fixture::new("relation-pending-status");
+    let before = f.snapshot();
+    let question = question_id(&f.start_ambiguous());
+
+    let status = f.ask("status", json!({}));
+    assert_eq!(
+        status["refusal"]["code"], "existing-work-choice-pending",
+        "{status}"
+    );
+    assert_eq!(
+        status["refusal"]["next"],
+        "Call next and answer that question before resuming a run."
+    );
+    assert_eq!(question_id(&f.ask("next", json!({}))), question);
+    f.assert_no_run();
+    assert_eq!(f.snapshot(), before);
+}
+
+#[test]
 fn ambiguous_request_can_select_new_work_without_touching_the_branch() {
     let mut f = Fixture::new("relation-new");
     let before = f.snapshot();
