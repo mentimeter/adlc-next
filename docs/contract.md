@@ -4662,6 +4662,8 @@ lists an idle event but never emits it.
 - The core saves handled identities with the run state. A repeated identity for the holder returns `duplicate: true`
   and `nudge: null`. It does not count the turn again, even after another turn or a core restart.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
+- When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
+  identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
 - A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
   the wake. It sends those values as `turnId` and `wakeGeneration` with `wake: true`.
 - The core handles one wake for each generation. A repeat is silent and returns `duplicate: true`. When a wake

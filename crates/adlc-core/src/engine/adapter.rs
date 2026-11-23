@@ -85,6 +85,35 @@ fn expired_spent_nudges_text(step: &str, role: &str) -> String {
     )
 }
 
+struct WakePlan {
+    turn_id: String,
+    generation: u64,
+}
+
+struct WakeCommit {
+    plan: Option<WakePlan>,
+    persisted: bool,
+}
+
+fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, reply: &mut Value) {
+    st.turn_wakes.remove(session);
+    if let Some(plan) = plan
+        && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
+    {
+        st.turn_wakes.insert(
+            session.to_owned(),
+            state::TurnWake {
+                turn_id: plan.turn_id.clone(),
+                generation: plan.generation,
+                deadline: now_millis().saturating_add(ms),
+                delay: ms,
+            },
+        );
+        reply["wakeId"] = json!(plan.turn_id);
+        reply["wakeGeneration"] = json!(plan.generation);
+    }
+}
+
 fn duplicate_turn_reply(st: &RunState, session: &str) -> Value {
     let mut reply = json!({"ok":true,"nudge":null,"duplicate":true});
     if let Some(wake) = st.turn_wakes.get(session) {
@@ -234,7 +263,19 @@ impl Engine {
                 // A child can return without adopting the run.
                 if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
                     for entry in entries.flatten() {
-                        let _ = crate::dispatch_state::record_turn_end(&entry.path(), session);
+                        let turn_id = obj
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.trim().is_empty());
+                        let _ = if turn_id.is_some() {
+                            crate::dispatch_state::record_turn_end_with_id(
+                                &entry.path(),
+                                session,
+                                turn_id,
+                            )
+                        } else {
+                            crate::dispatch_state::record_turn_end(&entry.path(), session)
+                        };
                     }
                 }
             }
@@ -322,34 +363,52 @@ impl Engine {
         {
             return Ok(duplicate_turn_reply(&st, session));
         }
-        let had_wake = st.turn_wakes.remove(session).is_some();
-        record_dispatch_turn_end();
-        let mut result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj);
-        if let Ok(reply) = &mut result {
-            let managed_id = if tracked_wake || !scheduled {
-                turn_id
-            } else {
-                None
-            };
-            if let Some(id) = managed_id
-                && let Some(ms) = reply.get("wakeAfterMs").and_then(Value::as_u64)
-            {
-                let next = generation.map_or(0, |value| value.saturating_add(1));
+        let prior_wake = st.turn_wakes.get(session).cloned();
+        let plan = if tracked_wake {
+            turn_id.map(|id| WakePlan {
+                turn_id: id.clone(),
+                generation: generation.unwrap_or_default().saturating_add(1),
+            })
+        } else if scheduled {
+            // An old adapter may still have a timer for this shared wake.
+            prior_wake.as_ref().map(|wake| WakePlan {
+                turn_id: wake.turn_id.clone(),
+                generation: wake.generation.saturating_add(1),
+            })
+        } else {
+            turn_id.map(|id| WakePlan {
+                turn_id: id.clone(),
+                generation: 0,
+            })
+        };
+        if !scheduled && let Some(plan) = &plan {
+            st.turn_wakes.remove(session);
+            // Away answers save each answer before the final reply. Keep a
+            // recoverable wake in those intermediate states.
+            if let Some(ms) = self.away_wake(&st, &repo).ok().flatten() {
                 st.turn_wakes.insert(
                     session.to_owned(),
                     state::TurnWake {
-                        turn_id: id.clone(),
-                        generation: next,
+                        turn_id: plan.turn_id.clone(),
+                        generation: plan.generation,
                         deadline: now_millis().saturating_add(ms),
                         delay: ms,
                     },
                 );
-                reply["wakeId"] = json!(id);
-                reply["wakeGeneration"] = json!(next);
             }
-            if managed_id.is_some() || had_wake {
-                state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
-            }
+        }
+        record_dispatch_turn_end();
+        let mut commit = WakeCommit {
+            plan,
+            persisted: false,
+        };
+        let mut result = self.turn_ended_for_run(&repo, &dir, &mut st, session, obj, &mut commit);
+        if let Ok(reply) = &mut result
+            && !commit.persisted
+            && (commit.plan.is_some() || prior_wake.is_some())
+        {
+            prepare_turn_wake(&mut st, session, commit.plan.as_ref(), reply);
+            state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
         }
         result
     }
@@ -361,6 +420,7 @@ impl Engine {
         st: &mut RunState,
         session: &str,
         obj: &Map<String, Value>,
+        commit: &mut WakeCommit,
     ) -> Result<Value, Refusal> {
         let silent = json!({"ok":true,"nudge":null});
         let titled = |st: &RunState, mut reply, settings: Option<&Result<Settings, Refusal>>| {
@@ -368,8 +428,10 @@ impl Engine {
             reply
         };
         if let Some(reply) = self.eval_turn_reply(repo, st) {
-            let reply = titled(st, reply, None);
+            let mut reply = titled(st, reply, None);
+            prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
             persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+            commit.persisted = true;
             return Ok(reply);
         }
         if st.status != RunStatus::Open {
@@ -432,6 +494,7 @@ impl Engine {
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
+                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
                 notifications.persist(
                     repo,
                     dir,
@@ -440,6 +503,7 @@ impl Engine {
                     &mut reply,
                     None,
                 )?;
+                commit.persisted = true;
                 return Ok(reply);
             }
         };
@@ -452,7 +516,9 @@ impl Engine {
                 reply["wakeAfterMs"] = json!(wake);
             }
             let mut reply = titled_open(st, reply);
+            prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
             notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
+            commit.persisted = true;
             return Ok(reply);
         }
         // #613, #569: classify the dispatch record once, from one snapshot and
@@ -536,6 +602,7 @@ impl Engine {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
                     let mut reply = titled_open(st, reply);
+                    prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
                     notifications.persist(
                         repo,
                         dir,
@@ -544,6 +611,7 @@ impl Engine {
                         &mut reply,
                         None,
                     )?;
+                    commit.persisted = true;
                     return Ok(reply);
                 }
             }
@@ -571,6 +639,7 @@ impl Engine {
                     st,
                     json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                 );
+                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
                 notifications.persist(
                     repo,
                     dir,
@@ -579,11 +648,14 @@ impl Engine {
                     &mut reply,
                     None,
                 )?;
+                commit.persisted = true;
                 return Ok(reply);
             }
-            let silent = titled_open(st, silent);
+            let mut silent = titled_open(st, silent);
             if fingerprint_changed {
+                prepare_turn_wake(st, session, commit.plan.as_ref(), &mut silent);
                 persist(dir, st, &Value::Object(obj.clone()), &silent, None)?;
+                commit.persisted = true;
             }
             return Ok(silent);
         }
@@ -614,8 +686,10 @@ impl Engine {
         {
             crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
         }
-        let reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+        let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+        prepare_turn_wake(st, session, commit.plan.as_ref(), &mut reply);
         persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+        commit.persisted = true;
         Ok(reply)
     }
 

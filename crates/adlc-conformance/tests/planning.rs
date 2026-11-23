@@ -481,13 +481,42 @@ fn running_child_turn_end_contract() {
         assert!(turn["nudge"].is_null(), "{turn}");
     }
     assert_eq!(flail(&mut serve, &mut id), 0);
+    let child_turn = |serve: &mut Serve, id: &mut u32, turn_id: &str| {
+        *id += 1;
+        serve
+            .ask(
+                &json!({"id":id,"op":"turn-ended","session":"planner-child","turnId":turn_id})
+                    .to_string(),
+                Duration::from_secs(10),
+            )
+            .unwrap()
+    };
+    assert_eq!(child_turn(&mut serve, &mut id, "child-a")["ok"], true);
+    assert_eq!(
+        ask(&mut serve, &mut id, "next", json!({}))["dispatch"]["role"],
+        "planner"
+    );
+    assert_eq!(
+        ask(
+            &mut serve,
+            &mut id,
+            "tool-before",
+            json!({"tool":"subagent","args":{},"parentSession":null})
+        )["decision"],
+        "allow"
+    );
     id += 1;
-    serve
-        .ask(
-            &json!({"id":id,"op":"turn-ended","session":"planner-child"}).to_string(),
-            Duration::from_secs(10),
-        )
-        .unwrap();
+    let resumed = serve.ask(
+        &json!({"id":id,"op":"usage","session":"planner-child","parentSession":"owner",
+            "source":"opencode","semantics":"opencode-v2","messages":[],
+            "dispatch":{"call":"call-2","startedAt":2,"agent":"general","model":null,"briefSha256":null}}).to_string(),
+        Duration::from_secs(10),
+    ).unwrap();
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(child_turn(&mut serve, &mut id, "child-a")["ok"], true);
+    let waiting = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(waiting["waitingFor"], "subagent", "{waiting}");
+    assert_eq!(child_turn(&mut serve, &mut id, "child-b")["ok"], true);
     // The first counted plan refusal has only new problems, so it adds no
     // try. The same problems again add one.
     for count in [0, 1] {

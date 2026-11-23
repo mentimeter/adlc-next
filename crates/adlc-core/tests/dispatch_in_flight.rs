@@ -147,6 +147,51 @@ fn duplicate_holder_turn_does_not_clear_a_later_dispatch() {
 }
 
 #[test]
+fn duplicate_child_completion_does_not_clear_a_later_dispatch() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        let repo = git::discover(&f.path).unwrap();
+        assert!(
+            !state::load(&repo.common_dir, &f.run)
+                .unwrap()
+                .sessions
+                .contains("child")
+        );
+        f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
+        assert!(!f.dir.join("dispatch.json").exists());
+
+        assert_eq!(f.ask("holder", "next", json!({}))["dispatch"]["role"], role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
+        f.waiting(&f.ask("holder", "next", json!({})), role);
+        f.ask("child", "turn-ended", json!({"turnId":"event-b"}));
+        assert!(!f.dir.join("dispatch.json").exists());
+    }
+}
+
+#[test]
+fn duplicate_child_completion_before_binding_does_not_block_a_later_binding() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(f.usage("child")["ok"], true);
+
+    // A new holder call permits the child to be resumed. A replay of the old
+    // completion must not prevent the new dispatch report from binding it.
+    f.tool("holder", None, "subagent");
+    f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(f.usage("child")["ok"], true);
+    let record: Value =
+        serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+    assert_eq!(record["child"], "child", "{record}");
+    f.ask("child", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(!f.dir.join("dispatch.json").exists());
+}
+
+#[test]
 fn offered_then_started_waits_until_child_ends_for_both_roles() {
     for role in ["planner", "builder"] {
         let (f, start) = Fixture::new(role);
@@ -620,6 +665,41 @@ fn duplicate_turns_share_a_wake_without_repeating_expiry() {
     );
     assert_eq!(duplicate_expiry["duplicate"], true, "{duplicate_expiry}");
     assert!(duplicate_expiry["nudge"].is_null(), "{duplicate_expiry}");
+}
+
+#[test]
+fn legacy_early_wake_rearms_the_managed_identity() {
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    let turn = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(turn["wakeId"], "event-a", "{turn}");
+    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
+
+    let legacy = f.ask("holder", "turn-ended", json!({"wake":true}));
+    assert!(legacy["nudge"].is_null(), "{legacy}");
+    assert!(legacy["wakeAfterMs"].is_u64(), "{legacy}");
+    assert_eq!(legacy["wakeId"], "event-a", "{legacy}");
+    assert_eq!(legacy["wakeGeneration"], 1, "{legacy}");
+
+    let stale = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
+    );
+    assert_eq!(stale["duplicate"], true, "{stale}");
+    assert!(stale["nudge"].is_null(), "{stale}");
+    assert!(stale["wakeAfterMs"].is_u64(), "{stale}");
+    assert_eq!(stale["wakeId"], "event-a", "{stale}");
+    assert_eq!(stale["wakeGeneration"], 1, "{stale}");
+
+    f.expire();
+    let expired = f.ask(
+        "holder",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a","wakeGeneration":1}),
+    );
+    assert!(expired["nudge"].is_string(), "{expired}");
 }
 
 #[test]

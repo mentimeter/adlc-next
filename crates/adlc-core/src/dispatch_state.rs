@@ -1,7 +1,9 @@
 //! A dispatch offer is not evidence that the harness started a subagent.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io,
     path::Path,
@@ -10,6 +12,8 @@ use std::{
 const FILE: &str = "dispatch.json";
 // Holds the `offeredAt` of the offer whose holder made the dispatch call (#613).
 const HOLDER_FILE: &str = "dispatch-holder";
+// Completion identities must survive replacement or removal of dispatch.json.
+const ENDED_TURNS_FILE: &str = "dispatch-ended-turns.json";
 const REFRESH_MS: u64 = 30_000;
 const TIMEOUT_MS: u64 = 10 * 60_000;
 const ENDED_LIMIT: usize = 16;
@@ -300,23 +304,57 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
 }
 
 pub(crate) fn record_turn_end(dir: &Path, session: &str) -> io::Result<()> {
-    clear_if(dir, |r| {
-        r.child.as_deref() == Some(session)
-            || (r.child.is_none() && r.started_at.is_some() && r.holder == session)
-    })?;
+    record_turn_end_with_id(dir, session, None)
+}
+
+/// Records a completion once per session and identity, even across offers.
+/// An unidentified completion keeps the legacy behavior.
+pub(crate) fn record_turn_end_with_id(
+    dir: &Path,
+    session: &str,
+    turn_id: Option<&str>,
+) -> io::Result<()> {
+    if read(dir).is_none() {
+        return Ok(());
+    }
+    let _lock = lock(dir)?;
+    let Some(mut record) = read(dir) else {
+        return Ok(());
+    };
+    let clears = record.child.as_deref() == Some(session)
+        || (record.child.is_none() && record.started_at.is_some() && record.holder == session);
     // Any other session ending while no child is bound may be a child whose
-    // dispatch report has not arrived yet. Remember it, bounded (#613).
-    if read(dir).is_some_and(|r| r.child.is_none() && r.started_at.is_some() && r.holder != session)
-    {
-        let _lock = lock(dir)?;
-        if let Some(mut record) = read(dir).filter(|r| {
-            r.child.is_none() && r.started_at.is_some() && !r.ended.iter().any(|s| s == session)
-        }) {
-            record.ended.push(session.into());
-            let excess = record.ended.len().saturating_sub(ENDED_LIMIT);
-            record.ended.drain(..excess);
-            write(dir, &record)?;
+    // dispatch report has not arrived yet (#613).
+    let possibly_child = record.child.is_none() && record.started_at.is_some() && !clears;
+    if !clears && !possibly_child {
+        return Ok(());
+    }
+
+    if let Some(id) = turn_id.filter(|id| !id.trim().is_empty()) {
+        // Do not persist session or event text. JSON gives the pair an
+        // unambiguous encoding; the history belongs to the run directory.
+        let pair = serde_json::to_vec(&(session, id)).map_err(io::Error::other)?;
+        let digest = format!("{:x}", Sha256::digest(pair));
+        let mut ended: BTreeSet<String> = match fs::read(dir.join(ENDED_TURNS_FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(error) => return Err(error),
+        };
+        if !ended.insert(digest) {
+            return Ok(());
         }
+        // Save first: a replay must not clear a later offer if the process
+        // stops after the current record is removed.
+        crate::state::save_json_atomic(dir, ENDED_TURNS_FILE, &ended)?;
+    }
+
+    if clears {
+        clear(dir)?;
+    } else if !record.ended.iter().any(|s| s == session) {
+        record.ended.push(session.into());
+        let excess = record.ended.len().saturating_sub(ENDED_LIMIT);
+        record.ended.drain(..excess);
+        write(dir, &record)?;
     }
     Ok(())
 }
@@ -473,6 +511,113 @@ mod tests {
             }
             fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn identified_ends_survive_replacement_and_are_scoped_to_the_session() {
+        let dir = crate::testutil::temp_dir("dispatch-identified-end");
+        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        let history = fs::read_to_string(dir.join(ENDED_TURNS_FILE)).unwrap();
+        assert!(!history.contains("child") && !history.contains("event-a"));
+
+        record_offer(&dir, "build", 2, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        record_offer(&dir, "build", 3, "builder", "holder").unwrap();
+        record_start(&dir, "other-child", Some("holder"), "read").unwrap();
+        record_turn_end_with_id(&dir, "other-child", Some("event-a")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn early_unbound_end_survives_a_cleared_offer() {
+        let dir = crate::testutil::temp_dir("dispatch-early-end");
+        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+        record_start(&dir, "holder", None, "task").unwrap();
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        record_turn_end(&dir, "holder").unwrap();
+        record_offer(&dir, "build", 2, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn history_write_failure_does_not_clear_the_dispatch() {
+        let dir = crate::testutil::temp_dir("dispatch-end-write-error");
+        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        fs::create_dir(dir.join(format!("{ENDED_TURNS_FILE}.tmp"))).unwrap();
+        assert!(record_turn_end_with_id(&dir, "child", Some("event-a")).is_err());
+        assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        fs::remove_dir(dir.join(format!("{ENDED_TURNS_FILE}.tmp"))).unwrap();
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unmatched_completions_do_not_create_history() {
+        let dir = crate::testutil::temp_dir("dispatch-unmatched-end");
+        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
+        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+        record_turn_end_with_id(&dir, "stranger", Some("event-a")).unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        record_turn_end_with_id(&dir, "stranger", Some("event-a")).unwrap();
+        assert!(!dir.join(ENDED_TURNS_FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dispatch_end_process_worker() {
+        if let Some(dir) = std::env::var_os("ADLC_DISPATCH_TEST_DIR") {
+            record_turn_end_with_id(Path::new(&dir), "child", Some("event-a")).unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_processes_share_completion_history() {
+        fn replay_from_processes(dir: &Path) {
+            let mut processes: Vec<_> = (0..8)
+                .map(|_| {
+                    std::process::Command::new(std::env::current_exe().unwrap())
+                        .args([
+                            "--exact",
+                            "dispatch_state::tests::dispatch_end_process_worker",
+                        ])
+                        .env("ADLC_DISPATCH_TEST_DIR", dir)
+                        .stdout(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap()
+                })
+                .collect();
+            for process in &mut processes {
+                assert!(process.wait().unwrap().success());
+            }
+        }
+
+        let dir = crate::testutil::temp_dir("dispatch-process-end");
+        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        replay_from_processes(&dir);
+        assert!(!dir.join(FILE).exists());
+        record_offer(&dir, "build", 2, "builder", "holder").unwrap();
+        record_start(&dir, "child", Some("holder"), "read").unwrap();
+        replay_from_processes(&dir);
+        assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
+        record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
+        assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -250,6 +250,25 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
 }
 
 #[test]
+fn away_wake_is_saved_with_the_turn_before_a_log_failure() {
+    use support::model::Call;
+    let (mut model, run, _) = support::planning::waiting_away("away-wake-log-failure", "5m");
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let log = dir.join("log.jsonl");
+    let backup = dir.join("log.backup");
+    std::fs::rename(&log, &backup).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    let turn = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(turn["ok"], false, "{turn}");
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&backup, &log).unwrap();
+    let duplicate = model.one(Call::send_with("turn-ended", json!({"turnId":"event-a"})));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert_eq!(duplicate["wakeId"], "event-a", "{duplicate}");
+    assert!(duplicate["wakeAfterMs"].is_number(), "{duplicate}");
+}
+
+#[test]
 fn duplicate_away_wakes_report_answers_only_once() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("away-shared-wake", "5m");
