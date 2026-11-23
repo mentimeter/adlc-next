@@ -677,28 +677,63 @@ fn unparsable_config_does_not_accept_unsigned_person_approval() {
 }
 
 #[test]
-fn agent_answer_cannot_approve_and_names_terminal_command() {
-    let (engine, _, _, reply) = setup();
+fn agent_answer_cannot_approve_and_names_the_relay_action() {
+    let (engine, repo, run, packet) = setup();
     let reply = ask(
         &engine,
         "answer",
-        json!({"question":reply["questions"][0]["id"], "text":"approve"}),
+        json!({"question":packet["questions"][0]["id"], "text":"approve"}),
     );
     assert_eq!(reply["ok"], false, "{reply}");
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("adlc-next approve")
-    );
+    assert_eq!(reply["refusal"]["code"], "person-approval-required");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    for part in [
+        "adlc_next",
+        "action approve",
+        "id of the plan the owner approved as question",
+        "verbatim",
+        "reply",
+        "If the id is stale, show the current request and ask for approval again",
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
+    assert!(!next.to_lowercase().contains("terminal"), "{next}");
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
 }
 #[test]
-fn approve_is_not_a_serve_operation() {
-    let (engine, _, _, _) = setup();
-    assert_eq!(
-        ask(&engine, "approve", json!({}))["refusal"]["code"],
-        "unknown-op"
+fn approve_is_a_serve_operation_that_records_the_owners_words() {
+    let (engine, repo, run, packet) = setup();
+    let words = "Looks good, go";
+    let reply = ask(
+        &engine,
+        "approve",
+        json!({"question":packet["questions"][0]["id"], "reply":words}),
     );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let (commit, _) = read_chain(&repo, &run).unwrap().pop().unwrap();
+    assert_eq!(reply["commit"], commit);
+    assert_eq!(actor(&repo, &commit).unwrap(), "person");
+    assert_eq!(
+        approval_source(&repo, &commit).unwrap(),
+        Some(ApprovalSource::Chat)
+    );
+    assert!(planning::has_approval(&repo, &run).unwrap());
+    let log = std::fs::read_to_string(
+        state::run_dir(&git::discover(&repo).unwrap().common_dir, &run).join("log.jsonl"),
+    )
+    .unwrap();
+    let event: Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["event"] == "plan-approved")
+        .unwrap();
+    assert_eq!(event["source"], "agent-relayed");
+    assert_eq!(event["words"], words);
+    assert_eq!(event["commit"], commit);
+    assert!(event.get("judge").is_none(), "{event}");
+    let next = ask(&engine, "done", json!({}));
+    assert_ne!(next["step"], "plan-approval", "{next}");
 }
 #[test]
 fn terminal_approval_writes_person_digest_and_pushes_then_stale_plan_fails() {
@@ -777,7 +812,15 @@ fn approve_refuses_piped_stdin() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("run it in a terminal"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("this command requires a terminal"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("adlc_next") && stderr.contains("approve"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1705,7 +1748,7 @@ fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
 }
 
 #[test]
-fn rendered_page_approval_redirects_to_the_terminal_without_chat_capability() {
+fn rendered_page_approval_redirects_to_chat_relay_without_prompt_capability() {
     let (engine, _, _, _) = setup();
     let reply = ask(
         &engine,
@@ -1714,13 +1757,17 @@ fn rendered_page_approval_redirects_to_the_terminal_without_chat_capability() {
     );
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["next"]
-            .as_str()
-            .unwrap()
-            .contains("adlc-next approve"),
-        "{reply}"
-    );
+    let next = reply["next"].as_str().unwrap();
+    for part in [
+        "adlc_next",
+        "next",
+        "approve",
+        "id of the plan they approved as question",
+        "reply",
+    ] {
+        assert!(next.contains(part), "{reply}");
+    }
+    assert!(!next.to_lowercase().contains("terminal"), "{reply}");
 }
 
 #[test]
@@ -1952,7 +1999,9 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         );
         let text = answer["text"].as_str().unwrap();
         assert!(text.contains("did not show the core's plan text"), "{text}");
-        assert!(text.contains("approvalPrompt args exactly"), "{text}");
+        assert!(text.contains("current approval request"), "{text}");
+        assert!(text.contains("approve action"), "{text}");
+        assert!(!text.to_lowercase().contains("terminal"), "{text}");
         assert_eq!(chain_len(&repo, &run), before, "no statement was written");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
@@ -1973,10 +2022,9 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         text.contains("no open approval for this covered plan"),
         "{text}"
     );
-    assert!(
-        text.contains("call the question tool again with the packet's approvalPrompt args exactly"),
-        "{text}"
-    );
+    assert!(text.contains("current approval request"), "{text}");
+    assert!(text.contains("approve action"), "{text}");
+    assert!(!text.to_lowercase().contains("terminal"), "{text}");
     assert_eq!(chain_len(&repo, &run), before, "no statement was written");
 }
 
@@ -2003,12 +2051,6 @@ fn chat_answers_other_than_approve_sign_nothing() {
         if answer.eq_ignore_ascii_case("change") {
             assert!(text.contains("If they want changes"), "{text}");
         } else {
-            assert!(
-                text.contains(
-                    "call the question tool again with the packet's approvalPrompt args exactly"
-                ),
-                "{text}"
-            );
             if answer.is_empty() {
                 assert!(
                     text.starts_with(
@@ -2016,11 +2058,15 @@ fn chat_answers_other_than_approve_sign_nothing() {
                     ),
                     "{text}"
                 );
+                assert!(text.contains("current approval request"), "{text}");
+                assert!(text.contains("again"), "{text}");
+            } else {
                 assert!(
-                    text.contains("ask them to run `adlc-next approve` in their terminal"),
+                    text.contains(
+                        "call the question tool again with the packet's approvalPrompt args exactly"
+                    ),
                     "{text}"
                 );
-            } else {
                 let quoted = answer.replace('`', "");
                 assert!(
                     text.contains(&format!("The owner wrote `{quoted}`")),
@@ -2033,6 +2079,7 @@ fn chat_answers_other_than_approve_sign_nothing() {
                 );
             }
         }
+        assert!(!text.to_lowercase().contains("terminal"), "{text}");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
     provenance_next(&repo);
@@ -2610,7 +2657,11 @@ fn chat_stopped_approval_prompt_reoffers_the_prompt() {
         text.contains(packet["questions"][0]["id"].as_str().unwrap()),
         "{text}"
     );
-    assert!(text.contains("call the question tool again with the packet's approvalPrompt args exactly, or ask them to run `adlc-next approve` in their terminal."), "{text}");
+    assert!(
+        text.contains("current approval request") && text.contains("again"),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("terminal"), "{text}");
     assert!(!planning::has_approval(&repo, &run).unwrap());
 }
 
@@ -2642,12 +2693,15 @@ fn chat_distinguishes_malformed_approval_answers_from_a_stopped_prompt() {
             "{text}"
         );
         assert!(
-            text.contains(
-                "call the question tool again with the packet's approvalPrompt args exactly"
-            ),
+            text.contains("current approval request") && text.contains("again"),
             "{text}"
         );
         assert!(!text.contains("stopped the approval prompt"), "{text}");
+        assert!(
+            text.contains("approve action") && text.contains("words"),
+            "{text}"
+        );
+        assert!(!text.to_lowercase().contains("terminal"), "{text}");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
 }

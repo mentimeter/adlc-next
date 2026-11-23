@@ -365,6 +365,23 @@ fn signing_commands_are_denied_even_with_broad_writes() {
             "{command}"
         );
     }
+    let Decision::Deny { reason, next } = decide(
+        &ctx,
+        "bash",
+        &serde_json::json!({"command":"adlc-next approve"}),
+    ) else {
+        panic!("the agent must not run the terminal approval command");
+    };
+    assert!(reason.contains("reserved for the core"), "{reason}");
+    for part in [
+        "action approve",
+        "id of the plan they approved as question",
+        "words verbatim as reply",
+        "If the id is stale, ask for approval of the current plan",
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
+    assert!(!next.to_lowercase().contains("terminal"), "{next}");
 }
 
 #[test]

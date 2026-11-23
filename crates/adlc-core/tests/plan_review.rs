@@ -396,11 +396,12 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         "{refused}"
     );
     assert!(refused.to_string().contains(PR));
+    let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(
-        refused
-            .to_string()
-            .contains("adlc-next approve --without-team-review")
+        next.contains("confirm") && next.contains("skip-team-review"),
+        "{next}"
     );
+    assert!(!next.to_lowercase().contains("terminal"), "{next}");
     host.respond_path(
         REVIEWS,
         200,
@@ -859,10 +860,18 @@ fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
         .output()
         .unwrap();
     assert!(!piped.status.success());
-    assert!(String::from_utf8_lossy(&piped.stderr).contains("run it in a terminal"));
+    let stderr = String::from_utf8_lossy(&piped.stderr);
+    assert!(
+        stderr.contains("this command requires a terminal"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("adlc_next") && stderr.contains("approve"),
+        "{stderr}"
+    );
     let refused = terminal(&model, &host, &["approve"], "");
     assert!(
-        refused.contains(PR) && refused.contains("--without-team-review"),
+        refused.contains(PR) && refused.contains("confirm") && refused.contains("skip-team-review"),
         "{refused}"
     );
     let cancelled = terminal(
@@ -1110,7 +1119,7 @@ fn off_keeps_the_approval_packet() {
   "dispatch": null,
   "forward": "<forward>",
   "id": "r-3",
-  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. Plain chat approval signs nothing. If the owner stops the prompt, tell them nothing was signed and show the current prompt again, or ask them to use a terminal. If neither prompt is available, or the owner prefers, ask them to run `adlc-next approve` in their terminal. Never submit approve with answer. If the owner chooses change, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
+  "instruction": "Show the core's approval request. If the packet has approvalPage, render its arguments exactly, or call approvalPrompt's tool with its args exactly. Never answer either prompt yourself. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale or you cannot identify the plan they approved, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"Plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [
     ".adlc/changes/<run>/**"
   ],
