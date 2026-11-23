@@ -1570,7 +1570,9 @@ fn turn_ended_counts_each_identity_once() {
     let report = |id| ask(&e, "s-1", "turn-ended", json!({"turnId":id}));
     assert!(report("event-a")["nudge"].is_string());
     for _ in 0..3 {
-        assert!(report("event-a")["nudge"].is_null());
+        let duplicate = report("event-a");
+        assert_eq!(duplicate["nudge"], Value::Null);
+        assert_eq!(duplicate["duplicate"], true);
     }
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
     assert!(report("event-b")["nudge"].is_string());
@@ -1578,6 +1580,57 @@ fn turn_ended_counts_each_identity_once() {
     let state = nudge_state(&repo, &run).1;
     assert_eq!(state.nudges.get("plan"), Some(&2));
     assert!(state.questions.is_empty());
+}
+
+#[test]
+fn turn_ended_remembers_silent_identities_after_restart() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let (dir, mut state) = nudge_state(&repo, &run);
+    state.waiting_for = adlc_core::state::WaitingFor::Owner;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(first["nudge"].is_null(), "{first}");
+    let (_, mut state) = nudge_state(&repo, &run);
+    state.waiting_for = adlc_core::state::WaitingFor::Agent;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    let next = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-b"}));
+    assert!(next["nudge"].is_string(), "{next}");
+}
+
+#[test]
+fn turn_ended_duplicate_does_not_count_a_saved_refusal() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    counted_plan_refusal(&e);
+    let report = || ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(report()["nudge"].is_string());
+    let after_first = nudge_state(&repo, &run).1;
+    assert_eq!(after_first.flail.get("plan"), Some(&2));
+    assert_eq!(report()["duplicate"], true);
+    let after_duplicate = nudge_state(&repo, &run).1;
+    assert_eq!(after_duplicate.flail, after_first.flail);
+    assert_eq!(after_duplicate.nudges, after_first.nudges);
+    assert!(after_duplicate.questions.is_empty());
+}
+
+#[test]
+fn turn_ended_wake_does_not_consume_an_identity() {
+    let (_, e) = engine();
+    started(&e);
+    let wake = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"wake":true,"turnId":"event-a"}),
+    );
+    assert!(wake["nudge"].is_null(), "{wake}");
+    let turn = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
+    assert!(turn["nudge"].is_string(), "{turn}");
 }
 
 #[test]

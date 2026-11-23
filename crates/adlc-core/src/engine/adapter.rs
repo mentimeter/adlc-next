@@ -303,7 +303,7 @@ impl Engine {
         &self,
         repo: &Repo,
         dir: &Path,
-        mut st: &mut RunState,
+        st: &mut RunState,
         session: &str,
         obj: &Map<String, Value>,
     ) -> Result<Value, Refusal> {
@@ -312,51 +312,51 @@ impl Engine {
             self.add_session_title(&mut reply, st, repo, session, settings);
             reply
         };
-        if let Some(reply) = self.eval_turn_reply(&repo, &mut st) {
-            let reply = titled(&st, reply, None);
-            persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+        if let Some(reply) = self.eval_turn_reply(repo, st) {
+            let reply = titled(st, reply, None);
+            persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
             return Ok(reply);
         }
         if st.status != RunStatus::Open {
-            return Ok(titled(&st, silent, None));
+            return Ok(titled(st, silent, None));
         }
-        let settings = Self::open_personal_settings(&st);
+        let settings = Self::open_personal_settings(st);
         let titled_open = |st: &RunState, reply| titled(st, reply, settings.as_ref());
         let personal = settings.as_ref().and_then(|value| value.as_ref().ok());
         let notifications = notifier::Transition::before(
-            &dir,
-            &st,
+            dir,
+            st,
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
         let mut taken = Vec::new();
         let away = (|| {
-            let Some(_) = self.away_wake(&st, &repo)? else {
+            let Some(_) = self.away_wake(st, repo)? else {
                 return Ok(None);
             };
-            self.table.check_binding(&dir)?;
-            crate::signals::check_existing_work(&repo.top, &dir, &st)?;
-            taken = match self.take_away_answers(&mut st, &repo, None) {
+            self.table.check_binding(dir)?;
+            crate::signals::check_existing_work(&repo.top, dir, st)?;
+            taken = match self.take_away_answers(st, repo, None) {
                 Ok(answers) => answers,
                 Err(error) => {
                     taken = error.taken;
                     return Err(error.refusal);
                 }
             };
-            self.away_wake(&st, &repo)
+            self.away_wake(st, repo)
         })();
         let wake = match away {
             Ok(wake) => wake,
             Err(error) => {
                 if scheduled {
-                    return Ok(titled_open(&st, silent));
+                    return Ok(titled_open(st, silent));
                 }
-                let Some(step) = self.open_step(&st, &repo) else {
-                    return Ok(titled_open(&st, silent));
+                let Some(step) = self.open_step(st, repo) else {
+                    return Ok(titled_open(st, silent));
                 };
                 let count = st.nudges.entry(step.id.to_string()).or_default();
                 if *count >= NUDGE_LIMIT {
-                    return Ok(titled_open(&st, silent));
+                    return Ok(titled_open(st, silent));
                 }
                 *count += 1;
                 let saved = if taken.is_empty() {
@@ -372,15 +372,15 @@ impl Engine {
                     )
                 };
                 let mut reply = titled_open(
-                    &st,
+                    st,
                     json!({"ok":true,"nudge":format!(
                         "{saved}Away answers could not be taken: {} {} Call adlc_next with action next.", error.message, error.next
                     )}),
                 );
                 notifications.persist(
-                    &repo,
-                    &dir,
-                    &mut st,
+                    repo,
+                    dir,
+                    st,
                     &Value::Object(obj.clone()),
                     &mut reply,
                     None,
@@ -396,15 +396,8 @@ impl Engine {
             if let Some(wake) = wake {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            let mut reply = titled_open(&st, reply);
-            notifications.persist(
-                &repo,
-                &dir,
-                &mut st,
-                &Value::Object(obj.clone()),
-                &mut reply,
-                None,
-            )?;
+            let mut reply = titled_open(st, reply);
+            notifications.persist(repo, dir, st, &Value::Object(obj.clone()), &mut reply, None)?;
             return Ok(reply);
         }
         // #613, #569: classify the dispatch record once, from one snapshot and
@@ -412,7 +405,7 @@ impl Engine {
         // scheduled wake after the holder's record expired takes the normal
         // unscheduled path, so the holder hears about the step again.
         let now = now_millis();
-        let record = crate::dispatch_state::snapshot(&dir);
+        let record = crate::dispatch_state::snapshot(dir);
         let phase = record
             .as_ref()
             .and_then(|record| record.phase(st.open, now));
@@ -430,19 +423,19 @@ impl Engine {
                 && phase == Some(crate::dispatch_state::Phase::Live)
                 && let Some(flight) = held
                 && self
-                    .open_step(&st, &repo)
+                    .open_step(st, repo)
                     .is_some_and(|step| step.id == flight.step)
                 && let Some(wake) = flight.wake_after_ms(now)
             {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            return Ok(titled_open(&st, reply));
+            return Ok(titled_open(st, reply));
         }
         if st.waiting_for != WaitingFor::Agent {
-            return Ok(titled_open(&st, silent));
+            return Ok(titled_open(st, silent));
         }
-        let Some(step) = self.open_step(&st, &repo) else {
-            return Ok(titled_open(&st, silent));
+        let Some(step) = self.open_step(st, repo) else {
+            return Ok(titled_open(st, silent));
         };
         // #613: harnesses run subagents in the background, so the holder's turn
         // ends while its planner or builder still works. That turn is no try and
@@ -463,7 +456,7 @@ impl Engine {
             if let Some(wake) = flight.wake_after_ms(now) {
                 reply["wakeAfterMs"] = json!(wake);
             }
-            return Ok(titled_open(&st, reply));
+            return Ok(titled_open(st, reply));
         }
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
@@ -478,20 +471,20 @@ impl Engine {
                 fingerprint_changed = true;
             } else if current.is_some() {
                 let failure = st.counted_refusal.take().expect("matched refusal");
-                if let Some((id, _)) = Self::count_refusal(&mut st, failure, || None) {
+                if let Some((id, _)) = Self::count_refusal(st, failure, || None) {
                     if let Some(flight) = expired_flight
                         && let Some(question) = st.questions.iter_mut().find(|q| q.id == id)
                     {
                         question.text.push_str(&expiry_warning(&flight.role));
                     }
-                    let reply = self.eval_turn_reply(&repo, &mut st).unwrap_or_else(|| {
+                    let reply = self.eval_turn_reply(repo, st).unwrap_or_else(|| {
                         json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
                     });
-                    let mut reply = titled_open(&st, reply);
+                    let mut reply = titled_open(st, reply);
                     notifications.persist(
-                        &repo,
-                        &dir,
-                        &mut st,
+                        repo,
+                        dir,
+                        st,
                         &Value::Object(obj.clone()),
                         &mut reply,
                         None,
@@ -506,7 +499,7 @@ impl Engine {
                 && self.eval.is_none()
                 && !st.eval
                 && st.questions.is_empty()
-                && !crate::confirm::pending(&repo, session)
+                && !crate::confirm::pending(repo, session)
                 && !running
                 && !crate::second_opinion_step::review_like(step.id)
                 && !fingerprint_changed
@@ -518,24 +511,24 @@ impl Engine {
                         step.id
                     ),
                 };
-                let (id, _) = Self::open_handover(&mut st, step.id, text);
+                let (id, _) = Self::open_handover(st, step.id, text);
                 let mut reply = titled_open(
-                    &st,
+                    st,
                     json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
                 );
                 notifications.persist(
-                    &repo,
-                    &dir,
-                    &mut st,
+                    repo,
+                    dir,
+                    st,
                     &Value::Object(obj.clone()),
                     &mut reply,
                     None,
                 )?;
                 return Ok(reply);
             }
-            let silent = titled_open(&st, silent);
+            let silent = titled_open(st, silent);
             if fingerprint_changed {
-                persist(&dir, &st, &Value::Object(obj.clone()), &silent, None)?;
+                persist(dir, st, &Value::Object(obj.clone()), &silent, None)?;
             }
             return Ok(silent);
         }
@@ -543,7 +536,7 @@ impl Engine {
         let mut instruction = step.instruction_for(&st.run);
         if step.id == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
-                &dir,
+                dir,
                 instruction,
                 personal.is_some_and(|s| s.pull_request_draft),
             );
@@ -566,8 +559,8 @@ impl Engine {
         {
             crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
         }
-        let reply = titled_open(&st, json!({"ok":true,"nudge":nudge}));
-        persist(&dir, &st, &Value::Object(obj.clone()), &reply, None)?;
+        let reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+        persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
         Ok(reply)
     }
 
