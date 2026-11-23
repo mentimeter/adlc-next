@@ -2278,6 +2278,31 @@ pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
     Some((literal_commit_paths(paths)?, hooks_off))
 }
 
+/// Whether a command line stages or commits with git, in any form. A refusal
+/// uses this only to name the accepted commit form; it allows nothing.
+pub(crate) fn stages_or_commits(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().any(|cmd| {
+        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
+        if words.next().and_then(|word| program_name(word).ok()) != Some("git") {
+            return false;
+        }
+        // Skip global options and the values of those that take one.
+        while let Some(word) = words.next() {
+            match word.text.as_str() {
+                "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    words.next();
+                }
+                option if option.starts_with('-') => {}
+                sub => return matches!(sub, "add" | "commit"),
+            }
+        }
+        false
+    })
+}
+
 pub(crate) struct CommitPlan {
     pub added: Vec<String>,
     pub commit: Option<PlainCommit>,
@@ -6467,6 +6492,8 @@ const GIT_READ_ONLY: &[&str] = &[
     "grep",
     "ls-files",
     "rev-parse",
+    "for-each-ref",
+    "show-ref",
 ];
 
 #[cfg(test)]
@@ -6603,6 +6630,18 @@ fn program_targets(
             _ => Err("go with a command that is not test".into()),
         },
         "pytest" => Ok(Vec::new()),
+        // The CLI prints its usage or version and exits on a leading help or
+        // version word, before it reads any later word or any run state.
+        "adlc-next"
+            if args.first().is_some_and(|word| {
+                matches!(
+                    word.literal(),
+                    Ok("help" | "--help" | "-h" | "--version" | "-V")
+                )
+            }) && args.iter().all(|word| word.literal().is_ok()) =>
+        {
+            Ok(Vec::new())
+        }
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         other => Err(other.to_string()),
     }
