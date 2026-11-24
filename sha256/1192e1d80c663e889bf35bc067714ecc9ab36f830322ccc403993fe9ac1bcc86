@@ -1,0 +1,1 @@
+{"scopes":[{"command":"cargo test --offline -p adlc-conformance -p adlc-core","paths":["crates/adlc-conformance/**","crates/adlc-core/**","conformance/vectors/adapter/**","conformance/vectors/planning/**","docs/**"]},{"command":"cargo test --offline -p adlc-gate","paths":["crates/adlc-gate/**","docs/decisions/**"]}]}
