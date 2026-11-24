@@ -52,8 +52,42 @@ jobs:
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc
 
+  # Build the full test suite once. Shards use this run's archive, not a restored build cache.
+  rust-build:
+    name: rust (ubuntu-latest, test build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-tests
+
+      - name: Build the test archive
+        run: |
+          printf '%s\n' "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/workspace.txt"
+          cargo nextest archive --locked --workspace --profile ci --archive-file "$RUNNER_TEMP/nextest.tar.zst"
+          cd "$RUNNER_TEMP"
+          sha256sum nextest.tar.zst > nextest.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-build
+          path: |
+            ${{ runner.temp }}/nextest.tar.zst
+            ${{ runner.temp }}/nextest.sha256
+            ${{ runner.temp }}/workspace.txt
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
   rust-tests:
     name: rust (ubuntu-latest, tests ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: rust-build
     strategy:
       fail-fast: false
       matrix:
@@ -68,18 +102,40 @@ jobs:
         with:
           persist-credentials: false
 
-      # The shards build the test binaries, which the checks job does not, so they keep
-      # their own cache; otherwise the checks job, finishing first, saves a cache without them.
+      # Tests need the pinned toolchain and fixtures, but not a separate build cache.
       - uses: ./.github/actions/rust-setup
         with:
-          cache-key: rust-tests
+          cache: 'false'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-build
+          path: ${{ runner.temp }}/nextest-build
+
+      # Some tests embed the workspace and binary paths at build time. Fail rather
+      # than run a relocated archive against a different checkout or target path.
+      - name: Verify the test archive
+        run: |
+          test "$(cat "$RUNNER_TEMP/nextest-build/workspace.txt")" = "$GITHUB_WORKSPACE"
+          cd "$RUNNER_TEMP/nextest-build"
+          sha256sum --check --strict nextest.sha256
+
+      # List every test and extract to the original target path. Some tests use the
+      # Cargo-created target/tmp directory, which the archive does not contain.
+      - name: Extract the test archive and list the full suite
+        run: |
+          cargo nextest list --profile ci --archive-file "$RUNNER_TEMP/nextest-build/nextest.tar.zst" \
+            --extract-to "$GITHUB_WORKSPACE" --message-format json > "$RUNNER_TEMP/list.json"
+          mkdir -p target/tmp
 
       - name: cargo nextest
-        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+        run: >-
+          cargo nextest run --profile ci --binaries-metadata target/nextest/binaries-metadata.json
+          --cargo-metadata target/nextest/cargo-metadata.json --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
 
       # A failed run already fails the result job; only successful runs need coverage artifacts.
-      - name: List the full suite
-        run: cargo nextest list --locked --workspace --profile ci --message-format json > target/nextest/ci/list.json
+      - name: Save the full suite list
+        run: cp "$RUNNER_TEMP/list.json" target/nextest/ci/list.json
 
       - name: Save the shard count
         id: count
@@ -98,7 +154,7 @@ jobs:
 
   rust:
     name: rust (ubuntu-latest)
-    needs: [rust-checks, rust-tests]
+    needs: [rust-checks, rust-build, rust-tests]
     # always(), not !cancelled(): a cancelled run must still run and fail.
     if: always()
     runs-on: ubuntu-latest
@@ -107,10 +163,11 @@ jobs:
       - name: Require every Linux job to pass
         env:
           CHECKS: ${{ needs.rust-checks.result }}
+          BUILD: ${{ needs.rust-build.result }}
           TESTS: ${{ needs.rust-tests.result }}
         run: |
-          echo "checks: $CHECKS, tests: $TESTS"
-          if [ "$CHECKS" != success ] || [ "$TESTS" != success ]; then
+          echo "checks: $CHECKS, build: $BUILD, tests: $TESTS"
+          if [ "$CHECKS" != success ] || [ "$BUILD" != success ] || [ "$TESTS" != success ]; then
             echo "A Linux job did not pass. Open its log." >&2
             exit 1
           fi

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -105,13 +106,17 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   const nextest = "      - name: cargo nextest\n        run: cargo nextest run --locked --workspace --profile ci\n\n";
   assert.ok(mac.includes(nextest));
   assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
+  const build = job(ci, "rust-build");
   const shards = job(ci, "rust-tests");
   const setup = mac.slice(0, mac.indexOf("      - name: cargo fmt"));
-  const ownCache = "      # The shards build the test binaries, which the checks job does not, so they keep\n" +
-    "      # their own cache; otherwise the checks job, finishing first, saves a cache without them.\n" +
-    "      - uses: ./.github/actions/rust-setup\n        with:\n          cache-key: rust-tests\n";
-  assert.ok(steps(shards).includes(ownCache));
-  assert.ok(steps(shards).replace(ownCache, "      - uses: ./.github/actions/rust-setup\n").startsWith(setup));
+  const buildSetup = steps(build).slice(0, steps(build).indexOf("      - name: Build the test archive"));
+  assert.equal(buildSetup.replace("        with:\n          cache-key: rust-tests\n", ""), setup);
+  assert.match(build, /persist-credentials: false/);
+  assert.match(build, /- uses: \.\/\.github\/actions\/rust-setup\n {8}with:\n {10}cache-key: rust-tests/);
+  assert.match(build, /cargo nextest archive --locked --workspace --profile ci --archive-file/);
+  assert.match(shards, /^ {4}needs: rust-build$/m);
+  assert.match(shards, /persist-credentials: false/);
+  assert.match(shards, /- uses: \.\/\.github\/actions\/rust-setup\n {8}with:\n {10}cache: 'false'/);
   assert.match(shards, /^ {4}timeout-minutes: 30$/m);
   const matrix = shards.match(/^ {8}shard: \[([\d, ]+)\]$/m);
   assert.ok(matrix);
@@ -119,8 +124,13 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.ok(numbers.length > 0);
   assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
   assert.match(shards, /^ {6}fail-fast: false$/m);
-  assert.match(shards, /run: cargo nextest run --locked --workspace --profile ci --partition slice:\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
-  assert.match(shards, /run: cargo nextest list --locked --workspace --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
+  assert.match(shards, /cargo nextest list --profile ci --archive-file "\$RUNNER_TEMP\/nextest-build\/nextest\.tar\.zst"/);
+  assert.match(shards, /--extract-to "\$GITHUB_WORKSPACE" --message-format json > "\$RUNNER_TEMP\/list\.json"/);
+  assert.match(shards, /mkdir -p target\/tmp/);
+  assert.match(shards, /cargo nextest run --profile ci --binaries-metadata target\/nextest\/binaries-metadata\.json/);
+  assert.match(shards, /--cargo-metadata target\/nextest\/cargo-metadata\.json --partition slice:\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+  assert.match(shards, /cp "\$RUNNER_TEMP\/list\.json" target\/nextest\/ci\/list\.json/);
+  assert.ok(shards.indexOf("mkdir -p target/tmp") < shards.indexOf("cargo nextest run"));
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
   assert.match(shards, /if-no-files-found: error/);
@@ -129,6 +139,27 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(shards, /shards=\$\{\{ strategy\.job-total \}\}/);
   assert.match(job(platforms, "macos"), /^ {4}name: on request \/ rust \(macos-latest\)$/m);
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
+});
+
+test("the test archive is built once and verified by each shard", () => {
+  const build = job(ci, "rust-build");
+  const shards = job(ci, "rust-tests");
+  assert.match(build, /printf '%s\\n' "\$GITHUB_WORKSPACE" > "\$RUNNER_TEMP\/workspace\.txt"/);
+  assert.match(build, /sha256sum nextest\.tar\.zst > nextest\.sha256/);
+  assert.match(build, /name: nextest-build/);
+  for (const file of ["nextest.tar.zst", "nextest.sha256", "workspace.txt"]) {
+    assert.ok(build.includes(`\${{ runner.temp }}/${file}`), file);
+  }
+  assert.match(build, /if-no-files-found: error/);
+  assert.match(build, /overwrite: true/);
+  assert.match(shards, /name: nextest-build/);
+  assert.match(shards, /sha256sum --check --strict nextest\.sha256/);
+  assert.match(shards, /test "\$\(cat "\$RUNNER_TEMP\/nextest-build\/workspace\.txt"\)" = "\$GITHUB_WORKSPACE"/);
+  assert.ok(shards.indexOf("sha256sum --check") < shards.indexOf("cargo nextest list"));
+  assert.ok(shards.indexOf("Verify the test archive") < shards.indexOf("cargo nextest list"));
+  const setup = readFileSync(new URL("../actions/rust-setup/action.yml", import.meta.url), "utf8");
+  assert.match(setup, /^ {2}cache:\n(?:.*\n)*? {4}default: 'true'$/m);
+  assert.match(setup, /Swatinem\/rust-cache@[^\n]+\n {6}if: inputs\.cache == 'true'/);
 });
 
 // The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
@@ -152,26 +183,40 @@ test("no on-request check can stand in for a CI check", () => {
 test("CI requires every Linux Rust job and runs no macOS or Windows job", () => {
   const result = job(ci, "rust");
   assert.match(result, /^ {4}name: rust \(ubuntu-latest\)$/m);
-  assert.match(result, /^ {4}needs: \[rust-checks, rust-tests\]$/m);
+  assert.match(result, /^ {4}needs: \[rust-checks, rust-build, rust-tests\]$/m);
   assert.match(result, /^ {4}if: always\(\)$/m);
   assert.match(result, /CHECKS: \$\{\{ needs\.rust-checks\.result \}\}/);
+  assert.match(result, /BUILD: \$\{\{ needs\.rust-build\.result \}\}/);
   assert.match(result, /TESTS: \$\{\{ needs\.rust-tests\.result \}\}/);
-  assert.match(result, /if \[ "\$CHECKS" != success \] \|\| \[ "\$TESTS" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
+  assert.match(result, /if \[ "\$CHECKS" != success \] \|\| \[ "\$BUILD" != success \] \|\| \[ "\$TESTS" != success \]; then\n\s+echo [^\n]+\n\s+exit 1/);
   assert.match(result, /pattern: nextest-shard-\*/);
   assert.match(result, /SHARDS: \$\{\{ needs\.rust-tests\.outputs\.shards \}\}/);
   assert.match(result, /node \.github\/scripts\/shard-coverage\.ts shard-artifacts "\$SHARDS"/);
-  for (const name of ["rust", "rust-checks", "rust-tests", "scripts", "secret-scan"]) {
+  for (const name of ["rust", "rust-checks", "rust-build", "rust-tests", "scripts", "secret-scan"]) {
     assert.match(job(ci, name), /runs-on: ubuntu-latest/);
   }
   assert.doesNotMatch(ci, /macos|windows/);
   assert.match(ci, /^on:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {2}merge_group:\n {2}workflow_dispatch:\n/m);
 });
 
+test("the required Rust result fails closed for every unsuccessful dependency", () => {
+  const result = job(ci, "rust");
+  const run = result.match(/^ {8}run: \|\n((?: {10}[^\n]+\n)+)/m);
+  assert.ok(run, "missing result check script");
+  const script = run[1].replace(/^ {10}/gm, "");
+  const statuses = ["success", "failure", "cancelled", "skipped"];
+  for (const CHECKS of statuses) for (const BUILD of statuses) for (const TESTS of statuses) {
+    const execution = spawnSync("bash", ["-c", script], { env: { ...process.env, CHECKS, BUILD, TESTS } });
+    assert.equal(execution.status, CHECKS === "success" && BUILD === "success" && TESTS === "success" ? 0 : 1,
+      `checks=${CHECKS}, build=${BUILD}, tests=${TESTS}`);
+  }
+});
+
 test("only the Linux result job has the required Rust check name", () => {
   const jobs = [...ci.matchAll(/^ {2}(rust(?:-[\w-]+)?):$/gm)].map((match) => match[1]);
-  assert.deepEqual(jobs, ["rust-checks", "rust-tests", "rust"]);
+  assert.deepEqual(jobs, ["rust-checks", "rust-build", "rust-tests", "rust"]);
   const names = jobs.map((name) => job(ci, name).match(/^ {4}name: (.+)$/m)?.[1]);
   for (const name of names) assert.ok(name?.startsWith("rust (ubuntu-latest"), name);
   assert.equal(names.filter((name) => name === "rust (ubuntu-latest)").length, 1);
-  assert.equal(names[2], "rust (ubuntu-latest)");
+  assert.equal(names[3], "rust (ubuntu-latest)");
 });
