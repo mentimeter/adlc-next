@@ -526,7 +526,9 @@ fn mutation_lint_reserve_cuts_after_first_file_and_resumes() {
     new_test(&scenario, "first.rs", "// clean first test\n");
     new_test(&scenario, "second.rs", "// clean second test\n");
     let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
-    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    crate::mutation::set_lint_clock_after_clean(Some(
+        crate::steps::STEP_BUDGET - Duration::from_secs(59),
+    ));
     let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
     crate::mutation::set_lint_clock_after_clean(None);
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
@@ -553,7 +555,9 @@ fn mutation_lint_reserve_cuts_after_last_file_before_handoff() {
     let scenario = Scenario::new(false);
     new_test(&scenario, "first.rs", "// clean test\n");
     let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
-    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    crate::mutation::set_lint_clock_after_clean(Some(
+        crate::steps::STEP_BUDGET - Duration::from_secs(59),
+    ));
     let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
     crate::mutation::set_lint_clock_after_clean(None);
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
@@ -582,7 +586,9 @@ fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
     ));
     fs::write(scenario.scratch.path.join(".git/green"), "pass").unwrap();
     crate::lint::reset_preparation_count();
-    crate::mutation::set_lint_clock_after_clean(Some(Duration::from_secs(481)));
+    crate::mutation::set_lint_clock_after_clean(Some(
+        crate::steps::STEP_BUDGET - Duration::from_secs(59),
+    ));
     let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
     crate::mutation::set_lint_clock_after_clean(None);
     assert_eq!(verdict, Verdict::Pass);

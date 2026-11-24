@@ -16,9 +16,9 @@ use std::{
 };
 
 // Hard limit shared by every command in a step check, including mutation.
-// adapters/opencode/index.ts waits 600 s for `done`; leave room for output
-// draining, state checks and the refusal.
-pub const STEP_BUDGET: Duration = Duration::from_secs(540);
+// The core sends the adapter a reply limit of this budget plus a margin for
+// output draining, state checks and the refusal (contract §7.3).
+pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
 pub struct ExistingWork {
     pub head: String,
     pub intent_source: String,
@@ -230,7 +230,12 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
         )
         .with_cause("budget-exhausted"));
     }
-    limits.timeout = remaining.min(limits.timeout);
+    // A test suite may use the whole step budget; other commands keep their own cap.
+    limits.timeout = if limits.kind == Kind::Test {
+        remaining
+    } else {
+        remaining.min(limits.timeout)
+    };
     Ok(limits)
 }
 pub(crate) fn selected_test(
@@ -280,6 +285,8 @@ fn test_first_check(
         .with_cause("no-test-file"));
     }
     let selected = selected_test(ctx.top, &files)?;
+    // At HEAD only the new tests need to fail, so Cargo runs just their targets.
+    let at_head = crate::test_targets::for_test_first(ctx.top, &selected, &tests);
     let mut frozen_paths = tests.clone();
     frozen_paths.extend(config_freeze(ctx));
     frozen_paths.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
@@ -290,7 +297,7 @@ fn test_first_check(
             // A later escalation can still have work left for build. If the
             // base is red, the ordinary failure at HEAD can prove that work.
             Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
-                match test_first_at_head(ctx, &selected) {
+                match test_first_at_head(ctx, &at_head) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
@@ -301,7 +308,7 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &selected).map(|()| None),
+        None => test_first_at_head(ctx, &at_head).map(|()| None),
     };
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(PackError::new(
