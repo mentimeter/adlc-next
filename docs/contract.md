@@ -1269,7 +1269,7 @@ replaced lint check uses only the common rules, in process.
 
 A deadline cut returns one of two results:
 
-- **Counted refusal.** Lint began with at least half of the 540 s step budget left, and the call recorded no clean file.
+- **Counted refusal.** Lint began with at least half of the 1500 s step budget left, and the call recorded no clean file.
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
@@ -1345,7 +1345,7 @@ The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 
 #### Mutation: deadline
 
-The mutation step's intended hard deadline is the start of the check plus the 540 s step budget. The unbounded
+The mutation step's intended hard deadline is the start of the check plus the 1500 s step budget. The unbounded
 operations above can still pass it.
 
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
@@ -2788,8 +2788,9 @@ and `full`. The field is absent when no review rerun has used a command.
 
 #### Time limits for `start` and `done`
 
-The commands of each step check share a hard 540 s step budget. The core allows 600 s for a command-only `done`.
-This leaves 60 s for output draining, state checks and the reply.
+The commands of each step check share a hard 1500 s step budget. The core allows 1560 s for a command-only `done`.
+This leaves 60 s for output draining, state checks and the reply. A test command may use the whole remaining
+budget. Other commands keep their own 600 s cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
 
@@ -7082,6 +7083,20 @@ of the key.
 
 - Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
 - The whole config still freezes at `test-first` or `base-proof`.
+
+**Cargo test targets at `test-first`.** At HEAD, `test-first` needs only the new tests to fail. So the core limits a
+selected Cargo command to the integration test targets of the changed test files that the command covers. It adds
+one `--test <name>` per target. It does this only when all of these hold:
+
+- The command is `cargo test`, with only package, feature, profile, job and network options. It has no target, test
+  name filter or `--` argument.
+- Each covered test file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`.
+- That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
+- The command selects that package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+
+Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
+never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.
+The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
 

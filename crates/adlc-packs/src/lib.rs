@@ -8,6 +8,7 @@ pub mod freeze;
 pub mod manifest;
 pub mod static_commands;
 pub mod steps;
+pub mod test_targets;
 pub mod trace;
 
 pub(crate) const BINARY_VERSION: &str = env!("CARGO_PKG_VERSION");

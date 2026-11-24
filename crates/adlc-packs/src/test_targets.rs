@@ -1,0 +1,361 @@
+//! The `test-first` form of a Cargo test command: the same command, limited to the
+//! integration test targets of the changed test files (contract §11.1).
+//!
+//! `test-first` needs the new tests to fail. Running only their targets proves that
+//! in seconds instead of running the whole scope suite. Any form this module cannot
+//! prove safe keeps the configured command: a missing target would make Cargo exit
+//! with an error, which must never count as the failing test.
+use crate::config::{SelectedScope, SelectedTest};
+use std::path::Path;
+
+/// `selected` with each Cargo test command limited to the test targets of the
+/// changed test files it covers. A command it cannot limit stays as it is.
+pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
+    let runs = selected.runs();
+    let narrowed = |command: &str| -> String {
+        let paths = runs
+            .iter()
+            .find(|(run, _)| *run == command)
+            .and_then(|(_, paths)| paths.clone());
+        let covered: Vec<&str> = tests
+            .iter()
+            .map(String::as_str)
+            .filter(|file| {
+                paths.as_ref().is_none_or(|paths| {
+                    let paths: Vec<String> = paths.iter().map(|p| (*p).to_string()).collect();
+                    adlc_paths::glob::any_match(&paths, file)
+                })
+            })
+            .collect();
+        cargo_test_targets(top, command, &covered).unwrap_or_else(|| command.to_string())
+    };
+    SelectedTest {
+        command: narrowed(&selected.command),
+        paths: selected.paths.clone(),
+        more: selected
+            .more
+            .iter()
+            .map(|scope| SelectedScope {
+                command: narrowed(&scope.command),
+                paths: scope.paths.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// `command` with one `--test <name>` per changed integration test file, or `None`.
+///
+/// Every condition must hold:
+/// - the command is `cargo test` with only package, feature, profile and network
+///   options, and no target, filter or `--` arguments;
+/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`;
+/// - that crate's `Cargo.toml` is a plain package without `[[test]]` or `autotests`;
+/// - the command selects that package.
+pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    let name = Path::new(program).file_name()?.to_str()?;
+    if !matches!(name, "cargo" | "cargo.exe") {
+        return None;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return None,
+    };
+    let selection = packages(args)?;
+    let mut targets: Vec<String> = Vec::new();
+    for file in files {
+        let (dir, target) = target_of(file)?;
+        let package = package_name(&top.join(dir).join("Cargo.toml"))?;
+        let selected = match &selection {
+            Selection::Packages(names) => names.contains(&package.as_str()),
+            Selection::Workspace => true,
+            Selection::Current => dir.is_empty(),
+        };
+        if !selected {
+            return None;
+        }
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    let mut narrowed = command.trim_end().to_string();
+    for target in targets {
+        narrowed.push_str(" --test ");
+        narrowed.push_str(&target);
+    }
+    Some(narrowed)
+}
+
+enum Selection<'a> {
+    Packages(Vec<&'a str>),
+    Workspace,
+    Current,
+}
+
+/// The packages a `cargo test` argument list selects, or `None` for any other
+/// argument, such as a target, a test name filter or `--`.
+fn packages<'a>(args: &[&'a str]) -> Option<Selection<'a>> {
+    let mut names = Vec::new();
+    let mut workspace = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "-p" | "--package" => names.push(*args.next()?),
+            "--workspace" | "--all" => workspace = true,
+            "--features" | "-F" | "-j" | "--jobs" | "--profile" | "--target-dir" => {
+                args.next()?;
+            }
+            "--offline"
+            | "--locked"
+            | "--frozen"
+            | "-q"
+            | "--quiet"
+            | "-v"
+            | "--verbose"
+            | "--all-features"
+            | "--no-default-features"
+            | "--release"
+            | "--no-fail-fast" => {}
+            other => {
+                let value = other
+                    .strip_prefix("--package=")
+                    .or_else(|| other.strip_prefix("-p").filter(|rest| !rest.is_empty()))?;
+                names.push(value);
+            }
+        }
+    }
+    if names
+        .iter()
+        .any(|name| name.is_empty() || name.contains(['*', '?', '[']))
+    {
+        return None;
+    }
+    Some(match (workspace, names.is_empty()) {
+        (true, _) => Selection::Workspace,
+        (false, false) => Selection::Packages(names),
+        (false, true) => Selection::Current,
+    })
+}
+
+/// The crate folder and test target of an integration test file.
+fn target_of(file: &str) -> Option<(&str, String)> {
+    let (dir, rest) = match file.split_once("/tests/") {
+        Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
+        _ => ("", file.strip_prefix("tests/")?),
+    };
+    let target = match rest.split_once('/') {
+        None => rest.strip_suffix(".rs")?,
+        Some((name, "main.rs")) => name,
+        Some(_) => return None,
+    };
+    let valid = !target.is_empty()
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    valid.then(|| (dir, target.to_string()))
+}
+
+/// The `[package]` name of a manifest whose test targets Cargo finds by file name.
+fn package_name(manifest: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(manifest).ok()?;
+    let mut section = "";
+    let mut name = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            if line.starts_with("[[test]]") {
+                return None;
+            }
+            section = line;
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key == "autotests" {
+            return None;
+        }
+        if section == "[package]" && key == "name" {
+            name = Some(value.trim().trim_matches('"').to_string());
+        }
+    }
+    name.filter(|name| !name.is_empty() && !name.contains(['"', '\'', ' ']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace() -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "adlc-test-targets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        for (dir, manifest) in [
+            ("", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            (
+                "crates/core",
+                "[package]\nname = \"demo-core\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "crates/gate",
+                "[package]\nname = \"demo-gate\"\n\n[dependencies]\nname = \"x\"\n",
+            ),
+            (
+                "crates/custom",
+                "[package]\nname = \"demo-custom\"\n\n[[test]]\nname = \"other\"\npath = \"tests/a.rs\"\n",
+            ),
+            (
+                "crates/manual",
+                "[package]\nname = \"demo-manual\"\nautotests = false\n",
+            ),
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+            std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn integration_tests_of_selected_packages_get_their_targets() {
+        let top = workspace();
+        let command = "cargo test --offline -p demo-core -p demo-gate";
+        assert_eq!(
+            cargo_test_targets(
+                &top,
+                command,
+                &[
+                    "crates/core/tests/plan.rs",
+                    "crates/gate/tests/gate/main.rs"
+                ]
+            )
+            .as_deref(),
+            Some("cargo test --offline -p demo-core -p demo-gate --test plan --test gate")
+        );
+        assert_eq!(
+            cargo_test_targets(
+                &top,
+                "cargo test --workspace --offline",
+                &["crates/core/tests/plan.rs", "crates/core/tests/plan.rs"]
+            )
+            .as_deref(),
+            Some("cargo test --workspace --offline --test plan")
+        );
+        assert_eq!(
+            cargo_test_targets(
+                &top,
+                "cargo +stable test --package=demo-core",
+                &["crates/core/tests/a_b-c.rs"]
+            )
+            .as_deref(),
+            Some("cargo +stable test --package=demo-core --test a_b-c")
+        );
+    }
+
+    #[test]
+    fn anything_unproven_keeps_the_configured_command() {
+        let top = workspace();
+        let core = ["crates/core/tests/plan.rs"];
+        for command in [
+            "cargo test --offline -p demo-gate",
+            "cargo test --offline",
+            "cargo test --offline -p demo-core --lib",
+            "cargo test --offline -p demo-core --test other",
+            "cargo test --offline -p demo-core plan_",
+            "cargo test --offline -p demo-core -- --nocapture",
+            "cargo test --offline -p 'demo-*'",
+            "cargo nextest run -p demo-core",
+            "cargo build -p demo-core",
+            "make test",
+            "",
+        ] {
+            assert_eq!(cargo_test_targets(&top, command, &core), None, "{command}");
+        }
+        for files in [
+            &["crates/core/tests/support/mod.rs"][..],
+            &["crates/core/src/tests.rs"],
+            &["crates/core/src/lib.rs"],
+            &["crates/custom/tests/a.rs"],
+            &["crates/manual/tests/a.rs"],
+            &["crates/missing/tests/a.rs"],
+            &[
+                "crates/core/tests/plan.rs",
+                "crates/core/tests/support/mod.rs",
+            ],
+            &["crates/core/tests/bad name.rs"],
+            &[],
+        ] {
+            assert_eq!(
+                cargo_test_targets(&top, "cargo test --offline -p demo-core", files),
+                None,
+                "{files:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_package_tests_need_no_package_flag() {
+        let top = workspace();
+        std::fs::write(
+            top.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\n\n[workspace]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cargo_test_targets(&top, "cargo test --offline", &["tests/flow.rs"]).as_deref(),
+            Some("cargo test --offline --test flow")
+        );
+        assert_eq!(
+            cargo_test_targets(&top, "cargo test --offline", &["crates/core/tests/plan.rs"]),
+            None
+        );
+    }
+
+    #[test]
+    fn each_selected_scope_is_limited_to_the_tests_it_covers() {
+        let top = workspace();
+        let selected = SelectedTest {
+            command: "cargo test --offline -p demo-core".into(),
+            paths: Some(vec!["crates/core/**".into()]),
+            more: vec![SelectedScope {
+                command: "cargo test --offline -p demo-gate".into(),
+                paths: vec!["crates/gate/**".into()],
+            }],
+        };
+        let narrowed = for_test_first(
+            &top,
+            &selected,
+            &[
+                "crates/core/tests/plan.rs".into(),
+                "crates/gate/tests/gate.rs".into(),
+            ],
+        );
+        assert_eq!(
+            narrowed.command,
+            "cargo test --offline -p demo-core --test plan"
+        );
+        assert_eq!(
+            narrowed.more[0].command,
+            "cargo test --offline -p demo-gate --test gate"
+        );
+        assert_eq!(narrowed.paths, selected.paths);
+        let full = SelectedTest {
+            command: "cargo test --workspace --offline".into(),
+            paths: None,
+            more: vec![],
+        };
+        let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
+        assert_eq!(kept.command, full.command);
+    }
+}

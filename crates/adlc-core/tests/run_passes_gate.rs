@@ -985,9 +985,10 @@ fn test_first_after_minimal_keeps_the_normal_rule_for_a_tests_only_commit() {
     let stale = run.dir().join("base-proof.json");
     std::fs::write(&stale, "{}").unwrap();
     let packet = run.call(&["done"]);
+    // test-first runs only the target of the changed test file.
     assert_eq!(
         packet["refusal"]["message"],
-        "The test command `cargo test --offline` passed; it must fail first.",
+        "The test command `cargo test --offline --test expected` passed; it must fail first.",
         "{packet}"
     );
     run.repo.commit("tests/expected.rs", MINIMAL_TEST);
