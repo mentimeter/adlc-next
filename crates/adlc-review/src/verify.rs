@@ -182,6 +182,7 @@ mod tests {
             path: path.into(),
             line: 1,
             text: "Synthetic claim".into(),
+            merged: vec![],
         }
     }
 
