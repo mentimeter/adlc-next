@@ -339,3 +339,35 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         }),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_sees_the_accepted_items_in_order() {
+        let dir = crate::testutil::temp_dir("premortem-owner");
+        assert!(list(&dir).is_empty());
+        assert_eq!(sentence(&dir, "Premortem:"), None);
+        let items = vec![
+            json!({"kind": "ambiguity", "text": "Empty input is not covered. "}),
+            json!({"kind": "failure-cause", "text": "A retry could bill twice."}),
+        ];
+        save_items(&dir, &items, "provider").unwrap();
+        assert_eq!(list(&dir), items);
+        assert_eq!(
+            sentence(&dir, "Premortem:").unwrap(),
+            "Premortem: 1. (ambiguity) Empty input is not covered. 2. (failure-cause) A retry could bill twice."
+        );
+    }
+
+    #[test]
+    fn a_tampered_items_file_shows_nothing() {
+        let dir = crate::testutil::temp_dir("premortem-tampered");
+        let many: Vec<Value> = (0..4)
+            .map(|i| json!({"kind": "ambiguity", "text": format!("item {i}")}))
+            .collect();
+        std::fs::write(dir.join(ITEMS_FILE), json!({"items": many}).to_string()).unwrap();
+        assert!(list(&dir).is_empty());
+    }
+}
