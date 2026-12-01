@@ -11,7 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const GH_AUTH_LIMIT: Duration = Duration::from_secs(5);
+/// How long doctor waits for the GitHub read of the current repository.
+const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
@@ -105,9 +106,82 @@ fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> 
     Ok(lines)
 }
 
+/// What doctor found when it checked GitHub access the way the core reads GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitHubAccess {
+    /// A token read the repository.
+    Reads(String),
+    /// A token exists, but there is no GitHub repository to read.
+    TokenOnly(&'static str),
+    /// The GitHub API URL or repository setting is wrong. The text names the fix.
+    Invalid(String),
+    /// No token variable is set, and the core finds no `gh`.
+    NoGh,
+    /// No token variable is set, and `gh auth token` gave no token for the host.
+    NoToken { host: String, reason: String },
+    /// `gh auth token` did not answer in time.
+    TokenTimeout,
+    /// GitHub refused the token itself.
+    Rejected { status: u16 },
+    /// The token cannot read the repository.
+    CannotRead { repository: String, status: u16 },
+    /// The request did not reach GitHub or got no usable answer.
+    Unreachable { api: String, reason: String },
+    /// GitHub did not answer in time.
+    Timeout { repository: String },
+}
+
+fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> String {
+    const TOKENS: &str = "no GH_TOKEN or GITHUB_TOKEN is set";
+    match access {
+        GitHubAccess::Reads(repository) => format!("gh-auth: ok (reads {repository})"),
+        GitHubAccess::TokenOnly(why) => format!("gh-auth: ok (token found; {why})"),
+        GitHubAccess::Invalid(message) => format!("gh-auth: missing: {message}"),
+        GitHubAccess::NoGh => format!(
+            "gh-auth: missing: {TOKENS}, and gh is not on PATH. Fix: install gh and run gh auth login, or set GH_TOKEN to a token that can read the repository"
+        ),
+        GitHubAccess::NoToken { host, reason } => {
+            let failure =
+                format!("gh-auth: missing: {TOKENS}, and gh gave no token for {host} ({reason})");
+            let gh = env("GH_CONFIG_DIR").filter(|value| !value.is_empty());
+            let xdg = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
+            if let Some(gh) = gh {
+                format!(
+                    "{failure}; gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
+                )
+            } else if let Some(xdg) = xdg {
+                format!(
+                    "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
+                    Path::new(&xdg).join("gh").display()
+                )
+            } else {
+                format!("{failure}. Fix: gh auth login, or set GH_TOKEN")
+            }
+        }
+        GitHubAccess::TokenTimeout => format!(
+            "gh-auth: missing: {TOKENS}, and gh auth token did not answer within {} seconds. Fix: check gh with gh auth status, or set GH_TOKEN",
+            crate::github_token::TIMEOUT.as_secs()
+        ),
+        GitHubAccess::Rejected { status } => format!(
+            "gh-auth: missing: GitHub refused the token (HTTP {status}). Fix: renew the token in GH_TOKEN or GITHUB_TOKEN, or run gh auth login"
+        ),
+        GitHubAccess::CannotRead { repository, status } => format!(
+            "gh-auth: missing: the token cannot read {repository} (HTTP {status}). Fix: use a token with read access to {repository}, in GH_TOKEN or through gh auth login"
+        ),
+        GitHubAccess::Unreachable { api, reason } => format!(
+            "gh-auth: missing: the read of {api} failed: {reason} Fix: check the network, the proxy and GITHUB_API_URL, then run doctor again"
+        ),
+        GitHubAccess::Timeout { repository } => format!(
+            "gh-auth: missing: GitHub did not answer within {} seconds when doctor read {repository}. Fix: check the network and the proxy, then run doctor again",
+            GITHUB_READ_LIMIT.as_secs()
+        ),
+    }
+}
+
 pub fn prerequisite_checks(
     env: impl Fn(&str) -> Option<String>,
     command: impl Fn(&str, &[&str]) -> Option<String>,
+    github: &GitHubAccess,
 ) -> Vec<String> {
     let key = command("git", &["config", "--get", "user.signingkey"]);
     let format = command("git", &["config", "--get", "gpg.format"]);
@@ -117,7 +191,6 @@ pub fn prerequisite_checks(
             None | Some("openpgp" | "ssh")
         );
     let gateway = env("AI_GATEWAY_API_KEY").is_some_and(|value| !value.trim().is_empty());
-    let auth = command("gh", &["auth", "status"]).is_some();
     let mut lines = [
         (
             "git-signing",
@@ -141,27 +214,7 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
-    let gh_line = if auth {
-        "gh-auth: ok".into()
-    } else {
-        let gh = env("GH_CONFIG_DIR").filter(|value| !value.is_empty());
-        let xdg = env("XDG_CONFIG_HOME").filter(|value| !value.is_empty());
-        let failure =
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds";
-        if let Some(gh) = gh {
-            format!(
-                "{failure}; gh reads its login from GH_CONFIG_DIR ({gh}) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login"
-            )
-        } else if let Some(xdg) = xdg {
-            format!(
-                "{failure}; gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
-                Path::new(&xdg).join("gh").display()
-            )
-        } else {
-            format!("{failure}. Fix: gh auth login")
-        }
-    };
-    lines.push(gh_line);
+    lines.push(github_line(&env, github));
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
         let enabled = value.trim().eq_ignore_ascii_case("true");
@@ -173,11 +226,129 @@ pub fn prerequisite_checks(
     lines
 }
 
-fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
-    if program == "gh" {
-        // Preserve PATH lookup and never collect authentication account details.
-        return status_within(Path::new(program), args, GH_AUTH_LIMIT)?.then(String::new);
+/// Check GitHub access with the destination, token lookup and REST transport the core uses.
+fn github_access(top: Option<&Path>) -> GitHubAccess {
+    use crate::pull_request_step::{GitHubDestination, github_destination};
+    let Some(top) = top else {
+        return token_outside_repository();
+    };
+    let (host, target, why) = match github_destination(top) {
+        GitHubDestination::Repository {
+            api,
+            host,
+            repository,
+        } => (host, Some((api, repository)), ""),
+        GitHubDestination::NoRepository { host, why } => (host, None, why),
+        GitHubDestination::Invalid(message) => return GitHubAccess::Invalid(message.into()),
+    };
+    let token = match crate::github_token::lookup(&host, top) {
+        Ok(token) => token,
+        Err(crate::github_token::NO_GH) => return GitHubAccess::NoGh,
+        Err(crate::github_token::GH_TIMED_OUT) => return GitHubAccess::TokenTimeout,
+        Err(reason) => {
+            return GitHubAccess::NoToken {
+                host,
+                reason: reason.into(),
+            };
+        }
+    };
+    let Some((api, repository)) = target else {
+        return GitHubAccess::TokenOnly(why);
+    };
+    let client = match adlc_evidence::GitHub::new(api.clone(), repository.clone(), token) {
+        Ok(client) => client,
+        Err(error) => {
+            return GitHubAccess::Invalid(format!("{} Fix: {}", error.message, error.next));
+        }
+    };
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = format!("/repos/{repository}");
+    // A stalled read keeps its own 30 s curl limit; doctor stops waiting sooner.
+    std::thread::spawn(move || {
+        let _ = send.send(client.api_call("GET", &path, None).map(|_| ()));
+    });
+    match receive.recv_timeout(GITHUB_READ_LIMIT) {
+        Ok(Ok(())) => GitHubAccess::Reads(repository),
+        Ok(Err(error)) => {
+            let status = error
+                .message
+                .split_once("HTTP ")
+                .and_then(|(_, rest)| rest.split(';').next()?.parse::<u16>().ok());
+            match status {
+                Some(status @ 401) => GitHubAccess::Rejected { status },
+                Some(status @ (403 | 404)) => GitHubAccess::CannotRead { repository, status },
+                _ => GitHubAccess::Unreachable {
+                    api,
+                    reason: error.message,
+                },
+            }
+        }
+        Err(_) => GitHubAccess::Timeout { repository },
     }
+}
+
+/// Outside a repository there is nothing to read and no clone to resolve a trusted
+/// `gh` against, so doctor only looks for a token: a variable, or `gh` on PATH.
+fn token_outside_repository() -> GitHubAccess {
+    const WHY: &str = "outside a repository, so doctor read no repository";
+    if ["GH_TOKEN", "GITHUB_TOKEN"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return GitHubAccess::TokenOnly(WHY);
+    }
+    let host = crate::pull_request_step::env_token_host();
+    // stdout is discarded, so doctor never holds the token.
+    match status_within(
+        Path::new("gh"),
+        &["auth", "token", "--hostname", &host],
+        crate::github_token::TIMEOUT,
+    ) {
+        Status::Exited(true) => GitHubAccess::TokenOnly(WHY),
+        Status::Exited(false) => GitHubAccess::NoToken {
+            host,
+            reason: "gh auth token failed".into(),
+        },
+        Status::Missing => GitHubAccess::NoGh,
+        Status::Stalled => GitHubAccess::TokenTimeout,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Status {
+    Exited(bool),
+    Missing,
+    Stalled,
+}
+
+fn status_within(program: &Path, args: &[&str], limit: Duration) -> Status {
+    let start = Instant::now();
+    let Ok(mut child) = std::process::Command::new(program)
+        .args(args)
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Status::Missing;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Status::Exited(status.success()),
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Status::Stalled;
+            }
+        }
+    }
+}
+
+fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
     let mut command = std::process::Command::new(program);
     command
         .args(args)
@@ -190,29 +361,6 @@ fn prerequisite_command(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn status_within(program: &Path, args: &[&str], limit: Duration) -> Option<bool> {
-    let start = Instant::now();
-    let mut child = std::process::Command::new(program)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status.success()),
-            Ok(None) if start.elapsed() < limit => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-}
 #[derive(Debug, PartialEq)]
 pub enum BinaryCheck {
     Found(PathBuf),
@@ -840,26 +988,40 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             )?;
         }
     }
-    match path_check {
-        BinaryCheck::Found(path) => writeln!(out, "binary: {} (doctor PATH)", path.display())?,
-        BinaryCheck::Missing => {
-            return Err(io::Error::other(
-                "adlc-next is not on PATH. Install it or add its folder to PATH",
-            ));
-        }
-        BinaryCheck::Different(path) => {
-            return Err(io::Error::other(format!(
-                "PATH selects {}, not {}. Put the running binary's folder first on PATH",
-                path.display(),
-                running.display()
-            )));
-        }
+    if !opencode_on_path(std::env::var_os("PATH")) {
+        writeln!(
+            out,
+            "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."
+        )?;
     }
+    // A PATH failure fails doctor, but only after the other checks ran.
+    let path_failure = match path_check {
+        BinaryCheck::Found(path) => {
+            writeln!(out, "binary: {} (doctor PATH)", path.display())?;
+            None
+        }
+        BinaryCheck::Missing => Some(io::Error::other(
+            "adlc-next is not on PATH. Install it or add its folder to PATH",
+        )),
+        BinaryCheck::Different(path) => Some(io::Error::other(format!(
+            "PATH selects {}, not {}. Put the running binary's folder first on PATH",
+            path.display(),
+            running.display()
+        ))),
+    };
+    let repo = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok());
+    let github = github_access(repo.as_ref().map(|repo| repo.top.as_path()));
     match adlc_models::check_curl(adlc_models::curl_program()) {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
-    for line in prerequisite_checks(|name| std::env::var(name).ok(), prerequisite_command) {
+    for line in prerequisite_checks(
+        |name| std::env::var(name).ok(),
+        prerequisite_command,
+        &github,
+    ) {
         writeln!(out, "{line}")?;
     }
     if let Some(line) = cargo_test_wrapper_line(std::env::var_os(
@@ -867,10 +1029,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     )) {
         writeln!(out, "{line}")?;
     }
-    if let Some(repo) = std::env::current_dir()
-        .ok()
-        .and_then(|cwd| crate::git::discover(&cwd).ok())
-    {
+    if let Some(repo) = &repo {
         match crate::run_documents::check(&repo.top) {
             Ok(None) => writeln!(out, "run-documents: ok")?,
             Ok(Some(ignored)) => writeln!(
@@ -906,12 +1065,52 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
     }
+    if let Some(value) = crate::eval::process_env() {
+        writeln!(
+            out,
+            "{}",
+            eval_line(repo.as_ref().map(|repo| repo.top.as_path()), &value)
+        )?;
+    }
     model_checks(out)?;
     writeln!(out, "{SIGNING_KEY_NOTE}")?;
+    if let Some(failure) = path_failure {
+        return Err(failure);
+    }
     if current {
         writeln!(out, "OK")?;
     }
     Ok(())
+}
+
+/// Whether `opencode` is an executable file in a PATH folder.
+fn opencode_on_path(path: Option<OsString>) -> bool {
+    let names: &[&str] = if cfg!(windows) {
+        &["opencode.exe", "opencode.cmd"]
+    } else {
+        &["opencode"]
+    };
+    path.is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| names.iter().any(|name| executable(&dir.join(name))))
+    })
+}
+
+/// The eval line. It loads the config with the same checks as an eval process.
+fn eval_line(top: Option<&Path>, value: &std::ffi::OsStr) -> String {
+    let Some(top) = top else {
+        return "eval: missing: ADLC_NEXT_EVAL is set, but doctor runs outside a repository, so it cannot check the eval config. Fix: run adlc-next doctor in the repository of the eval run".into();
+    };
+    match crate::eval::EvalMode::load(top, Path::new(value)) {
+        Ok(mode) => match mode.record().key {
+            Some(key) => format!(
+                "eval: ok ({}; signing key {}, read by ssh-keygen)",
+                Path::new(value).display(),
+                key.display()
+            ),
+            None => format!("eval: ok ({}; no signing key)", Path::new(value).display()),
+        },
+        Err(error) => format!("eval: missing: {} Fix: {}", error.message, error.next),
+    }
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
@@ -1115,6 +1314,44 @@ mod tests {
     }
 
     #[test]
+    fn gh_token_stall_is_reported_within_the_limit() {
+        let gh = fake_gh(if cfg!(windows) {
+            "@ping -n 30 127.0.0.1 >nul"
+        } else {
+            "exec sleep 30"
+        });
+        let start = std::time::Instant::now();
+        let status = status_within(
+            &gh,
+            &["auth", "token"],
+            std::time::Duration::from_millis(200),
+        );
+        assert_eq!(status, Status::Stalled);
+        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn gh_token_exit_and_missing_gh_are_reported() {
+        for (code, expected) in [(0, true), (1, false)] {
+            let gh = fake_gh(&format!("exit {code}"));
+            assert_eq!(
+                status_within(&gh, &["auth", "token"], std::time::Duration::from_secs(2)),
+                Status::Exited(expected)
+            );
+        }
+        let missing = crate::testutil::temp_dir("doctor-no-gh").join("gh");
+        assert_eq!(
+            status_within(
+                &missing,
+                &["auth", "token"],
+                std::time::Duration::from_secs(2)
+            ),
+            Status::Missing
+        );
+    }
+
+    #[test]
     fn cargo_test_wrapper_line_reports_only_a_set_wrapper() {
         assert_eq!(cargo_test_wrapper_line(None), None);
         assert_eq!(cargo_test_wrapper_line(Some("".into())), None);
@@ -1153,46 +1390,6 @@ mod tests {
             std::fs::write(&plain, "x").unwrap();
             let line = cargo_test_wrapper_line(Some(plain.into_os_string())).unwrap();
             assert!(line.contains("is not an executable file"), "{line}");
-        }
-    }
-
-    #[test]
-    fn gh_auth_limit_matches_the_message() {
-        assert_eq!(GH_AUTH_LIMIT, Duration::from_secs(5));
-        let lines = prerequisite_checks(|_| None, |_, _| None);
-        let auth = lines
-            .iter()
-            .find(|line| line.starts_with("gh-auth:"))
-            .unwrap();
-        assert!(auth.contains("5 seconds"), "{auth}");
-    }
-
-    #[test]
-    fn gh_auth_stall_is_missing_within_the_limit() {
-        let gh = fake_gh(if cfg!(windows) {
-            "@ping -n 30 127.0.0.1 >nul"
-        } else {
-            "exec sleep 30"
-        });
-        let start = std::time::Instant::now();
-        let status = status_within(
-            &gh,
-            &["auth", "status"],
-            std::time::Duration::from_millis(200),
-        );
-        assert_eq!(status, None);
-        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
-    }
-
-    #[test]
-    fn gh_auth_quick_exit_is_reported() {
-        for (code, expected) in [(0, true), (1, false)] {
-            let gh = fake_gh(&format!("exit {code}"));
-            assert_eq!(
-                status_within(&gh, &["auth", "status"], std::time::Duration::from_secs(2)),
-                Some(expected)
-            );
         }
     }
 

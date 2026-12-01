@@ -8,7 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const NO_GH: &str = "gh is not installed; install gh or set a GitHub token";
+pub(crate) const GH_TIMED_OUT: &str = "gh timed out; check gh authentication and retry";
 const OUTPUT_LIMIT: usize = 8 * 1024;
 
 /// The `gh` executable the owner selected with `ADLC_NEXT_GH`, if any.
@@ -35,8 +37,8 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
 
     let deadline = Instant::now() + timeout;
     let explicit = explicit_gh()?;
-    let mut command = adlc_evidence::gh_auth_command(repo, explicit.as_deref())
-        .map_err(|_| "gh is not installed; install gh or set a GitHub token")?;
+    let mut command =
+        adlc_evidence::gh_auth_command(repo, explicit.as_deref()).map_err(|_| NO_GH)?;
     let mut child = command
         .args(["auth", "token", "--hostname", host])
         // These gh variables are not scoped to a host. Only an authenticated
@@ -50,7 +52,7 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
         .spawn()
         .map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
-                "gh is not installed; install gh or set a GitHub token"
+                NO_GH
             } else {
                 "gh could not start; check its executable and retry"
             }
@@ -103,7 +105,7 @@ fn lookup_with_timeout(host: &str, repo: &Path, timeout: Duration) -> Result<Sec
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("gh timed out; check gh authentication and retry");
+                return Err(GH_TIMED_OUT);
             }
             std::thread::sleep(remaining.min(Duration::from_millis(10)));
         }
