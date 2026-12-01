@@ -1282,14 +1282,23 @@ fn gitlink_replaced_by_a_symlink_is_a_type_change() {
         }
         std::os::unix::fs::symlink(&outside, top.join("sub")).unwrap();
 
+        // Older git reports a type change. Newer git refuses to read a
+        // submodule path that is a symbolic link; both never open the target.
         let status = git_command(&top)
             .args(["status", "--porcelain"])
             .output()
             .unwrap();
-        assert!(status.status.success());
-        let status = String::from_utf8(status.stdout).unwrap();
-        let expected = if committed { " T sub" } else { "AT sub" };
-        assert!(status.lines().any(|line| line == expected), "{status}");
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        if status.status.success() {
+            let status = String::from_utf8(status.stdout).unwrap();
+            let expected = if committed { " T sub" } else { "AT sub" };
+            assert!(status.lines().any(|line| line == expected), "{status}");
+        } else {
+            assert!(
+                stderr.contains("symbolic link"),
+                "git status failed: {stderr}"
+            );
+        }
 
         let compared = if committed { "HEAD" } else { base.as_str() };
         let diff = read_diff(&top, Some(compared)).unwrap();
