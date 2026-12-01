@@ -981,7 +981,7 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
     let mut f = Fixture::new(
         r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
     );
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
@@ -1572,7 +1572,7 @@ fn subject_before_pr_merge_base_fails() {
 #[test]
 fn plan_approval_on_base_passes() {
     let mut f = Fixture::standard();
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     let mut steps = vec!["plan-approval"];
@@ -1603,7 +1603,7 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
         f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
         f.base = base;
     }
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     let mut steps = vec!["plan-approval"];
@@ -2869,4 +2869,154 @@ fn frozen_file_replaced_by_directory_preserves_findings() {
         r.text
     );
     assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
+}
+
+/// How a synthetic mutation statement relates to the build and the head.
+#[derive(Clone, Copy, PartialEq)]
+enum Mutation {
+    /// Covers the head, and its evidence names the static-checks tree.
+    Covers,
+    /// Covers the head, but has no mutation evidence.
+    NoEvidence,
+    /// Covers the head, but its evidence names a different tree.
+    OtherBase,
+    /// Names the build tree, not the head.
+    Stale,
+}
+
+/// Build and static-checks name `built`; the commits after it are `late`.
+fn stale_after_mutation(
+    late: &[(&str, Option<&str>)],
+    steps: &[&str],
+    mutation: Mutation,
+) -> Report {
+    let mut f = Fixture::standard();
+    let built = f.head.clone();
+    for (path, content) in late {
+        f.head = match content {
+            Some(content) => f.repo.commit(path, content),
+            None => {
+                git(&f.repo.0, &["rm", "--quiet", "--", path]);
+                git(
+                    &f.repo.0,
+                    &["commit", "--quiet", "--no-gpg-sign", "-m", "Remove file"],
+                );
+                git(&f.repo.0, &["rev-parse", "HEAD"])
+            }
+        };
+    }
+    let built_digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+    let base = match mutation {
+        Mutation::OtherBase => git(&f.repo.0, &["rev-parse", &format!("{}^{{tree}}", f.head)]),
+        _ => built_digest.git_tree.clone(),
+    };
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        json!({"selected":1,"run":1,"carriedOver":0,"ms":1,"skipped":{},"staticCheckBase":base})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    evidence.name = "mutation".into();
+    f.chain_steps(steps, true, |_, st| {
+        let step = st.predicate.step.as_str();
+        if matches!(step, "build" | "static-checks")
+            || (step == "mutation" && mutation == Mutation::Stale)
+        {
+            st.subject[0].digest = built_digest.clone();
+        }
+        if step == "mutation" && mutation != Mutation::NoEvidence {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+fn assert_stale(report: &Report, steps: &[&str]) {
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    for step in steps {
+        assert!(
+            report
+                .text
+                .contains(&format!("Missing or different patch id for `{step}`")),
+            "{step}: {}",
+            report.text
+        );
+    }
+}
+
+const LATE_TEST: (&str, Option<&str>) = (
+    "tests/extra.rs",
+    Some("#[test] fn extra() { assert!(true); }\n"),
+);
+
+#[test]
+fn test_added_after_build_passes_when_mutation_checked_final_tree() {
+    let report = stale_after_mutation(&[LATE_TEST], STEPS, Mutation::Covers);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    let report = stale_after_mutation(
+        &[(
+            "tests/behavior.rs",
+            Some(
+                "#[test] fn behavior() { assert!(false); }\n#[test] fn more() { assert!(false); }\n",
+            ),
+        )],
+        STEPS,
+        Mutation::Covers,
+    );
+    assert!(
+        !report.text.contains("Missing or different patch id"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn non_test_file_after_build_still_fails_verify() {
+    for late in [
+        ("notes.md", Some("# Late note\n")),
+        ("src.rs", Some("fn answer() -> u8 { 43 }\n")),
+    ] {
+        let report = stale_after_mutation(&[LATE_TEST, late], STEPS, Mutation::Covers);
+        assert_stale(&report, &["build", "static-checks"]);
+    }
+}
+
+#[test]
+fn deleted_test_after_build_still_fails_verify() {
+    let report = stale_after_mutation(&[("tests/behavior.rs", None)], STEPS, Mutation::Covers);
+    assert_stale(&report, &["build", "static-checks"]);
+}
+
+#[test]
+fn test_after_build_fails_verify_without_mutation_proof() {
+    for mutation in [Mutation::NoEvidence, Mutation::OtherBase] {
+        let report = stale_after_mutation(&[LATE_TEST], STEPS, mutation);
+        assert_stale(&report, &["build", "static-checks"]);
+    }
+    let report = stale_after_mutation(&[LATE_TEST], STEPS, Mutation::Stale);
+    assert_stale(&report, &["build", "static-checks", "mutation"]);
+}
+
+#[test]
+fn test_after_build_fails_verify_when_build_follows_mutation() {
+    let steps = [
+        "test-first",
+        "static-checks",
+        "mutation",
+        "build",
+        "review",
+        "certificate",
+    ];
+    let report = stale_after_mutation(&[LATE_TEST], &steps, Mutation::Covers);
+    assert_stale(&report, &["build"]);
+    assert!(
+        !report
+            .text
+            .contains("Missing or different patch id for `static-checks`"),
+        "{}",
+        report.text
+    );
 }

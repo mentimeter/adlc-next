@@ -84,7 +84,7 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
@@ -238,7 +238,7 @@ fn forwarded_change_keeps_current_approval_nonce() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);

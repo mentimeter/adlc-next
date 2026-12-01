@@ -182,8 +182,8 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `# <title>` | One line | No |
 | `## Intent` | Why, and the outcome, in a few sentences | **Yes** |
 | `## Done when` | Plain outcomes, one per item. An indented line continues the item above it | **Yes** |
-| `## Behavior choices` | Optional. One line per choice that someone who uses the change can see | **Yes** |
-| `## Out of scope` | What someone might assume this change does, and it does not. May be empty | **Yes** |
+| `## Behavior choices` | Optional. One list item per choice that someone who uses the change can see | **Yes** |
+| `## Out of scope` | What someone might assume this change does, and it does not. One list item per exclusion. May be empty | **Yes** |
 | `## Known gaps` | Required only for existing work. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
@@ -335,6 +335,20 @@ refusal limit 10% above it:
   detail below `---`.
 
 The planning and readability vectors pin each limit, at the limit and over it.
+
+#### One list item per choice and exclusion
+
+At the same steps, with the same exemptions, `## Behavior choices` and `## Out of scope` hold one list item per choice
+or exclusion. The core refuses:
+
+- text outside a list item, such as a paragraph before, between or after the items;
+- a nested list inside a list item.
+
+An indented line continues the list item above it. A section that holds only the line `None.` is valid, and so is an
+empty `## Out of scope`. The refusal names the section and line, quotes the first words and asks for one `- ` list
+item each.
+
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin both refusals and the valid forms.
 
 #### Behavior choices and implementation choices
 
@@ -515,6 +529,7 @@ The starting list of signals:
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
+| `lint-ignore` | `review` with reviewers `correctness` and `security` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner.
@@ -585,6 +600,18 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
 
+#### `lint-ignore`
+
+A diff raises `lint-ignore` when it adds a line that turns off a check. The reviewers then audit each added ignore.
+
+- A marker is an `adlc-lint-ignore` comment (§11.3) or a comment that turns off another tool's check.
+- [lint-ignore.json](../crates/adlc-signals/lint-ignore.json) lists the markers.
+- Matching ignores ASCII case and whitespace. It finds a marker anywhere in a line, in every file type, docs included.
+- Only new lines count. An unchanged line, a removed line or a deleted file adds nothing. A second copy of an existing
+  line counts.
+- The rule skips run data, binary files, symbolic link changes and generated paths that the generated-file rule
+  exempts.
+
 #### `dependency-change`
 
 A file that changes only dependency versions raises `dependency-change` from the diff, instead of `behavior-change`.
@@ -635,8 +662,8 @@ that the branch adds counts only after it merges.
 - If the core cannot read the marks, no path is generated.
 - A marked path counts as generated only when the same diff also changes a path that is neither marked nor exempt run
   data. Without such a change, a regeneration and a hand edit look the same. So every file follows the normal rules.
-- A generated path raises no `behavior-change` or `outside-dependency` by itself. Path rules, such as trust roots,
-  still apply.
+- A generated path raises no `behavior-change`, `outside-dependency` or `lint-ignore` by itself. Path rules, such as
+  trust roots, still apply.
 - The core does not mutate a generated path (§6).
 - A review packet shows a stub instead of a diff of at least 16 KiB.
 
@@ -1355,8 +1382,8 @@ When `review` or `second-opinion` passes, or the owner accepts a second opinion 
 the tree with the checked tree. A different tree reopens build and its scheduled checks before certification. A test that mutation added does not, alone,
 reopen build.
 
-`verify` may still warn about stale build and static-checks patch IDs after mutation adds tests. Not built yet: the gate
-change that removes this warning.
+So `build` and `static-checks` can name a tree from before mutation added tests. The gate accepts their patch ids only in
+the case that §10 describes in "Tests added during mutation".
 
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 `mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`,
@@ -1772,6 +1799,8 @@ HEAD and the run branch must also still name the certified commit.
 - When the pull request is stale or empty, the refusal names the command to fix it.
 - When there is no open match but a merged match exists, the core asks the owner to stop.
 - When there is no match at all, the core names `gh pr create`.
+- The lookup skips a pull request with no head repository, such as one from a deleted fork.
+- Only the replies that name `gh pr create` or `gh pr edit` ask for an inline description.
 
 #### `pull-request`: CI-skip markers
 
@@ -2079,10 +2108,17 @@ There is no separate `/adlc-next-settings` command.
 
 When the owner selects nothing, nothing changes. The agent relays refusals word for word.
 
+When organisation policy locks every setting, the JSON has no `questions.select`. The agent then says that policy
+locks every setting, and stops.
+
 Each option supplies two fields:
 
 - `apply.args`: `["settings","set","<key>","<value>"]`.
-- `apply.command`: the same command, with the shell-quoted absolute path of the running core.
+- `apply.command`: the same command, with the shell-quoted absolute path of the running core. It uses POSIX shell
+  syntax on every platform. There is no PowerShell form.
+
+`settings` refuses with `settings-invalid` and tells the owner to restart the harness when the running core's path
+ends with ` (deleted)`. Linux reports that path after the running binary was replaced or removed.
 
 **Text settings.** `pullRequest.titleRule`, `branch.nameRule` and `session.titleRule` have no options.
 
@@ -2098,6 +2134,13 @@ The shell guard (§8) allows an agent's `settings set` command only when all of 
 - It names a known key.
 - Its value or label matches the CLI, ignoring case. A multiword label needs quotes.
 - For a text setting, it has any single quoted value.
+
+A double-quoted core path never counts when it holds `$`, `` ` `` or `"`. The shell can expand or end the quote
+there.
+
+The guard withholds this allowance when the canonical core path is inside the repository's working tree, or inside
+the main working tree of a linked worktree. It also withholds it when it cannot resolve either path. A step could
+rebuild or rewrite such a core. The command then gets the usual guard.
 
 The guard reads the unquoted shell words of a `settings set` command. Bare binary names, assignments, wrappers and
 chained commands keep the usual guard. The same check covers shell wrappers and command-like arguments of unmapped
@@ -3183,7 +3226,7 @@ The core finds the reference by these rules:
   `issue`, `implement`.
 - `do` counts only as the first word of the trimmed request.
 - A bare reference uses `origin`. The core reads it only if that remote is on `github.com`.
-- Eval runs skip issue reads.
+- Eval runs skip issue reads (§7.5, named issues).
 
 The core reads the issue by these rules:
 
@@ -3211,7 +3254,7 @@ The `named-issue` question takes one of these replies:
 | `stop` | The run stops. |
 | Any other non-empty text | The core adds the text to the request and to `request.txt`, after a blank line. Then the planner is dispatched. |
 
-An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never see this question.
+An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never ask this question.
 
 The core cleans the text in this order:
 
@@ -4654,6 +4697,18 @@ Signatures:
 - A signed eval run whose records lack the key digest and the public key must be restarted.
 - A saved eval approval cannot bypass `planApproval: stop`.
 
+#### Named issues
+
+Eval runs never read a named issue. This keeps eval runs hermetic and reproducible. When the request names an issue
+(§7.2, reading a named issue), an eval `start` does this:
+
+- It does not call `gh` and does not write `issue.md`.
+- It does not ask `named-issue`, also when the request is only the reference.
+- Its `notice` says `Eval: issue <reference> was not read; the planner uses the request alone.` The reference is as the
+  request names it, without the remote lookup.
+- The planner brief starts with the same fact and tells the agent not to fetch the issue. `links.issue` in the
+  ticket template is null.
+
 #### Plan approval and pull requests
 
 - The core refuses to start an eval run whose signals give it the minimal path. That path has no plan to approve.
@@ -5684,16 +5739,39 @@ The signing check accepts these limits. The limit vectors live in
 #### `gh` read commands and `gh pr`
 
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
-and `status` have none either.
+and `status` have none either. A `gh api` read of one issue or pull request has none either.
+
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
+  them followed by `/comments`.
+  - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
+    placeholders. `N` is digits. One leading `/` is accepted.
+  - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.
+- A `gh api` read accepts only these options:
+
+  | Option | Accepted value |
+  | --- | --- |
+  | `-X`, `--method` | `GET` |
+  | `-H`, `--header` | an `Accept` header |
+  | `-q`, `--jq` | any literal filter |
+  | `--paginate` | none |
+
+  - Any other option stays unknown. This includes the field and input options `-f`, `-F`, `--field`,
+    `--raw-field` and `--input`, because `gh api` sends a `POST` when a field is given.
+  - It also includes `--hostname`, `--cache`, `--template`, `--include`, `--preview` and `--verbose`.
 
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
 - `edit` accepts only the long title and body options. Instructions always use inline text.
-- `pr` or `issue` must be the first argument.
+- `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
+  `-R`, `--repo` and the reviewer options stay unknown.
+- `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
+- `pr`, `issue` or `api` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
-  every other `gh issue` command.
+- `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
+  alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, every other
+  `gh api` form and every other `gh issue` command.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
   rule stays the same.
 - Redirects still get the normal path checks.
@@ -6640,10 +6718,24 @@ Rules:
   `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
   decides, so a deeper untracked file can still claim it.
-- More than 20,000 saved files in total refuse `uncommitted-changes`. The refusal names the ignore files and the
-  clone-local sources. Its next action asks the owner to move the rules to a committed `.gitignore` or to remove the
-  files.
+- The core reads each Git path as data, never as a pattern. It lists folders with literal pathspecs. It sends each
+  path to `git check-ignore` as `./<path>`, so a name such as `:foo` is not read as pathspec magic.
+- Each record from `git check-ignore` must answer a path that the core sent, in the order sent, with all four fields.
+  Each path from a listing must be relative, with no empty, `.` or `..` part. Other output refuses `evidence`.
 - A path or ignore rule that cannot be represented as UTF-8 refuses. The core does not check it under a different name.
+
+Limits of one baseline read:
+
+| Limit | Value | When it is passed |
+|---|---|---|
+| Saved files in total | 20,000 | Refuses `uncommitted-changes` |
+| Paths in one Git listing | 200,000 | Refuses `uncommitted-changes` |
+| Output of one Git command | 32 MiB | Stops Git and refuses `uncommitted-changes` |
+| Folder names in one folder listing | 16 KiB | Splits the listing into more commands |
+
+- The saved-files refusal names the ignore files and the clone-local sources.
+- Each `uncommitted-changes` refusal for a limit asks the owner to remove the hidden files, or to move the rules to a
+  committed `.gitignore`.
 - The core streams file hashes without loading whole files.
 - A run without the baseline file, or with an unreadable one, exempts nothing. A core that does not know a field of the
   file cannot read it, so it uses the strict rule.
@@ -6995,7 +7087,7 @@ steps:
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks the chain:
    - It has a passing statement for every step the signals require.
-   - Its subject matches the pull request's change.
+   - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof`.
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
@@ -7095,6 +7187,34 @@ The reason is scrubbed and cut at 200 characters. The pinning tests are `only_la
 
 The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
 confirmation, not that a person signed it.
+
+#### Tests added during mutation
+
+Mutation can add or edit tests after `build` and `static-checks` pass (§6). Then the latest `build` and `static-checks`
+statements name an older tree, and their patch ids differ from the pull request's change.
+
+The gate accepts such a `build` or `static-checks` statement only when all of these are true:
+
+- The statement passes.
+- The latest `mutation` statement passes, comes after it in the chain, and has the pull request's patch id.
+- The latest `static-checks` statement passes and comes before that `mutation` statement.
+- The `mutation` evidence names the tree of that `static-checks` statement as `staticCheckBase`. The gate reads the
+  evidence bytes from the run's evidence ref and checks them against the statement digest.
+- Between the statement's tree and the `mutation` tree, each change other than run data (§9.2) adds or edits a
+  regular file that a built-in pack names as a test. A deleted, renamed or non-test file does not qualify.
+- No gitlink or `.adlc` symlink disables the run data exclusion in the `mutation` tree.
+
+In every other case, a different patch id stays a finding. The rule never applies to other steps. The pinning tests
+are in [`gate.rs`](../crates/adlc-gate/tests/gate.rs) and
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs):
+
+- `test_added_after_build_passes_when_mutation_checked_final_tree`
+- `non_test_file_after_build_still_fails_verify`
+- `deleted_test_after_build_still_fails_verify`
+- `test_after_build_fails_verify_without_mutation_proof`
+- `test_after_build_fails_verify_when_build_follows_mutation`
+- `mutation_added_clean_test_finishes_without_rebuilding`
+- `test_added_after_mutation_still_fails_verify_for_stale_patch_ids`
 
 #### Existing work
 
@@ -7636,7 +7756,7 @@ An `ignores` entry is one of two kinds:
 
 - Rule names and reasons use the existing secret scrub.
 - Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
-  cuts these ignores. They raise no signal on their own.
+  cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
 - `ignoresMore` and `adviceMore` appear only when nonzero.
@@ -7808,6 +7928,7 @@ Examples for each level:
 
 - The personal settings file is `~/.config/adlc/settings.json`. Off Unix, `USERPROFILE` replaces `~`.
 - `ADLC_NEXT_SETTINGS` overrides the path. An empty value selects personal defaults for reads and refuses writes.
+  `settings set` also refuses a relative value, so the working folder cannot choose where the file lands.
 - A missing personal settings file uses defaults.
 
 | Key | Values | Default |
@@ -7841,7 +7962,8 @@ Sources are `default`, `repository`, `personal` and `organisation`, in increasin
 Only `settings` output and `settings set` refusals use these working-tree defaults and locks. A lock advises and
 never changes a run.
 
-Engine, signals and pull-request steps load only the personal file. They validate `worktree.mode` there. They read
+Engine, signals and pull-request steps load only the personal file. A policy lock on `pullRequest.hold` does not
+change whether the pull-request step holds the run. They validate `worktree.mode` there. They read
 `pullRequest.hold` and `owner.away` only there.
 
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.
@@ -8313,7 +8435,8 @@ does not read it.
 #### Pull request
 
 `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha` after the pull-request
-check passes. The log adds a `pull-request` event with the number and the URL. This file is run state. It is not a
+check passes. The log adds a `pull-request` event with the number and the URL. The core appends the log line before it
+writes the file, so a file on disk always has its log line. This file is run state. It is not a
 statement and not a merge authorization.
 
 #### Timing in the log

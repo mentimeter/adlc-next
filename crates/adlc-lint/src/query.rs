@@ -151,7 +151,7 @@ fn matches<'a>(
             return Err(());
         }
         let mut captures: Captures<'_> = BTreeMap::new();
-        for capture in matched.captures {
+        for capture in matched.captures() {
             captures
                 .entry(query.capture_names()[capture.index as usize].to_string())
                 .or_default()

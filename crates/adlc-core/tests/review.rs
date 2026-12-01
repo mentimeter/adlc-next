@@ -107,7 +107,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     );
     adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     let spec_path = format!(".adlc/changes/{run}/spec.md");
-    let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let spec = if case == "long-approved" {
         spec.replace(
             "Rename a check.\n\n## Done when",
@@ -258,7 +258,7 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
         &ticket.to_string(),
     );
     adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
-    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
     commit(&repo);
     let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
@@ -823,6 +823,38 @@ fn review_rerun_failure_counts_and_keeps_the_fixer() {
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
     assert_eq!(state.round, 1);
+}
+
+#[test]
+fn fixer_sees_the_failing_rerun_and_is_not_told_to_run_it_first() {
+    let (_repo, engine, _) = scoped_fix(
+        json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
+        &["src/a.rs"],
+    );
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let next = ask(&engine, "next");
+    assert_eq!(next["dispatch"]["role"], "fixer", "{next}");
+    let brief = next["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("the core reruns the test scopes"), "{brief}");
+    assert!(brief.contains("Do not run the test command"), "{brief}");
+    assert!(
+        brief.contains("test rerun after the last fix failed"),
+        "{brief}"
+    );
+    assert!(brief.contains(FAILING_TESTS), "{brief}");
+}
+
+#[test]
+fn fixer_brief_drops_a_rerun_result_after_the_rerun_passes() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("review-test-rerun.json"), "\"stale failure\"").unwrap();
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert!(!dir.join("review-test-rerun.json").exists());
 }
 
 #[test]

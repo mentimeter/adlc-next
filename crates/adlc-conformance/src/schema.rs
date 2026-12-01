@@ -196,11 +196,23 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "spec-readability.",
         fields: &[
             req("intent", Ty::Str),
-            opt("target", Ty::OneOf(&["Out of scope", "Done when"])),
+            opt(
+                "target",
+                Ty::OneOf(&["Out of scope", "Behavior choices", "Done when"]),
+            ),
             req("existingWork", Ty::Bool),
             req(
                 "expect",
-                Ty::OneOf(&["accept", "sentence", "paragraph", "item", "sub-list", "aim"]),
+                Ty::OneOf(&[
+                    "accept",
+                    "sentence",
+                    "paragraph",
+                    "item",
+                    "sub-list",
+                    "aim",
+                    "list item",
+                    "nested",
+                ]),
             ),
         ],
         check: |_| Ok(()),
@@ -968,6 +980,7 @@ const SIGNAL_IDS: &[&str] = &[
     "outside-dependency",
     "dependency-change",
     "wide-change",
+    "lint-ignore",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

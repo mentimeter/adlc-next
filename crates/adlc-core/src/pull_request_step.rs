@@ -63,7 +63,7 @@ fn host_error(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "pull-request-host",
         message,
-        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), or run `gh auth login`; check GITHUB_API_URL and origin, then call done. Pass the pull request description inline with --body \"<description>\".",
+        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), or run `gh auth login`; check GITHUB_API_URL and origin, then call done.",
     )
 }
 impl GitHubPullRequests {
@@ -142,6 +142,10 @@ impl PullRequests for GitHubPullRequests {
             .ok_or_else(|| host_error("GitHub returned an invalid pull-request list."))?;
         let mut pulls = Vec::new();
         for value in values {
+            // A deleted fork leaves no head repository, so it cannot match.
+            if value["head"]["repo"].is_null() {
+                continue;
+            }
             let repository = value["head"]["repo"]["full_name"]
                 .as_str()
                 .ok_or_else(|| host_error("GitHub returned no head repository."))?;
@@ -416,13 +420,9 @@ pub fn step() -> Step {
     }
 }
 fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
-    let mut next = next.into();
-    if !next.contains("inline") {
-        next.push_str(" Pass the pull request description inline with --body \"<description>\".");
-    }
     Outcome::NotReady {
         message: message.into(),
-        next,
+        next: next.into(),
     }
 }
 
@@ -500,7 +500,7 @@ fn certificate_error() -> Refusal {
     Refusal::new(
         "pull-request-certificate",
         "The certificate has no valid subject commit.",
-        "Restore the certificate with a full lowercase hexadecimal commit, then call done. Pass any pull request description inline with --body \"<description>\".",
+        "Restore the certificate with a full lowercase hexadecimal commit, then call done.",
     )
 }
 pub fn check(ctx: &CheckCtx) -> Outcome {
@@ -645,11 +645,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|old| old["number"] == pr.number && old["headSha"] == pr.head_sha);
-        std::fs::write(
-            ctx.state_dir.join("pull-request.json"),
-            format!("{record}\n"),
-        )
-        .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+        // The log line comes first: a record on disk always has its log line.
         if !recorded {
             state::append_log(
                 ctx.state_dir,
@@ -657,6 +653,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             )
             .map_err(|_| host_error("Make log.jsonl writable, then call done."))?;
         }
+        std::fs::write(
+            ctx.state_dir.join("pull-request.json"),
+            format!("{record}\n"),
+        )
+        .map_err(|_| host_error("Make the run folder writable, then call done."))?;
         Ok(Outcome::Pass)
     }();
     match result {
@@ -670,6 +671,54 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
 mod tests {
     use super::*;
     use crate::git::git;
+
+    #[test]
+    fn a_policy_lock_on_hold_leaves_the_step_on_the_personal_value() {
+        for (locked, personal) in [(true, false), (false, true)] {
+            let repo = crate::testutil::temp_repo("pull-request-hold-lock");
+            std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+            std::fs::write(
+                repo.join(".adlc/config.json"),
+                r#"{"policy":".adlc/policy.json"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                repo.join(".adlc/policy.json"),
+                serde_json::json!({"lock":{"pullRequest.hold":locked}}).to_string(),
+            )
+            .unwrap();
+            let file = repo.join(".git/personal-settings.json");
+            std::fs::write(
+                &file,
+                serde_json::json!({"pullRequest":{"hold":personal}}).to_string(),
+            )
+            .unwrap();
+            let _settings = crate::settings::test_settings(&file);
+            // The listing shows the lock ...
+            let listing = crate::settings::list(&repo).unwrap();
+            let hold = &listing["settings"][0];
+            assert_eq!(hold["key"], "pullRequest.hold");
+            assert_eq!(hold["current"], locked, "{listing}");
+            assert_eq!(hold["source"], "organisation", "{listing}");
+            assert!(hold["lockedBy"].is_object(), "{listing}");
+            // ... but the step reads only the personal file.
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo,
+                run: "unused",
+                state_dir: &repo.join(".git/no-run"),
+                answers: &[],
+                on_done: true,
+            };
+            let outcome = check(&ctx);
+            assert_eq!(
+                outcome == Outcome::PullRequestHeld,
+                personal,
+                "lock {locked}, personal {personal}: {outcome:?}"
+            );
+            let _ = std::fs::remove_dir_all(&repo);
+        }
+    }
     #[test]
     fn token_host_follows_origin_and_explicit_api() {
         for origin in [
@@ -740,6 +789,19 @@ mod tests {
         server.open(&sha);
         server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"other/project"}},"state":"open","merged_at":null,"body":"Description"}]));
         assert!(host(&server).for_commit(&sha).unwrap().is_empty());
+    }
+    #[test]
+    fn deleted_fork_entry_is_skipped_and_the_lookup_continues() {
+        let server = host_fixture::Server::new();
+        let sha = "a".repeat(40);
+        server.open(&sha);
+        server.respond(json!([
+            {"number":6,"html_url":"https://github.com/example/project/pull/6","head":{"ref":"change","sha":sha,"repo":null},"state":"closed","merged_at":null,"title":"Old","body":"Description"},
+            {"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Change","body":"Description"}
+        ]));
+        let pulls = host(&server).for_commit(&sha).unwrap();
+        assert_eq!(pulls.len(), 1);
+        assert_eq!(pulls[0].number, 7);
     }
     #[test]
     fn draft_open_pr_passes_and_repository_comparison_ignores_case() {

@@ -66,7 +66,7 @@ fn done_checks_note_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     // The first done updates the run fields of the plan files, so commit after it.

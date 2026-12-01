@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 pub(super) enum RequestMatch {
     None,
     Weak,
@@ -71,21 +69,5 @@ fn has_identifier(line: &str) -> bool {
 }
 
 pub(super) fn added_identifier(old: &str, new: &str) -> bool {
-    let mut added = new.lines().filter(|line| has_identifier(line)).peekable();
-    if added.peek().is_none() {
-        return false;
-    }
-    // Only new occurrences count. In particular, a line between two edits is
-    // not new, and a second copy of an existing line is.
-    let mut old_counts = HashMap::new();
-    for line in old.lines().filter(|line| has_identifier(line)) {
-        *old_counts.entry(line).or_insert(0usize) += 1;
-    }
-    added.any(|line| match old_counts.get_mut(line) {
-        Some(count) if *count > 0 => {
-            *count -= 1;
-            false
-        }
-        _ => true,
-    })
+    super::adds_line(old, new, has_identifier)
 }

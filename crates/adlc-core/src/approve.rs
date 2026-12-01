@@ -1582,7 +1582,7 @@ mod express_tests {
     use adlc_ticket::program::Lookup;
     use std::{fs, path::PathBuf};
 
-    const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
     const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
     fn fixture(edit: impl FnOnce(&mut Value, &mut String)) -> (Repo, state::RunState, Settings) {

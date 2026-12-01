@@ -17,7 +17,7 @@ const STEPS: &[&str] = &[
     "review",
     "certificate",
 ];
-const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\nOther answers.\n\n## Known gaps\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
+const SPEC: &str = "# Synthetic change\n\n## Intent\nMake the answer available.\n\n## Done when\n1. The answer is available.\n\n## Behavior choices\nReturn a number.\n\n## Out of scope\n- Other answers.\n\n## Known gaps\nNone.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test`\n";
 
 struct NoComments;
 impl Comments for NoComments {

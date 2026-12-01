@@ -888,8 +888,12 @@ impl Context {
                     "description":format!("{}{}", option.description, if option.value == run_current { " (current)" } else { "" })})).collect();
             ask.insert(definition.key.into(), json!({"questions":[{"header":definition.title,"question":definition.meaning,"options":choices}]}));
         }
-        json!({"ok":true,"file":self.file,"settings":settings,"questions":{
-            "select":{"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]},"ask":ask}})
+        let mut questions = json!({"ask":ask});
+        // With every setting locked there is nothing to pick, so the flow stops.
+        if !options.is_empty() {
+            questions["select"] = json!({"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]});
+        }
+        json!({"ok":true,"file":self.file,"settings":settings,"questions":questions})
     }
 }
 fn apply(exe: &str, key: &str, answer: &str) -> Value {
@@ -902,22 +906,49 @@ fn apply(exe: &str, key: &str, answer: &str) -> Value {
     json!({"args":args,"command":command})
 }
 pub fn list(cwd: &Path) -> Result<Value, Refusal> {
-    let exe = current_core().ok_or_else(|| {
-        Refusal::new(
-            "settings-invalid",
-            "Cannot print the absolute path of the running core.",
-            "Run settings from a core binary at a UTF-8 path, then retry.",
-        )
-    })?;
+    let exe = current_core()?;
     Ok(Context::load(cwd)?.json(&exe))
 }
 
-fn current_core() -> Option<String> {
-    std::env::current_exe()
-        .ok()?
+fn current_core() -> Result<String, Refusal> {
+    let path = std::env::current_exe().map_err(|_| unprintable_core())?;
+    core_path(path)
+}
+
+fn unprintable_core() -> Refusal {
+    Refusal::new(
+        "settings-invalid",
+        "Cannot print the absolute path of the running core.",
+        "Run settings from a core binary at a UTF-8 path, then retry.",
+    )
+}
+
+/// Linux names a running binary that was removed or replaced with this suffix.
+/// That path no longer names the running core, so it must not be printed or allowed.
+fn core_path(path: PathBuf) -> Result<String, Refusal> {
+    let text = path
         .into_os_string()
         .into_string()
-        .ok()
+        .map_err(|_| unprintable_core())?;
+    if text.ends_with(" (deleted)") {
+        return Err(Refusal::new(
+            "settings-invalid",
+            "The running core was replaced or removed on disk.",
+            "Restart the harness so that it starts the installed core, then retry.",
+        ));
+    }
+    Ok(text)
+}
+
+/// A core inside the repository can be rebuilt or rewritten by a step.
+/// An unreadable path counts as inside.
+fn core_in_repository(exe: &str, roots: &[&Path]) -> bool {
+    let Ok(core) = fs::canonicalize(exe) else {
+        return true;
+    };
+    roots
+        .iter()
+        .any(|root| fs::canonicalize(root).map_or(true, |root| core.starts_with(root)))
 }
 
 pub(crate) enum LiteralCommand {
@@ -927,12 +958,21 @@ pub(crate) enum LiteralCommand {
 
 /// Only literal settings calls bypass the open step's repository-write scope.
 /// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-pub(crate) fn literal_command(tool: &str, args: &Value) -> Option<LiteralCommand> {
+/// `roots` are the repository's working trees. A core inside one gets no allowance.
+pub(crate) fn literal_command(tool: &str, args: &Value, roots: &[&Path]) -> Option<LiteralCommand> {
+    let exe = current_core().ok()?;
+    if core_in_repository(&exe, roots) {
+        return None;
+    }
+    literal_command_for(&exe, tool, args)
+}
+
+fn literal_command_for(exe: &str, tool: &str, args: &Value) -> Option<LiteralCommand> {
     if !matches!(tool, "bash" | "shell") {
         return None;
     }
     let command = args.get("command")?.as_str()?.trim();
-    let exe = current_core()?;
+    let exe = exe.to_owned();
     if let Some(words) = adlc_paths::shell::literal_words(command)
         && let [program, sub, action, key, answer] = words.as_slice()
         && program == &exe
@@ -1119,8 +1159,9 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
             ),
         ));
     }
-    let file = context.file.ok_or_else(|| Refusal::new("settings-invalid", "No writable personal settings path.",
-        "Unset ADLC_NEXT_SETTINGS if it is empty, or set it to a file path; otherwise set your home folder, then retry."))?;
+    // A relative path would let the caller's working folder choose where the file lands.
+    let file = context.file.filter(|file| file.is_absolute()).ok_or_else(|| Refusal::new("settings-invalid", "No writable personal settings path.",
+        "Unset ADLC_NEXT_SETTINGS if it is empty, or set it to an absolute file path; otherwise set your home folder, then retry."))?;
     let file = match fs::symlink_metadata(&file) {
         Ok(metadata) if metadata.is_symlink() => file.canonicalize()
             .ok().filter(|target| target.is_file()).ok_or_else(|| Refusal::new(
@@ -1269,4 +1310,105 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+#[cfg(test)]
+mod allowance_tests {
+    use super::*;
+
+    fn allowed(exe: &str, command: &str) -> Option<&'static str> {
+        match literal_command_for(exe, "bash", &json!({"command":command}))? {
+            LiteralCommand::List => Some("list"),
+            LiteralCommand::Set(key, _) => Some(key),
+        }
+    }
+
+    #[test]
+    fn a_double_quoted_core_path_counts_only_without_expansions() {
+        let plain = "/opt/adlc next/adlc-next";
+        assert_eq!(
+            allowed(
+                plain,
+                &format!("\"{plain}\" settings set worktree.mode new")
+            ),
+            Some("worktree.mode")
+        );
+        assert_eq!(
+            allowed(
+                plain,
+                &format!("\"{plain}\" settings set approval.express false")
+            ),
+            Some("approval.express")
+        );
+        assert_eq!(
+            allowed(plain, &format!("\"{plain}\" settings")),
+            Some("list")
+        );
+        for exe in [
+            "/opt/$HOME/adlc-next",
+            "/opt/a$b/adlc-next",
+            "/opt/a`b`/adlc-next",
+            "/opt/a\"b/adlc-next",
+        ] {
+            for command in [
+                format!("\"{exe}\" settings set worktree.mode new"),
+                format!("\"{exe}\" settings set approval.express false"),
+                format!("\"{exe}\" settings"),
+            ] {
+                assert_eq!(allowed(exe, &command), None, "{command}");
+            }
+            let quoted = single_quote(exe);
+            assert_eq!(
+                allowed(exe, &format!("{quoted} settings set worktree.mode new")),
+                Some("worktree.mode"),
+                "{quoted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_core_path_is_refused() {
+        let refusal = core_path(PathBuf::from("/opt/adlc/adlc-next (deleted)")).unwrap_err();
+        assert_eq!(refusal.code, "settings-invalid");
+        assert!(
+            refusal.next.contains("Restart the harness"),
+            "{}",
+            refusal.next
+        );
+        assert_eq!(
+            core_path(PathBuf::from("/opt/adlc/adlc-next")).unwrap(),
+            "/opt/adlc/adlc-next"
+        );
+    }
+
+    #[test]
+    fn a_core_inside_the_repository_gets_no_allowance() {
+        let root = crate::testutil::temp_dir("settings-core-in-repository");
+        let repo = root.join("repo");
+        let outside = root.join("installed");
+        fs::create_dir_all(repo.join("target/debug")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let inside_core = repo.join("target/debug/adlc-next");
+        let outside_core = outside.join("adlc-next");
+        fs::write(&inside_core, "").unwrap();
+        fs::write(&outside_core, "").unwrap();
+        let roots = [repo.as_path()];
+        assert!(core_in_repository(inside_core.to_str().unwrap(), &roots));
+        assert!(!core_in_repository(outside_core.to_str().unwrap(), &roots));
+        // A path that cannot be resolved counts as inside.
+        let missing = outside.join("missing");
+        assert!(core_in_repository(missing.to_str().unwrap(), &roots));
+        assert!(core_in_repository(
+            outside_core.to_str().unwrap(),
+            &[missing.as_path()]
+        ));
+        #[cfg(unix)]
+        {
+            // A link outside the repository to a core inside it still counts as inside.
+            let link = outside.join("linked-core");
+            std::os::unix::fs::symlink(&inside_core, &link).unwrap();
+            assert!(core_in_repository(link.to_str().unwrap(), &roots));
+        }
+        let _ = fs::remove_dir_all(root);
+    }
 }

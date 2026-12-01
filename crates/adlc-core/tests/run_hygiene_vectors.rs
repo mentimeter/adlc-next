@@ -309,7 +309,8 @@ fn spec_readability_vectors_run_at_planning_stages() {
             .and_then(Value::as_str)
             .unwrap_or("Intent");
         let original = match section {
-            "Out of scope" => "Remote storage.",
+            "Out of scope" => "- Remote storage.",
+            "Behavior choices" => "- Rows export as plain text.",
             "Done when" => "Rows are exported.",
             _ => "Keep exported rows readable.",
         };

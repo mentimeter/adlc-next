@@ -168,7 +168,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
     support::git(&repo.top, &["add", "--", path, ".adlc/config.json"]);
     support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base test"]);
     repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
-    let spec = "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe renamed check keeps the assertion.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/check.rs`: Rename the test without changing the assertion.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let spec = "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe renamed check keeps the assertion.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/check.rs`: Rename the test without changing the assertion.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let approved = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     repo.write(&format!(".adlc/changes/{RUN}/spec.md"), spec);
     repo.write("src/a.rs", "initial change\n");
@@ -248,6 +248,8 @@ fn fixer_brief_puts_tests_in_scope() {
         "Never weaken a test",
         "Write only inside mayWrite and do not edit frozen files",
         "Do not change review verdicts or run state",
+        "Do not run the test command or the test scopes yourself",
+        "the core reruns the test scopes that cover the changed files",
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");
     }

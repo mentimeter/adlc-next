@@ -593,6 +593,9 @@ pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
 }
 
 pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    if !crate::ids::is_ticket_id(run) {
+        return Err(unknown_run(run));
+    }
     let path = dir.join(STATE_FILE);
     let text = std::fs::read_to_string(&path).map_err(|_| unknown_run(run))?;
     parse_state(&path, run, &text)
@@ -626,19 +629,28 @@ fn unknown_run(run: &str) -> Refusal {
 }
 
 fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> {
-    serde_json::from_str(text).map(|mut state: RunState| {
-        // Old reports may contain the base. Do not write it back on the next save.
-        if let Some(harness) = state.harness.as_mut().and_then(Value::as_object_mut) {
-            harness.remove("modelBaseURL");
-        }
-        state
-    }).map_err(|e| {
+    let unreadable = |reason: String| {
         Refusal::new(
             "state-unreadable",
-            format!("The state of run {run} is not valid ({}): {e}.", path.display()),
+            format!(
+                "The state of run {run} is not valid ({}): {reason}.",
+                path.display()
+            ),
             "Do not edit the file by hand. Ask the owner to move the run folder outside the runs folder, then call start <request> again.",
         )
-    })
+    };
+    let mut state: RunState = serde_json::from_str(text).map_err(|e| unreadable(e.to_string()))?;
+    // Callers build paths from `state.run`, so it must be the folder's own id.
+    if !crate::ids::is_ticket_id(&state.run) || state.run != run {
+        return Err(unreadable(
+            "its `run` field does not match the run folder name".into(),
+        ));
+    }
+    // Old reports may contain the base. Do not write it back on the next save.
+    if let Some(harness) = state.harness.as_mut().and_then(Value::as_object_mut) {
+        harness.remove("modelBaseURL");
+    }
+    Ok(state)
 }
 
 /// Writes `state.json` through a temporary file and a rename, so a reader
@@ -666,7 +678,13 @@ pub(crate) fn save_json_atomic(dir: &Path, name: &str, value: &impl Serialize) -
     let target = dir.join(name);
     let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
     text.push('\n');
-    let mut file = File::create(&tmp)?;
+    // Remove a leftover temporary file, then create a new one. `create_new`
+    // refuses an existing path, so a link at `<name>.tmp` is never followed.
+    match std::fs::remove_file(&tmp) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
@@ -1042,6 +1060,40 @@ mod tests {
         std::fs::write(target.join("sessions/6368696c64"), "parent").unwrap();
         std::os::unix::fs::symlink(&target, common.join("adlc-next")).unwrap();
         assert!(parent_checked(&common, "child").is_err());
+    }
+
+    #[test]
+    fn load_refuses_a_run_field_that_is_not_the_folder_id() {
+        let common = temp_dir("state-run-field");
+        let state = sample();
+        let dir = run_dir(&common, &state.run);
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in ["../../outside", "T-0000000000000000000000000B", ""] {
+            let mut changed = state.clone();
+            changed.run = bad.into();
+            save_atomic(&dir, &changed).unwrap();
+            let refusal = load(&common, &state.run).unwrap_err();
+            assert_eq!(refusal.code, "state-unreadable", "{bad}");
+        }
+        save_atomic(&dir, &state).unwrap();
+        assert_eq!(load(&common, &state.run).unwrap(), state);
+        assert_eq!(load(&common, "../x").unwrap_err().code, "unknown-run");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_does_not_follow_a_link_at_the_temporary_name() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("state-tmp-link");
+        let outside = dir.join("outside.json");
+        std::fs::write(&outside, "keep").unwrap();
+        symlink(&outside, dir.join("value.json.tmp")).unwrap();
+        save_json_atomic(&dir, "value.json", &json!({"a":1})).unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
+        assert!(meta.file_type().is_file());
+        assert!(!dir.join("value.json.tmp").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

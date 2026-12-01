@@ -43,7 +43,7 @@ impl Mutator {
                 let mut cursor = QueryCursor::new();
                 let mut matches = cursor.matches(query, tree.root_node(), input.bytes.as_slice());
                 while let Some(found) = matches.next() {
-                    for capture in found.captures.iter().filter(|c| c.index == target) {
+                    for capture in found.captures().iter().filter(|c| c.index == target) {
                         let node = capture.node;
                         let text = &source[node.byte_range()];
                         let candidates = if let Some(substitute) = &rule.substitute {

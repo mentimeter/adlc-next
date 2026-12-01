@@ -4,7 +4,7 @@ mod support;
 use serde_json::{Value, json};
 use support::model::{Call, Model, assert_packet, assert_refusal};
 
-const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
 const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
 #[cfg(unix)]

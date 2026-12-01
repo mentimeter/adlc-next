@@ -10,7 +10,7 @@ Rows are exported.
    as an empty file.
 
 ## Out of scope
-Remote storage.
+- Remote storage.
 
 ---
 

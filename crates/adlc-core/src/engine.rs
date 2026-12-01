@@ -1170,7 +1170,16 @@ impl Engine {
             }
             None => {}
         }
-        let setting = match crate::settings::literal_command(tool, args) {
+        let main_tree = repo
+            .common_dir
+            .file_name()
+            .is_some_and(|name| name == ".git")
+            .then(|| repo.common_dir.parent())
+            .flatten();
+        let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
+            .chain(main_tree)
+            .collect();
+        let setting = match crate::settings::literal_command(tool, args, &roots) {
             Some(crate::settings::LiteralCommand::List) => {
                 return Ok(json!({"ok":true,"decision":"allow"}));
             }
@@ -1823,7 +1832,15 @@ impl Engine {
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;
             let mut issue_notice = None;
-            if !st.eval
+            if st.eval
+                && let Some(reference) = crate::named_issue::first(&st.request)
+            {
+                // Eval runs stay hermetic: no issue read, no issue.md and no named-issue question.
+                issue_notice = Some(format!(
+                    "Eval: issue {} was not read; the planner uses the request alone.",
+                    reference.label()
+                ));
+            } else if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
             {
                 let crate::named_issue::Capture {
@@ -1907,14 +1924,14 @@ impl Engine {
                 }
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            if st.eval {
+                crate::eval::update_reply(&mut reply, &st);
+            }
             if let Some(notice) = issue_notice {
                 let combined = reply["notice"]
                     .as_str()
                     .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
                 reply["notice"] = json!(combined);
-            }
-            if st.eval {
-                crate::eval::update_reply(&mut reply, &st);
             }
             self.add_session_title_with_settings(&mut reply, &st, repo, session, &settings);
             check_start_git_deadline(phased)?;
@@ -3335,7 +3352,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change, wide-change.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -3766,6 +3783,23 @@ impl Engine {
                         &shape,
                         &template,
                         title_rule,
+                    )
+                } else if let Some(reference) =
+                    (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
+                        .then(|| crate::named_issue::first(&st.request))
+                        .flatten()
+                {
+                    crate::planning::brief_with_issue_context(
+                        d,
+                        &st.run,
+                        &st.request,
+                        &state_dir.join("request.txt"),
+                        &shape,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context: &crate::planning::eval_issue_context(&reference.label()),
+                            title_rule,
+                        },
                     )
                 } else {
                     d.brief_with_context(

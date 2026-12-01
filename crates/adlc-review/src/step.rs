@@ -187,6 +187,13 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         "{brief}\nRead findings from `{}`.",
         dir.join(kind.file("-findings.json")).display()
     );
+    if state.phase == Phase::Fixing
+        && let Some(failure) = rerun_failure(dir, kind)?
+    {
+        brief.push_str(&format!(
+            " The core's test rerun after the last fix failed: {failure}"
+        ));
+    }
     if state.phase == Phase::Verifying {
         brief.push_str(&format!(
             " Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
@@ -971,6 +978,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     state.to = after;
     let tree = state.to.clone();
     pin_snapshot(ctx, state, &tree)?;
+    clear_rerun_failure(ctx.run_dir, ctx.kind)?;
     state.phase = Phase::Fixing;
     Ok(Action::Continue)
 }
@@ -1002,13 +1010,42 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     }
     if let Some(check_tests) = ctx.check_tests {
         let paths = crate::snapshot::paths(ctx.top, &state.to, &after)?;
-        check_tests(state.round, &paths)?;
+        if let Err(failure) = check_tests(state.round, &paths) {
+            state::write(ctx.run_dir, &rerun_file(ctx.kind), &failure)?;
+            return Err(failure);
+        }
+        clear_rerun_failure(ctx.run_dir, ctx.kind)?;
         if crate::snapshot::tree(ctx.top)? != after {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
     next_round(state, after);
     review(ctx, state)
+}
+/// The file that keeps the core's last failing review test rerun for the fixer.
+fn rerun_file(kind: Kind) -> String {
+    kind.file("-test-rerun.json")
+}
+fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
+    let name = rerun_file(kind);
+    match std::fs::read(dir.join(&name)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|_| format!("Invalid {name}. Delete it from the run folder, then call done.")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(format!(
+            "Cannot read {name}. Make the run folder readable, then call done."
+        )),
+    }
+}
+fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
+    match std::fs::remove_file(dir.join(rerun_file(kind))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "Cannot remove {}. Make the run folder writable, then call done.",
+            rerun_file(kind)
+        )),
+        _ => Ok(()),
+    }
 }
 /// Start a re-review of the fix from the reviewed tree to `fixed`, with only
 /// the reviewers that raised confirmed findings.

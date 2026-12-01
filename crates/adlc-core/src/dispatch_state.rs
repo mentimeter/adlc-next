@@ -122,8 +122,13 @@ fn mark_dispatched(dir: &Path, record: &InFlight) -> io::Result<()> {
     fs::write(dir.join(HOLDER_FILE), record.offered_at.to_string())
 }
 
+const LOCK_TRIES: u32 = 5;
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
 // Serialize only dispatch writers. A tool hook must not wait for an engine
 // operation to release state.lock. Readers see the old record or the new one.
+// The lock is never awaited without bound: a hung holder must not stall a hook.
+// When it stays busy the caller gets `WouldBlock` and skips tracking.
 fn lock(dir: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .read(true)
@@ -131,8 +136,23 @@ fn lock(dir: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(dir.join("dispatch.lock"))?;
-    file.lock()?;
-    Ok(file)
+    for attempt in 1..=LOCK_TRIES {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            Err(std::fs::TryLockError::WouldBlock) if attempt < LOCK_TRIES => {
+                std::thread::sleep(LOCK_WAIT);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "{} is held by another process; dispatch tracking was skipped",
+            dir.join("dispatch.lock").display()
+        ),
+    ))
 }
 
 fn write(dir: &Path, record: &InFlight) -> io::Result<()> {
@@ -617,6 +637,24 @@ mod tests {
         assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
         record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
         assert!(!dir.join(FILE).exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_busy_lock_skips_tracking_without_waiting() {
+        let dir = crate::testutil::temp_dir("dispatch-busy-lock");
+        record_offer_at(&dir, "build", 1, "builder", "holder", 5).unwrap();
+        let before = fs::read(dir.join(FILE)).unwrap();
+        let held = lock(&dir).unwrap();
+        let started = std::time::Instant::now();
+        let error = record_start_at(&dir, "holder", None, "task", 10).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert!(record_turn_end(&dir, "holder").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+        drop(held);
+        record_start_at(&dir, "holder", None, "task", 10).unwrap();
+        assert!(in_flight(&dir, 1, 10).is_some());
         fs::remove_dir_all(dir).unwrap();
     }
 

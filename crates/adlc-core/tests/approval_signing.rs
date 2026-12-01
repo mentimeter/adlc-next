@@ -131,7 +131,7 @@ fn setup_with_start(
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         dir.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let first = ask(&engine, "done", json!({}));
