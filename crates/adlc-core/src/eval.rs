@@ -685,6 +685,40 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
     }
 }
 
+/// Builds the reply to a request whose settlement changed the run state.
+///
+/// Step replies (`next`, `done`, `answer`) and `status` are rebuilt from the
+/// settled state. Other verbs, such as `why`, keep their own reply. A failed
+/// rebuild returns that refusal alone: no field or notice of the request's
+/// success stays next to it.
+pub(crate) fn settled_reply(
+    op: &str,
+    result: Result<serde_json::Value, Refusal>,
+    request_notice: Option<String>,
+    st: &RunState,
+    status: impl FnOnce() -> serde_json::Value,
+    packet: impl FnOnce() -> Result<serde_json::Value, Refusal>,
+) -> serde_json::Value {
+    let mut success = true;
+    let mut reply = match result {
+        Ok(_) if op == "status" => status(),
+        Ok(_) if matches!(op, "next" | "done" | "answer") => packet().unwrap_or_else(|refusal| {
+            success = false;
+            refusal.to_json()
+        }),
+        Ok(reply) => reply,
+        Err(refusal) => {
+            success = false;
+            refusal.to_json()
+        }
+    };
+    if let Some(notice) = request_notice.filter(|_| success) {
+        reply["notice"] = serde_json::json!(notice);
+    }
+    update_reply(&mut reply, st);
+    reply
+}
+
 fn stop(repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str) {
     st.status = RunStatus::Stopped;
     st.waiting_for = state::WaitingFor::Agent;
@@ -1055,6 +1089,97 @@ mod tests {
         st.questions = vec![q.clone()];
         st.waiting_for = state::WaitingFor::Owner;
         (engine, repo, st)
+    }
+
+    fn settled_state() -> RunState {
+        let (mode, q, spend) = owner_fixture(None);
+        let (_, _, mut st) = owner_state(&mode, &q, &spend);
+        st.questions.clear();
+        st.waiting_for = state::WaitingFor::Agent;
+        st
+    }
+
+    fn request_success() -> Result<serde_json::Value, Refusal> {
+        Ok(json!({
+            "ok":true,"step":"before","position":[1,2],
+            "dispatch":{"role":"planner"},"instruction":"Stale.","notice":"Request notice."
+        }))
+    }
+
+    #[test]
+    fn a_failed_rebuild_returns_only_the_refusal() {
+        let st = settled_state();
+        let reply = settled_reply(
+            "done",
+            request_success(),
+            Some("Request notice.".into()),
+            &st,
+            || panic!("done is a step reply, not a status reply"),
+            || Err(Refusal::new("config", "Bad models.", "Fix the models.")),
+        );
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["refusal"]["code"], "config");
+        assert_eq!(reply["refusal"]["message"], "Bad models.");
+        assert_eq!(reply["refusal"]["next"], "Fix the models.");
+        for field in ["step", "position", "dispatch", "instruction"] {
+            assert!(reply.get(field).is_none(), "{field}: {reply}");
+        }
+        assert_eq!(reply["notice"], json!(notice(&st)), "{reply}");
+        assert_eq!(reply["eval"], true);
+    }
+
+    #[test]
+    fn a_successful_rebuild_replaces_the_success_and_keeps_its_notice() {
+        let st = settled_state();
+        let reply = settled_reply(
+            "next",
+            request_success(),
+            Some("Request notice.".into()),
+            &st,
+            || panic!("next is a step reply, not a status reply"),
+            || {
+                Ok(
+                    json!({"ok":true,"step":"after","position":[2,2],"dispatch":null,"instruction":"Settled."}),
+                )
+            },
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["step"], "after");
+        assert_eq!(reply["position"], json!([2, 2]));
+        assert!(reply["dispatch"].is_null());
+        assert_eq!(reply["instruction"], "Settled.");
+        assert_eq!(
+            reply["notice"],
+            json!(format!("Request notice. {}", notice(&st)))
+        );
+    }
+
+    #[test]
+    fn why_and_refusals_keep_their_reply_after_settlement() {
+        let st = settled_state();
+        let why = settled_reply(
+            "why",
+            Ok(json!({"ok":true,"step":"before","why":"Synthetic reason."})),
+            None,
+            &st,
+            || panic!("why is not rebuilt as a status reply"),
+            || panic!("why is not rebuilt as a step packet"),
+        );
+        assert_eq!(why["ok"], true, "{why}");
+        assert_eq!(why["step"], "before");
+        assert_eq!(why["why"], "Synthetic reason.");
+        assert!(why.get("position").is_none(), "{why}");
+        assert_eq!(why["eval"], true);
+        let refused = settled_reply(
+            "done",
+            Err(Refusal::new("not-ready", "Not yet.", "Finish the work.")),
+            None,
+            &st,
+            || panic!("a refusal is not rebuilt"),
+            || panic!("a refusal is not rebuilt"),
+        );
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert_eq!(refused["notice"], json!(notice(&st)));
     }
 
     #[test]

@@ -999,23 +999,17 @@ impl Engine {
             .filter(|notice| Some(*notice) != previous_eval_notice.as_deref())
             .map(str::to_owned);
         let mut reply = match result {
-            Ok(_) if settled => {
-                if op == "status" {
-                    self.status(&st, &repo)
-                } else {
-                    self.packet(&st, &repo)
-                        .unwrap_or_else(|refusal| refusal.to_json())
-                }
-            }
+            result if settled => crate::eval::settled_reply(
+                op,
+                result,
+                original_notice,
+                &st,
+                || self.status(&st, &repo),
+                || self.packet(&st, &repo),
+            ),
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };
-        if settled {
-            if let Some(notice) = original_notice {
-                reply["notice"] = json!(notice);
-            }
-            crate::eval::update_reply(&mut reply, &st);
-        }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
