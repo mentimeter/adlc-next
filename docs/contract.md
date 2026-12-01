@@ -824,6 +824,9 @@ Such a file is one of these:
 - A modified `package.json` whose only change is to string values, with the same keys. The values must be in
   `dependencies`, `devDependencies`, `peerDependencies`, `optionalDependencies`, `resolutions`, `overrides` or
   `pnpm.overrides`.
+  The version part of `packageManager` counts too: the text after the first `@`, so `pnpm@9.1.0` to `pnpm@9.2.0`.
+  So do the string values of `engines`. A new tool name, a new `engines` key, a missing `@`, or a nested `engines`
+  value is not a version change.
 - A modified `Cargo.toml` whose only change is to `version` strings, or to `name = "<version>"` lines. These must be in
   `dependencies`, `dev-dependencies` or `build-dependencies` tables, including their `workspace.` and `target.` forms.
 
