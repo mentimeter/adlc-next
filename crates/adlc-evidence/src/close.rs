@@ -1,6 +1,6 @@
 use crate::{
     CloseReport, CloseRun, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult,
-    Subject, Tool, chain, chain_signals, evidence, git, read_chain, set_reviewed, statement,
+    Subject, Tool, chain, checked_chain, entry_signals, evidence, git, set_reviewed, statement,
     subject, time,
 };
 
@@ -125,8 +125,8 @@ fn close(
     evidence: &[crate::EvidenceRef],
     usage: Option<&[u8]>,
 ) -> Result<String, Error> {
-    let kept = chain_signals(req.repo, req.ticket)?;
-    let entries = read_chain(req.repo, req.ticket)?;
+    let entries = checked_chain(req.repo, req.ticket)?;
+    let kept = entry_signals(&entries)?;
     if let Some((commit, bytes)) = entries.last() {
         let st = statement::decode(commit, bytes)?;
         if chain::closing(&st.predicate.step) {

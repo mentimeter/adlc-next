@@ -139,14 +139,26 @@ pub fn check_chain_entries_with_express(
     })
 }
 
+/// Reads the chain once and checks it. Callers reuse the returned entries,
+/// so a ref swapped after the check is never read unchecked.
+/// A ticket without a certificate ref has an empty chain.
+pub fn checked_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let entries = read_chain(repo, ticket)?;
+    check_chain_entries_with_express(repo, ticket, &Verify::Unsigned, &entries, false)?;
+    Ok(entries)
+}
+
 /// Keeps signal ids from a checked chain, including ids unknown to this version.
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
-    let entries = read_chain(repo, ticket)?;
-    check_chain_entries_with_express(repo, ticket, &Verify::Unsigned, &entries, false)?;
+    entry_signals(&checked_chain(repo, ticket)?)
+}
+
+/// Keeps signal ids from entries that `checked_chain` returned.
+pub fn entry_signals(entries: &[(String, Vec<u8>)]) -> Result<Vec<String>, Error> {
     let mut signals = Vec::new();
     for (commit, bytes) in entries {
-        for id in statement::decode(&commit, &bytes)?.predicate.signals {
+        for id in statement::decode(commit, bytes)?.predicate.signals {
             if !signals.contains(&id) {
                 signals.push(id);
             }

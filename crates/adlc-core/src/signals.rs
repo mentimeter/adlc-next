@@ -362,17 +362,16 @@ struct ChainChecks {
     review_recorded: bool,
 }
 fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
-    let ids = adlc_evidence::chain_signals(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let evidence = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
+    // One checked snapshot: a ref swapped after the check is never read.
+    let entries = adlc_evidence::checked_chain(top, run).map_err(evidence)?;
+    let ids = adlc_evidence::entry_signals(&entries).map_err(evidence)?;
     let mut checks = ChainChecks {
         existing_work: ids.iter().any(|id| id == "existing-work"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
         ..Default::default()
     };
-    // chain_signals validates the chain, including this run's ticket id.
-    for (_, bytes) in adlc_evidence::read_chain(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    {
+    for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
         let predicate = statement.predicate;
@@ -728,19 +727,29 @@ pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
         .collect();
     format!("git {command} said: {line}")
 }
+/// `None` only for an unborn HEAD: with `--quiet`, git exits 1 when HEAD names
+/// no commit yet. Any other failure is a broken repository, not an empty one.
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
-    let out = adlc_evidence::git_output(reader(top)?.args(["rev-parse", "--verify", "HEAD"]), &[])
-        .map_err(start_read_failure)?;
+    let out = adlc_evidence::git_output(
+        reader(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
     let signaled = cfg!(unix) && out.status.code().is_none();
     if adlc_evidence::git_deadline().is_some()
         && (adlc_evidence::git_deadline_expired() || signaled)
     {
         return Err(start_read_failure("the HEAD read was interrupted"));
     }
-    Ok(out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().into()))
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().into())),
+        Some(1) => Ok(None),
+        _ => Err(start_read_failure(format!(
+            "git rev-parse exited with {}. {}",
+            out.status,
+            git_stderr("rev-parse", &out.stderr)
+        ))),
+    }
 }
 fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     for (reference, label) in [
@@ -2403,6 +2412,25 @@ mod planted_tests {
         assert!(error.message.contains("git merge-base said:"), "{error:?}");
         assert!(error.message.contains(&middle), "{error:?}");
         assert_base_history_refusal(error, "Fix the git error above, then call start again.");
+    }
+
+    #[test]
+    fn head_is_none_only_for_an_unborn_head() {
+        let unborn = fixture::Repo::empty();
+        assert_eq!(head(&unborn.0).unwrap(), None);
+        let repo = fixture::Repo::new();
+        let commit = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        assert_eq!(head(&repo.0).unwrap(), Some(commit));
+    }
+
+    #[test]
+    fn broken_head_is_refused_not_read_as_unborn() {
+        let repo = fixture::Repo::new();
+        std::fs::write(repo.0.join(".git/HEAD"), "not a ref\n").unwrap();
+        let error = head(&repo.0).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert!(error.message.contains("git rev-parse said:"), "{error:?}");
+        assert!(error.next.ends_with("then call start again."), "{error:?}");
     }
 
     #[test]

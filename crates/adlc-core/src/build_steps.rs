@@ -903,9 +903,9 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Out
         message: error.message,
         next: error.next,
     };
-    // tests_required validates this chain first. Minimal's refresh also uses
-    // this adapter, so validate there rather than trusting parsed JSON alone.
-    adlc_evidence::chain_signals(ctx.top, ctx.run).map_err(failure)?;
+    // Minimal's refresh also uses this adapter, so check the chain here rather
+    // than trusting parsed JSON alone. One snapshot serves the check and the reads.
+    let entries = adlc_evidence::checked_chain(ctx.top, ctx.run).map_err(failure)?;
     let proof = match crate::signals::load(ctx.state_dir) {
         Ok(Some(signals))
             if signals
@@ -925,7 +925,7 @@ fn statement_state(ctx: &CheckCtx, pack: &mut Ctx) -> Result<Option<String>, Out
         }
     };
     let mut static_tree = None;
-    for (_, bytes) in adlc_evidence::read_chain(ctx.top, ctx.run).map_err(failure)? {
+    for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(|error| Outcome::NotReady {
                 message: format!("Cannot read the run's statement: {error}."),
