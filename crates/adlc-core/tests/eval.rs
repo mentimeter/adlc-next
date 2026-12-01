@@ -1254,9 +1254,7 @@ fn eval_plan_approval_is_signed_as_eval() {
             String::from_utf8_lossy(&output.stderr)
         );
         if allow {
-            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(report["summary"], "incomplete", "{report}");
-            assert_eq!(report["commits"][0]["outcome"], "eval", "{report}");
+            assert_only_incomplete(&repo, run, &path, &output, commit);
         } else {
             assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-eval"));
         }
@@ -2278,17 +2276,56 @@ fn owner_model_chain_verifies_without_the_model_credential() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["summary"], "incomplete", "{report}");
-        assert!(
-            report["commits"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|commit| commit["outcome"] == "eval"),
-            "{report}"
-        );
+        let chain = adlc_evidence::read_chain(&repo, run).unwrap();
+        let (approval, _) = chain
+            .iter()
+            .find(|(_, b)| {
+                serde_json::from_slice::<Value>(b).unwrap()["predicate"]["step"] == "plan-approval"
+            })
+            .expect("eval approval");
+        assert_only_incomplete(&repo, run, &path, &output, approval);
     }
+}
+
+/// An eval chain that stops at its plan approval fails `verify --chain` in
+/// enforce mode only because it is incomplete (§7.3). Everything that made it
+/// pass before still holds: the signatures verify with the eval config's
+/// verifier, the approval is accepted as an eval statement, and no approval,
+/// credential or usage error is printed.
+fn assert_only_incomplete(
+    repo: &Path,
+    run: &str,
+    config: &Path,
+    output: &std::process::Output,
+    approval: &str,
+) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("chain: incomplete"), "{stderr}");
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("adlc-next:")),
+        "{stderr}"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"], "incomplete", "{report}");
+    let commits = report["commits"].as_array().unwrap();
+    assert!(
+        commits.iter().all(|commit| commit["outcome"] == "eval"),
+        "{report}"
+    );
+    let entry = commits
+        .iter()
+        .find(|commit| commit["sha"] == approval)
+        .unwrap_or_else(|| panic!("no report entry for the approval: {report}"));
+    assert_eq!(entry["outcome"], "eval", "{report}");
+    assert!(entry.get("reason").is_none(), "{report}");
+    let mode = EvalMode::load(repo, config).unwrap();
+    let direct = adlc_evidence::check_chain(repo, run, &mode.verification())
+        .unwrap_or_else(|e| panic!("eval signatures must verify: {e}"));
+    assert_eq!(
+        serde_json::to_value(&direct.signatures.commits).unwrap(),
+        report["commits"]
+    );
 }
 
 #[test]
