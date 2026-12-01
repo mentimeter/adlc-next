@@ -145,7 +145,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
-        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        println!(
+            "{}",
+            crate::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
+        );
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     if verb == "update" {

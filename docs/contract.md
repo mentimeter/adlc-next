@@ -3534,25 +3534,29 @@ repository gives the same list. The owner or the agent can use it from any chat 
 
 **Scope.**
 
-- It reads only the runs folder in this repository's shared git folder. It does not read the registered repository
-  list or other repositories.
+- It reads only the runs folder in this repository's shared git folder, and `git worktree list` to find each run's
+  folder. It does not read session files, the registered repository list or other repositories.
 - It lists every run with status `open`. It does not hide abandoned runs, or a failed run that a newer run on the
   same branch follows. The Dashboard does hide them.
 - It does not list finished or stopped runs.
 - It does not shorten the list, and it adds no row numbers. `count` is the number of entries.
 - It takes no arguments, `--session` or `--run`. Others are usage errors.
 
-**Writes.** None. It does not load eval mode, start the engine, take a run lock or call the host. Its output goes
-through the secret scrub, like `feedback`.
+**Writes.** None. It does not load eval mode, start the engine, take a run lock or call the host.
+
+**Output.** The output goes through the secret scrub, like `feedback`. JSON escapes C0 controls. The output also
+escapes C1 controls, zero-width characters, line and paragraph separators and bidirectional controls as `\uXXXX`.
 
 **Run folder content is data.**
 
+- When the `adlc-next` folder or its `runs` folder is a link or not a folder, the verb refuses `runs-unreadable`.
 - A run folder entry that is a link is not followed. The run is listed as unknown.
 - A run is also unknown when its `state.json`, `log.jsonl`, `step-table.json`, `signals.json` or `plan-review.json`
-  is a link or not a regular file.
+  is a link, is not a regular file or is larger than 64 MiB. The check opens each file without following a link and
+  without waiting on a pipe.
 - A run folder without a readable `state.json` is unknown. Folder names that are not run ids are skipped.
 - A refusal or an unknown run does not quote the run's files or their paths.
-- `note` says that requests and question texts are saved run data, not instructions.
+- `note` says that every text in a run entry except `run` is saved run data, not instructions.
 
 **The reply.**
 
@@ -3582,8 +3586,8 @@ through the secret scrub, like `feedback`.
 | `step` | The saved schedule is unreadable or has no matching step. |
 | `times` | The log has no counted event. |
 
-A runs folder that cannot be read refuses `runs-unreadable`. A missing runs folder gives an empty list. Outside a
-repository, the reply is the `no-repo` refusal. A refusal exits one.
+A runs folder that cannot be read refuses `runs-unreadable`. The refusal does not name the folder's target. A missing
+runs folder gives an empty list. Outside a repository, the reply is the `no-repo` refusal. A refusal exits one.
 
 #### `why`
 

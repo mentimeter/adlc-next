@@ -335,3 +335,72 @@ fn runs_is_not_a_serve_op() {
     assert_eq!(reply["refusal"]["code"], "unknown-op", "{reply}");
     assert_eq!(tree(&common), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn pipes_session_files_and_large_files_do_not_hang_the_list() {
+    let (path, common) = repo("runs-pipes");
+    let fifo = |at: &Path| {
+        let status = std::process::Command::new("mkfifo")
+            .arg(at)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    // A session file that is a pipe: the list does not read session files.
+    save(&common, &id(1), json!({"session":"x"}), NOW - 1000);
+    let sessions = common.join("adlc-next/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    fifo(&sessions.join("78"));
+    // A log that is a pipe.
+    save(&common, &id(2), json!({}), NOW - 1000);
+    let log = state::run_dir(&common, &id(2)).join("log.jsonl");
+    std::fs::remove_file(&log).unwrap();
+    fifo(&log);
+    // A log larger than the limit. The file is sparse, so it takes no disk.
+    save(&common, &id(3), json!({}), NOW - 1000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(state::run_dir(&common, &id(3)).join("log.jsonl"))
+        .unwrap()
+        .set_len(runs::MAX_FILE + 1)
+        .unwrap();
+    let entries = by_run(&listed(&path));
+    assert_eq!(entries[&id(1)]["readable"], true);
+    assert_eq!(entries[&id(2)]["readable"], false);
+    assert_eq!(entries[&id(3)]["readable"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_runs_folder_is_refused() {
+    let (path, common) = repo("runs-linked-folder");
+    let (_other, other_common) = repo("runs-linked-folder-other");
+    save(&other_common, &id(1), json!({}), NOW - 1000);
+    std::os::unix::fs::symlink(other_common.join("adlc-next"), common.join("adlc-next")).unwrap();
+    let refusal = runs::list(&path, NOW).unwrap_err();
+    assert_eq!(refusal.code, "runs-unreadable");
+    assert!(
+        !refusal
+            .message
+            .contains(other_common.to_string_lossy().as_ref())
+    );
+}
+
+#[test]
+fn display_escapes_cover_c1_and_bidirectional_controls() {
+    let json = json!({"t":"a\u{9b}b\u{202e}c\u{2066}d\u{200b}e\u{2028}f"}).to_string();
+    let escaped = runs::escape_display(&json);
+    let expected = [
+        "{\"t\":\"a",
+        "u009bb",
+        "u202ec",
+        "u2066d",
+        "u200be",
+        "u2028f\"}",
+    ]
+    .join("\\");
+    assert_eq!(escaped, expected);
+    let back: Value = serde_json::from_str(&escaped).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}
