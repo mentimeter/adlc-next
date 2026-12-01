@@ -559,6 +559,12 @@ impl Run {
             ],
         );
     }
+    /// A trust-root path written at build reopens plan approval (contract §5).
+    fn reapprove_late_signal(&self) {
+        let packet = self.call(&["done"]);
+        assert_eq!(packet["step"], "plan-approval", "{packet}");
+        support::signing::approve_signal_plan(&self.repo.0, &self.id);
+    }
     fn chain(&self) -> Vec<(String, Statement)> {
         adlc_evidence::read_chain(&self.repo.0, &self.id)
             .unwrap()
@@ -3362,6 +3368,7 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo
         .commit(".github/workflows/README.md", "# Workflow\n");
+    run.reapprove_late_signal();
     for step in ["static-checks", "mutation"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
@@ -3762,6 +3769,7 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo
         .commit(path, "# Synthetic workflow documentation\n");
+    run.reapprove_late_signal();
     for next in ["static-checks", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "{packet}");
@@ -3822,6 +3830,7 @@ fn second_opinion_without_fix_rechecks_a_change_committed_before_review() {
     let path = ".github/workflows/README.md";
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo.commit(path, "# Workflow\n");
+    run.reapprove_late_signal();
     for step in ["static-checks", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
@@ -3876,6 +3885,7 @@ fn accepted_not_run_second_opinion_rechecks_a_changed_tree() {
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo
         .commit(".github/workflows/README.md", "# Workflow\n");
+    run.reapprove_late_signal();
     for step in ["static-checks", "mutation", "review", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
@@ -3922,6 +3932,7 @@ fn second_opinion_fix_breaking_static_check_is_refused() {
     let path = ".github/workflows/README.md";
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo.commit(path, "# Workflow\n");
+    run.reapprove_late_signal();
     for step in ["static-checks", "mutation", "review", "second-opinion"] {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
