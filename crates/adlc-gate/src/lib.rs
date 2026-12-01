@@ -128,6 +128,7 @@ fn verify_scoped(
         waived,
         violations,
         gate_record,
+        grant,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -177,13 +178,22 @@ fn verify_scoped(
         text.push_str(&format!("- {finding}\n"));
     }
     if let Some(record) = &gate_record {
+        let granted = match (&grant, record.counts.grant) {
+            (_, 0) => String::new(),
+            (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
+            (None, count) => format!(", {count} under a grant"),
+        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy.\n",
+            "Human gates: {} decided by a person, {} by the policy{granted}.\n",
             record.counts.person, record.counts.policy
         ));
         for decision in &record.decisions {
+            let under = decision
+                .grant
+                .as_deref()
+                .map_or_else(String::new, |id| format!(", grant {}", report::name(id)));
             text.push_str(&format!(
-                "Decided by the human gate policy ({}): {} for {}: {}\n",
+                "Decided by the human gate policy ({}{under}): {} for {}: {}\n",
                 report::name(&decision.approver),
                 report::name(&decision.gate),
                 report::name(&decision.question),

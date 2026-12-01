@@ -78,6 +78,16 @@ fn workspace_header(line: &str) -> bool {
         .is_some_and(|inner| inner.split('.').next().unwrap_or("").trim() == "workspace")
 }
 
+/// The direct runner command for a test script that is one plain Vitest or Jest call.
+/// Mutation can select related tests only for a direct runner, not for `npm test`.
+fn direct_runner(script: &str) -> Option<&'static str> {
+    match script.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["vitest"] | ["vitest", "run"] => Some("npx vitest run"),
+        ["jest"] => Some("npx jest"),
+        _ => None,
+    }
+}
+
 fn detect(top: &Path) -> Result<Detection, Refusal> {
     let mut found = Detection {
         packs: Vec::new(),
@@ -120,12 +130,18 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                 }) {
                     found.missing_dependencies.push(dependency);
                 }
-                if value["scripts"]["test"].as_str().is_some_and(|test| {
-                    !test.trim().is_empty() && !test.contains("no test specified")
-                }) {
-                    // The package manager runs the script; do not copy its shell text.
-                    let manager = adlc_packs::static_commands::package_manager(top);
-                    found.tests.push(format!("{manager} test"));
+                if let Some(test) = value["scripts"]["test"]
+                    .as_str()
+                    .filter(|test| !test.trim().is_empty() && !test.contains("no test specified"))
+                {
+                    if let Some(runner) = direct_runner(test) {
+                        // `npm test` matches no related-test prefix; `npx` does.
+                        found.tests.push(runner.into());
+                    } else {
+                        // The package manager runs the script; do not copy its shell text.
+                        let manager = adlc_packs::static_commands::package_manager(top);
+                        found.tests.push(format!("{manager} test"));
+                    }
                 }
             }
         }
@@ -200,6 +216,8 @@ fn validate(text: &str) -> Result<(), Refusal> {
         )
     })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
+    adlc_packs::rule_packs::choice(Some(text))
+        .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
     Ok(())
 }
 
@@ -362,6 +380,14 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
         ));
         lines.push("models: added".into());
     }
+    if object.contains_key("packs") {
+        lines.push("rule packs: kept".into());
+    } else {
+        let recommended = adlc_packs::rule_packs::recommended()
+            .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
+        lines.push(format!("rule packs: added ({})", recommended.join(", ")));
+        additions.push(("packs", json!({"use": recommended})));
+    }
     if !additions.is_empty() {
         let merged = append(
             original.as_deref().unwrap_or("{\n}\n"),
@@ -379,7 +405,7 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     }
     let other_keys = object
         .keys()
-        .filter(|key| !["test", "signing", "models"].contains(&key.as_str()))
+        .filter(|key| !["test", "signing", "models", "packs"].contains(&key.as_str()))
         .count();
     let action = if additions.is_empty() {
         "unchanged".into()
@@ -616,6 +642,26 @@ mod tests {
         let found = detect(&root).unwrap();
         assert_eq!(found.tests, ["pnpm test"]);
         assert!(found.missing_dependencies.is_empty());
+    }
+    #[test]
+    fn plain_vitest_and_jest_scripts_propose_the_direct_runner() {
+        for (script, expected) in [
+            ("vitest run", "npx vitest run"),
+            ("vitest", "npx vitest run"),
+            ("  vitest   run ", "npx vitest run"),
+            ("jest", "npx jest"),
+            ("vitest run --coverage", "npm test"),
+            ("jest && node check.js", "npm test"),
+            ("node test.js", "npm test"),
+        ] {
+            let root = crate::testutil::temp_dir("init-direct-runner");
+            fs::write(
+                root.join("package.json"),
+                json!({"scripts":{"test":script}}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(detect(&root).unwrap().tests, [expected], "{script}");
+        }
     }
     #[test]
     fn text_append_handles_empty_and_inline_objects() {

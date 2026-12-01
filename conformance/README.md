@@ -43,6 +43,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test step_table_vectors` |
+| Spend lines | `cargo test -p adlc-core --test premortem spend_line_vectors_pass` |
 | Signals that an approval covers | `cargo test -p adlc-signals --test vectors approval_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |

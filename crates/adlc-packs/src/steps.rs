@@ -588,6 +588,7 @@ fn unlocated_static_error(checked: &Checked<'_>, exit: Exit, tail: &str) -> Pack
         source,
         ..
     } = *checked;
+    let tail = head_and_tail(tail);
     PackError::new(
         format!(
             "Static check `{key}` (`{command}`) failed with {} at test-first, but its output names no file and location, so it shows no error in the code. The command itself is probably broken, and it would fail again at static-checks after the config is frozen.\n{tail}",
@@ -599,6 +600,37 @@ fn unlocated_static_error(checked: &Checked<'_>, exit: Exit, tail: &str) -> Pack
         ),
     )
     .with_cause("static-failed")
+}
+
+/// Keep the first and last lines of long output. A command run without its project flags prints
+/// pages of usage text, and the reader needs only the edges to see that.
+fn head_and_tail(output: &str) -> String {
+    const EDGE_LINES: usize = 6;
+    const LINE_BYTES: usize = 300;
+    const TOTAL_BYTES: usize = 2000;
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= 2 * EDGE_LINES && output.len() <= TOTAL_BYTES {
+        return output.to_string();
+    }
+    let edge = |lines: &[&str]| {
+        lines
+            .iter()
+            .map(|line| match line.len() > LINE_BYTES {
+                true => format!("{}…", &line[..line.floor_char_boundary(LINE_BYTES)]),
+                false => (*line).to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let split = EDGE_LINES.min(lines.len());
+    let (head, rest) = lines.split_at(split);
+    let (omitted, tail) = rest.split_at(rest.len().saturating_sub(EDGE_LINES));
+    format!(
+        "{}\n[{} lines omitted: the command printed usage text or other output with no file and location]\n{}",
+        edge(head),
+        omitted.len(),
+        edge(tail)
+    )
 }
 
 fn static_test_error(key: &str, command: &str, lines: &str) -> PackError {

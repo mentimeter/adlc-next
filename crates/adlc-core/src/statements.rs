@@ -29,7 +29,7 @@ fn failure(error: adlc_evidence::Error) -> Refusal {
     Refusal::new("evidence", error.message, error.next)
 }
 
-fn structured_evidence(
+pub(crate) fn structured_evidence(
     top: &Path,
     run: &str,
     name: &str,
@@ -68,6 +68,22 @@ pub(crate) fn existing_work_evidence(
         "existing-work",
         &bytes,
     )?])
+}
+
+/// One `pack:<id>` record for each rule pack of the run, for the closing statement (§9.2).
+/// The close stores them only when it writes a new statement.
+pub(crate) fn rule_pack_records(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<Vec<(String, Vec<u8>)>, Refusal> {
+    Ok(crate::signals::run_rule_packs(repo, st)?
+        .evidence()
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = serde_json::to_vec(&value).expect("rule pack evidence is JSON");
+            (name, bytes)
+        })
+        .collect())
 }
 
 pub(crate) fn eval_record_evidence(
