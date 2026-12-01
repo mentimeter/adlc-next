@@ -111,6 +111,8 @@ impl Fixture {
                     resolution_note: None,
                     rounds_limit_from: None,
                     granted_rounds: 0,
+                    accepted: false,
+                    restart: false,
                 },
                 Kind::for_step(step),
             )

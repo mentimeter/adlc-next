@@ -2148,3 +2148,203 @@ fn review_rerun_also_runs_the_dependents_of_a_covering_scope() {
     assert_eq!(ask(&engine, "done")["ok"], true);
     assert_eq!(rerun_commands(&repo), ["tests", "src"]);
 }
+
+/// Hands review to the owner with a dismissed high finding.
+fn dismissed_high_wait() -> (Repo, Engine, String) {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    ask(&engine, "done");
+    verdict(&repo, &run, "dismissed");
+    review_handover(&ask(&engine, "done"));
+    (repo, engine, run)
+}
+fn serve(engine: &Engine, request: Value) -> Value {
+    let mut out = Vec::new();
+    adlc_core::serve::serve(
+        engine,
+        std::io::Cursor::new(format!("{request}\n")),
+        &mut out,
+    )
+    .unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+/// The owner confirms a review decision on the core's confirmation page.
+fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Value {
+    let prompt = serve(
+        engine,
+        json!({"op":"confirm","session":"review-fixture","kind":"review-handover","params":{"answer":answer},"reason":"Synthetic owner decision"}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("Step: review"), "{shown}");
+    let git = adlc_core::git::discover(&repo.top).unwrap();
+    adlc_core::approve::chat(
+        &git,
+        &json!({"session":"review-fixture","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":button},"nonces":[prompt["forward"]]}),
+    )
+}
+
+#[test]
+fn owner_accept_after_a_dismissed_high_passes_review_with_needs_attention() {
+    let (repo, engine, run) = dismissed_high_wait();
+    let handover = review_handover(&ask(&engine, "next")).clone();
+    assert_eq!(handover["options"], json!(["stop"]));
+    assert!(
+        handover["text"]
+            .as_str()
+            .unwrap()
+            .contains("confirm the `review-handover` page"),
+        "{handover}"
+    );
+    let reply = owner_decides(&repo, &engine, "accept", "Yes, accept this outcome");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.get("refusal").is_none(), "{reply}");
+    let reply = ask(&engine, "next");
+    assert_eq!(reply["waitingFor"], "agent", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["step"].is_null(),
+        "the run moves past review: {reply}"
+    );
+    let results = review_results(&repo, &run);
+    assert_eq!(
+        results.last(),
+        Some(&adlc_evidence::StepResult::NeedsAttention),
+        "{results:?}"
+    );
+    assert!(!results.contains(&adlc_evidence::StepResult::Pass));
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let saved = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    assert!(
+        saved.answers.iter().any(|a| a.question == "handover-review"
+            && a.text == "accept"
+            && a.by == adlc_core::state::AnswerBy::Owner),
+        "{:?}",
+        saved.answers
+    );
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    assert!(
+        log.contains(r#""kind":"review-handover""#) && log.contains(r#""answer":"accept""#),
+        "{log}"
+    );
+}
+
+#[test]
+fn owner_restart_runs_round_one_again_on_the_current_tree() {
+    let (repo, engine, run) = dismissed_high_wait();
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let before = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(before.round, 1);
+    let reply = owner_decides(&repo, &engine, "restart", "Yes, restart at round 1");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.get("refusal").is_none(), "{reply}");
+    // The owner changed the tree while review waited.
+    repo.write("src/b.rs", "owner change\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
+    let after = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!(after.round, 1);
+    assert!(!after.restart && !after.accepted);
+    assert!(after.history.is_empty(), "{:?}", after.history);
+    assert_eq!(after.phase, adlc_review::state::Phase::Verifying);
+    let head = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&repo.top)
+            .args(["rev-parse", "HEAD^{tree}"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(after.to, head.trim());
+    assert_ne!(after.to, before.to);
+}
+
+#[test]
+fn an_agent_answer_cannot_accept_or_restart_a_review_wait() {
+    let (repo, engine, run) = dismissed_high_wait();
+    for text in ["accept", "restart", " Accept "] {
+        let refused = answer_review(&engine, text);
+        assert_eq!(
+            refused["refusal"]["code"], "person-answer-required",
+            "{refused}"
+        );
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        assert!(
+            next.contains("Call confirm with kind `review-handover`")
+                && next.contains("show confirmPage unchanged"),
+            "{next}"
+        );
+    }
+    review_handover(&ask(&engine, "next"));
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert!(state.waiting_owner());
+    let saved = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
+    assert!(saved.answers.is_empty(), "{:?}", saved.answers);
+}
+
+#[test]
+fn keep_waiting_leaves_the_review_wait_open() {
+    let (repo, engine, run) = dismissed_high_wait();
+    let reply = owner_decides(&repo, &engine, "accept", "Keep waiting");
+    assert_eq!(
+        reply["refusal"]["code"], "confirmation-cancelled",
+        "{reply}"
+    );
+    review_handover(&ask(&engine, "next"));
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    assert!(
+        adlc_review::state::load(&dir)
+            .unwrap()
+            .unwrap()
+            .waiting_owner()
+    );
+}
+
+#[test]
+fn a_review_decision_needs_a_waiting_review() {
+    let repo = Repo::default();
+    let engine = engine(&repo);
+    start(&repo, &engine);
+    let reply = serve(
+        &engine,
+        json!({"op":"confirm","session":"review-fixture","kind":"review-handover","params":{"answer":"accept"},"reason":"Synthetic owner decision"}),
+    );
+    assert_eq!(reply["refusal"]["code"], "confirmation-step", "{reply}");
+    let reply = serve(
+        &engine,
+        json!({"op":"confirm","session":"review-fixture","kind":"review-handover","params":{"answer":"skip"},"reason":"Synthetic owner decision"}),
+    );
+    assert_eq!(reply["refusal"]["code"], "bad-request", "{reply}");
+}
+
+#[test]
+fn owner_accept_at_the_rounds_limit_passes_without_another_round() {
+    let (repo, engine, run, reply) = review_at_rounds_limit("still bad\n");
+    assert_eq!(
+        review_handover(&reply)["options"],
+        json!(["another round", "stop"])
+    );
+    let reply = owner_decides(&repo, &engine, "accept", "Yes, accept this outcome");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    assert_eq!(
+        review_results(&repo, &run).last(),
+        Some(&adlc_evidence::StepResult::NeedsAttention)
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    assert_eq!((state.round, state.granted_rounds), (1, 0));
+    assert!(state.accepted && !state.at_rounds_limit());
+}

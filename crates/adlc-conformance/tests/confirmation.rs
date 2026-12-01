@@ -740,3 +740,61 @@ fn a_runless_confirmation_needs_reported_ancestry() {
     assert_eq!(changed["ok"], true, "{changed}");
     assert!(settings.exists());
 }
+
+#[test]
+fn only_the_owner_page_accepts_or_restarts_a_review_wait() {
+    let Some(bin) = core::bin_or_skip("only_the_owner_page_accepts_or_restarts_a_review_wait")
+    else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let started = ask(
+        &mut serve,
+        "owner",
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    let run = started["run"].as_str().unwrap();
+    for (step, text) in [
+        ("review", "accept"),
+        ("review", "restart"),
+        ("second-opinion", "accept"),
+    ] {
+        let refused = ask(
+            &mut serve,
+            "owner",
+            "answer",
+            json!({"question":format!("handover-{step}"),"text":text}),
+        );
+        assert_eq!(
+            refused["refusal"]["code"], "person-answer-required",
+            "{refused}"
+        );
+        assert!(
+            refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("Call confirm with kind `review-handover`"),
+            "{refused}"
+        );
+    }
+    let relayed = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"review-handover","params":{"answer":"accept"},"reply":"Go ahead"}),
+    );
+    assert_eq!(relayed["ok"], false, "{relayed}");
+    let not_waiting = ask(
+        &mut serve,
+        "owner",
+        "confirm",
+        json!({"kind":"review-handover","params":{"answer":"accept"},"reason":"Accept"}),
+    );
+    assert_eq!(
+        not_waiting["refusal"]["code"], "confirmation-step",
+        "{not_waiting}"
+    );
+    assert_eq!(run_state(&repo, run)["status"], "open");
+    assert_eq!(run_state(&repo, run)["answers"], json!([]));
+}

@@ -54,6 +54,17 @@ pub struct State {
     /// grant counts once, so a stored answer cannot grant a later round.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub granted_rounds: u8,
+    /// The owner accepted this owner handover. The step passes on the
+    /// reviewed tree, and its statement keeps `needs-attention`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub accepted: bool,
+    /// The owner asked to restart this review. The next `advance` starts a
+    /// new review at round 1 on the current tree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restart: bool,
+}
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 fn is_zero(value: &u8) -> bool {
     *value == 0
@@ -63,15 +74,23 @@ impl State {
     pub fn at_rounds_limit(&self) -> bool {
         self.phase == Phase::Owner && self.rounds_limit_from.is_some()
     }
+    /// The step waits for the owner and the owner has not decided yet.
+    pub fn waiting_owner(&self) -> bool {
+        self.phase == Phase::Owner && !self.accepted && !self.restart
+    }
     /// The owner answered `another round` more often than this state applied.
     pub fn round_grant_pending(&self, granted: usize) -> bool {
         self.at_rounds_limit() && granted > usize::from(self.granted_rounds)
     }
     pub fn notice(&self) -> Option<String> {
+        let accepted = self
+            .accepted
+            .then(|| "The owner accepted this outcome.".to_string());
         let notes = self
             .owner_reason
             .iter()
             .chain(&self.resolution_note)
+            .chain(&accepted)
             .cloned()
             .collect::<Vec<_>>();
         (!notes.is_empty()).then(|| notes.join(" "))
