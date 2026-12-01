@@ -253,6 +253,8 @@ pub const SPECS: &[Spec] = &[
             opt("saved", Ty::Str),
             // Or: the step-table.json that this table writes at start.
             opt("boundBy", STEP_TABLE),
+            // The run's open step index in state.json. Without it the run has no state.json.
+            opt("open", Ty::Count),
             // The step table of the binary that reads the run.
             req("table", STEP_TABLE),
             req(

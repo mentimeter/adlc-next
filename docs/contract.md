@@ -4343,7 +4343,8 @@ A failed away take at an unscheduled turn end with spent nudges opens `handover-
 
 Two failures also refuse the owner's answer, because answering is not safe:
 
-- A step-table binding failure (`table-mismatch`). Answering under another step table is not safe.
+- A step-table binding failure (`table-mismatch`). Answering under another step table is not safe. A run that the
+  core moves to the binary's step table (§13) has no binding failure.
 - An existing-work failure (`check_existing_work`). Answering under a disagreeing existing-work claim is not safe.
 
 Each refusal names one repair step that the owner can take.
@@ -9026,22 +9027,57 @@ config (§7.5). No repository strength or effort override applies to it.
 A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
 build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release build refuses a fixture step table name.
 
-- At `start`, the core writes `step-table.json` to the run's state folder. It holds `name`, the step table name, and
-  `steps`, the step ids in order. An example: `{"name":"builtin","steps":["plan","questions",…]}`.
-- A run stays bound to that step table. The core never moves a run to another step table or another list of steps.
+- At `start`, the core writes `step-table.json` to the run's state folder. It holds three fields:
+  - `name`: the step table name.
+  - `steps`: the step ids in order.
+  - `binds`: for each step id, a text that names the evidence a pass of that step binds.
+- An example: `{"name":"builtin","steps":["plan",…],"binds":{"plan":"ticket.json and spec.md under the plan rules",…}}`.
+- Each binary declares the `binds` texts in [`steps.rs`](../crates/adlc-core/src/steps.rs) (`binds`). A step changes
+  its text when it starts to bind other evidence, or the same evidence with another meaning.
 - Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
-  values. Key order and spaces do not count. Every other difference refuses.
+  values. Key order and spaces do not count.
 
 | `step-table.json` | Result |
 |---|---|
-| The same `name` and `steps` | Accepted |
+| The same `name`, `steps` and `binds` | Accepted |
+| The same `name` and `steps`, and no `binds` | Accepted |
+| The same `name`, other `steps` or `binds`, and the run can move (see below) | Accepted after the move |
 | Missing | `table-unknown` |
 | Unreadable, or not JSON | `state-unreadable` |
-| Another `name`, no `name`, other `steps` or an extra field | `table-mismatch` |
+| Another `name`, no `name`, other `steps` or `binds` that cannot move, or an extra field | `table-mismatch` |
 
-- So a binary whose `builtin` steps differ refuses a run that a binary with other steps started. The next action
-  names the binary with the run's original steps, or a stop and an archive of the run.
-- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases.
+#### Moving a run to a newer step table
+
+A newer binary can carry an open run to its own step table. The core moves a run only when it can prove that each
+passed step keeps its meaning. A passed step is a step of the run before its open step, `open` in `state.json`.
+
+The core moves the run when all of these are true:
+
+- `step-table.json` has exactly `name`, `steps` and `binds`, and `name` is the binary's step table name.
+- `binds` has one text for each saved step id, and no other entry.
+- `state.json` is readable and has `open`.
+- The core can read the run's step ids: `signals.json` for a signal-driven table, else the saved `steps`.
+- Each step that the run passed or has open is in the saved `steps`. The saved `steps`, up to the last of these
+  steps, are the first steps of the binary's step table, in the same order.
+- Each passed step has the same `binds` text in the saved table and in the binary's step table.
+
+So a newer binary may add, remove or change steps after the open step. It may also change what the open step binds.
+
+- To move the run, the core first appends a `step-table-carried` event to the run log. The event holds `ts`, `from`
+  (the saved table) and `to` (the binary's table). Then the core replaces `step-table.json` with the binary's table.
+- If the core cannot write the log or the file, it refuses `table-mismatch` and asks for a writable run folder.
+- A `step-table.json` without `binds` comes from a binary that did not name what its steps bind. The core cannot
+  prove a move for it, so it refuses as before.
+- Anything that the core cannot read or prove refuses with `table-mismatch`. It never guesses a step's meaning.
+
+When the saved table has the binary's `name` and a step up to the open step changed, the refusal message names those
+steps. A changed step is a passed step with another `binds` text or no place in the binary's table, or a step whose
+place up to the open step differs.
+
+- So a binary whose `builtin` steps differ, and that cannot move the run, refuses it. The next action names the
+  binary with the run's original steps, or a stop and an archive of the run.
+- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
+  is the run's open step; a case without it has no `state.json`.
 
 #### Eval runs and stopped runs
 
