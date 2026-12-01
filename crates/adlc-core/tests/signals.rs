@@ -3355,6 +3355,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "minimal",
             "static-checks",
             "plan",
+            "premortem",
             "test-first",
             "build",
             "static-checks",
@@ -3375,7 +3376,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         support::planning::SPEC.replace("cargo test", "git --version"),
     )
     .unwrap();
-    assert_eq!(r.call(&["done"])["step"], "test-first");
+    assert_eq!(r.done_past_premortem()["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
     r.commit_all();
