@@ -205,6 +205,7 @@ pub(crate) enum SigningDenial {
     Command,
     Stop,
     BranchUpdate,
+    Completion,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -1521,6 +1522,7 @@ fn time_prefix_len(words: &[Word]) -> usize {
 struct SigningRead {
     stop: bool,
     branch_update: bool,
+    completion: bool,
     variable_verb: bool,
     parse_error: bool,
     hidden_code: bool,
@@ -1852,6 +1854,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         })
                 {
                     state.stop = true;
+                    return true;
+                }
+                // Shell completion calls the hidden verb on Tab; it is not an agent verb.
+                if verb.first().is_some_and(|word| word.text == "__complete") {
+                    state.completion = true;
                     return true;
                 }
                 // A release update is allowed; a branch build is reserved for the person.
@@ -2337,7 +2344,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         state.stop |= stop;
         let update = update_markers(&code);
         state.branch_update |= update;
-        stop || update || signing_markers(&word.text)
+        let completion = code.contains("__complete");
+        state.completion |= completion;
+        stop || update || completion || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
     reserved(command, 0, &mut state, None, false).then(|| {
@@ -2349,6 +2358,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::Stop
         } else if state.branch_update {
             SigningDenial::BranchUpdate
+        } else if state.completion {
+            SigningDenial::Completion
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {

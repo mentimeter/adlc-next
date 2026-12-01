@@ -10,51 +10,12 @@ use crate::steps;
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
 
-const USAGE: &str = "\
-Usage: adlc-next [--session S] [--run ID] <verb>
-       adlc-next -V | --version
-
-Verbs:
-  start <request…>        begin a run on this branch
-  next                    show the open step again
-  done [--step ID]        report the open step finished
-  answer <qid> <text…>    submit the owner's answer, word for word
-  status [--json]         where the run is and who is waiting
-  dashboard | dash [--once] [--json] [--all] [--ascii] [--open N]
-                          show a live dashboard or a run table
-  why [--json] [signal, step or reviewer.<id>]  why a signal, step or reviewer applies
-  serve                   JSON Lines on stdin and stdout, for harness plugins
-  approve [--run ID] [--without-team-review]
-                          approve the covered plan in a person's terminal
-  approve [--run ID] --waive STEP
-                          waive a step that did not run, in a person's terminal
-  stop [--run ID] [--json]  stop an open run in a person's terminal
-  report [--run ID]       print a scrubbed diagnostic bundle
-  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
-  verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
-                          check one statement chain's links and identities
-  verify --base REF --head REF --pr N [--repo owner/name]
-         [--mode off|warn|enforce] [--remote origin] [--allow-eval]
-                          check the pull request with trusted-base policy
-  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate
-  debug provider --role R <packet…>  try a packet-only role through the AI Gateway
-  doctor                  install the OpenCode plugin and report skill; check signing, gateway key and gh
-  enable                  enable the OpenCode integration
-  disable                 disable the OpenCode integration
-  uninstall               remove the integration and optionally the binary
-  init                    add missing repository test, signing and model settings
-  settings [set <key> <value>]  show settings or change a personal choice
-  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal
-
-The session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.";
-
 /// Runs the command line and returns the exit code: 0 ok, 1 refusal, 2 usage.
 pub fn main(args: Vec<String>) -> i32 {
     match run(args) {
         Ok(code) => code,
         Err(Usage(message)) => {
-            eprintln!("adlc-next: {message}\n\n{USAGE}");
+            eprintln!("adlc-next: {message}\n\n{}", crate::verbs::help());
             2
         }
     }
@@ -86,7 +47,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 run_id = Some(rest.next().ok_or_else(|| usage("--run needs a run id."))?);
             }
             Some("-h" | "--help" | "help") => {
-                println!("{USAGE}");
+                println!("{}", crate::verbs::help());
                 return Ok(0);
             }
             Some("-V" | "--version") => {
@@ -101,11 +62,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
     };
     let mut rest: Vec<String> = rest.collect();
+    // Completion reads no eval settings and writes nothing; its words may include `--help`.
+    if verb == "__complete" {
+        return Ok(crate::completion::run(rest));
+    }
     if rest.as_slice() == ["--help"] {
         if verb == "confirm" {
             println!("confirm is an adlc_next tool action, not a command-line verb.\n");
         }
-        println!("{USAGE}");
+        println!("{}", crate::verbs::help());
         return Ok(0);
     }
     let mut force_json = false;
@@ -155,6 +120,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             )));
         }
         return Ok(crate::doctor::lifecycle(&verb, &mut io::stdout().lock()));
+    }
+    if verb == "completion" {
+        if explicit_session || run_id.is_some() {
+            return Err(usage(
+                "Use adlc-next completion zsh|bash|fish, without --session or --run.",
+            ));
+        }
+        return crate::completion::print_script(&rest).map_err(Usage);
     }
     if verb == "doctor" {
         no_more(&rest, &verb)?;
