@@ -1634,7 +1634,8 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
     let text = String::from_utf8_lossy(&output.stdout);
     for line in [
         "human-gates: level standard (repository), max autonomous (default); a person settles every human gate in this version\n",
-        "human-gate questions: grant; decider person; source repository\n",
+        "human-gate questions: policy; decider person; source repository\n",
+        "human-gate planApproval.sensitive-code: person; decider person; source default\n",
         "human-gate handover: person; decider person; source organisation\n",
         "human-gate trustRoot: person; decider person; source default\n",
         "human-gate policyChange: person; decider person; source fixed\n",

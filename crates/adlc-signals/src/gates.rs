@@ -1,7 +1,6 @@
 //! The `humanGates` section of `.adlc/config.json` and of the organisation policy
 //! (contract §12, "Repository humanGates"). This version reads and shows the policy.
 //! A person still settles every gate.
-use crate::{SignalId, steps};
 use adlc_paths::config::{ConfigError, relative_pattern};
 use serde::Serialize;
 use serde_json::Value;
@@ -15,8 +14,16 @@ pub const POLICY_CHANGE: &str = "policyChange";
 /// The gates that every level keeps at `person` unless the section names them.
 const ADJUSTABLE_FLOOR: &[&str] = &["trustRoot", "waiver", "reviewDecision", "refreeze"];
 
-/// The gates that a level preset sets.
-const LEVEL_GATES: &[&str] = &["questions", "handover", "waiverNotBuilt"];
+/// The low-risk gates: `standard` and `autonomous` let the rules settle them.
+const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
+
+/// The risky gates: only `autonomous` lets a run settle them, and only with a person's grant.
+const RISKY: &[&str] = &[
+    "planApproval.existing-test-change",
+    "planApproval.existing-work",
+    "planApproval.sensitive-code",
+    "waiverNotBuilt",
+];
 
 const MAX_GRANT_KEYS: usize = 20;
 const MAX_PATH_RULES: usize = 50;
@@ -42,13 +49,47 @@ impl Level {
     fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|level| level.as_str() == text)
     }
-    /// The highest gate value that this level allows.
-    fn cap(self) -> GateValue {
-        match self {
-            Self::Strict => GateValue::Person,
-            Self::Standard => GateValue::Grant,
-            Self::Autonomous => GateValue::Policy,
-        }
+}
+
+/// The kind of a gate, which sets its preset and its cap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    LowRisk,
+    Risky,
+    /// The adjustable floor, with plan approval for a trust-root change.
+    Floor,
+    /// `policyChange`.
+    Fixed,
+}
+
+fn kind(gate: &str) -> Kind {
+    if gate == POLICY_CHANGE {
+        Kind::Fixed
+    } else if LOW_RISK.contains(&gate) {
+        Kind::LowRisk
+    } else if RISKY.contains(&gate) {
+        Kind::Risky
+    } else {
+        Kind::Floor
+    }
+}
+
+/// The value that `level` gives a gate that the section does not name.
+pub fn preset(level: Level, gate: &str) -> GateValue {
+    match (kind(gate), level) {
+        (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
+        (Kind::Risky, Level::Autonomous) => GateValue::Grant,
+        _ => GateValue::Person,
+    }
+}
+
+/// The highest value that `max` lets a gate reach. A named floor gate can reach `grant`
+/// under `autonomous`, as a risky gate can.
+pub fn cap(max: Level, gate: &str) -> GateValue {
+    match (kind(gate), max) {
+        (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
+        (Kind::Risky | Kind::Floor, Level::Autonomous) => GateValue::Grant,
+        _ => GateValue::Person,
     }
 }
 
@@ -97,24 +138,19 @@ pub struct HumanGates {
     pub grant_keys: Vec<String>,
 }
 
-/// Every gate name, in the order that the table shows them.
+/// Plan approval for a trust-root change. It belongs to the floor.
+const TRUST_ROOT_APPROVAL: &str = "planApproval.trust-root-change";
+
+/// Every gate name, in the order that the table shows them: low-risk, risky, then the floor.
 pub fn gate_names() -> Vec<String> {
-    let mut names = vec!["questions".to_string()];
-    names.extend(
-        SignalId::ALL
-            .into_iter()
-            .filter(|id| *id != SignalId::GatePolicyChange)
-            .filter(|id| steps::added_by(*id).contains(&"plan-approval"))
-            .map(|id| format!("planApproval.{}", id.as_str())),
-    );
-    names.extend(
-        ["handover", "waiverNotBuilt"]
-            .iter()
-            .chain(ADJUSTABLE_FLOOR)
-            .map(|name| name.to_string()),
-    );
-    names.push(POLICY_CHANGE.into());
-    names
+    LOW_RISK
+        .iter()
+        .chain(RISKY)
+        .chain(&[TRUST_ROOT_APPROVAL])
+        .chain(ADJUSTABLE_FLOOR)
+        .chain(&[POLICY_CHANGE])
+        .map(|name| name.to_string())
+        .collect()
 }
 
 fn fix(key: &str, expected: &str) -> ConfigError {
@@ -254,6 +290,20 @@ impl HumanGates {
                 }
             }
         }
+        let max = gates.max.unwrap_or(Level::Autonomous);
+        for (gate, value) in &gates.gates {
+            if *value > cap(max, gate) {
+                return Err(ConfigError {
+                    message: format!(
+                        ".adlc/config.json or the policy file: {KEY}.gates.{gate} is {}, above the {} that max {} allows. Lower the value to {} or person, or raise {KEY}.max.",
+                        value.as_str(),
+                        cap(max, gate).as_str(),
+                        max.as_str(),
+                        cap(max, gate).as_str()
+                    ),
+                });
+            }
+        }
         if let (Some(level), Some(max)) = (gates.level, gates.max)
             && level > max
         {
@@ -312,14 +362,6 @@ pub struct Effective {
     pub grant_keys: usize,
 }
 
-fn preset(level: Level, gate: &str) -> GateValue {
-    if ADJUSTABLE_FLOOR.contains(&gate) || gate == POLICY_CHANGE {
-        return GateValue::Person;
-    }
-    debug_assert!(LEVEL_GATES.contains(&gate) || gate.starts_with("planApproval."));
-    level.cap()
-}
-
 /// The effective table. The repository's values win over the organisation's. The lower
 /// `max` of the two caps every value.
 pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGates>) -> Effective {
@@ -365,8 +407,8 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 };
                 (value, source)
             };
-            let (value, source) = if value > max.cap() {
-                (max.cap(), max_source)
+            let (value, source) = if value > cap(max, &gate) {
+                (cap(max, &gate), max_source)
             } else {
                 (value, source)
             };
@@ -450,6 +492,17 @@ mod tests {
 
     fn parse(section: Value) -> Result<Option<HumanGates>, ConfigError> {
         HumanGates::from_config(&json!({ KEY: section }))
+    }
+
+    #[test]
+    fn every_signal_that_adds_plan_approval_has_a_gate() {
+        let names = gate_names();
+        for id in crate::SignalId::ALL {
+            let gate = format!("planApproval.{}", id.as_str());
+            let adds = crate::steps::added_by(id).contains(&"plan-approval");
+            let expected = adds && id != crate::SignalId::GatePolicyChange;
+            assert_eq!(names.contains(&gate), expected, "{gate}");
+        }
     }
 
     #[test]
@@ -546,15 +599,43 @@ mod tests {
         let row = |name: &str| table.gates.iter().find(|row| row.gate == name).unwrap();
         assert_eq!(table.level, Level::Standard);
         assert_eq!(table.level_source, Origin::Organisation);
-        assert_eq!(row("questions").value, GateValue::Grant);
+        assert_eq!(row("questions").value, GateValue::Policy);
         assert_eq!(row("questions").source, Origin::Organisation);
         assert_eq!(row("handover").value, GateValue::Person);
         assert_eq!(row("handover").source, Origin::Organisation);
+        assert_eq!(row("planApproval.sensitive-code").value, GateValue::Person);
         assert_eq!(row("trustRoot").value, GateValue::Person);
         assert_eq!(row("trustRoot").source, Origin::Default);
-        assert_eq!(row("refreeze").value, GateValue::Grant);
-        assert_eq!(row("refreeze").source, Origin::Repository);
+        // The organisation's lower max caps the repository's named value.
+        assert_eq!(row("refreeze").value, GateValue::Person);
+        assert_eq!(row("refreeze").source, Origin::Organisation);
         assert_eq!(row(POLICY_CHANGE).value, GateValue::Person);
-        assert!(row("planApproval.trust-root-change").value == GateValue::Grant);
+        assert_eq!(
+            row("planApproval.trust-root-change").value,
+            GateValue::Person
+        );
+    }
+
+    #[test]
+    fn a_named_value_above_max_refuses() {
+        for (section, words) in [
+            (
+                json!({"gates": {"trustRoot": "policy"}}),
+                "above the grant that max autonomous allows",
+            ),
+            (
+                json!({"max": "standard", "gates": {"waiverNotBuilt": "grant"}}),
+                "above the person that max standard allows",
+            ),
+            (
+                json!({"max": "strict", "gates": {"questions": "policy"}}),
+                "above the person that max strict allows",
+            ),
+        ] {
+            let error = parse(section.clone()).unwrap_err().message;
+            assert!(error.contains(words), "{section}: {error}");
+            assert!(error.contains("raise humanGates.max"), "{error}");
+        }
+        assert!(parse(json!({"max": "standard", "gates": {"questions": "policy"}})).is_ok());
     }
 }

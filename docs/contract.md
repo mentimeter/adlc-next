@@ -835,7 +835,8 @@ Other rules:
 hint or a judgment never adds it.
 
 The signal applies only when `.adlc/config.json` holds a `humanGates` section (§12), at the run's base or in the working
-tree. Without the section, no rule raises it, and runs, packets and statements stay as they were.
+tree. Without the section, no rule raises it, and runs, packets and statements stay as they were. The built-in
+trust root `.adlc/**` still covers adlc-next's configuration then: a change to it raises `trust-root-change`.
 `no_section_keeps_packets_and_statements` in
 [`signals.rs`](../crates/adlc-core/tests/signals.rs) pins this byte for byte.
 
@@ -9219,29 +9220,46 @@ Values, from the most to the least supervised:
 | `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
 | `policy` | The rules settle it. Not built yet. |
 
-The human gates, in the order of the table:
+The human gates, in the order of the table, with the value of each level preset:
 
 | Human gate | The decision | `strict` | `standard` | `autonomous` |
 |---|---|---|---|---|
-| `questions` | Planning questions | `person` | `grant` | `policy` |
-| `planApproval.<signal>` | Plan approval for a signal that adds it, except `gate-policy-change` | `person` | `grant` | `policy` |
-| `handover` | A handover to a person | `person` | `grant` | `policy` |
-| `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `grant` | `policy` |
+| `questions` | Planning questions | `person` | `policy` | `policy` |
+| `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
+| `handover` | A handover to a person | `person` | `policy` | `policy` |
+| `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
+| `planApproval.existing-work` | Plan approval for `existing-work` | `person` | `person` | `grant` |
+| `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
+| `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
+| `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
 | `trustRoot` | A trust-root change | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
 | `refreeze` | A re-freeze at build | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
+The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
+- `max` caps the value that each human gate can reach:
+
+  | `max` | Low-risk | Risky | Floor, except `policyChange` | `policyChange` |
+  |---|---|---|---|---|
+  | `strict` | `person` | `person` | `person` | `person` |
+  | `standard` | `policy` | `person` | `person` | `person` |
+  | `autonomous` | `policy` | `grant` | `grant` | `person` |
+
+- A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
 - `policyChange` is fixed. It accepts only `person`.
 - `level` above `max` in the same section refuses.
 - Unknown keys, unknown human gate names and invalid values refuse `config`. The refusal names the key and its fix.
 
+The vectors in `conformance/vectors/signals/gates.jsonl` pin the presets and the caps.
+
 The effective table merges both files:
 
 - A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
-- The lower `max` of the two files caps the level and every value.
+- The lower `max` of the two files caps the level and every value, by the table above.
 - Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
 - The decider is `person` for every human gate in this version.
 - `paths` and `floorPaths` are the lists of both files.

@@ -1495,7 +1495,7 @@ fn settings_shows_the_effective_human_gate_table() {
     assert_eq!(reply["humanGates"]["level"], "standard");
     assert_eq!(
         row("planApproval.unclear-request"),
-        json!({"gate":"planApproval.unclear-request","value":"grant","decider":"person","source":"repository"})
+        json!({"gate":"planApproval.unclear-request","value":"policy","decider":"person","source":"repository"})
     );
     assert_eq!(row("waiver")["value"], "grant");
     assert_eq!(row("refreeze")["source"], "default");

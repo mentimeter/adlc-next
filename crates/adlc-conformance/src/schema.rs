@@ -949,6 +949,31 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/gates.jsonl",
+        id_prefix: "gates.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("organisation", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("configured", Ty::Bool),
+                    opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
+                    opt("values", Ty::Obj),
+                    opt("error", Ty::OneOf(&["config-invalid"])),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("values").is_some() {
+                return Err("expect either error or values".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -1274,6 +1299,7 @@ const SIGNAL_IDS: &[&str] = &[
     "dependency-change",
     "wide-change",
     "lint-ignore",
+    "gate-policy-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
