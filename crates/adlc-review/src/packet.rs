@@ -303,7 +303,8 @@ impl Packet {
         let run_dir = format!(".adlc/changes/{run}/");
         let mut earlier = vec![];
         let mut diff_room = MAX_EARLIER_DIFF_BYTES;
-        let mut full = false;
+        // Set when a fixed or frozen diff did not fit; later entries still try their own diff.
+        let mut dropped = false;
         let fixed = |path: &str| self.files.iter().any(|file| file.path == path);
         let (touched, others): (Vec<_>, Vec<_>) = snapshot::paths(top, base, &self.from)?
             .into_iter()
@@ -316,7 +317,7 @@ impl Packet {
         {
             check_path(&path)?;
             let frozen = frozen.contains(&path);
-            let include_diff = (frozen || in_fix) && !path.starts_with(".adlc/") && !full;
+            let include_diff = (frozen || in_fix) && !path.starts_with(".adlc/");
             let mut entry = Earlier {
                 path,
                 frozen,
@@ -340,7 +341,7 @@ impl Packet {
                     diff_room -= bytes;
                 } else {
                     entry.diff = None;
-                    full = true;
+                    dropped = true;
                 }
             }
             room -= bytes;
@@ -348,7 +349,7 @@ impl Packet {
         }
         // Candidate source diffs are useful for judging a possible move, but
         // never displace fixed-file or frozen-test context.
-        if !full {
+        if !dropped {
             let sources: BTreeSet<_> = self.test_move_candidates.values().flatten().collect();
             for entry in &mut earlier {
                 if entry.diff.is_some()

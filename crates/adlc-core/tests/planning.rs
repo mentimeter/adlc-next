@@ -1730,7 +1730,9 @@ fn plan_refuses_a_check_that_repeats_a_scoped_test_command() {
     );
     let next = reply["refusal"]["next"].as_str().unwrap();
     assert!(
-        next.contains("Check 1") && next.contains("one test by name"),
+        next.contains("Check 1")
+            && next.contains("add a word that narrows")
+            && next.contains("one test by name"),
         "{reply}"
     );
 }

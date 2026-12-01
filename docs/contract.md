@@ -1631,9 +1631,10 @@ also carries earlier diffs, in this order of priority:
 1. the earlier diff of each file that the fix changes again,
 2. the earlier diff of the run's frozen tests.
 
-Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. Before the
-context would exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the
-packet's system prompt. The core omits `earlier` when it is empty.
+Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
+diff does not fit keeps only its path, and later entries still get their diff when it fits. Before the context would
+exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the packet's system
+prompt. The core omits `earlier` when it is empty.
 
 The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
 
