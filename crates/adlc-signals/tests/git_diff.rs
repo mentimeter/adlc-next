@@ -1254,7 +1254,7 @@ fn gitlink_replaced_by_a_symlink_is_a_type_change() {
         std::fs::write(top.join("a.rs"), "base\n").unwrap();
         commit(&top);
         let base = oid(&top);
-        let link = "1111111111111111111111111111111111111111";
+        let link = base.as_str();
         git(
             &top,
             &[
