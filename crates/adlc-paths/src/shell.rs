@@ -8089,6 +8089,12 @@ fn cargo_may_edit(before: &[Word], args: &[Word]) -> bool {
     {
         return true;
     }
+    if before.iter().any(snapshot_or_target_assignment)
+        || args.iter().any(|word| word.text == "--bless")
+        || cargo_target_dir_may_edit(args)
+    {
+        return true;
+    }
     let Some(sub) = cargo_subcommand(args) else {
         // `cargo`, `cargo --version` and `cargo --list` only print.
         return false;
@@ -8101,6 +8107,53 @@ fn cargo_may_edit(before: &[Word], args: &[Word]) -> bool {
         || has("--out-dir")
         || has("--artifact-dir")
         || (sub == "fmt" && (!args.iter().any(|word| word.text == "--check") || has("--emit")))
+}
+
+/// Whether an assignment makes a test run rewrite snapshot files, or points
+/// the build output at a folder other than `target/`.
+fn snapshot_or_target_assignment(word: &Word) -> bool {
+    let Some((name, value)) = word.text.split_once('=') else {
+        return false;
+    };
+    match name {
+        "INSTA_UPDATE" => value != "no",
+        "TRYBUILD" | "UPDATE_EXPECT" => true,
+        "CARGO_TARGET_DIR" | "CARGO_BUILD_TARGET_DIR" => !target_folder(value),
+        _ => false,
+    }
+}
+
+/// Whether a `--target-dir` option names a folder other than `target/` and its
+/// subfolders. An option with no value counts as one.
+fn cargo_target_dir_may_edit(args: &[Word]) -> bool {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.text.as_str();
+        if text == "--target-dir" {
+            if !words.next().is_some_and(|value| target_folder(&value.text)) {
+                return true;
+            }
+        } else if let Some(value) = text.strip_prefix("--target-dir=")
+            && !target_folder(value)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a relative path stays inside `target/`.
+fn target_folder(path: &str) -> bool {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let Some(rest) = path.strip_prefix("target") else {
+        return false;
+    };
+    (rest.is_empty() || rest.starts_with('/'))
+        && !rest
+            .split('/')
+            .skip(1)
+            .any(|part| part == ".." || part == ".")
+        && !rest.contains('\\')
 }
 
 #[cfg(test)]
@@ -8156,6 +8209,20 @@ mod runner_tests {
             "CARGO_ALIAS_CLIPPY=fix cargo clippy",
             "cargo build -Z unstable-options --out-dir out",
             "cargo.exe fmt",
+            "INSTA_UPDATE=always cargo test",
+            "INSTA_UPDATE=new cargo test",
+            "TRYBUILD=overwrite cargo test",
+            "UPDATE_EXPECT=1 cargo test",
+            "cargo test -- --bless",
+            "cargo test --bless",
+            "cargo test --target-dir src",
+            "cargo test --target-dir=src",
+            "cargo test --target-dir",
+            "cargo test --target-dir target/../src",
+            "cargo test --target-dir targets",
+            "CARGO_TARGET_DIR=src cargo build",
+            "CARGO_BUILD_TARGET_DIR=src cargo build",
+            "CARGO_TARGET_DIR= cargo build",
         ] {
             assert!(may_edit(command), "{command}");
         }
@@ -8169,6 +8236,10 @@ mod runner_tests {
             "cargo -C sub check",
             "cargo --version",
             "RUST_BACKTRACE=1 cargo test",
+            "INSTA_UPDATE=no cargo test",
+            "cargo test --target-dir target/other",
+            "cargo test --target-dir=target",
+            "CARGO_TARGET_DIR=target/x cargo build",
         ] {
             assert!(!may_edit(command), "{command}");
         }

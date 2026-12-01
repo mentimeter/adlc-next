@@ -7327,6 +7327,9 @@ verifier and `second-opinion`. In such a step, a `cargo` command passes only in 
 - `fmt` has the word `--check` and no `--emit` word.
 - No word starts with `--fix`, `--out-dir`, `--artifact-dir` or `--config`. An alias can shadow `fmt` or `clippy`.
 - No word before `cargo` holds `CARGO_ALIAS_`, and every argument is literal.
+- No word is `--bless`. No assignment is `TRYBUILD`, `UPDATE_EXPECT`, or `INSTA_UPDATE` with a value other than `no`.
+- A target folder is `target` or a subfolder of it, written without `..`. This holds for `--target-dir`,
+  `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`.
 
 Every other form is denied with the step's `mayWrite` in the reason, such as `cargo fmt`, `cargo fix`, `cargo add`
 or `cargo update`. The next action is "Use a read-only form, such as `cargo fmt --check`, `cargo clippy` without
