@@ -745,6 +745,24 @@ fn approve_and_approve_chat_refuse_in_eval_mode() {
     }
 }
 #[test]
+fn stop_without_a_terminal_names_the_eval_terminal_route() {
+    let repo = support::scratch_repo("eval-stop-no-terminal");
+    let (_, path, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let out = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_EVAL", &path)
+        .args(["stop", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["refusal"]["code"], "person-stop-required", "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("ADLC_NEXT_EVAL"), "{next}");
+    assert!(next.contains("adlc-next stop --run"), "{next}");
+    assert!(!next.contains("`confirm`"), "{next}");
+}
+#[test]
 fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
     let repo = support::scratch_repo("eval-guard-question");
     let config = json!({"schema":"adlc.eval/1"});
@@ -820,8 +838,36 @@ fn eval_process_refuses_confirmations() {
             "confirm",
             json!({"kind":kind,"params":{},"reason":"Test"}),
         );
-        assert_eq!(reply["refusal"]["code"], "eval-approval", "{kind}: {reply}");
+        if kind == "stop" {
+            assert_eq!(reply["refusal"]["code"], "eval-confirm", "{reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(next.contains("adlc-next stop --run"), "{next}");
+            assert!(next.contains("ADLC_NEXT_EVAL"), "{next}");
+        } else {
+            assert_eq!(reply["refusal"]["code"], "eval-approval", "{kind}: {reply}");
+        }
     }
+}
+
+#[test]
+fn real_process_stop_confirmation_for_an_eval_run_names_the_terminal_route() {
+    let repo = support::scratch_repo("eval-real-stop-confirm");
+    let (eval, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&eval);
+    let real = Engine::new(repo.path.clone(), steps::stubs());
+    let reply = ask(
+        &real,
+        "confirm",
+        json!({"kind":"stop","params":{},"reason":"Stop"}),
+    );
+    assert_eq!(reply["refusal"]["code"], "eval-confirm", "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("ADLC_NEXT_EVAL"),
+        "{reply}"
+    );
 }
 
 #[test]
