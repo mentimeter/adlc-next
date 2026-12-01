@@ -632,3 +632,49 @@ fn run_records_the_source_temporary_before_calling_the_runner() {
     assert_eq!(std::fs::read(&inspector.source).unwrap(), source);
     assert!(!inspector.state.join("restore.json").exists());
 }
+
+#[test]
+fn pending_classifies_a_journal_without_changing_any_file() {
+    use adlc_mutator::{Leftover, Pending};
+    use sha2::{Digest, Sha256};
+    let (s, _, source, runner) = setup("pending-classifies");
+    let state = s.path.join("state");
+    assert_eq!(adlc_mutator::pending(&s.path, &state).unwrap(), None);
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), &source).unwrap();
+    let journal = serde_json::json!({
+        "file":"src/lib.rs",
+        "originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&source)),
+        "mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(b"mutant"))
+    })
+    .to_string();
+    std::fs::write(state.join("restore.json"), &journal).unwrap();
+    for (current, leftover) in [
+        (&b"mutant"[..], Leftover::Mutant),
+        (&source[..], Leftover::Restored),
+        (&b"a later edit"[..], Leftover::Changed),
+    ] {
+        std::fs::write(&runner.file, current).unwrap();
+        assert_eq!(
+            adlc_mutator::pending(&s.path, &state).unwrap(),
+            Some(Pending {
+                file: "src/lib.rs".into(),
+                leftover
+            })
+        );
+        assert_eq!(std::fs::read(&runner.file).unwrap(), current);
+        assert_eq!(std::fs::read(state.join("restore.bin")).unwrap(), source);
+        assert_eq!(
+            std::fs::read_to_string(state.join("restore.json")).unwrap(),
+            journal
+        );
+    }
+    std::fs::write(state.join("restore.bin"), b"damaged").unwrap();
+    assert_eq!(
+        adlc_mutator::pending(&s.path, &state)
+            .unwrap()
+            .unwrap()
+            .leftover,
+        Leftover::BadBackup
+    );
+}

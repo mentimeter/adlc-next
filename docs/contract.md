@@ -1719,6 +1719,10 @@ Recovery follows these rules:
 - When the source already matches the original, recovery only clears the journal.
 - When the source holds any other content, recovery refuses with a next action, so it overwrites no later edits.
 
+The mutation step, `stop` and `status` read the same journal. The mutation step and `stop` recover. `stop` checks the
+journal before it asks the owner to confirm, and refuses `mutant-leftover` when recovery would refuse. `status` only
+reports the journal. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) pin this.
+
 #### Mutation: cost rules
 
 These rules make the step cheaper. None of them makes a kill easier to get.
@@ -3094,8 +3098,9 @@ branch or worktree in the clone. The command takes no `--session`. Use `--run ID
 2. It asks the owner to type `stop`. Both stdin and stdout must be terminals.
 3. After confirmation, a busy run prints "Waiting for the running operation to finish…" on stderr. The core waits for
    the run lock.
-4. The core reloads the run. Then it saves `status: stopped` and clears open questions. It keeps progress, answers and
-   `waitingFor`.
+4. The core reloads the run. It recovers a leftover mutant in the run's worktree under the rules in "Mutation:
+   restoring the source".
+5. Then it saves `status: stopped` and clears open questions. It keeps progress, answers and `waitingFor`.
 
 With `--json`, the reply is:
 
@@ -3106,6 +3111,7 @@ With `--json`, the reply is:
 - `notice` says that stopping keeps the commits and the run folder. It says that stopping removes nothing and
   certifies nothing.
 - `notice` says that removing the run folder in a commit keeps it out of a later pull request.
+- `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
 - When the chain has no certificate and no minimal closing statement, `notice` says more. A check that requires a
   certificate fails until a run on the branch is certified.
 
@@ -3120,6 +3126,7 @@ A refusal exits one. The refusals are:
 | `run-stopped` | The run is stopped. This includes a run closed while stop waits. |
 | `no-run` | The branch has no run. |
 | `stop-cancelled` | The owner cancelled the confirmation. |
+| `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
 | `person-stop-required` | The call did not come from a terminal. |
 
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
@@ -3272,6 +3279,20 @@ The closing statement references a scrubbed copy of the summary as its `usage` e
 
 `status` shows `reviewRerun` from the latest `review-test-scope` log event. It holds `step`, `round`, `commands`
 and `full`. The field is absent when no review rerun has used a command.
+
+#### `status`: a leftover mutant
+
+`status` shows `mutantLeftover` while a mutant journal is left in the run folder and the source is not already the
+original. See "Mutation: restoring the source". The field holds `file`, `state`, `message` and `next`.
+
+| `state` | Meaning |
+|---|---|
+| `mutant` | The file still holds the recorded mutant. `next` says how to restore it. |
+| `changed` | The file changed after the mutant. `next` says to save the later edits first. |
+| `bad-backup` | `restore.bin` does not match `originalSha256`. |
+| `unchecked` | The core cannot read the journal or find the run's worktree. `file` is null. |
+
+`status` changes no file. The field is absent when no journal is left or the file already holds the original.
 
 #### Time limits for `start` and `done`
 
