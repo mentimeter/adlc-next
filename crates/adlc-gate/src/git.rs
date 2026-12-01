@@ -174,12 +174,18 @@ pub(crate) fn verbatim_patch_id(
     Ok(id.split_whitespace().next().unwrap_or_default().into())
 }
 
+/// Frozen paths that any commit after `first` changed. `base` is the pull
+/// request's base: its own commits are not the change's edits.
 pub(crate) fn changed_frozen_paths(
     top: &Path,
+    base: &str,
     first: &str,
     head: &str,
     paths: &[String],
 ) -> Result<BTreeSet<String>, Error> {
+    // Filter raw paths here so the frozen set cannot exceed the OS argv limit.
+    let frozen: BTreeMap<_, _> = paths.iter().map(|p| (p.as_bytes(), p)).collect();
+    let mut changed = BTreeSet::new();
     let history = text(
         top,
         &["rev-list", "--ancestry-path", &format!("{first}..{head}")],
@@ -190,43 +196,88 @@ pub(crate) fn changed_frozen_paths(
         .lines()
         .map(|commit| format!("{first} {commit}\n"))
         .collect();
-    let args = [
-        "diff-tree",
-        "--stdin",
-        "-z",
-        "-r",
-        "--raw",
-        "--no-renames",
-        "--no-commit-id",
-        "--",
-    ];
-    // Filter raw paths here so the frozen set cannot exceed the OS argv limit.
-    let frozen: BTreeMap<_, _> = paths.iter().map(|p| (p.as_bytes(), p)).collect();
-    let raw = run(top, &args, input.as_bytes())?;
-    let mut fields = raw.split(|b| *b == 0);
-    let mut changed = BTreeSet::new();
-    while let Some(header) = fields.next() {
-        if header.is_empty() {
-            continue;
+    for paths in raw_paths(top, &[], &input)?.values() {
+        for path in paths {
+            mark_frozen(&frozen, path, &mut changed);
         }
-        let path = fields.next().filter(|_| header.starts_with(b":")).ok_or_else(|| {
-            error("Invalid frozen-file diff; check git and fetch the full head history, then retry.", HISTORY_NEXT)
-        })?;
-        let mut ancestor = path;
-        loop {
-            if let Some(path) = frozen.get(ancestor) {
-                changed.insert((*path).clone());
-                break;
-            }
-            // A frozen file replaced by a directory is still that frozen path's
-            // change. Compare whole components, never a textual prefix or glob.
-            let Some(slash) = ancestor.iter().rposition(|b| *b == b'/') else {
-                break;
-            };
-            ancestor = &ancestor[..slash];
+    }
+    // A side branch can fork before test-first, edit a frozen file, restore it
+    // and merge. Its commits are not on the ancestry path. A commit counts only
+    // where it differs from all of its parents and from test-first. So a commit
+    // that never touched a frozen file, or that wrote the frozen content, passes.
+    // Ancestry-path commits were compared above.
+    let ancestry: BTreeSet<_> = history.lines().collect();
+    let all = text(
+        top,
+        &["rev-list", head, &format!("^{first}"), &format!("^{base}")],
+    )?;
+    let side: Vec<_> = all.lines().filter(|c| !ancestry.contains(c)).collect();
+    if side.is_empty() {
+        return Ok(changed);
+    }
+    let input: String = side.iter().map(|c| format!("{c} {first}\n")).collect();
+    let from_first = raw_paths(top, &[], &input)?;
+    let input: String = side.iter().map(|c| format!("{c}\n")).collect();
+    for (commit, own) in raw_paths(top, &["-c", "--root"], &input)? {
+        let Some(differs) = from_first.get(&commit) else {
+            continue;
+        };
+        for path in own.intersection(differs) {
+            mark_frozen(&frozen, path, &mut changed);
         }
     }
     Ok(changed)
+}
+
+/// Runs one batched `diff-tree --stdin` and groups the raw paths by the
+/// commit id that git prints before each non-empty diff.
+fn raw_paths(
+    top: &Path,
+    extra: &[&str],
+    input: &str,
+) -> Result<BTreeMap<Vec<u8>, BTreeSet<Vec<u8>>>, Error> {
+    let mut args = vec!["diff-tree", "--stdin", "-z", "-r", "--raw", "--no-renames"];
+    args.extend_from_slice(extra);
+    args.push("--");
+    let invalid = || {
+        error(
+            "Invalid frozen-file diff; check git and fetch the full head history, then retry.",
+            HISTORY_NEXT,
+        )
+    };
+    let raw = run(top, &args, input.as_bytes())?;
+    let mut fields = raw.split(|b| *b == 0);
+    let mut groups = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut commit = None;
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            continue;
+        }
+        if !field.starts_with(b":") {
+            commit = Some(field.to_vec());
+            continue;
+        }
+        let path = fields.next().ok_or_else(invalid)?;
+        let commit = commit.clone().ok_or_else(invalid)?;
+        groups.entry(commit).or_default().insert(path.to_vec());
+    }
+    Ok(groups)
+}
+
+fn mark_frozen(frozen: &BTreeMap<&[u8], &String>, path: &[u8], changed: &mut BTreeSet<String>) {
+    let mut ancestor = path;
+    loop {
+        if let Some(path) = frozen.get(ancestor) {
+            changed.insert((*path).clone());
+            return;
+        }
+        // A frozen file replaced by a directory is still that frozen path's
+        // change. Compare whole components, never a textual prefix or glob.
+        let Some(slash) = ancestor.iter().rposition(|b| *b == b'/') else {
+            return;
+        };
+        ancestor = &ancestor[..slash];
+    }
 }
 
 fn create_view_directory(path: &Path) -> Result<(), Error> {
@@ -703,6 +754,56 @@ mod tests {
     }
 
     #[test]
+    fn base_commits_are_not_frozen_edits() {
+        let repo = repo::Repo::new();
+        let root = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        std::fs::create_dir(repo.0.join("tests")).unwrap();
+        let first = repo.commit("tests/frozen.rs", "// Synthetic frozen test\n");
+        // A branch forks before test-first, edits the frozen path and restores it.
+        repo::git(&repo.0, &["checkout", "--quiet", "--detach", &root]);
+        std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        repo.commit("tests/frozen.rs", "// Synthetic branch edit\n");
+        repo::git(&repo.0, &["rm", "--quiet", "--", "tests/frozen.rs"]);
+        repo::git(
+            &repo.0,
+            &[
+                "commit",
+                "--quiet",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic restore",
+            ],
+        );
+        let branch = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        repo::git(&repo.0, &["checkout", "--quiet", "--detach", &first]);
+        repo::git(
+            &repo.0,
+            &[
+                "merge",
+                "--quiet",
+                "--no-ff",
+                "--no-gpg-sign",
+                "-m",
+                "Synthetic merge",
+                &branch,
+            ],
+        );
+        let head = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let paths = ["tests/frozen.rs".to_string()];
+        // As the pull request's own side branch, the edit counts.
+        assert_eq!(
+            changed_frozen_paths(&repo.0, &root, &first, &head, &paths).unwrap(),
+            BTreeSet::from([paths[0].clone()])
+        );
+        // As base history merged into the pull request, it does not.
+        assert!(
+            changed_frozen_paths(&repo.0, &branch, &first, &head, &paths)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn many_frozen_paths_pass_without_argv_limit() {
         let repo = repo::Repo::new();
         std::fs::create_dir(repo.0.join("tests")).unwrap();
@@ -726,13 +827,13 @@ mod tests {
         let first = repo::git(&repo.0, &["rev-parse", "HEAD"]);
         let head = repo.commit("source.rs", "// Unrelated change\n");
         assert!(
-            changed_frozen_paths(&repo.0, &first, &head, &paths)
+            changed_frozen_paths(&repo.0, &first, &first, &head, &paths)
                 .unwrap()
                 .is_empty()
         );
         let head = repo.commit(&paths[1999], "// Changed frozen file\n");
         assert_eq!(
-            changed_frozen_paths(&repo.0, &first, &head, &paths).unwrap(),
+            changed_frozen_paths(&repo.0, &first, &first, &head, &paths).unwrap(),
             BTreeSet::from([paths[1999].clone()])
         );
     }

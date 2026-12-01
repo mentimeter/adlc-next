@@ -1,4 +1,5 @@
 //! Synthetic tree fixtures shared by the stable and verbatim vector runners.
+//! The subject patch id is the verbatim one.
 use super::{Repo, git, git_bytes};
 use adlc_evidence::{Change, run_data};
 use serde_json::Value;
@@ -191,18 +192,17 @@ pub fn check(mode: &str) {
             && v["otherPaths"].as_array().unwrap().is_empty()
             && v["headGitlink"].is_null();
         assert_eq!(unchanged, expected, "{} {mode}", v["id"]);
-        if mode == "--stable" {
-            let digest = |head: &str| {
-                adlc_evidence::subject(&repo.0, head, Some(Change { base: &base, run }))
-                    .unwrap()
-                    .patch_id
-            };
-            assert_eq!(
-                digest(&before) == digest("HEAD"),
-                expected,
-                "{} subject",
-                v["id"]
-            );
-        }
+        // The subject patch id uses the same exclusions, whichever raw mode runs.
+        let digest = |head: &str| {
+            adlc_evidence::subject(&repo.0, head, Some(Change { base: &base, run }))
+                .unwrap()
+                .patch_id
+        };
+        assert_eq!(
+            digest(&before) == digest("HEAD"),
+            expected,
+            "{} subject",
+            v["id"]
+        );
     }
 }

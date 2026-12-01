@@ -109,7 +109,7 @@ The optional `existingWork` object in `adlc.ticket/1` belongs to the core. It ho
 | `base` | The single merge-base `B` |
 | `baseRef` | The ref of `B`: `refs/remotes/origin/HEAD` |
 | `head` | HEAD at start, `H` |
-| `patchId` | The stable patch id of `B..H` |
+| `patchId` | The patch id of `B..H`, as for a statement subject (§9.2) |
 | `commitCount` | The full count of commits |
 | `commits` | Up to 50 `{sha, subject}` entries, oldest first |
 | `owner` | `kind`, `head` and `readAt`, plus the read in §7.2 |
@@ -6978,10 +6978,15 @@ certificate.
 - When the caller supplies an expected head digest, the subject must match it. This includes whether `patchId` is
   present.
 
-`patchId` is git's patch id of the diff between the merge base and the head. So a clean rebase, or a merge of the base
-branch, keeps the certificate valid. Only a hand-resolved conflict needs a review of the difference.
+`patchId` is git's whitespace-exact patch id of the diff between the merge base and the head: `git patch-id
+--verbatim`. It needs git 2.39 or later. Only a hand-resolved conflict needs a review of the difference.
 
-Both patch-id modes leave out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
+- The patch id ignores line numbers and file order. So a clean rebase, or a merge of the base branch, keeps the
+  certificate valid.
+- The patch id keeps every whitespace byte. So a whitespace-only rewrite of the change gets a different patch id.
+- The `patch-id-whitespace.*` vectors pin both rules.
+
+The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json` or
@@ -7735,7 +7740,7 @@ steps:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
-   - Frozen tests were not edited after `test-first` or `base-proof`.
+   - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
@@ -7865,6 +7870,25 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
+#### Frozen files
+
+The frozen files are the files that the latest passing `test-first` or `base-proof` froze (§6). The gate checks every
+commit after the subject commit `F` of that statement, up to the head. These commits do not count: commits that `F`
+contains, and commits that the base contains.
+
+- A commit on the ancestry path from `F` to the head fails when a frozen file in it differs from `F`. So an edit that
+  a later commit restores still fails.
+- A commit on a side branch fails when a frozen file in it differs from `F` and from each of its parents. Such a branch
+  can fork before `F` and merge later. So an edit on that branch fails even when the branch restores the file before
+  the merge.
+- A side-branch commit that does not touch a frozen file passes. A side-branch commit that writes the frozen content
+  passes too.
+- A frozen file that becomes a directory counts as a change to that file.
+
+The pinning tests are `restored_frozen_test_still_fails`,
+`frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
+and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
 #### Re-frozen tests
 
 The gate checks the frozen files of the latest passing `test-first` only. So each passing `test-first` after the first
@@ -7945,8 +7969,7 @@ The gate trusts the signed proof result. It does not execute the tests. It check
 
 Rebase rules:
 
-- A clean rebase can match by patch id.
-- When original objects remain, the whitespace-exact diff must match too.
+- A clean rebase can match by patch id. The patch id is whitespace-exact, also when the original objects are pruned.
 - The rebased proof boundary must hold the sealed ticket, not just an earlier code commit with the same patch id.
 - With pruned original objects, the approved patch id and the current ticket supply that binding.
 

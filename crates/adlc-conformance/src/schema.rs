@@ -464,6 +464,24 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "evidence/patch-id-whitespace.jsonl",
+        id_prefix: "patch-id-whitespace.",
+        fields: &[
+            req("file", Ty::NonEmptyStr),
+            req("base", Ty::Str),
+            req("change", Ty::Str),
+            req("rewrite", Ty::Str),
+            opt("moved", Ty::Bool),
+            req("same", Ty::Bool),
+        ],
+        check: |v| {
+            if (v["change"] == v["rewrite"]) != (v["same"] == true) {
+                return Err("same must be true exactly when change and rewrite are equal".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "lint/*.jsonl",
         id_prefix: "",
         fields: &[

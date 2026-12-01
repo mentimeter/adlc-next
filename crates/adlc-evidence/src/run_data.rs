@@ -228,7 +228,7 @@ pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result
     Ok(!kept.is_empty() || disables_run_data_exemption(repo, after)?)
 }
 
-/// Builds the merge-base diff used by both patch-id modes.
+/// Builds the merge-base diff that the patch id hashes.
 pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
     let resolve = |reference: &str| {
         git::text(

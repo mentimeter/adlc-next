@@ -361,3 +361,47 @@ fn different_change_different_patch_id() {
             .is_none()
     );
 }
+
+/// Each vector is a whitespace-only rewrite or the same text. The stable patch
+/// id ignores whitespace, so it matches for all of them. The subject patch id
+/// must keep whitespace.
+#[test]
+fn patch_id_whitespace_vectors() {
+    let vectors =
+        include_str!("../../../conformance/vectors/evidence/patch-id-whitespace.jsonl").lines();
+    for line in vectors {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let text = |key: &str| v[key].as_str().unwrap().as_bytes();
+        let file = text("file");
+        let repo = Repo::new();
+        let mut tree = run_data_vectors::Tree::head(&repo);
+        tree.entry(&repo, file, "100644", text("base"));
+        let base = tree.commit(&repo);
+        tree.entry(&repo, file, "100644", text("change"));
+        let change = tree.commit(&repo);
+        git(&repo.0, &["update-ref", "HEAD", &base]);
+        let mut tree = run_data_vectors::Tree::head(&repo);
+        let moved = if v["moved"] == true {
+            tree.entry(&repo, b"moved.txt", "100644", b"moved base\n");
+            tree.commit(&repo)
+        } else {
+            base.clone()
+        };
+        tree.entry(&repo, file, "100644", text("rewrite"));
+        let rewrite = tree.commit(&repo);
+        let stable = |head: &str, base: &str| {
+            let diff = run_data::change_diff(&repo.0, head, Change { base, run: "T-1" }).unwrap();
+            git_bytes(&repo.0, &["patch-id", "--stable"], &diff)
+        };
+        assert_eq!(
+            stable(&change, &base),
+            stable(&rewrite, &moved),
+            "{} must differ only in whitespace",
+            v["id"]
+        );
+        let one = subject(&repo.0, &change, Some(&base)).unwrap().patch_id;
+        let two = subject(&repo.0, &rewrite, Some(&moved)).unwrap().patch_id;
+        assert!(one.is_some(), "{}", v["id"]);
+        assert_eq!(one == two, v["same"] == true, "{}", v["id"]);
+    }
+}
