@@ -8409,6 +8409,7 @@ repository replaced that check.
 | `advice` | Rule, path, line and message. |
 | `ignoresMore` | The count of omitted other ignores. |
 | `adviceMore` | The count of omitted advice. |
+| `incomplete` | The sorted paths of files that the lint could not finish, each once. |
 
 An `ignores` entry is one of three kinds:
 
@@ -8418,11 +8419,14 @@ An `ignores` entry is one of three kinds:
 - A listed disable finding: `kind: "other-tool"`, rule and line.
 
 - Rule names, globs and reasons use the existing secret scrub.
+- After the scrub, a reason keeps at most five hundred characters. A cut reason ends with ` [reason cut]`.
+- A file is incomplete when it has a `lint-incomplete` error or the lint stopped at it. Static checks still refuse
+  these files. The packet only names them for the reviewers.
 - Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
   cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
-- `ignoresMore` and `adviceMore` appear only when nonzero.
+- `ignoresMore` and `adviceMore` appear only when nonzero. `incomplete` appears only when it is not empty.
 - With no entries, the packet has no `lint` key. This preserves the packet bytes and hash.
 
 Security and correctness reviewers audit every ignore for a false reason or a hidden defect.
