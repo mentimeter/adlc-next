@@ -985,6 +985,16 @@ fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
     );
     let signed = terminal(&model, &host, &["approve"], "approve\n");
     assert!(!signed.contains("The plan was not approved."), "{signed}");
+    let note = "Note: unless your signing key needs a touch or a passphrase for each signature, \
+                an agent with a terminal could approve in your name. See docs/signing-keys.md.";
+    let shown = signed.find(note).expect(&signed);
+    assert!(
+        signed[shown..]
+            .lines()
+            .nth(1)
+            .is_some_and(|l| l.contains("Type approve to sign this plan:")),
+        "{signed}"
+    );
     assert!(model.log(run).iter().any(|e| e["event"] == "plan-approved"));
 }
 

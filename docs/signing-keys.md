@@ -12,7 +12,7 @@ each signature needs you. This page shows how to set up a key that needs a touch
 - A passphrase for each signature also works, but only when no agent keeps the passphrase in memory.
 
 The gate cannot check how a key is protected. GitHub shows a signature as **Verified** either way. The protection is
-your choice, and `adlc-next doctor` reminds you of it.
+your choice. `adlc-next doctor` and the `adlc-next approve` prompt remind you of it.
 
 ## What doctor says
 
