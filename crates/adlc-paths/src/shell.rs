@@ -1907,6 +1907,61 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             "su" => su_codes(args)
                 .iter()
                 .any(|word| code_word(word, depth, state, facts, piped)),
+            // Runuser runs its -c value as shell code, like su. With -u it runs
+            // its operands as a program; without -u, the words after the user
+            // go to the shell, and no command means the shell reads stdin.
+            "runuser" => {
+                let parts = runuser_parts(args);
+                if parts
+                    .codes
+                    .iter()
+                    .any(|word| code_word(word, depth, state, facts, piped))
+                {
+                    return true;
+                }
+                if parts.user_mode {
+                    return program(&parts.operands, depth + 1, state, facts, piped, redirects);
+                }
+                let shell_args = parts.operands.get(1..).unwrap_or_default();
+                if !parts.codes.is_empty() && shell_args.is_empty() {
+                    return false;
+                }
+                program(
+                    &shell_words(shell_args),
+                    depth + 1,
+                    state,
+                    facts,
+                    piped,
+                    redirects,
+                )
+            }
+            // Sg runs its command words through `sh -c`. With no command, it
+            // starts a shell that reads stdin.
+            "sg" => match sg_command(args) {
+                Some(line) => code_word(&line, depth, state, facts, piped),
+                None => program(&shell_words(&[]), depth + 1, state, facts, piped, redirects),
+            },
+            // Capsh runs the words after `--` through bash, and the words after
+            // `==` through capsh again.
+            "capsh" => {
+                let Some(at) = args
+                    .iter()
+                    .position(|word| matches!(word.text.as_str(), "--" | "=="))
+                else {
+                    return false;
+                };
+                let runner = if args[at].text == "==" {
+                    "capsh"
+                } else {
+                    "bash"
+                };
+                let mut words = vec![Word {
+                    text: runner.into(),
+                    ..Word::new()
+                }];
+                words.extend_from_slice(&args[at + 1..]);
+                program(&words, depth + 1, state, facts, piped, redirects)
+            }
             "busybox" => program(args, depth + 1, state, facts, piped, redirects),
             "." | "source" => {
                 let hidden = script_operand(&name, None, args) == Some(PROCESS_PATH)
@@ -2137,7 +2192,14 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             }
             "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
             | "script" | "stdbuf" | "arch" | "caffeinate" | "setsid" | "doas" | "unbuffer"
-            | "chronic" | "flock" | "watch" | "npx" | "bunx" => {
+            | "chronic" | "flock" | "watch" | "npx" | "bunx" | "pkexec" | "chroot" | "unshare"
+            | "nsenter" | "chpst" | "setpriv" => {
+                // These start a shell when no program follows their options.
+                if matches!(name.as_str(), "pkexec" | "chroot" | "unshare" | "nsenter")
+                    && wrapped_program(&name, args).is_empty()
+                {
+                    return program(&shell_words(&[]), depth + 1, state, facts, piped, redirects);
+                }
                 if matches!(name.as_str(), "flock" | "npx" | "bunx")
                     && wrapper_options(&name, args, false)
                         .code
@@ -2665,6 +2727,104 @@ fn su_codes(args: &[Word]) -> Vec<Word> {
     code
 }
 
+/// A shell program word followed by `args`, for wrappers that start a shell.
+fn shell_words(args: &[Word]) -> Vec<Word> {
+    let mut words = vec![Word {
+        text: "sh".into(),
+        ..Word::new()
+    }];
+    words.extend_from_slice(args);
+    words
+}
+
+/// What runuser runs: its command option values, its operands, and whether
+/// `-u` selected the mode that runs the operands as a program. Like su, it
+/// reads options after operands until `--`.
+#[derive(Default)]
+struct RunuserParts {
+    codes: Vec<Word>,
+    operands: Vec<Word>,
+    user_mode: bool,
+}
+
+fn runuser_parts(args: &[Word]) -> RunuserParts {
+    const VALUED: &str = "cgGsuw";
+    let mut parts = RunuserParts::default();
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        i += 1;
+        if text == "--" {
+            parts.operands.extend_from_slice(&args[i..]);
+            break;
+        }
+        if text.starts_with("--") {
+            let (key, value) = text
+                .split_once('=')
+                .map_or((text, None), |(key, value)| (key, Some(value)));
+            let command = matches!(key, "--command" | "--session-command");
+            let user = key == "--user";
+            let valued = command
+                || user
+                || matches!(
+                    key,
+                    "--group" | "--supp-group" | "--shell" | "--whitelist-environment"
+                );
+            let value = match value {
+                Some(value) => Some(Word {
+                    text: value.into(),
+                    ..word.clone()
+                }),
+                None if valued => {
+                    i += 1;
+                    args.get(i - 1).cloned()
+                }
+                None => None,
+            };
+            parts.user_mode |= user;
+            if command {
+                parts.codes.extend(value);
+            }
+        } else if text.starts_with('-') && text != "-" {
+            for (at, letter) in text.char_indices().skip(1) {
+                if VALUED.contains(letter) {
+                    let tail = &text[at + letter.len_utf8()..];
+                    let value = if tail.is_empty() {
+                        i += 1;
+                        args.get(i - 1).cloned()
+                    } else {
+                        Some(Word {
+                            text: tail.into(),
+                            ..word.clone()
+                        })
+                    };
+                    parts.user_mode |= letter == 'u';
+                    if letter == 'c' {
+                        parts.codes.extend(value);
+                    }
+                    break;
+                }
+            }
+        } else if text != "-" {
+            parts.operands.push(word.clone());
+        }
+    }
+    parts
+}
+
+/// The command line that `sg [-] group [-c] command` passes to `sh -c`.
+fn sg_command(args: &[Word]) -> Option<Word> {
+    let mut rest = args;
+    if rest.first().is_some_and(|word| word.text == "-") {
+        rest = &rest[1..];
+    }
+    rest = rest.get(1..).unwrap_or_default();
+    if rest.first().is_some_and(|word| word.text == "-c") {
+        rest = &rest[1..];
+    }
+    joined_word(rest)
+}
+
 /// Records an agent `git config` write that can name a program, then reports it.
 fn program_config(args: &[Word], state: &mut SigningRead) -> bool {
     let found = git_program_config_write(args);
@@ -2874,7 +3034,8 @@ fn wrapped_program_reading<'a>(name: &str, args: &'a [Word], script_t_value: boo
     let mut i = wrapper_options(name, args, script_t_value).used;
     // timeout takes a duration; BSD script takes an output file before its
     // command. Neither operand is the program that will execute.
-    if matches!(name, "timeout" | "script" | "flock") {
+    // Chroot takes the new root directory before its command.
+    if matches!(name, "timeout" | "script" | "flock" | "chroot") {
         i += 1;
     }
     if matches!(name, "env" | "sudo" | "doas") {
@@ -2951,6 +3112,61 @@ fn wrapper_valued_options(name: &str) -> &'static [&'static str] {
             "--userconfig",
         ],
         "bunx" => &["-p", "--package"],
+        "pkexec" => &["--user"],
+        "chroot" => &["--userspec", "--groups"],
+        "unshare" => &[
+            "-S",
+            "--setuid",
+            "-G",
+            "--setgid",
+            "-R",
+            "--root",
+            "-w",
+            "--wd",
+            "--propagation",
+            "--setgroups",
+            "--map-user",
+            "--map-group",
+            "--map-users",
+            "--map-groups",
+            "--monotonic",
+            "--boottime",
+            "--load-interp",
+        ],
+        "nsenter" => &[
+            "-t",
+            "--target",
+            "-S",
+            "--setuid",
+            "-G",
+            "--setgid",
+            "-N",
+            "--net-socket",
+            "--wdns",
+        ],
+        "chpst" => &[
+            "-u", "-U", "-b", "-e", "-/", "-C", "-n", "-l", "-L", "-m", "-d", "-o", "-p", "-f",
+            "-c", "-r", "-t",
+        ],
+        "setpriv" => &[
+            "--ruid",
+            "--euid",
+            "--reuid",
+            "--rgid",
+            "--egid",
+            "--regid",
+            "--groups",
+            "--inh-caps",
+            "--ambient-caps",
+            "--bounding-set",
+            "--securebits",
+            "--pdeathsig",
+            "--selinux-label",
+            "--apparmor-profile",
+            "--landlock-access",
+            "--landlock-rule",
+            "--seccomp-filter",
+        ],
         "parallel" => &[
             "-j",
             "--jobs",
