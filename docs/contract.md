@@ -1984,6 +1984,23 @@ Only the owner makes these decisions, on the core's confirmation page (`confirm`
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
 question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
 
+#### Review: duplicate findings
+
+Two reviewers can report the same claim. Before the verifier runs, the core merges the round's findings that have the
+same `path`, the same `line` and the same normalized `text` into one finding. Normalized text ignores letter case and
+counts each run of white space as one space.
+
+- The merged finding keeps the id and reviewer of the first source, in reviewer id order.
+- It takes the highest severity of its sources.
+- Its `merged` list holds `{"id", "reviewer"}` for each other source, so each reviewer's finding id stays traceable.
+- A finding that differs in path, line or normalized text stays a separate finding.
+
+The verifier gives one verdict under the merged finding's id. The core records a copy of that verdict for each id in
+`merged`, with `mergedInto` set to the judged id. The fixer gets the merged finding with its `merged` list. A later
+round re-runs each reviewer that raised a confirmed finding, including the reviewers in `merged`. The pinning test is
+`identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart` in
+[`duplicates.rs`](../crates/adlc-review/tests/duplicates.rs).
+
 #### Review: verifier verdicts
 
 The verifier writes one verdict for each finding in `review-verdicts.json` (`second-opinion-verdicts.json` for
