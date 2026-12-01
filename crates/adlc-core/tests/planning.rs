@@ -324,6 +324,144 @@ exec /bin/cat "$GH_RESPONSE"
     }
 
     #[test]
+    fn failed_lookup_names_the_skipped_file_in_issue_md_and_the_start_reply() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fx = Fixture::new(None, false);
+        let gh = fx._bin.0.join("gh");
+        // Any user can write the file, so the lookup must skip it on every platform.
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o777)).unwrap();
+        let reply = fx.ask("start", "Do example/widgets#17.");
+        assert_eq!(reply["step"], "plan", "{reply}");
+        let run = reply["run"].as_str().unwrap();
+        let text = fs::read_to_string(
+            fx.repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(run)
+                .join("issue.md"),
+        )
+        .unwrap();
+        let notice = reply["notice"].as_str().unwrap_or_default();
+        let shown = gh.display().to_string();
+        for message in [text.as_str(), notice] {
+            assert!(message.contains("Skipped untrusted gh"), "{message}");
+            assert!(message.contains(&shown), "{message}");
+            assert!(message.contains("ADLC_NEXT_GH"), "{message}");
+            assert!(!message.contains("not installed"), "{message}");
+        }
+        assert!(notice.contains("example/widgets#17"), "{notice}");
+        let brief = reply["dispatch"]["brief"].as_str().unwrap();
+        assert!(
+            brief.contains("If unread, never fetch the issue."),
+            "{brief}"
+        );
+        assert!(!fx.calls.exists());
+    }
+
+    fn answer(fx: &mut Fixture, text: &str) -> Value {
+        fx.serve
+            .ask(
+                &json!({"id":"answer","session":"named-issue","op":"answer","question":"named-issue","text":text})
+                    .to_string(),
+                Duration::from_secs(30),
+            )
+            .unwrap()
+    }
+
+    fn asks_about_the_issue(reply: &Value) -> bool {
+        reply["questions"]
+            .as_array()
+            .is_some_and(|questions| questions.iter().any(|q| q["id"] == "named-issue"))
+    }
+
+    fn planner(reply: &Value) -> bool {
+        reply["dispatch"]["role"] == "planner"
+    }
+
+    #[test]
+    fn a_bare_issue_request_asks_the_owner_after_a_failed_read_and_retries() {
+        for request in ["example/widgets#17", URL] {
+            let mut fx = Fixture::new(None, false);
+            let gh = fx._bin.0.join("gh");
+            let hidden = fx._bin.0.join("gh-hidden");
+            fs::rename(&gh, &hidden).unwrap();
+            let reply = fx.ask("start", request);
+            assert_eq!(reply["step"], "plan", "{reply}");
+            assert!(asks_about_the_issue(&reply), "{reply}");
+            assert!(!planner(&reply), "{reply}");
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Do not fetch the issue yourself"),
+                "{reply}"
+            );
+
+            // A failed retry asks again and still dispatches no planner.
+            let reply = answer(&mut fx, "retry");
+            assert!(asks_about_the_issue(&reply), "{reply}");
+            assert!(!planner(&reply), "{reply}");
+
+            fs::rename(&hidden, &gh).unwrap();
+            let reply = answer(&mut fx, "retry");
+            assert!(!asks_about_the_issue(&reply), "{reply}");
+            assert!(planner(&reply), "{reply}");
+            let run = reply["run"].as_str().unwrap();
+            let text = fs::read_to_string(
+                fx.repo
+                    .0
+                    .join(".git/adlc-next/runs")
+                    .join(run)
+                    .join("issue.md"),
+            )
+            .unwrap();
+            assert!(
+                text.contains(URL) && !text.contains("could not be read"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_issue_request_takes_the_owners_description_or_stops() {
+        let mut fx = Fixture::new(None, true);
+        let reply = fx.ask("start", "example/widgets#17");
+        assert!(asks_about_the_issue(&reply), "{reply}");
+        assert!(!planner(&reply), "{reply}");
+        let reply = answer(&mut fx, "   ");
+        assert_eq!(reply["refusal"]["code"], "not-an-answer", "{reply}");
+        let reply = answer(&mut fx, "Limit widget names to 40 characters.");
+        assert!(!asks_about_the_issue(&reply), "{reply}");
+        assert!(planner(&reply), "{reply}");
+        let run = reply["run"].as_str().unwrap();
+        let request = fs::read_to_string(
+            fx.repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(run)
+                .join("request.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            "example/widgets#17\n\nLimit widget names to 40 characters."
+        );
+
+        let mut fx = Fixture::new(None, true);
+        let reply = fx.ask("start", "example/widgets#17");
+        assert!(asks_about_the_issue(&reply), "{reply}");
+        let reply = answer(&mut fx, "stop");
+        assert!(!planner(&reply), "{reply}");
+        assert!(
+            reply["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("The owner stopped this run"),
+            "{reply}"
+        );
+    }
+
+    #[test]
     fn no_issue_ref_leaves_the_brief_and_gh_alone() {
         let request = "Use heading#17, #17foo, #0, and #18446744073709551616.";
         let mut no_origin = Fixture::new(None, false);

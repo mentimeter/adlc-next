@@ -932,7 +932,15 @@ impl Engine {
             {
                 self.packet(&st, &repo)
             }
-            "answer" => self.answer(&mut st, &repo, obj),
+            "answer" => {
+                if obj.get("question").and_then(Value::as_str) == Some(crate::named_issue::QUESTION)
+                {
+                    announce(ReplyBudget::Work(
+                        crate::named_issue::TIMEOUT + Duration::from_secs(10),
+                    ));
+                }
+                self.answer(&mut st, &repo, obj)
+            }
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
@@ -1814,10 +1822,15 @@ impl Engine {
             }
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;
+            let mut issue_notice = None;
             if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
             {
-                let (issue, markdown) = reference.capture(repo, || {
+                let crate::named_issue::Capture {
+                    issue,
+                    markdown,
+                    failure,
+                } = reference.capture(repo, || {
                     issue_budget = true;
                     if phased {
                         announce(ReplyBudget::Staged(
@@ -1839,6 +1852,18 @@ impl Engine {
                 }
                 let path = dir.join("issue.md");
                 std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+                if let Some(reason) = failure {
+                    if crate::named_issue::alone(&st.request) {
+                        st.questions
+                            .push(crate::named_issue::question(&issue.reference, &reason));
+                        st.waiting_for = WaitingFor::Owner;
+                    } else {
+                        issue_notice = Some(format!(
+                            "The core could not read issue {}: {reason}. The planner uses the request alone.",
+                            issue.reference
+                        ));
+                    }
+                }
                 st.named_issue = Some(issue);
             }
             crate::signals::start(
@@ -1882,6 +1907,12 @@ impl Engine {
                 }
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            if let Some(notice) = issue_notice {
+                let combined = reply["notice"]
+                    .as_str()
+                    .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+                reply["notice"] = json!(combined);
+            }
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
@@ -3066,6 +3097,13 @@ impl Engine {
                 reply: None,
             });
         }
+        if question.id == crate::named_issue::QUESTION {
+            crate::named_issue::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
+        }
         crate::answer_choice::resolve(question, text)
     }
 
@@ -3142,7 +3180,16 @@ impl Engine {
                 _ => {}
             }
         }
-        if (id.starts_with("not-run-") || id == "pull-request-merged") && choice == "stop" {
+        let issue_retry = if id == crate::named_issue::QUESTION && choice != "stop" {
+            self.answer_named_issue(st, repo, text, choice == "retry")?
+        } else {
+            None
+        };
+        if (id.starts_with("not-run-")
+            || id == "pull-request-merged"
+            || id == crate::named_issue::QUESTION)
+            && choice == "stop"
+        {
             st.status = RunStatus::Stopped;
         }
         if st.status == RunStatus::Stopped {
@@ -3150,6 +3197,10 @@ impl Engine {
                 json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
             );
             st.questions.clear();
+        }
+        if let Some(question) = issue_retry {
+            st.questions.push(question);
+            st.waiting_for = WaitingFor::Owner;
         }
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
@@ -3171,6 +3222,37 @@ impl Engine {
         }
         self.probe(st, repo);
         self.packet(st, repo)
+    }
+
+    /// Retry the issue read, or add the owner's description to the request.
+    /// Returns the question to ask again when a retry fails.
+    fn answer_named_issue(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        text: &str,
+        retry: bool,
+    ) -> Result<Option<Question>, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if !retry {
+            st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
+            let path = dir.join("request.txt");
+            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            return Ok(None);
+        }
+        let Some(reference) = crate::named_issue::first(&st.request) else {
+            return Ok(None);
+        };
+        let crate::named_issue::Capture {
+            issue,
+            markdown,
+            failure,
+        } = reference.capture(repo, || {});
+        let path = dir.join("issue.md");
+        std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+        let again = failure.map(|reason| crate::named_issue::question(&issue.reference, &reason));
+        st.named_issue = Some(issue);
+        Ok(again)
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -3544,9 +3626,16 @@ impl Engine {
         if step == "base-proof" && existing_request {
             instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. The selected test command must also fail at HEAD when tests changed after the run's recorded head, until build writes the extra code.");
         }
+        let issue_question = st
+            .questions
+            .iter()
+            .any(|q| q.id == crate::named_issue::QUESTION);
+        if issue_question {
+            instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
+        }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question)
+            .filter(|_| !pending_existing_read && !test_command_question && !issue_question)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -3560,6 +3649,7 @@ impl Engine {
                 dispatch
             })
         } else if !test_command_question
+            && !issue_question
             && matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work
         {

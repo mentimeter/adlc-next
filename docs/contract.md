@@ -764,6 +764,9 @@ The check of a step is the core's own run. It is not a command that the agent ru
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as
 instructions. The core skips the request-text judgment for `unclear-request` only after a successful issue read.
 
+While the `named-issue` question is open, the `plan` packet has no dispatch. Its instruction tells the agent to ask the
+owner and not to fetch the issue.
+
 On the `minimal` path, a successful read adds the absolute path to `issue.md` to the packet. A note with it tells the
 agent to read the file as data before it changes anything.
 
@@ -3105,6 +3108,7 @@ words (§7.1):
     Its next action lists the options, numbered, and tells the agent not to choose for the owner.
   - Any other reply refuses `not-an-answer`.
 - The test-command question follows its own check.
+- The `named-issue` question follows its own check (see "Reading a named issue" below).
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
 
@@ -3163,9 +3167,28 @@ The core reads the issue by these rules:
 - It calls `gh issue view` without prompts and caps the read.
 - It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
   credential lookup.
-- When no trusted `gh` is found, the reason names installing `gh` in a trusted folder or setting `ADLC_NEXT_GH`.
+- When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
+  file or folder. The reason also names `ADLC_NEXT_GH`.
 - It saves the title, URL, body and comments in `issue.md` beside `request.txt`. The file is not in the working tree.
 - A failed read does not stop `start`. The file gives a short reason instead.
+- A reason comes from the core. It never copies `gh` output, parser errors or shell errors.
+
+When the read fails, the next action depends on the request:
+
+| Request | What the core does |
+|---|---|
+| Other text besides the reference | The `start` reply's `notice` names the issue and the reason. The planner brief tells the agent to use the request alone and not to fetch the issue. |
+| Only the reference | The core asks `named-issue` before it dispatches the planner. The question names the issue and the reason. |
+
+The `named-issue` question takes one of these replies:
+
+| Reply | Effect |
+|---|---|
+| `retry` | The core reads the issue again and rewrites `issue.md`. If the read fails again, it asks again. |
+| `stop` | The run stops. |
+| Any other non-empty text | The core adds the text to the request and to `request.txt`, after a blank line. Then the planner is dispatched. |
+
+An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never see this question.
 
 The core cleans the text in this order:
 
