@@ -501,3 +501,38 @@ fn checked_step_retries_publication_with_unchanged_refs() {
         git(&repo.0, &["rev-parse", &reference])
     );
 }
+
+#[test]
+fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
+    assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("Origin refused a probe push to refs/adlc/probe/"),
+        "{reply}"
+    );
+    assert!(message.contains("refs/adlc/*"), "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("accept pushes to refs/adlc/*"),
+        "{reply}"
+    );
+    assert!(reply.get("step").is_none(), "{reply}");
+    assert_eq!(git(&repo.0, &["for-each-ref", "refs/adlc/"]), "");
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), "");
+
+    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !git(&remote, &["for-each-ref", "refs/adlc/"]).contains("refs/adlc/probe/"),
+        "the probe leaves no ref on origin"
+    );
+}

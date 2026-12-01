@@ -1183,6 +1183,43 @@ impl Publisher {
         Ok(local_pack(&self.trusted.executable, pack, &hooks))
     }
 
+    /// Runs git like `text`, but kills and reaps it when `limit` passes.
+    /// Returns `Ok(None)` on timeout.
+    pub(crate) fn bounded_text(
+        &self,
+        args: &[&str],
+        limit: std::time::Duration,
+    ) -> Result<Option<String>, Error> {
+        let mut command = self.command();
+        command.args(args);
+        let deadline = std::time::Instant::now() + limit;
+        let output =
+            crate::with_git_deadline(Some(deadline), || crate::git_output(&mut command, &[]));
+        let output = match output {
+            Ok(output) => output,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Ok(None),
+            Err(e) => {
+                return Err(Error::new(
+                    format!("Cannot run git: {e}."),
+                    "Check that git is installed, then retry publication.",
+                ));
+            }
+        };
+        if !output.status.success() {
+            return Err(Error::new(
+                format!(
+                    "git {} failed: {}",
+                    args.first().copied().unwrap_or(""),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                "Fix the git error above, then retry the operation.",
+            ));
+        }
+        Ok(Some(
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        ))
+    }
+
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
         let mut command = self.command();
         command.args(args);

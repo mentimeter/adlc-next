@@ -14,6 +14,18 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
     remember(repo, st)
 }
 
+/// Refuses `start` before planning when origin refuses pushes to `refs/adlc/*`.
+/// An origin that git cannot read does not block `start`; the first push that
+/// needs it reports the error. `start` never runs SSH for the probe.
+pub(crate) fn probe(repo: &Repo) -> Result<(), Refusal> {
+    match adlc_evidence::probe_publication(&repo.top, false).map_err(failure)? {
+        adlc_evidence::PublicationProbe::Refused(error) => {
+            Err(Refusal::new("publication-refused", error.message, error.next).for_owner())
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn publish_plan(repo: &Repo, st: &RunState, head: &str) -> Result<String, Refusal> {
     let branch = st.branch.as_deref().ok_or_else(|| {
         Refusal::new(

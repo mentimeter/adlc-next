@@ -1861,6 +1861,20 @@ Exit codes and line order:
 The `run-documents` line reports whether `.adlc/changes/` can be committed in the current repository. It uses git's own
 ignore sources. These include `.git/info/exclude` and `core.excludesFile`.
 
+In a repository, the `publication` line reports the publication probe (§9.3). It pushes to origin and then deletes
+the probe ref.
+
+| Line | When |
+|---|---|
+| `publication: ok` | Origin accepted the probe ref and the probe deleted it. |
+| `publication: ok (no origin; runs stay local)` | Origin is not configured. |
+| `publication: ok (no commit to probe yet)` | `HEAD` has no commit. |
+| `publication: missing: Origin refused a probe push to <ref>. … Fix: …` | Origin refused the probe push. |
+| `publication: missing: cannot read origin: … Fix: …` | Git cannot read origin, or the probe push did not finish in 30 s. |
+| `publication: warning: Origin kept the probe ref <ref>: …` | Origin accepted the probe ref but did not delete it. The line names the delete command. |
+
+The line does not fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 When doctor's own environment sets `ADLC_NEXT_CARGO_TEST_WRAPPER` (§11.1), doctor prints a `cargo-test-wrapper:` line
@@ -6822,6 +6836,30 @@ Rules:
   retries still publish.
 - A checked step's retry still attempts publication.
 - Unchanged refs need no push.
+- A failed push names the refs that origin refused and their ref family, after git's own output. When git names no
+  single ref, every ref in the push counts as refused. When a refused ref is under `refs/adlc/`, the refusal says that
+  origin must accept pushes to `refs/adlc/*`.
+
+#### The publication probe
+
+Some remotes accept the run branch but refuse other refs. A git proxy that allows one branch is an example. The
+publication probe finds this before planning starts.
+
+- The probe reads each push URL of origin with `ls-remote`.
+- It pushes `HEAD` to a new ref `refs/adlc/probe/<nonce>` with the publication pins. Then it deletes that ref.
+- It does not use `git push --dry-run`. A dry run never reaches the server's ref rules.
+- Each git call has 30 s. The core kills git when the limit passes.
+- The probe writes no local ref.
+
+`start` runs the probe at its publication point when origin is configured, also when the run has no refs yet:
+
+- When origin refuses the probe push, `start` refuses with `publication-refused` for the owner. The refusal names
+  `refs/adlc/*` and the fix.
+- When git cannot read origin, or the probe does not finish in time, `start` goes on. The first push that needs origin
+  reports the error.
+- When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
+
+Doctor runs the probe for every push URL (§7.1).
 
 #### The run branch
 

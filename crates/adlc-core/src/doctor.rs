@@ -885,6 +885,7 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
+        writeln!(out, "{}", publication_line(&repo.top))?;
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
         match pack_tools(&repo.top, Path::is_file, |command| {
             lookup.find(command).is_ok()
@@ -911,6 +912,28 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         writeln!(out, "OK")?;
     }
     Ok(())
+}
+
+/// One line that says whether origin accepts pushes to `refs/adlc/*`.
+fn publication_line(top: &Path) -> String {
+    use adlc_evidence::PublicationProbe;
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match adlc_evidence::probe_publication(top, true) {
+        Ok(PublicationProbe::Accepted) => "publication: ok".into(),
+        Ok(PublicationProbe::NoOrigin) => "publication: ok (no origin; runs stay local)".into(),
+        Ok(PublicationProbe::NoCommit) => "publication: ok (no commit to probe yet)".into(),
+        Ok(PublicationProbe::SkippedSsh) => "publication: ok (not probed)".into(),
+        Ok(PublicationProbe::Left(text)) => format!("publication: warning: {}", one_line(&text)),
+        Ok(PublicationProbe::Unreachable(why)) => format!(
+            "publication: missing: cannot read origin: {} Fix: check origin's URL, network and credentials, then run doctor again.",
+            one_line(&why)
+        ),
+        Ok(PublicationProbe::Refused(error)) | Err(error) => format!(
+            "publication: missing: {} Fix: {}",
+            one_line(&error.message),
+            one_line(&error.next)
+        ),
+    }
 }
 
 fn model_checks(out: &mut impl Write) -> io::Result<()> {
