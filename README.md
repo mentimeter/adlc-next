@@ -81,6 +81,7 @@ does the work that each step asks for.
 | `adlc-next answer <qid> <text…>` | Submits the owner's answer to a question, word for word. |
 | `adlc-next approve` | Approves the plan. A person runs it in a terminal. |
 | `adlc-next status` | Shows where the run is and who is waiting. |
+| `adlc-next runs` | Lists every open run in this repository, as JSON. |
 
 Plan approval needs a person. `adlc-next approve` refuses when its input or output is not a terminal, so a script or
 an agent cannot approve. Without the OpenCode adapter, a person must run it in a terminal.

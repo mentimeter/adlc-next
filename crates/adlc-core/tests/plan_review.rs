@@ -1348,7 +1348,7 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it.\n\nApprove this plan? [See the full spec](<repo>/.adlc/changes/<run>/spec.md)."
+          "question": "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\n#### Tests\n- Failing test required: yes\n- Skip reason: none\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it.\n\nApprove this plan? [See the full spec](<repo>/.adlc/changes/<run>/spec.md)."
         }
       ]
     },
@@ -1368,12 +1368,12 @@ fn off_keeps_the_approval_packet() {
   ],
   "questions": [
     {
-      "id": "approval-7a335569b4a4",
+      "id": "approval-c349c7af728e",
       "options": [
         "approve",
         "change"
       ],
-      "text": "Approve this plan, or choose change.\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it."
+      "text": "Approve this plan, or choose change.\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\n## Tests\nFailing test required: yes\nSkip reason: none\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it."
     }
   ],
   "run": "<run>",

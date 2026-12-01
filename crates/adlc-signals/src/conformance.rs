@@ -212,6 +212,61 @@ pub fn gates_reply(v: &Value) -> Value {
         "values": values,
     })
 }
+/// Which human gate a grant opens (contract §12, "Run grants"). Without `grant`, the run
+/// holds no grant. The signature is not part of these vectors.
+pub fn grants_reply(v: &Value) -> Value {
+    let Ok(repository) = v
+        .get("repository")
+        .map(|section| gates::HumanGates::from_config(&json!({ gates::KEY: section })))
+        .transpose()
+        .map(Option::flatten)
+    else {
+        return json!({"id": v["id"], "error": "config-invalid"});
+    };
+    let grant = match v.get("grant") {
+        None => None,
+        Some(grant) => match crate::grants::Grant::parse(grant.to_string().as_bytes()) {
+            Ok(grant) => Some(grant),
+            Err(_) => return json!({"id": v["id"], "error": "grant-invalid"}),
+        },
+    };
+    let table = gates::effective(repository.as_ref(), None);
+    // A binding vector checks the request, the expiry and the repository of the grant.
+    if let (Some(binding), Some(grant)) = (v.get("binding"), &grant) {
+        let bound = grant.binds(&crate::grants::Binding {
+            repository: binding["repository"].as_str(),
+            request: binding["request"].as_str().unwrap_or_default(),
+            at: binding["at"].as_str().unwrap_or_default(),
+        });
+        return match bound {
+            Ok(()) => json!({"id": v["id"], "bound": true}),
+            Err((why, _)) => json!({"id": v["id"], "error": why.as_str()}),
+        };
+    }
+    // A key vector checks the base keys before any signature is read.
+    if v.get("signature").is_some() {
+        return match adlc_evidence::verify_grant_signature(
+            std::path::Path::new("."),
+            &table.grant_key_values,
+            v["grant"].to_string().as_bytes(),
+            v["signature"].as_str().unwrap_or_default().as_bytes(),
+        ) {
+            Ok(()) => json!({"id": v["id"], "bound": true}),
+            Err(_) => json!({"id": v["id"], "error": "grant-key"}),
+        };
+    }
+    let changed = strings(&v["changed"]);
+    let settles = match table.settles(
+        v["gate"].as_str().unwrap_or_default(),
+        &changed,
+        grant.as_ref().map(|grant| grant.scope.as_slice()),
+    ) {
+        Some(gates::Settles::Rules) => "rules",
+        Some(gates::Settles::Grant) => "grant",
+        None => "person",
+    };
+    json!({"id": v["id"], "settles": settles})
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {

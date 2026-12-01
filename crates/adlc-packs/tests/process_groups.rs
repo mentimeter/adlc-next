@@ -1,0 +1,183 @@
+//! Check command groups that a killed core leaves behind (contract §13).
+#![cfg(target_os = "linux")]
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod evidence_repo;
+mod support;
+use adlc_packs::command::{
+    GROUP_TOKEN_ENV, GROUPS_DIR, Limits, end_recorded_groups, recording_groups_in, run,
+};
+use serde_json::json;
+use std::{
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const CORE_ENV: &str = "ADLC_PACKS_TEST_CORE";
+
+/// Dead, or a zombie that no parent reaps.
+fn gone(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat[stat.rfind(')').unwrap() + 1..]
+            .trim_start()
+            .starts_with('Z'),
+    }
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn read_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn records(run_dir: &Path) -> usize {
+    std::fs::read_dir(run_dir.join(GROUPS_DIR)).map_or(0, |entries| entries.count())
+}
+
+#[test]
+fn killing_the_core_during_a_check_leaves_no_child() {
+    if let Some(top) = std::env::var_os(CORE_ENV) {
+        // The core: run one long check command, then wait to be killed.
+        let top = Path::new(&top);
+        let limits = Limits {
+            timeout: Duration::from_secs(120),
+            ..Limits::default()
+        };
+        let _ = recording_groups_in(&top.join("run"), || run(top, "./long", &limits));
+        return;
+    }
+    let top = support::scratch("core-killed");
+    evidence_repo::write_executable(
+        &top.join("long"),
+        "#!/bin/sh\nsleep 120 &\necho $! > background.tmp && mv background.tmp background\necho $$ > leader.tmp && mv leader.tmp leader\nwait\n",
+        0o755,
+    );
+    let run_dir = top.join("run");
+    let mut core = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killing_the_core_during_a_check_leaves_no_child",
+            "--nocapture",
+        ])
+        .env(CORE_ENV, &*top)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the check command started", || {
+        top.join("leader").exists() && top.join("background").exists()
+    });
+    let leader = read_pid(&top.join("leader")).unwrap();
+    let background = read_pid(&top.join("background")).unwrap();
+    assert_eq!(records(&run_dir), 1, "the run folder records the group");
+
+    core.kill().unwrap();
+    core.wait().unwrap();
+
+    // The parent-death signal ends the command that the core started.
+    wait_until("the leader ended with the core", || gone(leader));
+    // A process that the command started lives on in the recorded group.
+    assert!(!gone(background), "the background process ended too early");
+
+    // The next done or stop ends the recorded group.
+    assert_eq!(end_recorded_groups(&run_dir), [leader]);
+    wait_until("the recorded group ended", || gone(background));
+    assert_eq!(records(&run_dir), 0);
+}
+
+/// A group of its own with a token, as a check command has.
+fn group_with_token(token: &str) -> Child {
+    Command::new("sleep")
+        .arg("120")
+        .env(GROUP_TOKEN_ENV, token)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn dead_pid() -> u32 {
+    let mut child = Command::new("true").spawn().unwrap();
+    child.wait().unwrap();
+    child.id()
+}
+
+fn write_record(run_dir: &Path, pgid: u32, token: &str, core: u32) {
+    let groups = run_dir.join(GROUPS_DIR);
+    std::fs::create_dir_all(&groups).unwrap();
+    let record =
+        json!({"pgid": pgid, "token": token, "started": 0, "core": core, "coreStart": null});
+    std::fs::write(groups.join(format!("{pgid}.json")), record.to_string()).unwrap();
+}
+
+struct Reap(Child);
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn a_group_that_the_run_did_not_record_stays() {
+    let top = support::scratch("group-not-recorded");
+    let run_dir = top.join("run");
+    let mut other = Reap(group_with_token("another-token"));
+    write_record(&run_dir, other.0.id(), "the-recorded-token", dead_pid());
+    assert!(end_recorded_groups(&run_dir).is_empty());
+    assert!(
+        other.0.try_wait().unwrap().is_none(),
+        "an unrecorded group ended"
+    );
+    assert_eq!(
+        records(&run_dir),
+        0,
+        "the record that names no group is removed"
+    );
+}
+
+#[test]
+fn a_group_whose_core_still_runs_stays_with_its_record() {
+    let top = support::scratch("group-core-runs");
+    let run_dir = top.join("run");
+    let mut group = Reap(group_with_token("live-core-token"));
+    write_record(
+        &run_dir,
+        group.0.id(),
+        "live-core-token",
+        std::process::id(),
+    );
+    assert!(end_recorded_groups(&run_dir).is_empty());
+    assert!(
+        group.0.try_wait().unwrap().is_none(),
+        "a living core's group ended"
+    );
+    assert_eq!(records(&run_dir), 1);
+}
+
+#[test]
+fn a_command_that_ends_removes_its_record() {
+    let top = support::scratch("group-record-removed");
+    let run_dir = top.join("run");
+    evidence_repo::write_executable(
+        &top.join("check"),
+        &format!("#!/bin/sh\nls run/{GROUPS_DIR} > seen\nprintenv {GROUP_TOKEN_ENV}\n"),
+        0o755,
+    );
+    let ran = recording_groups_in(&run_dir, || run(&top, "./check", &Limits::default())).unwrap();
+    assert!(ran.passed(), "{}", ran.tail);
+    assert!(!ran.tail.trim().is_empty(), "the command has no token");
+    let seen = std::fs::read_to_string(top.join("seen")).unwrap();
+    assert!(seen.trim().ends_with(".json"), "{seen}");
+    assert_eq!(records(&run_dir), 0);
+    // Outside a run folder, a command has no record and no token.
+    let ran = run(&top, "./check", &Limits::default()).unwrap();
+    assert!(ran.tail.trim().is_empty(), "{}", ran.tail);
+}

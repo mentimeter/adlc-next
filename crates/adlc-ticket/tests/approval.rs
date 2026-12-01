@@ -1,5 +1,5 @@
 use adlc_ticket::{
-    approval::{self, Covered},
+    approval::{self, Covered, Tests},
     spec,
     ticket::Decision,
 };
@@ -67,6 +67,7 @@ fn known_gaps_shows_in_the_approval_request() {
 }
 #[test]
 fn older_approval_digests_are_unchanged() {
+    // Schema 2 digests stay the same, so chains certified under it still verify.
     let spec = spec::parse(SPEC).unwrap();
     for (ds, expected) in [
         (
@@ -78,7 +79,7 @@ fn older_approval_digests_are_unchanged() {
             "sha256:eb51b9cdfd6348bb88150eabb3c53e765ebe090e5c1c19363308211386a7f360",
         ),
     ] {
-        assert_eq!(approval::covered(&spec, &ds).hash(), expected);
+        assert_eq!(approval::covered(&spec, &ds).hash_v2(), expected);
     }
 }
 fn decisions() -> Vec<Decision> {
@@ -149,11 +150,41 @@ fn hash_is_pinned() {
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
         existing_work: None,
+        tests: None,
     };
     assert_eq!(
-        value.hash(),
+        value.hash_v2(),
         "sha256:05b023874263408b66938da57da49a375f6d0304008bcd3d9761dcfe5c53e32d"
     );
+    assert_eq!(
+        value.hash(),
+        "sha256:f266f73a6c2516a08592ed6b9977925f49339a5c0497991eb0257775ccc8bd2e"
+    );
+    let required = Covered {
+        tests: Some(Tests {
+            required: true,
+            skip_reason: None,
+        }),
+        ..value.clone()
+    };
+    assert_eq!(
+        required.hash(),
+        "sha256:d8748ebd8849512dd928b11253cca801dff42cbea1a83569842770e8284c5048"
+    );
+    let skipped = Covered {
+        tests: Some(Tests {
+            required: false,
+            skip_reason: Some("Copy change only.".into()),
+        }),
+        ..value.clone()
+    };
+    assert_eq!(
+        skipped.hash(),
+        "sha256:fee3ccd7ca65d24eb9b08a8aff020ee06ae384ae419de933dfbf43318f1f40d2"
+    );
+    // Schema 2 leaves the tests out, so all three share one schema 2 digest.
+    assert_eq!(required.hash_v2(), value.hash_v2());
+    assert_eq!(skipped.hash_v2(), value.hash_v2());
 }
 #[test]
 fn request_shows_the_part_above_the_line_and_names_the_appendix() {
@@ -294,4 +325,136 @@ fn checks_hash_binds_each_number_and_command_in_number_order() {
     ] {
         assert_ne!(one, hash(other), "{other}");
     }
+}
+
+fn tests_covered(required: bool, skip_reason: Option<&str>) -> Covered {
+    approval::covered_ticket(
+        &spec::parse(SPEC).unwrap(),
+        &serde_json::json!({
+            "decisions": [],
+            "tests": {"required": required, "skipReason": skip_reason}
+        }),
+    )
+}
+
+#[test]
+fn tests_fields_are_covered_by_the_approval_digest() {
+    let approved = tests_covered(true, None);
+    let state = adlc_conformance::target_scratch!("tests-fields-approval");
+    let approval::State::Ask { id, .. } = approval::decide(&state, &approved, &[]).unwrap() else {
+        panic!("expected approval request");
+    };
+    let answers = [(id.as_str(), "approve")];
+    assert!(approval::holds(&state, &approved, &answers));
+    for changed in [
+        tests_covered(false, None),
+        tests_covered(false, Some("Copy change only.")),
+        tests_covered(true, Some("Copy change only.")),
+    ] {
+        assert_ne!(approved.hash(), changed.hash(), "{changed:?}");
+        assert!(!approval::holds(&state, &changed, &answers), "{changed:?}");
+    }
+    let skipped = tests_covered(false, Some("Copy change only."));
+    let reason = tests_covered(false, Some("Config change only."));
+    assert_ne!(skipped.hash(), reason.hash());
+    let approval::State::Ask { text, .. } = approval::decide(&state, &skipped, &answers).unwrap()
+    else {
+        panic!("expected a fresh approval request");
+    };
+    assert!(text.contains("## Tests"), "{text}");
+    assert!(
+        text.contains("- Failing test required: yes")
+            && text.contains("+ Failing test required: no"),
+        "{text}"
+    );
+    assert!(
+        text.contains("- Skip reason: none") && text.contains("+ Skip reason: Copy change only."),
+        "{text}"
+    );
+}
+
+#[test]
+fn tests_fields_show_in_the_approval_request() {
+    let text = tests_covered(false, Some("Copy change only.")).text();
+    assert!(
+        text.contains("## Tests\nFailing test required: no\nSkip reason: Copy change only."),
+        "{text}"
+    );
+    let text = tests_covered(true, None).text();
+    assert!(
+        text.contains("## Tests\nFailing test required: yes\nSkip reason: none"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_schema_2_request_approves_nothing_and_shows_what_changed() {
+    let state = adlc_conformance::target_scratch!("schema-2-request");
+    let old = covered(SPEC);
+    let hash = old.hash_v2();
+    let suffix = &hash[7..19];
+    std::fs::create_dir_all(state.join("approvals")).unwrap();
+    let mut saved = serde_json::json!({"intent":old.intent,"doneWhen":old.done_when,"behaviorChoices":old.behavior_choices,"outOfScope":old.out_of_scope,"decisions":old.decisions});
+    saved = serde_json::json!({"hash": hash, "covered": saved});
+    std::fs::write(
+        state.join(format!("approvals/{suffix}.json")),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+    let old_id = format!("approval-{suffix}");
+    let answers = [(old_id.as_str(), "approve")];
+    assert!(!approval::holds(&state, &old, &answers));
+    // The older request is still read, so it can be compared with the new one.
+    assert!(approval::any_other_request(&state, "approval-000000000000", |_| true).unwrap());
+    let now = approval::covered_ticket(
+        &spec::parse(SPEC).unwrap(),
+        &serde_json::json!({
+            "decisions": [{"id":"D1","question":"Format?","answer":"CSV","by":"owner","specSection":"Behavior choices"}],
+            "tests": {"required": false, "skipReason": "Copy change only."}
+        }),
+    );
+    assert!(!approval::holds(&state, &now, &answers));
+    let approval::State::Ask { id, text } = approval::decide(&state, &now, &answers).unwrap()
+    else {
+        panic!("expected a new approval request");
+    };
+    assert_ne!(id, old_id);
+    assert!(text.contains("+ Failing test required: no"), "{text}");
+    assert!(text.contains("Unchanged: Intent"), "{text}");
+}
+
+/// Each vector digests the same covered plan under one schema, with the
+/// vector's ticket `tests` field.
+#[test]
+fn approval_digest_vectors_contract() {
+    let text = include_str!("../../../conformance/vectors/signing/approval-digest.jsonl");
+    let mut seen = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let mut ticket = serde_json::json!({"decisions":[]});
+        if !case["tests"].is_null() {
+            ticket["tests"] = case["tests"].clone();
+        }
+        let base = approval::covered_ticket(&spec::parse(SPEC).unwrap(), &ticket);
+        let value = Covered {
+            intent: "Export rows.".into(),
+            done_when: "Rows work.".into(),
+            behavior_choices: "- Rows keep their order.".into(),
+            out_of_scope: "".into(),
+            known_gaps: None,
+            changed_tests: None,
+            outside_states: None,
+            decisions: vec![("D1".into(), "CSV".into())],
+            existing_work: None,
+            tests: base.tests,
+        };
+        let digest = match case["schema"].as_str().unwrap() {
+            approval::SCHEMA => value.hash(),
+            approval::SCHEMA_V2 => value.hash_v2(),
+            other => panic!("unknown schema {other}"),
+        };
+        assert_eq!(digest, case["expect"].as_str().unwrap(), "{}", case["id"]);
+        seen += 1;
+    }
+    assert_eq!(seen, 5);
 }

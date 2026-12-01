@@ -150,6 +150,8 @@ fn scenario_with_usage(
         ),
         reply(json!({"findings":[]})),
     ];
+    // The behavior change runs one premortem call after planning.
+    replies.insert(1, reply(json!({"items":[]})));
     if owner_model {
         replies.insert(1, reply(json!({"answer":"Yes"})));
     }
@@ -274,6 +276,8 @@ fn scenario_with_usage(
         );
         ask(&mut serve, "done")
     };
+    assert_eq!(planned["step"], "premortem", "{planned}");
+    let planned = ask(&mut serve, "done");
     assert_eq!(planned["step"], "test-first", "{planned}");
     let ticket: Value =
         serde_json::from_slice(&std::fs::read(changes.join("ticket.json")).unwrap()).unwrap();
@@ -620,6 +624,7 @@ fn scenario_with_usage(
     order.dedup();
     let mut expected = vec![
         "plan",
+        "premortem",
         "test-first",
         "build",
         "static-checks",

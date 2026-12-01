@@ -5,8 +5,12 @@
 //! folder current, so the scan keeps every folder it finds. A target that the scan
 //! cannot read, such as a variable, a glob, `~`, `-` or a bare `cd`, makes the
 //! working folder unknown.
+//!
+//! The module also finds the root folders of recursive readers, such as
+//! `grep -r`, `find` or the grep tool. A root that holds an eval folder reads it.
 
 use crate::broad::{Piece, pieces};
+use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
 
 /// More folders than this make the working folder unknown.
@@ -121,6 +125,205 @@ fn reaches(word: &str, folder: &Path) -> bool {
         let tail = &names[at..];
         tail.len() <= parts.len() && parts[..tail.len()] == *tail
     })
+}
+
+/// Whether the folder `root` holds `folder`: it is `folder` or an ancestor of it.
+/// A file-system root, such as `/`, holds every absolute folder.
+pub(crate) fn holds(root: &Path, folder: &Path) -> bool {
+    let spelled = spelling(&root.to_string_lossy());
+    let trimmed = spelled.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return spelled.starts_with('/') && spelling(&folder.to_string_lossy()).starts_with('/');
+    }
+    inside(folder, root)
+}
+
+/// A simple command's words with quotes removed. Each word says whether the
+/// shell expands it.
+pub(crate) type Simple = Vec<(String, bool)>;
+
+/// More simple commands than this make the read unknown.
+const MAX_COMMANDS: usize = 256;
+
+/// The simple commands of `commands` and of the shell code inside their words,
+/// such as `sh -c '…'`. Text that the shell reader cannot read is split
+/// lexically. The flag is set when the text holds too many commands to check.
+pub(crate) fn simple_commands(commands: &[String]) -> (Vec<Simple>, bool) {
+    let mut result = Vec::new();
+    for command in commands {
+        collect(command, 0, &mut result);
+    }
+    let overflow = result.len() > MAX_COMMANDS;
+    (result, overflow)
+}
+
+fn collect(text: &str, depth: usize, result: &mut Vec<Simple>) {
+    if result.len() > MAX_COMMANDS {
+        return;
+    }
+    let Some(commands) = crate::shell::quote_removed_commands(text) else {
+        result.extend(lexical_commands(text));
+        return;
+    };
+    for command in commands {
+        if depth < 4 {
+            for (word, _) in &command {
+                if word.contains(char::is_whitespace) {
+                    collect(word, depth + 1, result);
+                }
+            }
+        }
+        result.push(command);
+    }
+}
+
+/// Simple commands split at operators and quotes, for text the shell reader
+/// cannot read. Any `$` or leading `~` counts as an expansion.
+fn lexical_commands(text: &str) -> Vec<Simple> {
+    let mut result = vec![Vec::new()];
+    for piece in pieces(text) {
+        match piece {
+            Piece::Boundary => result.push(Vec::new()),
+            Piece::Quote | Piece::Redirect => {}
+            Piece::Word(word) => {
+                let expands = word.contains('$') || word.starts_with('~');
+                if let Some(command) = result.last_mut() {
+                    command.push((word.to_string(), expands));
+                }
+            }
+        }
+    }
+    result.retain(|command| !command.is_empty());
+    result
+}
+
+/// The root folders that recursive readers walk, as written.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Roots {
+    /// Each root, relative to the working folder unless it is absolute.
+    pub roots: Vec<String>,
+    /// A root that the scan cannot name, such as a variable or `~`.
+    pub unknown: bool,
+}
+
+/// The roots of the recursive readers in `commands`. A reader may sit after a
+/// wrapper such as `sudo` or `xargs`, so every word is a possible program. Every
+/// operand counts as a root, and so does the working folder.
+pub(crate) fn command_roots(commands: &[Simple]) -> Roots {
+    let mut result = Roots::default();
+    for command in commands {
+        for (at, (word, _)) in command.iter().enumerate() {
+            let args = &command[at + 1..];
+            if !reads_recursively(&program_name(word), args) {
+                continue;
+            }
+            result.roots.push(".".into());
+            let mut options = true;
+            for (arg, expands) in args {
+                if options && arg == "--" {
+                    options = false;
+                } else if !(options && arg.starts_with('-')) {
+                    push_root(&mut result, arg, *expands);
+                }
+            }
+        }
+    }
+    result
+}
+
+/// The roots of the grep, glob and list tools: the `path` argument, or the
+/// working folder. A glob pattern adds its literal folder to the path.
+pub(crate) fn tool_roots(tool: &str, args: &Value) -> Roots {
+    let mut result = Roots::default();
+    let tool = tool.to_ascii_lowercase();
+    if !matches!(tool.as_str(), "grep" | "glob" | "list" | "ls") {
+        return result;
+    }
+    let path = ["path", "directory", "dir", "cwd"]
+        .iter()
+        .find_map(|key| args[*key].as_str())
+        .filter(|path| !path.is_empty())
+        .unwrap_or(".");
+    let root = match (tool.as_str(), args["pattern"].as_str()) {
+        ("glob", Some(pattern)) => match literal_folder(pattern) {
+            Some(folder) => Path::new(path).join(folder).to_string_lossy().into_owned(),
+            None => {
+                result.unknown = true;
+                return result;
+            }
+        },
+        _ => path.to_string(),
+    };
+    push_root(&mut result, &root, false);
+    result
+}
+
+fn push_root(roots: &mut Roots, word: &str, expands: bool) {
+    match literal_folder(word) {
+        Some(folder) if !expands => roots.roots.push(folder),
+        _ => roots.unknown = true,
+    }
+}
+
+/// The folder that a word names before its first glob character. `None` when
+/// the word has a part that the scan cannot name, such as `~` or `` ` ``.
+fn literal_folder(word: &str) -> Option<String> {
+    if word.starts_with('~') || word.contains('`') {
+        return None;
+    }
+    match word.find(['*', '?', '[', '{']) {
+        None => Some(word.to_string()),
+        Some(at) => {
+            let prefix = &word[..at];
+            Some(match prefix.rfind(['/', '\\']) {
+                Some(0) => "/".to_string(),
+                Some(end) => prefix[..end].to_string(),
+                None => ".".to_string(),
+            })
+        }
+    }
+}
+
+fn program_name(word: &str) -> String {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe")
+        .map(str::to_string)
+        .unwrap_or(name)
+}
+
+/// Whether `program` with `args` reads a folder and everything under it.
+fn reads_recursively(program: &str, args: &[(String, bool)]) -> bool {
+    let has = |short: &[char], long: &[&str]| {
+        args.iter().any(|(arg, _)| {
+            long.contains(&arg.as_str())
+                || (arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains(short))
+        })
+    };
+    match program {
+        "rg" | "ripgrep" | "ag" | "ack" | "ack-grep" | "pt" | "ugrep" | "ug" | "fd" | "fdfind"
+        | "find" | "gfind" | "bfs" | "tree" | "du" | "gdu" | "ncdu" | "dust" | "tar" | "gtar"
+        | "bsdtar" | "zip" | "7z" | "7za" | "7zz" | "rsync" | "mv" | "gmv" => true,
+        "grep" | "egrep" | "fgrep" | "ggrep" | "zgrep" => {
+            has(
+                &['r', 'R'],
+                &[
+                    "--recursive",
+                    "--dereference-recursive",
+                    "--directories=recurse",
+                ],
+            ) || args.windows(2).any(|pair| {
+                matches!(pair[0].0.as_str(), "-d" | "--directories") && pair[1].0 == "recurse"
+            })
+        }
+        "ls" | "gls" | "lsd" => has(&['R'], &["--recursive", "--tree"]),
+        "eza" | "exa" => has(&['R', 'T'], &["--recurse", "--tree"]),
+        "cp" | "gcp" | "scp" => has(&['r', 'R', 'a'], &["--recursive", "--archive"]),
+        "diff" | "gdiff" => has(&['r'], &["--recursive"]),
+        "rm" | "grm" => has(&['r', 'R'], &["--recursive"]),
+        "chmod" | "chown" | "chgrp" | "getfacl" | "setfacl" => has(&['R'], &["--recursive"]),
+        _ => false,
+    }
 }
 
 fn spelling(text: &str) -> String {
@@ -339,5 +542,102 @@ mod tests {
         assert!(!may_reach_from_unknown("outside/key", folder));
         assert!(!may_reach_from_unknown("/abs/key", folder));
         assert!(may_reach_from_unknown("--file=../key", folder));
+    }
+
+    fn roots_of(command: &str) -> Roots {
+        let (simple, overflow) = simple_commands(&[command.to_string()]);
+        assert!(!overflow, "{command}");
+        command_roots(&simple)
+    }
+
+    #[test]
+    fn recursive_readers_name_their_operands_and_the_working_folder() {
+        assert_eq!(
+            roots_of("grep -rn key /outside src"),
+            Roots {
+                roots: vec![".".into(), "key".into(), "/outside".into(), "src".into()],
+                unknown: false,
+            }
+        );
+        assert_eq!(roots_of("find / -name '*.rs'").roots, vec![".", "/", "."]);
+        assert_eq!(roots_of("ls -R -- -dir").roots, vec![".", "-dir"]);
+        assert_eq!(
+            roots_of("sh -c 'grep -r x /outside'").roots,
+            vec![".", "x", "/outside"]
+        );
+        assert_eq!(roots_of("rg key /out*").roots, vec![".", "key", "/"]);
+        assert!(roots_of("grep -r key \"$DIR\"").unknown);
+        assert!(roots_of("du ~/x").unknown);
+    }
+
+    #[test]
+    fn plain_reads_and_non_recursive_options_have_no_roots() {
+        for command in [
+            "cat /outside/notes.md",
+            "ls -la /outside",
+            "ls -r /outside",
+            "grep key /outside/notes.md",
+            "cp /outside/a /tmp/b",
+            "rg -n 'fn \\w+$' crates",
+        ] {
+            let roots = roots_of(command);
+            let expected = command.starts_with("rg");
+            assert_eq!(!roots.roots.is_empty(), expected, "{command}");
+            assert!(!roots.unknown, "{command}");
+        }
+    }
+
+    #[test]
+    fn quote_removed_words_join_quoted_segments() {
+        let (simple, _) = simple_commands(&["cat /outside/'eval-files'/key".to_string()]);
+        assert!(
+            simple
+                .iter()
+                .flatten()
+                .any(|(word, _)| word == "/outside/eval-files/key")
+        );
+        let (simple, _) = simple_commands(&["cat /outside/eval\\-files/key".to_string()]);
+        assert!(
+            simple
+                .iter()
+                .flatten()
+                .any(|(word, _)| word == "/outside/eval-files/key")
+        );
+    }
+
+    #[test]
+    fn tool_roots_read_the_path_and_the_glob_folder() {
+        let roots = |tool: &str, args: Value| tool_roots(tool, &args).roots;
+        assert_eq!(
+            roots("Grep", serde_json::json!({"pattern": "x"})),
+            vec!["."]
+        );
+        assert_eq!(
+            roots("grep", serde_json::json!({"pattern": "x", "path": "/"})),
+            vec!["/"]
+        );
+        assert_eq!(
+            roots(
+                "glob",
+                serde_json::json!({"pattern": "**/key", "path": "/outside"})
+            ),
+            vec!["/outside/."]
+        );
+        assert_eq!(
+            roots("glob", serde_json::json!({"pattern": "/outside/**"})),
+            vec!["/outside"]
+        );
+        assert!(roots("read", serde_json::json!({"filePath": "/outside"})).is_empty());
+    }
+
+    #[test]
+    fn roots_hold_their_descendants_only() {
+        let folder = Path::new("/outside/eval-files");
+        assert!(holds(Path::new("/"), folder));
+        assert!(holds(Path::new("/outside"), folder));
+        assert!(holds(Path::new("/outside/eval-files"), folder));
+        assert!(!holds(Path::new("/outside/eval-files/key"), folder));
+        assert!(!holds(Path::new("/outside/eval"), folder));
+        assert!(!holds(Path::new("/work/repo"), folder));
     }
 }
