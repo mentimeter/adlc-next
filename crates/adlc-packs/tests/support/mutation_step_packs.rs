@@ -832,6 +832,90 @@ fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
     scenario.assert_summary_names_unmatched();
 }
 
+fn mixed_check_with_stall(scenario: &Scenario, stall: Duration) -> Verdict {
+    let mut packs = vec![manifest::parse("plain", PLAIN).unwrap()];
+    packs.push(
+        manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|pack| pack.id == "rust")
+            .unwrap()
+            .clone(),
+    );
+    let mut ctx = scenario.ctx();
+    // The stall alone takes the call below the 60 s reserve after the mutants.
+    ctx.deadline = Instant::now() + Duration::from_secs(60) + stall;
+    crate::mutation::set_stall_after_mutants(Some(stall + Duration::from_millis(100)));
+    let verdict = check_with_packs(&ctx, &packs, |pack, name| {
+        if pack.id != "plain" {
+            return Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec());
+        }
+        Ok(match name {
+            "pack.json" => PLAIN.as_bytes().to_vec(),
+            "rules.json" => br#"{"schema":"adlc.rules/1","rules":[]}"#.to_vec(),
+            "syntax.wasm" => manifest::builtin_file("rust", "rust.wasm")
+                .unwrap()
+                .to_vec(),
+            _ => panic!("unexpected synthetic asset {name}"),
+        })
+    });
+    crate::mutation::set_stall_after_mutants(None);
+    verdict
+}
+
+#[test]
+fn mutation_stall_after_mutants_leaves_the_step_pending_without_freezing() {
+    let scenario = Scenario::new(true);
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let built = fs::read(scenario.state.join("built.json")).unwrap();
+    let state = scenario.state.join("mutation");
+    let untouched = || {
+        assert_eq!(
+            fs::read(scenario.state.join("frozen.json")).unwrap(),
+            frozen
+        );
+        assert_eq!(fs::read(scenario.state.join("built.json")).unwrap(), built);
+        assert!(!state.join("summary.json").exists());
+        assert!(!state.join("totals.json").exists());
+    };
+    let stall = Duration::from_secs(2);
+    let Verdict::Progressed { message, next } = mixed_check_with_stall(&scenario, stall) else {
+        panic!("a call that ran mutants returns progress when the reserve is spent");
+    };
+    assert!(message.contains("nothing was frozen"), "{message}");
+    assert!(next.contains("Call done"), "{next}");
+    let report = scenario.report();
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    assert!(mutants.iter().all(|m| m["outcome"] != "pending"));
+    untouched();
+    // A call that runs no mutant cannot report progress again.
+    let Verdict::NotReady { message, next } = mixed_check_with_stall(&scenario, stall) else {
+        panic!("a call without mutant progress refuses when the reserve is spent");
+    };
+    assert!(message.contains("nothing was frozen"), "{message}");
+    assert!(next.contains("finish sooner"), "{next}");
+    untouched();
+    // With the reserve left, the next call does the checks after the mutants.
+    let Verdict::NotReady { message, .. } = scenario.check(true) else {
+        panic!("survivors still need tests or explanations");
+    };
+    assert!(message.contains("Surviving mutants"), "{message}");
+    let notes = json!({"schema":"adlc.mutation-notes/1","explanations":mutants.iter().map(|m|json!({"mutant":m["id"],"reason":"Synthetic baseline accepts each supported mutant."})).collect::<Vec<_>>()});
+    fs::write(
+        scenario
+            .scratch
+            .path
+            .join(".adlc/changes")
+            .join(RUN)
+            .join("mutation.json"),
+        notes.to_string(),
+    )
+    .unwrap();
+    assert_eq!(scenario.check(true), Verdict::Pass);
+    assert!(state.join("summary.json").exists());
+}
+
 #[test]
 fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
     let scenario = Scenario::new(true);

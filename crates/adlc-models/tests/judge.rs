@@ -361,6 +361,28 @@ fn catalogue_success_and_failure_are_cached_per_base_across_instances() {
 }
 
 #[test]
+fn fallback_notes_name_the_default_judge_model_in_plain_words() {
+    let unknown = ScriptedProvider::new(vec![]);
+    let (_, source, note) = judge_source(&support::config(), &unknown);
+    assert_eq!(source, JudgeSource::Fallback);
+    assert_eq!(
+        note.unwrap(),
+        format!(
+            "Whether the gateway lists the default judge model ({JEV}) is unknown (no key or catalogue unavailable); fallback acme/small answers."
+        )
+    );
+    let unlisted = ScriptedProvider::new(vec![]).with_catalogue(vec![]);
+    let (_, source, note) = judge_source(&support::config(), &unlisted);
+    assert_eq!(source, JudgeSource::Fallback);
+    assert_eq!(
+        note.unwrap(),
+        format!(
+            "The default judge model ({JEV}) is not listed by the gateway; fallback acme/small answers."
+        )
+    );
+}
+
+#[test]
 fn catalogue_errors_skip_jev_and_preserve_the_queued_completion() {
     let stub = Stub::start(vec![Response::json(200, support::completion())]);
     let answer = ask(&provider(&stub), &support::config(), None);

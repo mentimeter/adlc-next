@@ -226,7 +226,7 @@ fn map_system_one(value: &Value) -> Option<Value> {
         } else {
             "unsure"
         };
-        verdicts.push(json!({"signal": signal, "verdict": verdict, "reason": format!("Jev p={probability:.2} ({verdict})")}));
+        verdicts.push(json!({"signal": signal, "verdict": verdict, "reason": format!("judge endpoint p={probability:.2} ({verdict})")}));
     }
     Some(json!({"verdicts": verdicts}))
 }

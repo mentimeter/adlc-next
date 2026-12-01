@@ -264,6 +264,59 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     }
     outcome
 }
+/// True when the request text holds an explicit Done-when list: a line that reads only `Done when`, and a list
+/// item with text as the next non-blank line. Markdown heading marks, emphasis and a colon around the words are
+/// allowed. A list item starts with `-`, `*`, `+`, `N.` or `N)` and a space, and can hold a task box.
+pub fn done_when_list(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let words = line
+            .trim_start_matches('#')
+            .trim_matches(|c: char| c == '*' || c == '_' || c == ':' || c.is_whitespace());
+        if words.eq_ignore_ascii_case("done when")
+            && lines
+                .by_ref()
+                .find(|l| !l.is_empty())
+                .is_some_and(list_item_with_text)
+        {
+            return true;
+        }
+    }
+    false
+}
+fn list_item_with_text(line: &str) -> bool {
+    let rest = if let Some(rest) = line
+        .strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("+ "))
+    {
+        rest
+    } else {
+        let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        match line[digits..]
+            .strip_prefix(". ")
+            .or_else(|| line[digits..].strip_prefix(") "))
+        {
+            Some(rest) if digits > 0 => rest,
+            _ => return false,
+        }
+    };
+    let rest = rest.trim_start();
+    let rest = ["[ ]", "[x]", "[X]"]
+        .iter()
+        .find_map(|tick| rest.strip_prefix(tick))
+        .unwrap_or(rest);
+    !rest.trim().is_empty()
+}
+/// With no judge at all, an explicit Done-when list settles `unclear-request` as clear. Every other undecided
+/// signal stays and is added conservatively.
+pub fn without_judge(text: &str, outcome: &mut RuleOutcome) {
+    if done_when_list(text) {
+        outcome
+            .undecided
+            .retain(|u| u.id != SignalId::UnclearRequest);
+    }
+}
 pub fn plan_rules(questions: &[String], signals: &[Signal]) -> Vec<Signal> {
     if !questions.is_empty() || signals.iter().any(|s| s.id == SignalId::UnclearRequest) {
         vec![signal(

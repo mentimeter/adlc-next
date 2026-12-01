@@ -694,6 +694,27 @@ A signal reason names the cause when no judge answered:
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
+#### A Done-when list without a judge
+
+When no judge exists, a request with an explicit Done-when list does not get `unclear-request` from the request
+judgment. "No judge" means no provider route and no harness judge: the first row of the table above. The list names
+the outcome, so the conservative fallback has nothing to add.
+
+The request text holds a Done-when list when both of these are true:
+
+- A line reads only `Done when`, in any letter case. Leading `#` marks, `*` and `_` marks, a colon and spaces around
+  the words do not count. Examples: `## Done when`, `**Done when:**` and `Done when:`.
+- The next line that is not blank is a list item with text. The item starts with `-`, `*`, `+`, `N.` or `N)` and a
+  space. A task box `[ ]`, `[x]` or `[X]` after the marker is allowed, but text must follow it.
+
+Limits of this rule:
+
+- It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
+- A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
+- The planner can still raise `unclear-request` with open questions or its own hint.
+
+The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
+
 #### `existing-work`
 
 For existing work, the core computes diff signals at start from `B..H`. It adds `existing-work` from `branch`, with or
@@ -1517,7 +1538,8 @@ A library caller that does not register the worker runs the same lint in process
 reserve, but no hard bound.
 
 Older mutation work also has unbounded operations. This includes integrity snapshots, `frozen.verify`, and the
-snapshot, freeze and summary after the mutator loop.
+snapshot, freeze and summary after the mutator loop. The work after the mutator loop starts only with a reserve left,
+as [Mutation: deadline](#mutation-deadline) describes.
 
 The conformance checks are in [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs):
 
@@ -1579,13 +1601,23 @@ is bounded by the worker kill. The other unbounded operations above can still pa
 - Every mutant, the first included, receives `min(full per-mutant limit, time left)`.
 - No mutant starts when no time is left.
 - A budget-cut mutant stays `pending` for the next call. The core never counts it as caught.
+- The work after the mutator loop starts only when at least 60 s remains. This work is `frozen.verify`, the change
+  snapshot, the totals, the survivor check, the summary and the freeze.
+
+When less than 60 s remains after the mutator loop, the call freezes nothing and saves no totals or summary:
+
+- A pending mutant keeps the reply that "Mutation: progress and tries" describes.
+- Otherwise, a call that ran a mutant returns progress and asks the builder to call done again.
+- Otherwise, the call refuses with the cause `budget-exhausted`. Its next action asks the builder to make the work
+  before the mutants finish sooner.
 
 The pinning tests are:
 
 - `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit` and
   `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs),
-- `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` in
+- `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
+  `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 #### Mutation: progress and tries
@@ -5312,6 +5344,7 @@ does not repeat an owner moment that it already settled.
 #### Signals without a judge key
 
 An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
+A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge").
 These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
 and compare them only with runs that used the same judge route.
 

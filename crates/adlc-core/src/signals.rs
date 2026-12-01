@@ -1319,6 +1319,9 @@ pub(crate) fn start(
     };
     // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
     let harness = harness.filter(|_| route.is_none());
+    if route.is_none() && harness.is_none() {
+        adlc_signals::without_judge(&st.request, &mut request);
+    }
     let start_judge = (judge_request || judge_diff)
         .then(|| match (&route, harness) {
             (Some(_), _) => Some("model".to_string()),

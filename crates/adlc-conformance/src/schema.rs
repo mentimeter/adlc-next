@@ -827,7 +827,7 @@ pub const SPECS: &[Spec] = &[
             opt("baseLinks", Ty::List),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
-            opt("judgeRoute", Ty::OneOf(&["harness"])),
+            opt("judgeRoute", Ty::OneOf(&["harness", "none"])),
             opt("harnessReply", Ty::Str),
             opt("tests", Ty::StrList),
             opt("manifests", Ty::StrList),
@@ -987,10 +987,10 @@ pub const SPECS: &[Spec] = &[
 
 fn check_signal_rules(v: &Value) -> Result<(), String> {
     if v.get("judgeRoute").is_some() && (v.get("judge").is_some() || v.get("jevListed").is_some()) {
-        return Err("a harness judge route takes harnessReply, not judge or jevListed".into());
+        return Err("a judge route takes no judge or jevListed".into());
     }
-    if v.get("harnessReply").is_some() && v.get("judgeRoute").is_none() {
-        return Err("harnessReply needs judgeRoute".into());
+    if v.get("harnessReply").is_some() && v["judgeRoute"] != "harness" {
+        return Err("harnessReply needs judgeRoute harness".into());
     }
     if let Some(ids) = v.get("plannerSignals") {
         check_signal_ids(ids)?;
