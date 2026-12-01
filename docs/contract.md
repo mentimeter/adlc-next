@@ -1537,6 +1537,19 @@ The repair changes the guard. It does not change the step packet's instruction, 
 On retry, the config may differ from the run's freeze base only by the added test command. Once the check passes,
 normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command change.
 
+#### Mutation: new test file names
+
+Mutation accepts only new test files. So the builder brief asks the builder to name each new file after the neighboring
+test of the mutated file. The survivors input suggests one name per survivor's source file:
+
+- The neighbor is a tracked test file whose name, before its first dot, is the source's stem, alone or with a common
+  test affix such as `test_` or `_test`. The test in the source's own folder wins, then the nearest folder.
+- The suggestion inserts `mutation` after the neighbor's name before its first dot, joined with `-` when that name
+  uses `-`, else with `_`. A number follows when the name is taken.
+- A suggestion must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
+
+The checks are in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs) (`name_tests`).
+
 #### Mutation: new-test lint
 
 Before the baseline, mutation lints new test files that were added since build and are not already frozen. It uses the
@@ -2078,11 +2091,26 @@ In later rounds, earlier context includes a candidate source's earlier diff only
 context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has remained
 present.
 
+#### `tests` reviewer: `mutationTests`
+
+The `tests` reviewer's packet lists in `mutationTests` the test files that the last passing `mutation` added. These are
+the files that the mutation statement's tree adds to the tree of the passing `static-checks`, `build` or `minimal`
+statement before it. The list keeps only paths in `testNeighbors`, in path order.
+
+- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files.
+- The reviewer does not flag such a file only because it is new or because the spec's test plan does not list it. It
+  still judges its tests and its name.
+- The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
+
+The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
+`tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
 When `testNeighbors` or `changedTests` is present, the round records a second `review-packet` evidence entry for the
 `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
-packet hash never carry `testNeighbors`, `changedTests` or `testMoveCandidates`.
+packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates` or `mutationTests`.
 
 #### `tests` reviewer: `## Outside states`
 
