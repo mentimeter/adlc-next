@@ -2314,10 +2314,13 @@ fn clean_rebase_with_pruned_subjects_passes() {
 #[test]
 fn failed_verbatim_patch_id_names_git_upgrade() {
     const CHILD: &str = "ADLC_GATE_OLD_GIT_CHILD";
+    const MARKER: &str = "ADLC_GATE_SHIM_MARKER";
     if std::env::var_os(CHILD).is_some() {
         let mut f = Fixture::standard();
         f.chain(None, None, true);
         f.rebase();
+        // The fixture also computes patch ids. Fail git only for the gate.
+        std::fs::write(std::env::var_os(MARKER).unwrap(), "").unwrap();
         let r = f.report(Mode::Enforce);
         assert_eq!(r.exit_code(), 1, "{}", r.text);
         assert!(
@@ -2336,12 +2339,14 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
     }
     // Keep the shim outside the checkout and isolate PATH from parallel tests.
     let tools = Repo::empty();
+    let marker = tools.0.join("shim-on");
     let actual = adlc_evidence::git_read_command(&tools.0)
         .unwrap()
         .get_program()
         .to_owned();
     let script = format!(
-        "#!/bin/sh\nprevious=\nfor arg do\n  if [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    echo 'error: unknown option verbatim' >&2\n    exit 129\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nprevious=\nfor arg do\n  if [ -e '{}' ] && [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    echo 'error: unknown option verbatim' >&2\n    exit 129\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        marker.display(),
         std::path::Path::new(&actual).display()
     );
     repo::write_executable(&tools.0.join("git"), &script, 0o755);
@@ -2358,6 +2363,7 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
             "--nocapture",
         ])
         .env(CHILD, "1")
+        .env(MARKER, &marker)
         .env("PATH", path);
     let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
     assert!(
@@ -2373,10 +2379,13 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
 #[test]
 fn other_verbatim_patch_id_failure_names_generic_next_action() {
     const CHILD: &str = "ADLC_GATE_FAILING_GIT_CHILD";
+    const MARKER: &str = "ADLC_GATE_SHIM_MARKER";
     if std::env::var_os(CHILD).is_some() {
         let mut f = Fixture::standard();
         f.chain(None, None, true);
         f.rebase();
+        // The fixture also computes patch ids. Fail git only for the gate.
+        std::fs::write(std::env::var_os(MARKER).unwrap(), "").unwrap();
         let r = f.report(Mode::Enforce);
         assert_eq!(r.exit_code(), 1, "{}", r.text);
         let next = r
@@ -2392,12 +2401,14 @@ fn other_verbatim_patch_id_failure_names_generic_next_action() {
     }
     // Keep the shim outside the checkout and isolate PATH from parallel tests.
     let tools = Repo::empty();
+    let marker = tools.0.join("shim-on");
     let actual = adlc_evidence::git_read_command(&tools.0)
         .unwrap()
         .get_program()
         .to_owned();
     let script = format!(
-        "#!/bin/sh\nprevious=\nfor arg do\n  if [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    exit 1\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        "#!/bin/sh\nprevious=\nfor arg do\n  if [ -e '{}' ] && [ \"$previous\" = patch-id ] && [ \"$arg\" = --verbatim ]; then\n    exit 1\n  fi\n  previous=$arg\ndone\nexec '{}' \"$@\"\n",
+        marker.display(),
         std::path::Path::new(&actual).display()
     );
     repo::write_executable(&tools.0.join("git"), &script, 0o755);
@@ -2414,6 +2425,7 @@ fn other_verbatim_patch_id_failure_names_generic_next_action() {
             "--nocapture",
         ])
         .env(CHILD, "1")
+        .env(MARKER, &marker)
         .env("PATH", path);
     let out = repo::run_command(&mut child, &[], repo::command::ISOLATED_TIMEOUT).unwrap();
     assert!(
@@ -2765,7 +2777,8 @@ fn whitespace_rewrite_with_old_subject_present_fails() {
     f.rewrite_first_with("#[test] fn behavior() {    assert!(false); }\n");
     f.rebase();
     let candidate = git(&f.repo.0, &["rev-parse", "HEAD^"]);
-    assert_eq!(
+    // The subject patch id is whitespace-exact, so the rewrite has a new one.
+    assert_ne!(
         subject(&f.repo.0, &candidate, Some(&f.base))
             .unwrap()
             .patch_id,
@@ -2783,6 +2796,161 @@ fn whitespace_rewrite_with_old_subject_present_fails() {
         "{}",
         r.text
     );
+}
+
+#[test]
+fn whitespace_rewrite_with_pruned_subject_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    f.rewrite_first_with("#[test] fn behavior() {    assert!(false); }\n");
+    f.rebase();
+    f.prune_old_objects();
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Wrong subject for `test-first`"),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn whitespace_only_rewrite_of_head_fails() {
+    let mut f = Fixture::standard();
+    f.chain(None, None, true);
+    let old_head = f.head.clone();
+    git(&f.repo.0, &["reset", "--quiet", "--hard", &f.first]);
+    f.head = f.repo.commit("src.rs", "fn answer() -> u8 {  42 }\n");
+    // Prune the old head, so that only the signed patch id binds the subject.
+    git(&f.repo.0, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&f.repo.0, &["prune", "--expire=now"]);
+    assert!(
+        !repo::output(&f.repo.0, &["cat-file", "-e", &old_head], &[])
+            .status
+            .success()
+    );
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text.contains("Missing or different patch id"),
+        "{}",
+        r.text
+    );
+}
+
+/// Merges a branch that forks before `test-first`. Each edit writes a file, or
+/// removes it for `None`, in its own commit.
+fn merge_side_branch(f: &mut Fixture, edits: &[(&str, Option<&str>)]) {
+    git(
+        &f.repo.0,
+        &["checkout", "--quiet", "--detach", &format!("{}^", f.first)],
+    );
+    for (path, content) in edits {
+        if let Some(content) = content {
+            if let Some(parent) = std::path::Path::new(path).parent() {
+                std::fs::create_dir_all(f.repo.0.join(parent)).unwrap();
+            }
+            std::fs::write(f.repo.0.join(path), content).unwrap();
+            git(&f.repo.0, &["add", "--", path]);
+            git(
+                &f.repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic side change",
+                ],
+            );
+        } else {
+            git(&f.repo.0, &["rm", "--quiet", "--", path]);
+            git(
+                &f.repo.0,
+                &[
+                    "commit",
+                    "--quiet",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic removal",
+                ],
+            );
+        }
+    }
+    let side = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    git(&f.repo.0, &["checkout", "--quiet", "main"]);
+    git(
+        &f.repo.0,
+        &[
+            "merge",
+            "--quiet",
+            "--no-ff",
+            "--no-gpg-sign",
+            "-m",
+            "Merge synthetic side branch",
+            &side,
+        ],
+    );
+    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        repo::output(
+            &f.repo.0,
+            &["merge-base", "--is-ancestor", &f.first, &side],
+            &[]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn frozen_test_edit_on_side_branch_restored_before_merge_fails() {
+    let mut f = Fixture::standard();
+    merge_side_branch(
+        &mut f,
+        &[
+            ("tests/behavior.rs", Some("#[test] fn behavior() {}\n")),
+            ("tests/behavior.rs", None),
+        ],
+    );
+    assert_eq!(
+        git(
+            &f.repo.0,
+            &["rev-parse", &format!("{}:tests/behavior.rs", f.head)]
+        ),
+        git(
+            &f.repo.0,
+            &["rev-parse", &format!("{}:tests/behavior.rs", f.first)]
+        )
+    );
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains("Changed frozen file"), "{}", r.text);
+}
+
+#[test]
+fn side_branch_before_test_first_without_frozen_edits_passes() {
+    let mut f = Fixture::standard();
+    merge_side_branch(&mut f, &[("notes.md", Some("# Synthetic notes\n"))]);
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn side_branch_that_writes_the_frozen_content_passes() {
+    let mut f = Fixture::standard();
+    merge_side_branch(
+        &mut f,
+        &[(
+            "tests/behavior.rs",
+            Some("#[test] fn behavior() { assert!(false); }\n"),
+        )],
+    );
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
 #[test]

@@ -1016,6 +1016,28 @@ pub(crate) struct Writer {
     repo: PathBuf,
     trusted: TrustedProgram,
     config: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// The first clone-local or worktree signing program key that a signed write refuses.
+    clone_program: Option<(String, bool)>,
+}
+
+/// A clone-local signing program key runs a program during a signed write. A program path or any
+/// `gpg.ssh.defaultKeyCommand` is refused. A bare program name resolves on the filtered PATH.
+fn clone_signing_program(
+    scope: &[u8],
+    name: &[u8],
+    value: Option<&[u8]>,
+) -> Option<(String, bool)> {
+    if !matches!(scope, b"local" | b"worktree") || !name.starts_with(b"gpg.") {
+        return None;
+    }
+    let name = String::from_utf8_lossy(name).into_owned();
+    if name == "gpg.ssh.defaultkeycommand" {
+        return Some((name, false));
+    }
+    let program =
+        name == "gpg.program" || (name.ends_with(".program") && name.matches('.').count() == 2);
+    let path = value.is_some_and(|value| value.iter().any(|b| matches!(b, b'/' | b'\\')));
+    (program && path).then_some((name, true))
 }
 
 impl Writer {
@@ -1059,11 +1081,15 @@ impl Writer {
         let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
         let mut config = Vec::new();
         let mut hooks = std::collections::BTreeSet::new();
+        let mut clone_program = None;
         for entry in fields[..fields.len().saturating_sub(1)].chunks_exact(2) {
             let (name, value) = match entry[1].iter().position(|b| *b == b'\n') {
                 Some(newline) => (&entry[1][..newline], Some(&entry[1][newline + 1..])),
                 None => (entry[1], None),
             };
+            if clone_program.is_none() {
+                clone_program = clone_signing_program(entry[0], name, value);
+            }
             if name.starts_with(b"hook.") {
                 if let Some(dot) = name.iter().rposition(|b| *b == b'.') {
                     let mut key = name[..dot].to_vec();
@@ -1085,7 +1111,29 @@ impl Writer {
             repo: repo.to_path_buf(),
             trusted,
             config,
+            clone_program,
         })
+    }
+
+    /// Refuse a signed write when clone-local or worktree config names a signing program.
+    pub(crate) fn signing_programs(&self) -> Result<(), Error> {
+        let Some((key, path)) = &self.clone_program else {
+            return Ok(());
+        };
+        let what = if *path {
+            "to a program path"
+        } else {
+            ", which runs a program"
+        };
+        Err(Error::new(
+            format!(
+                "Cannot sign the evidence: this clone's git config sets {key}{}{what}.",
+                if *path { " " } else { "" }
+            ),
+            format!(
+                "Move {key} to your global git config (git config --global, optionally under [includeIf \"gitdir:<clone>/\"]) or remove it with `git config --local --unset-all {key}`, then retry."
+            ),
+        ))
     }
 
     pub(crate) fn command(&self) -> Command {
@@ -1115,10 +1163,16 @@ fn write_error(stderr: &str) -> Error {
 }
 
 /// Build trusted git for local evidence writes. It runs no clone hooks and no program from the
-/// clone, except a signing program that clone config names. It keeps the person's identity and
-/// signing settings from every config scope.
+/// clone. A signed write refuses a signing program path from clone config. It keeps the person's
+/// identity and signing settings from every config scope.
 pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
     Ok(Writer::new(repo)?.command())
+}
+
+/// Refuse a signed evidence write when clone-local or worktree config names a signing program
+/// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`.
+pub(crate) fn signing_programs(repo: &Path) -> Result<(), Error> {
+    Writer::new(repo)?.signing_programs()
 }
 
 /// Resolve the host CLI with the same checkout exclusions as other inspection tools.

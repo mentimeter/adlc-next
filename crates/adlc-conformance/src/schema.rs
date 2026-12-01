@@ -253,6 +253,8 @@ pub const SPECS: &[Spec] = &[
             opt("saved", Ty::Str),
             // Or: the step-table.json that this table writes at start.
             opt("boundBy", STEP_TABLE),
+            // The run's open step index in state.json. Without it the run has no state.json.
+            opt("open", Ty::Count),
             // The step table of the binary that reads the run.
             req("table", STEP_TABLE),
             req(
@@ -460,6 +462,24 @@ pub const SPECS: &[Spec] = &[
             opt("headGitlink", Ty::NonEmptyStr),
         ],
         check: |_| Ok(()),
+    },
+    Spec {
+        file: "evidence/patch-id-whitespace.jsonl",
+        id_prefix: "patch-id-whitespace.",
+        fields: &[
+            req("file", Ty::NonEmptyStr),
+            req("base", Ty::Str),
+            req("change", Ty::Str),
+            req("rewrite", Ty::Str),
+            opt("moved", Ty::Bool),
+            req("same", Ty::Bool),
+        ],
+        check: |v| {
+            if (v["change"] == v["rewrite"]) != (v["same"] == true) {
+                return Err("same must be true exactly when change and rewrite are equal".into());
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "lint/*.jsonl",

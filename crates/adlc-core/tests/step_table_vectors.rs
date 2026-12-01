@@ -2,7 +2,7 @@
 
 use adlc_conformance::{schema, vectors};
 use adlc_core::steps::{self, StepTable};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn table(name: &str) -> StepTable {
     match name {
@@ -32,7 +32,35 @@ fn step_table_vectors_pass() {
         if let Some(name) = case.value.get("boundBy").and_then(Value::as_str) {
             table(name).bind(&dir).unwrap();
         }
+        if let Some(open) = case.value.get("open") {
+            std::fs::write(dir.join("state.json"), json!({ "open": open }).to_string()).unwrap();
+        }
+        let before = std::fs::read(dir.join("step-table.json")).ok();
         let result = table(case.str("table")).check_binding(&dir);
+        let after = std::fs::read(dir.join("step-table.json")).ok();
+        if result.is_ok() && case.value.get("open").is_some() {
+            // A carried run is bound to the reading table, and the log records the move.
+            let fresh = root.join(format!("{}-fresh", case.id()));
+            std::fs::create_dir_all(&fresh).unwrap();
+            table(case.str("table")).bind(&fresh).unwrap();
+            if parse(after.as_deref())
+                != parse(std::fs::read(fresh.join("step-table.json")).ok().as_deref())
+            {
+                failures.push(format!(
+                    "{}: the run was not bound to the new table",
+                    case.at()
+                ));
+            }
+            let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap_or_default();
+            let line: Value = serde_json::from_str(log.trim()).unwrap_or_default();
+            if line["event"] != "step-table-carried"
+                || parse(before.as_deref()) != Some(line["from"].clone())
+            {
+                failures.push(format!("{}: log {log:?}", case.at()));
+            }
+        } else if before != after {
+            failures.push(format!("{}: step-table.json changed", case.at()));
+        }
         let code = result
             .as_ref()
             .err()
@@ -48,4 +76,8 @@ fn step_table_vectors_pass() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn parse(bytes: Option<&[u8]>) -> Option<Value> {
+    serde_json::from_slice(bytes?).ok()
 }

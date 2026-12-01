@@ -83,6 +83,10 @@ The rules for a trusted git program are in
 - Frozen tests come from the last `test-first` subject commit.
 - Any later edit to a frozen test fails. This includes an edit that is restored before the head.
 - One batched `git diff-tree --stdin` call compares modes and object ids over the ancestry-path commits.
+- Side-branch commits are the commits in `head ^test-first ^base` that are not on the ancestry path. They get two
+  more batched calls. A side-branch commit fails only where a frozen file differs from all of its parents
+  (`diff-tree -c`) and from `test-first`. So a branch that forks before `test-first`, edits a frozen test and
+  restores it before the merge fails. A branch that never touches a frozen test passes.
 - Rust code filters the raw NUL-delimited paths against the frozen set. The set is not passed in argv.
 - A frozen file can become a directory. A child path under it then counts as a change to that frozen file.
 - The gate ignores unrelated paths.
@@ -94,30 +98,27 @@ This rule applies to every step.
 1. The subject can still exist in the head's ancestry. Then its recorded tree and patch id must match.
 2. A subject in the base history fails. Plan approval is the exception.
 3. The subject can be missing or no longer an ancestor. Then the gate searches
-   `rev-list --reverse --topo-order head ^base`. It looks for the first commit with the recorded stable patch id.
-4. The old subject can still resolve. Then the candidate must also match its whitespace-exact
-   `git patch-id --verbatim`.
+   `rev-list --reverse --topo-order head ^base`. It looks for the first commit with the recorded patch id.
 
+- The patch id is whitespace-exact (`git patch-id --verbatim`). So a whitespace-only rewrite does not match, also
+  when the old objects are pruned.
 - Each diff uses the merge base of that commit with the base.
-- The search takes the first candidate that passes both checks.
+- The search takes the first candidate that passes the checks.
 - No recorded patch id, or no match, gives `Wrong subject`.
 - Frozen checks start at the equivalent `test-first` commit.
 - Hand-resolved conflicts are outside this rule.
 
-Known limit: a pruned subject is bound only by the whitespace-insensitive patch id. So the gate accepts a
-whitespace-only rewrite in that case.
-
-Both patch-id modes leave out run data. The exact names, and the symlink and gitlink rules, are in
+The patch id leaves out run data. The exact names, and the symlink and gitlink rules, are in
 [Subject and patch id](../../docs/contract.md#subject-and-patch-id).
 
-`git patch-id --verbatim` requires git 2.39 or later. If it fails, verification fails closed. Upgrade git to 2.39 or
-later, then retry verify.
+`git patch-id --verbatim` requires git 2.39 or later. The gate runs it first for the head. If it fails, verification
+fails closed. Upgrade git to 2.39 or later, then retry verify.
 
 ## The status comment
 
 - The comment carries a hidden marker and the authenticated author.
 - The next run edits the last matching comment.
-- GitHub can deny `/user` with HTTP 403. Then the gate picks a comment in this order:
+- GitHub can deny `/user` to a job or App token with HTTP 403. Then the gate picks a comment in this order:
   1. The last marker comment from exactly `github-actions[bot]`, with type `Bot`.
   2. The last marker comment whose author has type `Bot` and a login that ends in `[bot]`.
 - With a known author, the gate edits the newest matching comment, or creates one when none matches. A failed edit
@@ -125,6 +126,8 @@ later, then retry verify.
 - In the fallback, the gate skips only HTTP 403 and 404 edit errors. It creates a comment only when it cannot edit
   any match.
 - The fallback never edits a human's comment, even when the login looks like a bot's.
+- A rate limit is not a token problem. A 403 or 429 whose JSON `message` names a rate limit is an error, for `/user`
+  and for an edit. The error says to wait for the limit to reset.
 - Every output and comment passes through `Secret::scrub`.
 
 The check status is the verdict, not the comment. Any workflow with the job token can edit the comment.

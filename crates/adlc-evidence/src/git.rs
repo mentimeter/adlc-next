@@ -153,10 +153,19 @@ pub(crate) fn uncached(repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u
                 args.first().copied().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
-            "Fix the git error above, then retry the operation.",
+            failure_next(args, out.status.code()),
         ));
     }
     Ok(out.stdout)
+}
+
+/// Git exits 129 for an unknown option. `patch-id --verbatim` needs git 2.39.
+fn failure_next(args: &[&str], code: Option<i32>) -> &'static str {
+    if args == ["patch-id", "--verbatim"] && code == Some(129) {
+        "Upgrade git to 2.39 or later, then retry the operation."
+    } else {
+        "Fix the git error above, then retry the operation."
+    }
 }
 
 pub(crate) fn text(repo: &Path, args: &[&str], input: &[u8]) -> Result<String, Error> {
@@ -332,7 +341,7 @@ fn untracked_paths(bytes: &[u8], ignored: bool) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-/// Binds the statement to a commit, its tree and the stable merge-base diff.
+/// Binds the statement to a commit, its tree and the whitespace-exact merge-base diff.
 pub fn subject(
     repo: &Path,
     head: &str,
@@ -370,7 +379,8 @@ pub fn subject(
         .transpose()?;
     let patch_id = if let Some((change, base)) = change.zip(resolved_base.as_deref()) {
         let diff = crate::run_data::change_diff(repo, &commit, crate::Change { base, ..change })?;
-        let id = text(repo, &["patch-id", "--stable"], &diff)?;
+        // `--verbatim` keeps whitespace and still ignores line numbers and file order.
+        let id = text(repo, &["patch-id", "--verbatim"], &diff)?;
         id.split_whitespace().next().map(str::to_string)
     } else {
         None
@@ -414,6 +424,24 @@ mod tests {
                 run: "T-synthetic",
             }),
         )
+    }
+
+    #[test]
+    fn old_git_without_verbatim_patch_id_names_the_upgrade() {
+        assert_eq!(
+            failure_next(&["patch-id", "--verbatim"], Some(129)),
+            "Upgrade git to 2.39 or later, then retry the operation."
+        );
+        for (args, code) in [
+            (&["patch-id", "--verbatim"][..], Some(1)),
+            (&["patch-id", "--verbatim"][..], None),
+            (&["diff", "--verbatim"][..], Some(129)),
+        ] {
+            assert_eq!(
+                failure_next(args, code),
+                "Fix the git error above, then retry the operation."
+            );
+        }
     }
 
     #[test]

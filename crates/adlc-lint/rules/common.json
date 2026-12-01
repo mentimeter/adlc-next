@@ -56,6 +56,14 @@
       "files": ["**/.env*.bak", "**/.env*.backup", "**/.env*.old", "**/.env*.orig", "**/.env*.save", "**/.env*.swp", "**/.env*.tmp", "**/.env*.local", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore"]
     },
     {
+      "id": "secret-named-file-maybe",
+      "severity": "advice",
+      "message": "This file name can hold private credentials, but it also holds public defaults and certificates.",
+      "fix": "Check that the file holds only public values; move private keys and secrets out of the change.",
+      "fileName": true,
+      "files": ["**/.env", "**/*.pem"]
+    },
+    {
       "id": "action-not-pinned",
       "severity": "error",
       "message": "A remote action is not pinned to a full commit hash.",

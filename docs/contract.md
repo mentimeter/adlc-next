@@ -109,7 +109,7 @@ The optional `existingWork` object in `adlc.ticket/1` belongs to the core. It ho
 | `base` | The single merge-base `B` |
 | `baseRef` | The ref of `B`: `refs/remotes/origin/HEAD` |
 | `head` | HEAD at start, `H` |
-| `patchId` | The stable patch id of `B..H` |
+| `patchId` | The patch id of `B..H`, as for a statement subject (§9.2) |
 | `commitCount` | The full count of commits |
 | `commits` | Up to 50 `{sha, subject}` entries, oldest first |
 | `owner` | `kind`, `head` and `readAt`, plus the read in §7.2 |
@@ -3309,7 +3309,8 @@ there.
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive, blocked resume or review decision. The request
+setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision or commit with
+git hooks. The request
 does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -3414,6 +3415,26 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
   shown.
 - A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
+
+Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
+
+- `params.command` is the exact commit command that the guard refused. It must be a commit form that `minimal`
+  accepts. Otherwise the request refuses `bad-request`.
+- The run must be open at `minimal`, and git must have at least one hook to run. Otherwise the request refuses
+  `confirmation-step`. The requesting session follows the same rule as for `stop`.
+- The page shows the run, the branch, HEAD, the command, each hook and the reason. A hook is a file in the hooks folder
+  that does not end in `.sample`, or a `hook.<name>.command` entry in git config.
+- The buttons are `Yes, run this commit with its hooks` and `Do not run the hooks`.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
+- The click refuses `confirmation-stale` when the run state, a hook, the branch or HEAD changed after the page was
+  shown. A hook changes when its file content or its config value changes.
+- A confirmed page saves a permission in the run folder and appends
+  `{"op":"confirm","kind":"commit-with-hooks","hooks":…}` to the log. `hooks` is the digest of the hooks, the
+  branch and HEAD shown.
+- The permission is for the requesting session and the exact command, and it is single use. `tool-before` allows
+  that command once while every hook, the branch and HEAD are unchanged. The allow removes the permission and appends
+  `{"event":"commit-with-hooks-used"}` to the log.
+- An unused permission expires after 24 hours. A newer confirmed page replaces it.
 
 #### Away answers
 
@@ -4343,7 +4364,8 @@ A failed away take at an unscheduled turn end with spent nudges opens `handover-
 
 Two failures also refuse the owner's answer, because answering is not safe:
 
-- A step-table binding failure (`table-mismatch`). Answering under another step table is not safe.
+- A step-table binding failure (`table-mismatch`). Answering under another step table is not safe. A run that the
+  core moves to the binary's step table (§13) has no binding failure.
 - An existing-work failure (`check_existing_work`). Answering under a disagreeing existing-work claim is not safe.
 
 Each refusal names one repair step that the owner can take.
@@ -6029,6 +6051,8 @@ The guard reads hooks by these rules:
 - Any entry not ending in `.sample` counts as a hook.
 - The guard refuses config-defined hooks (`hook.<name>.command`), even with the prefix. `core.hooksPath` does not turn
   them off. Ask the owner to commit the change or to remove the `hook.*` entries from git config. Then call done.
+- The owner can let one exact command run its hooks with `confirm` kind `commit-with-hooks` (§7.2). This covers
+  the hooks folder and config-defined hooks.
 - The guard refuses when git names a hooks folder that it cannot list. The exception is a folder that does not exist.
 - No hook can run when the root does not exist. The same holds when git reports `not a git repository` or
   `invalid gitfile format`.
@@ -6977,10 +7001,15 @@ certificate.
 - When the caller supplies an expected head digest, the subject must match it. This includes whether `patchId` is
   present.
 
-`patchId` is git's patch id of the diff between the merge base and the head. So a clean rebase, or a merge of the base
-branch, keeps the certificate valid. Only a hand-resolved conflict needs a review of the difference.
+`patchId` is git's whitespace-exact patch id of the diff between the merge base and the head: `git patch-id
+--verbatim`. It needs git 2.39 or later. Only a hand-resolved conflict needs a review of the difference.
 
-Both patch-id modes leave out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
+- The patch id ignores line numbers and file order. So a clean rebase, or a merge of the base branch, keeps the
+  certificate valid.
+- The patch id keeps every whitespace byte. So a whitespace-only rewrite of the change gets a different patch id.
+- The `patch-id-whitespace.*` vectors pin both rules.
+
+The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json` or
@@ -7550,8 +7579,13 @@ global config reaches the write.
 
 Limits:
 
-- A signed write runs the signing program that config names, also when clone-local config names it. This keeps the
-  owner's per-clone signing setup. A bare program name resolves on the filtered PATH.
+- A build runs project code that can write `.git/config`. So before a signed write, trusted git refuses these keys in
+  clone-local or worktree config, including included config files:
+  - `gpg.program` and `gpg.<format>.program`, when the value is a path.
+  - `gpg.ssh.defaultKeyCommand`, with any value.
+- The error names the key and the next actions of clone-local config: move it to global config, optionally under
+  `[includeIf "gitdir:<clone>/"]`, or remove it with `git config --local --unset-all <key>`.
+- A signing program from global or system config runs. A bare program name in any scope resolves on the filtered PATH.
 - Eval signing pins its own `ssh-keygen` and key, so clone config cannot change the eval signer.
 
 #### Clone-local config
@@ -7729,7 +7763,7 @@ steps:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
-   - Frozen tests were not edited after `test-first` or `base-proof`.
+   - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
@@ -7859,6 +7893,25 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
+#### Frozen files
+
+The frozen files are the files that the latest passing `test-first` or `base-proof` froze (§6). The gate checks every
+commit after the subject commit `F` of that statement, up to the head. These commits do not count: commits that `F`
+contains, and commits that the base contains.
+
+- A commit on the ancestry path from `F` to the head fails when a frozen file in it differs from `F`. So an edit that
+  a later commit restores still fails.
+- A commit on a side branch fails when a frozen file in it differs from `F` and from each of its parents. Such a branch
+  can fork before `F` and merge later. So an edit on that branch fails even when the branch restores the file before
+  the merge.
+- A side-branch commit that does not touch a frozen file passes. A side-branch commit that writes the frozen content
+  passes too.
+- A frozen file that becomes a directory counts as a change to that file.
+
+The pinning tests are `restored_frozen_test_still_fails`,
+`frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
+and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
 #### Re-frozen tests
 
 The gate checks the frozen files of the latest passing `test-first` only. So each passing `test-first` after the first
@@ -7939,8 +7992,7 @@ The gate trusts the signed proof result. It does not execute the tests. It check
 
 Rebase rules:
 
-- A clean rebase can match by patch id.
-- When original objects remain, the whitespace-exact diff must match too.
+- A clean rebase can match by patch id. The patch id is whitespace-exact, also when the original objects are pruned.
 - The rebased proof boundary must hold the sealed ticket, not just an earlier code commit with the same patch id.
 - With pruned original objects, the approved patch id and the current ticket supply that binding.
 
@@ -8332,6 +8384,20 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 - It excludes the lockfile, binary and generated types of the secret rules. It also excludes `.json`.
 - It allows the usual reasoned ignore.
 - It has the limits in §9.2.
+
+#### Secret file names
+
+Two always-on common rules report a changed file by its name alone, at line 1:
+
+| Rule | Severity | Names |
+|---|---|---|
+| `secret-named-file` | error | Names that are never public, such as `.env.local`, `id_rsa`, `*.key` and `*.p12`. |
+| `secret-named-file-maybe` | advice | A bare `.env` and `*.pem`. |
+
+- A bare `.env` can hold only public defaults, and `*.pem` also names public certificates. So the second rule only
+  advises a check of the file.
+- The secret value rules still scan the text of both files and report what they match as errors.
+- The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
 
 #### Rule format
 
@@ -9028,22 +9094,60 @@ config (§7.5). No repository strength or effort override applies to it.
 A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
 build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release build refuses a fixture step table name.
 
-- At `start`, the core writes `step-table.json` to the run's state folder. It holds `name`, the step table name, and
-  `steps`, the step ids in order. An example: `{"name":"builtin","steps":["plan","questions",…]}`.
-- A run stays bound to that step table. The core never moves a run to another step table or another list of steps.
+- At `start`, the core writes `step-table.json` to the run's state folder. It holds three fields:
+  - `name`: the step table name.
+  - `steps`: the step ids in order.
+  - `binds`: for each step id, a text that names the evidence a pass of that step binds.
+- An example: `{"name":"builtin","steps":["plan",…],"binds":{"plan":"ticket.json and spec.md under the plan rules",…}}`.
+- Each binary declares the `binds` texts in [`steps.rs`](../crates/adlc-core/src/steps.rs) (`binds`). A step changes
+  its text when it starts to bind other evidence, or the same evidence with another meaning.
 - Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
-  values. Key order and spaces do not count. Every other difference refuses.
+  values. Key order and spaces do not count.
 
 | `step-table.json` | Result |
 |---|---|
-| The same `name` and `steps` | Accepted |
+| The same `name`, `steps` and `binds` | Accepted |
+| The same `name` and `steps`, and no `binds` | Accepted |
+| The same `name`, other `steps` or `binds`, and the run can move (see below) | Accepted after the move |
 | Missing | `table-unknown` |
 | Unreadable, or not JSON | `state-unreadable` |
-| Another `name`, no `name`, other `steps` or an extra field | `table-mismatch` |
+| Another `name`, no `name`, other `steps` or `binds` that cannot move, or an extra field | `table-mismatch` |
 
-- So a binary whose `builtin` steps differ refuses a run that a binary with other steps started. The next action
-  names the binary with the run's original steps, or a stop and an archive of the run.
-- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases.
+#### Moving a run to a newer step table
+
+A newer binary can carry an open run to its own step table. The core moves a run only when it can prove that each
+passed step keeps its meaning. A passed step is a step of the run before its open step, `open` in `state.json`.
+
+The core moves the run when all of these are true:
+
+- `step-table.json` has exactly `name`, `steps` and `binds`, and `name` is the binary's step table name.
+- `binds` has one text for each saved step id, and no other entry.
+- `state.json` is readable and has `open`.
+- The core can read the run's step ids: `signals.json` for a signal-driven table, else the saved `steps`.
+- Each step that the run passed or has open is in the saved `steps`. The saved `steps`, up to the last of these
+  steps, are the first steps of the binary's step table, in the same order.
+- Each passed step has the same `binds` text in the saved table and in the binary's step table.
+
+So a newer binary may add, remove or change steps after the open step. It may also change what the open step binds.
+
+- To move the run, the core first appends a `step-table-carried` event to the run log. The event holds `ts`, `from`
+  (the saved table) and `to` (the binary's table). Then the core replaces `step-table.json` with the binary's table.
+- If the core cannot write the log or the file, it refuses `table-mismatch` and asks for a writable run folder.
+- A `step-table.json` without `binds` comes from a binary that did not name what its steps bind. The core cannot
+  prove a move for it, so it refuses as before. So a run started by such a binary still refuses after an upgrade that
+  changes its steps. The owner stops and restarts that run once. Runs that later binaries start can move.
+- The log event comes before the file. `step-table.json` is replaced in one rename. So a crash leaves the old table
+  or the new one, never a mix. After a crash between the two writes, the next request moves the run again.
+- Anything that the core cannot read or prove refuses with `table-mismatch`. It never guesses a step's meaning.
+
+When the saved table has the binary's `name` and a step up to the open step changed, the refusal message names those
+steps. A changed step is a passed step with another `binds` text or no place in the binary's table, or a step whose
+place up to the open step differs.
+
+- So a binary whose `builtin` steps differ, and that cannot move the run, refuses it. The next action names the
+  binary with the run's original steps, or a stop and an archive of the run.
+- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
+  is the run's open step; a case without it has no `state.json`.
 
 #### Eval runs and stopped runs
 

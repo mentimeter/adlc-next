@@ -238,6 +238,9 @@ pub(crate) fn check(
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
     let change_context = adlc_evidence::Change { base, run: id };
+    // Patch ids need `git patch-id --verbatim`. Run it once through the gate's
+    // own git runner first, so that an old git names the upgrade as the next step.
+    git::verbatim_patch_id(top, head, change_context)?;
     let waived = waivers(
         top,
         change_context,
@@ -786,15 +789,11 @@ fn matching_subject_with_plan(
         }
         return Ok(Some(subject.into()));
     }
-    // Rebase changes commit and tree ids. When old objects remain, also require
-    // their whitespace-exact diff; a pruned subject has only the signed stable id.
+    // Rebase changes commit and tree ids. The signed patch id is whitespace-exact,
+    // so it binds a rebased subject even after the old objects are pruned.
     let Some(patch_id) = &digest.patch_id else {
         return Ok(None);
     };
-    let verbatim = recorded
-        .as_deref()
-        .map(|subject| git::verbatim_patch_id(top, subject, change))
-        .transpose()?;
     let candidates = git::text(
         top,
         &[
@@ -808,11 +807,6 @@ fn matching_subject_with_plan(
     for candidate in candidates.lines() {
         let actual = adlc_evidence::subject(top, candidate, Some(change))?;
         if actual.patch_id.as_ref() == Some(patch_id) {
-            if let Some(expected) = &verbatim
-                && git::verbatim_patch_id(top, candidate, change)? != *expected
-            {
-                continue;
-            }
             // Run files do not affect patch ids. A rebased proof must still
             // start after its sealed ticket exists, not at an earlier code-only
             // commit with the same patch id.
@@ -1132,7 +1126,7 @@ fn frozen(
     if step == "base-proof" {
         paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
     }
-    for path in git::changed_frozen_paths(top, first, head, &paths)? {
+    for path in git::changed_frozen_paths(top, change.base, first, head, &paths)? {
         findings.push(format!(
             "Changed frozen file {}; restart the run with the updated failing tests.",
             crate::report::name(&secret.scrub(&path))

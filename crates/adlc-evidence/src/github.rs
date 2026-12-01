@@ -55,6 +55,19 @@ fn contains_secret(value: &serde_json::Value, secret: &str) -> bool {
     }
 }
 
+/// The start of the error message for a GitHub rate limit.
+pub const RATE_LIMIT_MESSAGE: &str = "GitHub refused the request for its API rate limit";
+
+/// GitHub answers a primary or secondary rate limit with HTTP 403 or 429 and a
+/// JSON `message` that names the rate limit. A token that lacks access gets a
+/// 403 with another message. Only this classification reads the body.
+fn rate_limited(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value["message"].as_str().map(str::to_ascii_lowercase))
+        .is_some_and(|message| message.contains("rate limit"))
+}
+
 fn invalid(message: &str) -> Error {
     Error::new(
         message,
@@ -159,6 +172,12 @@ impl GitHub {
         if status != expected {
             // Keep only numeric status, never an untrusted body excerpt.
             let status = status.parse::<u16>().unwrap_or_default();
+            if matches!(status, 403 | 429) && rate_limited(body) {
+                return Err(Error::new(
+                    format!("{RATE_LIMIT_MESSAGE} (HTTP {status})."),
+                    "Wait for the GitHub API rate limit to reset, then retry.",
+                ));
+            }
             return Err(invalid(&format!(
                 "GitHub returned HTTP {status}; check access and retry."
             )));
@@ -260,7 +279,26 @@ impl HostVerifier for GitHub {
 
 #[cfg(test)]
 mod tests {
-    use super::contains_secret;
+    use super::{contains_secret, rate_limited};
+
+    #[test]
+    fn only_a_rate_limit_message_is_a_rate_limit() {
+        for body in [
+            r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
+            r#"{"message":"You have exceeded a secondary rate limit. Please wait."}"#,
+        ] {
+            assert!(rate_limited(body), "{body}");
+        }
+        for body in [
+            r#"{"message":"Resource not accessible by integration"}"#,
+            r#"{"message":"Bad credentials"}"#,
+            r#"{"error":"rate limit"}"#,
+            "rate limit",
+            "",
+        ] {
+            assert!(!rate_limited(body), "{body}");
+        }
+    }
 
     #[test]
     fn decoded_json_cannot_hide_the_credential() {

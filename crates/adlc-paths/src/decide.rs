@@ -218,7 +218,15 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 /// Decides one tool call, with the commands listed for this run.
 pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
-    decide_guarded(ctx, listed, tool, args, None, TestConfigRepair::Inactive)
+    decide_guarded(
+        ctx,
+        listed,
+        tool,
+        args,
+        None,
+        TestConfigRepair::Inactive,
+        false,
+    )
 }
 
 pub(crate) fn decide_guarded(
@@ -228,6 +236,7 @@ pub(crate) fn decide_guarded(
     args: &Value,
     number: Option<u64>,
     test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
 ) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
@@ -370,7 +379,7 @@ pub(crate) fn decide_guarded(
         && (!hooks_off || ctx.step == "minimal")
     {
         if ctx.step == "minimal"
-            && let Some(denial) = check_minimal_hooks(ctx, hooks_off)
+            && let Some(denial) = check_minimal_hooks(ctx, hooks_off, hooks_confirmed)
         {
             return denial;
         }
@@ -381,7 +390,9 @@ pub(crate) fn decide_guarded(
         && let Some(plan) = args["command"].as_str().and_then(shell::plain_commit)
         && (!plan.has_hooks_prefix || needs_scoped_commit)
     {
-        if needs_scoped_commit && let Some(denial) = check_minimal_hooks(ctx, plan.hooks_off) {
+        if needs_scoped_commit
+            && let Some(denial) = check_minimal_hooks(ctx, plan.hooks_off, hooks_confirmed)
+        {
             return denial;
         }
         return decide_minimal_commit(ctx, args, &plan);
@@ -1171,7 +1182,11 @@ fn scoped_commit_step(step: &str) -> bool {
     )
 }
 
-fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool) -> Option<Decision> {
+/// `confirmed` means the owner confirmed this exact command with its current hooks.
+fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool, confirmed: bool) -> Option<Decision> {
+    if confirmed {
+        return None;
+    }
     let config_next = "Ask the person to commit this change, or to remove the `hook.*` entries from git config, then call done.";
     match crate::hooks::config_hooks_would_run(&ctx.root) {
         Ok(true) => return Some(deny(
@@ -1191,7 +1206,7 @@ fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool) -> Option<Decision> {
     };
     Some(deny(
         reason,
-        "Run the same command as `git -c core.hooksPath=/dev/null add …` or `git -c core.hooksPath=/dev/null commit -m \"<message>\" …` from the repository root.".into(),
+        "Run the same command as `git -c core.hooksPath=/dev/null add …` or `git -c core.hooksPath=/dev/null commit -m \"<message>\" …` from the repository root. If the hooks must run, ask the owner with the `confirm` action, kind `commit-with-hooks` and this command in `params.command`.".into(),
     ))
 }
 
@@ -1812,6 +1827,12 @@ pub trait RunLookup {
     fn pull_request_number(&self, _run: &str) -> Option<u64> {
         None
     }
+
+    /// The exact command the owner confirmed to run with git hooks in `minimal`,
+    /// while the hooks still match the confirmation.
+    fn confirmed_hook_command(&self, _run: &str, _session: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Reads a caller's whole chain once. Loops and chains deeper than 32 deny.
@@ -1871,7 +1892,20 @@ pub fn decide_for_session(
         } else {
             None
         };
-        let decision = decide_guarded(&context, &listed, tool, args, number, test_config_repair);
+        let hooks_confirmed = shell
+            && context.step == "minimal"
+            && args["command"].as_str().is_some_and(|command| {
+                runs.confirmed_hook_command(&run, session).as_deref() == Some(command)
+            });
+        let decision = decide_guarded(
+            &context,
+            &listed,
+            tool,
+            args,
+            number,
+            test_config_repair,
+            hooks_confirmed,
+        );
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");

@@ -131,7 +131,9 @@ pub fn tool_before_reply(input: &Value) -> Value {
                             None
                         }
                     })
-                    .unwrap_or_else(|| decide_guarded(&step, &[], &tool, &args, None, repair))
+                    .unwrap_or_else(|| {
+                        decide_guarded(&step, &[], &tool, &args, None, repair, false)
+                    })
                     .to_json();
             reply["id"] = id;
             reply

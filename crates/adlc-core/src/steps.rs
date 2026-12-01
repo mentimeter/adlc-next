@@ -232,6 +232,16 @@ impl StepTable {
     }
 
     fn binding(&self) -> Value {
+        let binds: serde_json::Map<String, Value> = self
+            .steps
+            .iter()
+            .filter_map(|step| binds(step.id).map(|text| (step.id.to_owned(), json!(text))))
+            .collect();
+        json!({"name": self.name, "steps": self.ids(), "binds": binds})
+    }
+
+    /// The binding that binaries wrote before steps declared what they bind.
+    fn legacy_binding(&self) -> Value {
         json!({"name": self.name, "steps": self.ids()})
     }
 
@@ -265,9 +275,14 @@ impl StepTable {
             }
             Err(e) => return Err(unreadable(e.to_string())),
         };
-        if saved == self.binding() {
+        if saved == self.binding() || saved == self.legacy_binding() {
             return Ok(());
         }
+        let changed = match self.carry_forward(run_dir, &saved) {
+            Carry::Carried => return self.rebind(run_dir, &saved),
+            Carry::Changed(steps) => steps,
+            Carry::Unproven => Vec::new(),
+        };
         let name = saved["name"].as_str();
         let next = match name {
             Some(name) if !cfg!(feature = "fixture-tables") && is_fixture_table(name) => {
@@ -282,6 +297,14 @@ impl StepTable {
             ),
         };
         let message = match name {
+            Some(name) if name == self.name && !changed.is_empty() => format!(
+                "This run's `{name}` step table differs from the `{name}` step table of this binary. These steps up to the open step changed: {}.",
+                changed
+                    .iter()
+                    .map(|id| format!("`{id}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Some(name) if name == self.name => format!(
                 "This run's `{name}` step table differs from the `{name}` step table of this binary."
             ),
@@ -292,6 +315,107 @@ impl StepTable {
             None => "This run's step-table.json names no known step table.".into(),
         };
         Err(Refusal::new("table-mismatch", message, next))
+    }
+
+    /// Decides whether a run bound to `saved` may move to this table (contract 13).
+    /// Anything the core cannot read or prove is `Unproven`.
+    fn carry_forward(&self, run_dir: &Path, saved: &Value) -> Carry {
+        let Some(saved) = saved.as_object() else {
+            return Carry::Unproven;
+        };
+        if saved.len() != 3 || saved.get("name").and_then(Value::as_str) != Some(self.name) {
+            return Carry::Unproven;
+        }
+        let Some(old) = saved.get("steps").and_then(Value::as_array) else {
+            return Carry::Unproven;
+        };
+        let Some(old) = old
+            .iter()
+            .map(|id| id.as_str().map(str::to_owned))
+            .collect::<Option<Vec<String>>>()
+        else {
+            return Carry::Unproven;
+        };
+        let Some(old_binds) = saved.get("binds").and_then(Value::as_object) else {
+            return Carry::Unproven;
+        };
+        if old_binds.len() != old.len()
+            || old_binds
+                .iter()
+                .any(|(id, text)| !old.contains(id) || !text.is_string())
+        {
+            return Carry::Unproven;
+        }
+        let Some(open) = read_open(run_dir) else {
+            return Carry::Unproven;
+        };
+        let run_ids = match crate::signals::load(run_dir) {
+            Ok(Some(signals)) => signals.derived.steps,
+            Ok(None) if !self.signal_driven() => old.clone(),
+            _ => return Carry::Unproven,
+        };
+        let Some(passed) = run_ids.get(..open) else {
+            return Carry::Unproven;
+        };
+        // The run reaches its open step and every passed step.
+        let mut reach = None;
+        for id in passed.iter().chain(run_ids.get(open)) {
+            let Some(at) = old.iter().position(|old_id| old_id == id) else {
+                return Carry::Unproven;
+            };
+            reach = reach.max(Some(at));
+        }
+        let Some(reach) = reach else {
+            return Carry::Unproven;
+        };
+        let new = self.ids();
+        let mut changed: Vec<String> = Vec::new();
+        let mut note = |id: &str| {
+            if !changed.iter().any(|seen| seen == id) {
+                changed.push(id.to_owned());
+            }
+        };
+        for (at, id) in old[..=reach].iter().enumerate() {
+            if new.get(at) != Some(&id.as_str()) {
+                note(id);
+                if let Some(other) = new.get(at) {
+                    note(other);
+                }
+            }
+        }
+        for id in passed {
+            let kept = old_binds.get(id).and_then(Value::as_str);
+            if self.index_of(id).is_none() || kept.is_none() || kept != binds(id) {
+                note(id);
+            }
+        }
+        if changed.is_empty() {
+            Carry::Carried
+        } else {
+            Carry::Changed(changed)
+        }
+    }
+
+    /// Log the move, then bind the run to this table.
+    fn rebind(&self, run_dir: &Path, saved: &Value) -> Result<(), Refusal> {
+        let event = json!({
+            "ts": crate::engine::now_millis(),
+            "event": "step-table-carried",
+            "from": saved,
+            "to": self.binding(),
+        });
+        crate::state::append_log(run_dir, &event)
+            .and_then(|()| crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding()))
+            .map_err(|error| {
+                Refusal::new(
+                    "table-mismatch",
+                    format!(
+                        "This run can move to the `{}` step table of this binary, but the core could not save the move: {error}.",
+                        self.name
+                    ),
+                    "Make the run folder and its log.jsonl writable, then repeat the request.",
+                )
+            })
     }
 
     pub fn steps(&self) -> &[Step] {
@@ -310,6 +434,47 @@ impl StepTable {
     pub fn ids(&self) -> Vec<&'static str> {
         self.steps.iter().map(|s| s.id).collect()
     }
+}
+
+/// The result of comparing a run's saved step table with this binary's.
+enum Carry {
+    /// Every step up to the open step is the same, with the same meaning.
+    Carried,
+    /// These steps up to the open step changed.
+    Changed(Vec<String>),
+    /// The core cannot prove that the passed steps keep their meaning.
+    Unproven,
+}
+
+/// The run's open step index, from `state.json`.
+fn read_open(run_dir: &Path) -> Option<usize> {
+    let text = std::fs::read_to_string(run_dir.join("state.json")).ok()?;
+    let state: Value = serde_json::from_str(&text).ok()?;
+    usize::try_from(state.get("open")?.as_u64()?).ok()
+}
+
+/// What each step's pass binds. A run carries a passed step to another step table only when
+/// this text is the same in both. Change the text when a step starts to bind other evidence,
+/// or the same evidence with another meaning. A step with no entry is never carried.
+pub(crate) fn binds(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "plan" => "ticket.json and spec.md under the plan rules",
+        "questions" => "the owner's answers, each linked to a spec section or no change",
+        "plan-approval" => "plan-approval statement: ticket, previous statement, approved checks",
+        "base-proof" => "base-proof statement with base-proof.json",
+        "test-first" => "test-first statement: the failing test run and the frozen test files",
+        "build" => "build statement: the test run and every Appendix check",
+        "static-checks" => "static-checks statement: the changed languages' pack checks",
+        "mutation" => "mutation statement: mutants on changed lines and mutation.json",
+        "review" => "review statement: reviewer verdicts and review packets",
+        "second-opinion" => "second-opinion statement: verdicts and its packet",
+        "minimal" => "minimal statement: the committed change with no signal",
+        "pull-request" => "the published pull request for the certified change",
+        "stub-one" => ".adlc/changes/<run>/stub-one.md with text",
+        "stub-two" => ".adlc/changes/<run>/stub-two.md with text",
+        "stub-three" => ".adlc/changes/<run>/stub-three.md with text",
+        _ => return None,
+    })
 }
 
 pub(crate) fn is_fixture_table(name: &str) -> bool {
@@ -360,7 +525,7 @@ pub fn signals_fixture() -> StepTable {
     table.named("signals-fixture")
 }
 
-fn minimal_step() -> Step {
+pub(crate) fn minimal_step() -> Step {
     Step {
         id: "minimal",
         instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
@@ -562,6 +727,38 @@ mod tests {
             refusal.next,
             "Set ADLC_NEXT_STEP_TABLE to `builtin` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
         );
+    }
+
+    #[test]
+    fn every_builtin_step_names_what_it_binds() {
+        for table in [builtin(), stubs()] {
+            let binding = table.binding();
+            for id in table.ids() {
+                assert!(binding["binds"][id].is_string(), "step {id} binds nothing");
+            }
+        }
+    }
+
+    #[test]
+    fn a_carry_that_cannot_be_saved_refuses_and_names_the_repair() {
+        let dir = temp_dir("carry-unsaved");
+        let table = stubs();
+        let binds = table.binding()["binds"].clone();
+        let older = json!({"name": "stubs", "steps": ["stub-one", "stub-two"], "binds": {"stub-one": binds["stub-one"], "stub-two": binds["stub-two"]}});
+        std::fs::write(dir.join("step-table.json"), older.to_string()).unwrap();
+        std::fs::write(dir.join("state.json"), r#"{"open":1}"#).unwrap();
+        std::fs::create_dir(dir.join("log.jsonl")).unwrap();
+        let refusal = table.check_binding(&dir).unwrap_err();
+        assert_eq!(refusal.code, "table-mismatch");
+        assert!(
+            refusal.message.contains("could not save"),
+            "{}",
+            refusal.message
+        );
+        assert!(refusal.next.contains("writable"), "{}", refusal.next);
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("step-table.json")).unwrap()).unwrap();
+        assert_eq!(saved, older);
     }
 
     #[test]
