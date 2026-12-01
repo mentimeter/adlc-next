@@ -587,6 +587,8 @@ enum CodeRunner {
     Expression,
     Php,
     Awk,
+    /// Tcl shells read a script file or standard input; they have no inline flag.
+    Tcl,
 }
 
 const CODE_RUNNERS: &[(&str, CodeRunner)] = &[
@@ -614,6 +616,11 @@ const CODE_RUNNERS: &[(&str, CodeRunner)] = &[
     ("luajit", CodeRunner::Expression),
     ("osascript", CodeRunner::Expression),
     ("php", CodeRunner::Php),
+    ("tclsh", CodeRunner::Tcl),
+    ("wish", CodeRunner::Tcl),
+    ("jimsh", CodeRunner::Tcl),
+    ("julia", CodeRunner::Expression),
+    ("irb", CodeRunner::Expression),
     ("awk", CodeRunner::Awk),
     ("gawk", CodeRunner::Awk),
     ("mawk", CodeRunner::Awk),
@@ -621,24 +628,59 @@ const CODE_RUNNERS: &[(&str, CodeRunner)] = &[
 ];
 
 fn code_runner(name: &str) -> Option<CodeRunner> {
-    if name.starts_with("python") || name.starts_with("pypy") {
-        Some(CodeRunner::Python)
+    if name.starts_with("python") || name.starts_with("pypy") || name == "py" {
+        return Some(CodeRunner::Python);
+    }
+    listed_runner(runner_base(name))
+}
+
+fn listed_runner(name: &str) -> Option<CodeRunner> {
+    CODE_RUNNERS
+        .iter()
+        .find(|(program, _)| *program == name)
+        .map(|(_, kind)| *kind)
+}
+
+/// A runner name without a version suffix: `bash5`, `ruby3.2` and `zsh-5.9`
+/// name `bash`, `ruby` and `zsh`. Other names stay as they are.
+fn runner_base(name: &str) -> &str {
+    if name.starts_with("python") || name.starts_with("pypy") || listed_runner(name).is_some() {
+        return name;
+    }
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if base.len() == name.len() || !name[base.len()..].starts_with(|c: char| c.is_ascii_digit()) {
+        return name;
+    }
+    let base = base.strip_suffix(['-', '_']).unwrap_or(base);
+    if listed_runner(base).is_some() {
+        base
     } else {
-        CODE_RUNNERS
-            .iter()
-            .find(|(program, _)| *program == name)
-            .map(|(_, kind)| *kind)
+        name
     }
 }
 
 /// Inline code words, including code attached to a short flag. The boolean
 /// denotes encoded PowerShell code, whose contents the guard cannot read.
 fn inline_code(name: &str, kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool) {
+    if kind == CodeRunner::Shell {
+        return (shell_code(name, args), false);
+    }
     let mut code = Vec::new();
     let mut i = 0;
     while let Some(word) = args.get(i) {
         let text = word.text.as_str();
         let lower = text.to_ascii_lowercase();
+        // Deno options may stand between `eval` and its code. Every operand
+        // after `eval` is read as code.
+        if kind == CodeRunner::Deno && text == "eval" {
+            code.extend(
+                args[i + 1..]
+                    .iter()
+                    .filter(|word| !word.text.starts_with('-'))
+                    .cloned(),
+            );
+            break;
+        }
         if text == "--" || kind == CodeRunner::Python && text == "-m" {
             break;
         }
@@ -685,7 +727,7 @@ fn inline_code(name: &str, kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool)
             CodeRunner::PowerShell => ["-c", "-command"].contains(&lower.as_str()),
             CodeRunner::Cmd => ["/c", "/k"].contains(&lower.as_str()),
             CodeRunner::JavaScript => ["-e", "--eval", "-p", "--print"].contains(&text),
-            CodeRunner::Deno => text == "eval",
+            CodeRunner::Expression => name == "julia" && ["--eval", "--print"].contains(&text),
             _ => false,
         };
         if next {
@@ -748,15 +790,19 @@ fn inline_code(name: &str, kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool)
             }
             continue;
         }
-        if matches!(kind, CodeRunner::JavaScript | CodeRunner::Shell)
+        if (kind == CodeRunner::JavaScript || name == "julia")
             && let Some((key, value)) = text.split_once('=')
-            && ["--eval", "--print", "--command"].contains(&key)
+            && ["--eval", "--print"].contains(&key)
         {
             code.push(Word {
                 text: value.into(),
                 ..word.clone()
             });
-            break;
+            if kind != CodeRunner::Expression {
+                break;
+            }
+            i += 1;
+            continue;
         }
         if kind == CodeRunner::Awk {
             if ["-f", "--file"].contains(&text)
@@ -774,12 +820,92 @@ fn inline_code(name: &str, kind: CodeRunner, args: &[Word]) -> (Vec<Word>, bool)
                 break;
             }
         }
-        if kind == CodeRunner::Deno {
+        if kind == CodeRunner::Deno && !text.starts_with('-') {
             break;
         }
         i += 1;
     }
     (code, false)
+}
+
+/// Code that a shell runs from its arguments.
+///
+/// A POSIX shell's `-c` is a flag: the code is the first operand after all
+/// options, so `bash -c -e CODE` and `bash -co pipefail CODE` run `CODE`. The csh
+/// family reads the word right after `-c`. Both words are read. Fish `-c`, `-C`,
+/// `--command` and `--init-command` take their code as a value.
+fn shell_code(name: &str, args: &[Word]) -> Vec<Word> {
+    let fish = name.starts_with("fish");
+    let valued = runner_valued_options(name, CodeRunner::Shell);
+    let mut code = Vec::new();
+    let mut command = false;
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        if text == "--" || text == "-" {
+            if command && let Some(value) = args.get(i + 1) {
+                code.push(value.clone());
+            }
+            break;
+        }
+        if !text.starts_with(['-', '+']) {
+            if command {
+                code.push(word.clone());
+            }
+            break;
+        }
+        if text.starts_with("--") {
+            let (key, value) = text
+                .split_once('=')
+                .map_or((text, None), |(key, value)| (key, Some(value)));
+            if key == "--command" || fish && key == "--init-command" {
+                match value {
+                    Some(value) => code.push(Word {
+                        text: value.into(),
+                        ..word.clone()
+                    }),
+                    None => {
+                        code.extend(args.get(i + 1).cloned());
+                        i += 1;
+                    }
+                }
+            } else if value.is_none() && valued.contains(&key) {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let mut used = 1;
+        for (at, letter) in text.char_indices().skip(1) {
+            let tail = &text[at + letter.len_utf8()..];
+            if fish && matches!(letter, 'c' | 'C') {
+                if tail.is_empty() {
+                    code.extend(args.get(i + used).cloned());
+                    used += 1;
+                } else {
+                    code.push(Word {
+                        text: tail.into(),
+                        ..word.clone()
+                    });
+                }
+                break;
+            }
+            if letter == 'c' && text.starts_with('-') {
+                command = true;
+                code.extend(args.get(i + used).cloned());
+            } else if valued
+                .iter()
+                .any(|option| option.len() == 2 && option.ends_with(letter))
+            {
+                if tail.is_empty() {
+                    used += 1;
+                }
+                break;
+            }
+        }
+        i += used;
+    }
+    code
 }
 
 fn runner_valued_options(name: &str, kind: CodeRunner) -> &'static [&'static str] {
@@ -798,7 +924,21 @@ fn runner_valued_options(name: &str, kind: CodeRunner) -> &'static [&'static str
         ],
         CodeRunner::Expression => match name {
             "lua" | "luajit" => &["-I", "-l"],
-            "ruby" => &["-I", "-r"],
+            "ruby" | "irb" => &["-I", "-r"],
+            "julia" => &[
+                "-t",
+                "--threads",
+                "-p",
+                "--procs",
+                "-L",
+                "--load",
+                "-J",
+                "--sysimage",
+                "-C",
+                "--cpu-target",
+                "-H",
+                "--home",
+            ],
             "perl" => &["-I"],
             _ => &[],
         },
@@ -1222,6 +1362,45 @@ fn signing_writes(commands: &[Command]) -> std::collections::BTreeSet<String> {
     writes
 }
 
+/// A runner that reads its code from a literal script file, not from stdin.
+/// Its stdin, such as a heredoc, is then data for the script. Interactive
+/// options make a runner read more code from stdin after the script.
+fn script_file_runner(name: &str, kind: CodeRunner, args: &[Word]) -> bool {
+    if kind == CodeRunner::Cmd || stdin_code(name, kind, args) {
+        return false;
+    }
+    let Some(script) = script_operand(name, Some(kind), args) else {
+        return false;
+    };
+    if [
+        "-",
+        "/dev/stdin",
+        "/dev/fd/0",
+        "/proc/self/fd/0",
+        PROCESS_PATH,
+    ]
+    .contains(&script)
+    {
+        return false;
+    }
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        if text == "--" || !text.starts_with(['-', '+']) {
+            break;
+        }
+        let short = text.starts_with('-') && !text.starts_with("--");
+        if text == "--interactive"
+            || short && text.contains('i')
+            || kind == CodeRunner::Php && short && text.contains('a')
+        {
+            return false;
+        }
+        i += runner_option_span(name, kind, text);
+    }
+    true
+}
+
 fn script_operand<'a>(name: &str, kind: Option<CodeRunner>, args: &'a [Word]) -> Option<&'a str> {
     let mut i = 0;
     while let Some(word) = args.get(i) {
@@ -1276,12 +1455,7 @@ impl SigningFacts {
 fn signing_prefix_len(words: &[Word]) -> usize {
     match words.first().and_then(program_key).as_deref() {
         Some("builtin") => return 1,
-        Some("time") => {
-            return 1 + words[1..]
-                .iter()
-                .take_while(|word| ["-p", "--"].contains(&word.text.as_str()))
-                .count();
-        }
+        Some("time") => return time_prefix_len(words),
         _ => {}
     }
     if words
@@ -1296,12 +1470,7 @@ fn signing_prefix_len(words: &[Word]) -> usize {
         .and_then(program_key)
         .as_deref()
     {
-        Some("time") => {
-            1 + words[1..]
-                .iter()
-                .take_while(|word| ["-p", "--"].contains(&word.text.as_str()))
-                .count()
-        }
+        Some("time") => time_prefix_len(words),
         Some("coproc") => {
             if words
                 .get(2)
@@ -1320,6 +1489,32 @@ fn signing_prefix_len(words: &[Word]) -> usize {
         Some("function") => words.len().min(2),
         _ => 0,
     }
+}
+
+/// The words of `time` and its options before the timed program. External
+/// `time` takes `-o`/`--output` and `-f`/`--format` values; every other word
+/// that starts with `-` is read as an option.
+fn time_prefix_len(words: &[Word]) -> usize {
+    let mut i = 1;
+    while let Some(word) = words.get(i) {
+        let text = word.text.as_str();
+        if !text.starts_with('-') || text == "-" {
+            break;
+        }
+        i += 1;
+        if text == "--" {
+            break;
+        }
+        if matches!(text, "--output" | "--format") {
+            i += 1;
+        } else if !text.starts_with("--")
+            && let Some(at) = text.find(['o', 'f'])
+            && at + 1 == text.len()
+        {
+            i += 1;
+        }
+    }
+    i.min(words.len())
 }
 
 #[derive(Default)]
@@ -1532,6 +1727,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             };
         }
         if let Some(kind) = code_runner(&name) {
+            let name = runner_base(&name).to_string();
             let (code, encoded) = inline_code(&name, kind, args);
             if script_operand(&name, Some(kind), args) == Some(PROCESS_PATH)
                 || redirects.iter().any(|(redirect, word)| {
@@ -1571,9 +1767,12 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 .iter()
                 .filter(|(kind, _)| *kind == Redirect::Read)
                 .any(|(_, word)| {
+                    // A heredoc is data for a runner that reads its code from
+                    // a script file. Any other runner may read it as code.
                     if word.text == HEREDOC_WORD {
-                        state.hidden_code = true;
-                        return true;
+                        let data = code.is_empty() && script_file_runner(&name, kind, args);
+                        state.hidden_code |= !data;
+                        return !data;
                     }
                     if word.literal().is_err() {
                         facts.markers || facts.names.used_by(word)
@@ -1676,7 +1875,38 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         .join(" "),
                 ) || facts.markers && args.iter().any(|word| word.literal().is_err())
             }
-            "git" => facts.names.git_config() || signing_git(args) || program_config(args, state),
+            "git" => {
+                facts.names.git_config()
+                    || signing_git(args)
+                    || program_config(args, state)
+                    || git_rebase_exec(args)
+                        .iter()
+                        .any(|word| code_word(word, depth, state, facts, piped))
+            }
+            // Ssh runs its command words through a shell on the host, which may
+            // be this machine. Command options run local or remote shell code.
+            "ssh" => {
+                let (codes, command) = ssh_codes(args);
+                if codes
+                    .iter()
+                    .any(|word| code_word(word, depth, state, facts, piped))
+                {
+                    return true;
+                }
+                match joined_word(command) {
+                    Some(line) => code_word(&line, depth, state, facts, piped),
+                    // Without a command, the remote shell reads stdin as code.
+                    None => {
+                        let stdin =
+                            piped || redirects.iter().any(|(kind, _)| *kind == Redirect::Read);
+                        state.hidden_code |= stdin;
+                        stdin
+                    }
+                }
+            }
+            "su" => su_codes(args)
+                .iter()
+                .any(|word| code_word(word, depth, state, facts, piped)),
             "busybox" => program(args, depth + 1, state, facts, piped, redirects),
             "." | "source" => {
                 let hidden = script_operand(&name, None, args) == Some(PROCESS_PATH)
@@ -2000,6 +2230,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 facts.names.git_config()
                     || signing_git(&git_args)
                     || program_config(&git_args, state)
+                    || git_rebase_exec(&git_args)
+                        .iter()
+                        .any(|word| code_word(word, depth, state, facts, piped))
             }
             _ => false,
         }
@@ -2238,6 +2471,198 @@ fn signing_git(args: &[Word]) -> bool {
                     .any(|word| word.text.to_ascii_lowercase().contains("refs/adlc"))
         }
     }
+}
+
+/// Global git options that take the next word as their value.
+const GIT_VALUED_GLOBALS: &[&str] = &[
+    "-c",
+    "-C",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+];
+
+/// The shell commands that `git rebase -x`/`--exec` runs after each commit.
+fn git_rebase_exec(args: &[Word]) -> Vec<Word> {
+    let mut i = 0;
+    while args.get(i).is_some_and(|word| word.text.starts_with('-')) {
+        let valued = GIT_VALUED_GLOBALS.contains(&args[i].text.as_str());
+        i += 1 + usize::from(valued);
+    }
+    if args
+        .get(i)
+        .is_none_or(|word| !word.text.eq_ignore_ascii_case("rebase"))
+    {
+        return Vec::new();
+    }
+    let mut code = Vec::new();
+    let mut at = i + 1;
+    while let Some(word) = args.get(at) {
+        let text = word.text.as_str();
+        at += 1;
+        if text == "--" {
+            break;
+        }
+        if let Some(value) = text.strip_prefix("--exec=") {
+            code.push(Word {
+                text: value.into(),
+                ..word.clone()
+            });
+        } else if text == "--exec" {
+            code.extend(args.get(at).cloned());
+            at += 1;
+        } else if !text.starts_with("--")
+            && text.starts_with('-')
+            && let Some(x) = text.find('x')
+        {
+            let tail = &text[x + 1..];
+            if tail.is_empty() {
+                code.extend(args.get(at).cloned());
+                at += 1;
+            } else {
+                code.push(Word {
+                    text: tail.into(),
+                    ..word.clone()
+                });
+            }
+        }
+    }
+    code
+}
+
+/// Words joined into one command line, as a program that runs its operands
+/// through a shell sees them. `None` when there are no words.
+fn joined_word(words: &[Word]) -> Option<Word> {
+    let first = words.first()?;
+    Some(Word {
+        text: words
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        dollar: words.iter().any(|word| word.dollar),
+        glob: words.iter().any(|word| word.glob),
+        tilde: words.iter().any(|word| word.tilde),
+        ..first.clone()
+    })
+}
+
+/// Ssh option values that may hold shell code, and the remote command words.
+/// OpenSSH reads options before and after the host operand. Every `-o` value
+/// is read as code, which covers `RemoteCommand`, `LocalCommand`,
+/// `ProxyCommand` and `KnownHostsCommand`.
+fn ssh_codes(args: &[Word]) -> (Vec<Word>, &[Word]) {
+    const VALUED: &str = "BbcDEeFIiJLlmOoPpQRSWw";
+    let mut codes = Vec::new();
+    let mut host = false;
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        if text == "--" {
+            i += 1;
+            if !host && args.get(i).is_some() {
+                i += 1;
+            }
+            break;
+        }
+        if !text.starts_with('-') || text == "-" {
+            if host {
+                break;
+            }
+            host = true;
+            i += 1;
+            continue;
+        }
+        i += 1;
+        for (at, letter) in text.char_indices().skip(1) {
+            if VALUED.contains(letter) {
+                let tail = &text[at + letter.len_utf8()..];
+                let value = if tail.is_empty() {
+                    i += 1;
+                    args.get(i - 1).cloned()
+                } else {
+                    Some(Word {
+                        text: tail.into(),
+                        ..word.clone()
+                    })
+                };
+                if letter == 'o'
+                    && let Some(value) = value
+                {
+                    let setting = value.text.trim_start();
+                    let at = setting
+                        .find(|c: char| c == '=' || c.is_whitespace())
+                        .unwrap_or(setting.len());
+                    codes.push(Word {
+                        text: setting[at..]
+                            .trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+                            .into(),
+                        ..value
+                    });
+                }
+                break;
+            }
+        }
+    }
+    (codes, args.get(i..).unwrap_or_default())
+}
+
+/// The shell code that `su` runs: the `-c`, `--command` and `--session-command`
+/// values anywhere on the line, since su reads options after the user too.
+fn su_codes(args: &[Word]) -> Vec<Word> {
+    const VALUED: &str = "cgGsw";
+    let mut code = Vec::new();
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let text = word.text.as_str();
+        i += 1;
+        if text.starts_with("--") {
+            let (key, value) = text
+                .split_once('=')
+                .map_or((text, None), |(key, value)| (key, Some(value)));
+            let command = matches!(key, "--command" | "--session-command");
+            let valued = command
+                || matches!(
+                    key,
+                    "--group" | "--supp-group" | "--shell" | "--whitelist-environment"
+                );
+            let value = match value {
+                Some(value) => Some(Word {
+                    text: value.into(),
+                    ..word.clone()
+                }),
+                None if valued => {
+                    i += 1;
+                    args.get(i - 1).cloned()
+                }
+                None => None,
+            };
+            if command {
+                code.extend(value);
+            }
+        } else if text.starts_with('-') {
+            for (at, letter) in text.char_indices().skip(1) {
+                if VALUED.contains(letter) {
+                    let tail = &text[at + letter.len_utf8()..];
+                    let value = if tail.is_empty() {
+                        i += 1;
+                        args.get(i - 1).cloned()
+                    } else {
+                        Some(Word {
+                            text: tail.into(),
+                            ..word.clone()
+                        })
+                    };
+                    if letter == 'c' {
+                        code.extend(value);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    code
 }
 
 /// Records an agent `git config` write that can name a program, then reports it.
