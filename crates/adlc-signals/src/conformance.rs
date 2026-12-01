@@ -62,7 +62,7 @@ pub fn rules_reply(v: &Value) -> Value {
             .collect(),
     };
     let request = v["request"].as_str().unwrap_or("");
-    let outcome = match v["phase"].as_str() {
+    let mut outcome = match v["phase"].as_str() {
         Some("request") => request_rules(request, &repo),
         Some("plan") => RuleOutcome {
             raised: plan_rules(
@@ -129,6 +129,9 @@ pub fn rules_reply(v: &Value) -> Value {
             return json!({"id":v["id"],"signals":[],"judgeAsked":[],"error":"config-invalid"});
         }
     };
+    if v["judgeRoute"] == "none" {
+        without_judge(request, &mut outcome);
+    }
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
     let from = if v["phase"] == "request" {
@@ -136,6 +139,15 @@ pub fn rules_reply(v: &Value) -> Value {
     } else {
         Source::Diff
     };
+    if v["judgeRoute"] == "none" {
+        signals.merge(judge::decide(
+            &outcome.undecided,
+            from,
+            Err(ProviderError::NoKey),
+        ));
+        signals.merge_chain(strings(&v["chainSignals"]));
+        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+    }
     if v["judgeRoute"] == "harness" {
         signals.merge(judge::checked(
             &outcome.undecided,

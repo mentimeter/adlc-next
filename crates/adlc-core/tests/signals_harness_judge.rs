@@ -458,3 +458,49 @@ fn without_the_capability_the_reason_names_a_missing_judge() {
     assert!(unclear.contains("judge not configured"), "{unclear}");
     assert!(signals.get("startJudge").is_none(), "{signals}");
 }
+
+const DONE_WHEN: &str =
+    "Edit README.md\n\n## Done when\n- [ ] README.md names the install command.";
+
+#[test]
+fn without_any_judge_a_done_when_list_leaves_out_unclear_request() {
+    if signing_fixture::isolated("without_any_judge_a_done_when_list_leaves_out_unclear_request") {
+        return;
+    }
+    let repo = support::scratch_repo("harness-judge-done-when-off");
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let started = start(
+        &mut serve,
+        DONE_WHEN,
+        json!({"capabilities": {"judgeDispatch": false}}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    assert_eq!(reason(&signals, "unclear-request"), None, "{signals}");
+    let behavior = reason(&signals, "behavior-change").expect("behavior-change stays");
+    assert!(behavior.contains("judge not configured"), "{behavior}");
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn a_harness_judge_still_decides_unclear_request_for_a_done_when_list() {
+    if signing_fixture::isolated(
+        "a_harness_judge_still_decides_unclear_request_for_a_done_when_list",
+    ) {
+        return;
+    }
+    let repo = support::scratch_repo("harness-judge-done-when-on");
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let refused = start(&mut serve, DONE_WHEN, json!({}));
+    let (path, id) = packet(&refused);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("unclear-request"), "{text}");
+    let reply = verdicts(&[("behavior-change", "none"), ("unclear-request", "none")]);
+    let started = start(&mut serve, DONE_WHEN, json!({"judgeReplies": {id: reply}}));
+    assert_eq!(started["ok"], true, "{started}");
+    let signals = signals(&repo, started["run"].as_str().unwrap());
+    let unclear = reason(&signals, "unclear-request").expect("unclear-request stays");
+    assert!(unclear.contains("cannot leave out"), "{unclear}");
+}

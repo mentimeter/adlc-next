@@ -689,6 +689,27 @@ A signal reason names the cause when no judge answered:
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
+#### A Done-when list without a judge
+
+When no judge exists, a request with an explicit Done-when list does not get `unclear-request` from the request
+judgment. "No judge" means no provider route and no harness judge: the first row of the table above. The list names
+the outcome, so the conservative fallback has nothing to add.
+
+The request text holds a Done-when list when both of these are true:
+
+- A line reads only `Done when`, in any letter case. Leading `#` marks, `*` and `_` marks, a colon and spaces around
+  the words do not count. Examples: `## Done when`, `**Done when:**` and `Done when:`.
+- The next line that is not blank is a list item with text. The item starts with `-`, `*`, `+`, `N.` or `N)` and a
+  space. A task box `[ ]`, `[x]` or `[X]` after the marker is allowed, but text must follow it.
+
+Limits of this rule:
+
+- It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
+- A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
+- The planner can still raise `unclear-request` with open questions or its own hint.
+
+The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
+
 #### `existing-work`
 
 For existing work, the core computes diff signals at start from `B..H`. It adds `existing-work` from `branch`, with or
@@ -5307,6 +5328,7 @@ does not repeat an owner moment that it already settled.
 #### Signals without a judge key
 
 An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
+A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge").
 These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
 and compare them only with runs that used the same judge route.
 
