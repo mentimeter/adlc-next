@@ -242,6 +242,50 @@ fn a_piped_check_is_refused_at_plan_not_build() {
 
 #[cfg(unix)]
 #[test]
+fn build_refuses_a_check_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-frozen-check", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/frozen-check-runs\n",
+        0o755,
+    );
+    s.spec("./record", "git --version");
+    let spec_path = s.top.join(format!(".adlc/changes/{}/spec.md", s.run));
+    let approved = adlc_ticket::spec::parse(&std::fs::read_to_string(&spec_path).unwrap()).unwrap();
+    let covered = adlc_ticket::approval::covered(&approved, &[]);
+    adlc_ticket::approval::record_checks(&s.state(), &covered, &approved).unwrap();
+    s.spec("./record", "git --help");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "Check 2 changed after the owner approved the plan. The approved check is `git --version`."
+        ),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("Restore Check 2: `git --version` under ### Checks in the Appendix"),
+        "{reply}"
+    );
+    assert!(
+        !s.top.join(".git/frozen-check-runs").exists(),
+        "no check may run"
+    );
+
+    s.spec("./record", "git --version");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/frozen-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn test_first_takes_no_machine_lock() {
     use adlc_conformance::core::Serve;
     use std::{path::Path, time::Duration};

@@ -363,7 +363,7 @@ Rules for the approval:
 - After such an edit, the next approval request shows only what changed.
 - The request ends by saying that the Appendix is not covered.
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
-- The approval does not cover the checks. Not built yet: a rule on whether the checks freeze at approval.
+- The approval digest does not cover the checks. The checks freeze at approval instead.
 
 For existing work, the approval also covers:
 
@@ -386,6 +386,19 @@ The approval prompt for existing work also shows the base, head, commit count, o
 - The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
 - Not built yet: binding these fields to the approval.
+
+#### Checks freeze at approval
+
+- Each approval saves the Appendix checks in `approved-checks.json` in the run's state folder (§13). A new approval
+  replaces the file.
+- `build` compares the current checks with the saved checks before it runs any command.
+- A check that changed, was added or was removed since approval stops `build`. No check runs. The next action names
+  the approved check to restore.
+- When the run folder has no `approved-checks.json`, `build` compares nothing.
+- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
+  [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) and
+  `build_refuses_a_check_changed_after_approval_contract` in
+  [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
 
 #### Changed tests
 
@@ -8320,6 +8333,9 @@ the last core-owned `runFields`.
 - Before the boundary, an authorized planning step may initialize a seal.
 - Before the boundary, a non-planning step with an unsealed ticket must first finish planning and approval.
 - After the boundary, no core write and no planner write may re-seal the ticket.
+
+`approved-checks.json` (`adlc.approved-checks/1`) holds the Appendix checks that the last approval saw: `digest` and
+`checks`, a list of `{number, command}`. `build` compares the spec's checks with it (§4).
 
 `current-approval.json` records the approval request and its phase.
 

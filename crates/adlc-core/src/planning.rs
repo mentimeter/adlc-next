@@ -613,6 +613,23 @@ pub fn plan_title(top: &std::path::Path, run: &str) -> Option<String> {
     plan.ticket["title"].as_str().map(str::to_string)
 }
 
+/// Freezes the Appendix checks this approval sees, so `build` runs only those.
+pub(crate) fn record_approved_checks(
+    top: &std::path::Path,
+    run: &str,
+    dir: &std::path::Path,
+    covered: &adlc_ticket::approval::Covered,
+) -> Result<(), crate::refusal::Refusal> {
+    let plan = checked_plan(top, run)?;
+    adlc_ticket::approval::record_checks(dir, covered, &plan.spec).map_err(|_| {
+        crate::refusal::Refusal::new(
+            "state-io",
+            "Cannot save the checks that the approval covers.",
+            "Make the run folder writable, then call next.",
+        )
+    })
+}
+
 pub fn approval_statement(
     top: &std::path::Path,
     run: &str,

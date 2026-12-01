@@ -996,6 +996,11 @@ fn build_checked<'a>(
         )
     })?;
     let spec = spec::parse(&text).map_err(|issues| problems(issues).with_cause("spec-invalid"))?;
+    // The owner approved these checks. Run none when one changed since.
+    let unapproved = adlc_ticket::approval::changed_checks(ctx.run_dir, &spec);
+    if !unapproved.is_empty() {
+        return Err(problems(unapproved).with_cause("spec-invalid"));
+    }
     let issues = spec.check(&Lookup::from_env(ctx.top));
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
