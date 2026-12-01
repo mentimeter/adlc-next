@@ -349,7 +349,7 @@ pub fn judge_wall_limit(cfg: &crate::ModelsConfig) -> std::time::Duration {
     }
 }
 
-/// Candidate models after the selected model, in strength order.
+/// Candidate models after the selected model, in strength order, or the role's named fallback.
 pub fn fallback_candidates(
     cfg: &crate::ModelsConfig,
     resolution: &Resolution,
@@ -359,6 +359,21 @@ pub fn fallback_candidates(
     let Some(strength) = resolution.strength else {
         return vec![];
     };
+    match &resolution.fallback {
+        crate::config::RoleFallback::Off => return vec![],
+        crate::config::RoleFallback::Model(model) => {
+            let mut candidate = resolution.clone();
+            candidate.model = model.clone();
+            candidate.family = cfg.family(model);
+            let builder_family_kept = matches!(resolution.role, crate::Role::SecondOpinion)
+                && Some(candidate.family.as_str()) == builder_family;
+            if model == &resolution.model || builder_family_kept {
+                return vec![];
+            }
+            return vec![candidate];
+        }
+        crate::config::RoleFallback::Strength => {}
+    }
     let models = &cfg.strengths[&strength];
     let Some(start) = models.iter().position(|model| model == &resolution.model) else {
         return vec![];
@@ -381,6 +396,29 @@ pub fn fallback_candidates(
         candidates.sort_by_key(|candidate| Some(candidate.family.as_str()) == builder_family);
     }
     candidates
+}
+
+/// The step budget of one `review` or `second-opinion` step: one frontier call wall limit.
+/// Every provider call of the step, fallback calls included, ends within it.
+pub fn review_step_budget() -> std::time::Duration {
+    crate::GatewayProvider::call_wall_limit(crate::Strength::Frontier)
+}
+
+/// Whether the time left in the step budget holds one more full call of `next`.
+/// The core makes a fallback call only when this holds.
+pub fn fits_another_call(left: std::time::Duration, next: &Resolution) -> bool {
+    left >= next.timeout
+}
+
+/// Whether a failed call may fall back. A timeout may fall back only within a step budget,
+/// and never for the judge, which keeps its own rule.
+fn may_fall_back(error: &ProviderError, role: &crate::Role, budget: bool) -> bool {
+    match error {
+        ProviderError::Http { status, .. } => matches!(status, 400 | 404 | 408 | 429 | 500..=599),
+        ProviderError::Transport { .. } | ProviderError::BadReply { .. } => true,
+        ProviderError::Timeout { .. } => budget && !matches!(role, crate::Role::Judge),
+        _ => false,
+    }
 }
 
 pub struct FallbackCall<'a> {
@@ -555,7 +593,7 @@ pub fn call_with_fallback(
     let mut candidates = candidates
         .into_iter()
         .filter(|candidate| usable_candidate(provider, &candidate.model, deadline));
-    let first = call_role_with_deadline(
+    let mut reply = call_role_with_deadline(
         provider,
         &selected,
         call.step,
@@ -564,43 +602,42 @@ pub fn call_with_fallback(
         call.spend,
         deadline,
     );
-    let retry = match &first {
-        Err(ProviderError::Http { status, .. }) => {
-            matches!(status, 400 | 404 | 408 | 429 | 500..=599)
-        }
-        Err(ProviderError::Transport { .. } | ProviderError::BadReply { .. }) => true,
-        _ => false,
-    };
-    if retry
+    // Without a step budget, or for the judge, at most one fallback call follows.
+    let walks = deadline.is_some() && !matches!(resolution.role, crate::Role::Judge);
+    let mut fallbacks = 0;
+    while let Err(error) = &reply
+        && may_fall_back(error, &resolution.role, deadline.is_some())
+        && (walks || fallbacks == 0)
         && let Some(next) = candidates.next()
         && deadline.is_none_or(|deadline| {
-            deadline.saturating_duration_since(std::time::Instant::now()) >= next.timeout
+            fits_another_call(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                &next,
+            )
         })
     {
-        let reason = first.as_ref().unwrap_err().to_string();
+        let reason = error.to_string();
         if let Err(error) = record_fallback(provider, call.log, &selected, &next, &reason) {
             return FallbackAnswer {
                 resolution: selected,
                 reply: Err(error),
             };
         }
-        let reply = call_role_with_deadline(
+        fallbacks += 1;
+        reply = call_role_with_deadline(
             provider,
             &next,
             call.step,
             call.packet,
-            call.schema,
+            call.schema.clone(),
             call.spend,
             deadline,
         );
-        return FallbackAnswer {
-            resolution: next,
-            reply,
-        };
+        selected = next;
     }
     FallbackAnswer {
         resolution: selected,
-        reply: first,
+        reply,
     }
 }
 

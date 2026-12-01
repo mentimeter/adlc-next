@@ -269,6 +269,7 @@ fn run_with_env_inner(
     remove_env: &[&str],
     wrap_cargo: bool,
 ) -> Result<(Ran, Option<String>), PackError> {
+    gate()?;
     let mut started = false;
     let result = execute(
         top,
@@ -291,6 +292,69 @@ fn run_with_env_inner(
         }
     }
     result
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Gate {
+    Open,
+    Closed,
+    Tripped,
+}
+
+thread_local! {
+    static GATE: std::cell::Cell<Gate> = const { std::cell::Cell::new(Gate::Open) };
+}
+
+/// Runs `f` with command starts closed on this thread. A command that would
+/// start fails instead, without a trace entry. Returns whether one tried.
+/// The core uses this while another run holds the machine-wide lock: a check
+/// that runs no command then never waits for the lock.
+pub fn with_commands_closed<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    struct Restore(Gate);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            GATE.with(|gate| gate.set(self.0));
+        }
+    }
+    let restore = Restore(GATE.with(|gate| gate.replace(Gate::Closed)));
+    let out = f();
+    let tripped = GATE.with(|gate| gate.get()) == Gate::Tripped;
+    drop(restore);
+    (out, tripped)
+}
+
+fn gate() -> Result<(), PackError> {
+    GATE.with(|gate| {
+        if gate.get() == Gate::Open {
+            return Ok(());
+        }
+        gate.set(Gate::Tripped);
+        Err(PackError::new(
+            "Another run holds the machine-wide lock, so the command did not start.",
+            "Call done again after the other run's step ends.",
+        ))
+    })
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    #[test]
+    fn closed_commands_do_not_start_and_report_the_try() {
+        let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
+        let marker = top.join("marker");
+        let command = format!("git init --quiet {}", marker.display());
+        let (result, tripped) =
+            with_commands_closed(|| run(&top, &command, &Limits::default()).map(|_| ()));
+        assert!(tripped);
+        assert!(result.unwrap_err().message.contains("machine-wide lock"));
+        assert!(!marker.exists(), "the closed command started");
+        let ((), tripped) = with_commands_closed(|| ());
+        assert!(!tripped);
+        // The gate opens again after the closure.
+        run(&top, "git --version", &Limits::default()).unwrap();
+    }
 }
 
 struct ProcessEnv<'a, 'b> {

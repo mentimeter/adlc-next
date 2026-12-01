@@ -135,7 +135,20 @@ fn slow_first_review_failure_leaves_no_time_for_another_call() {
             json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
         ),
     );
-    let result = run(&stub, &config(false), &repo);
+    // The step budget ends 10 s from now: after a 6 s failure, less than a mid call limit is left.
+    let key = ["synthetic", "value"].join("-");
+    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url())
+        .unwrap()
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let result = run_reviewers(
+        &provider,
+        &config(false),
+        &packet(),
+        &["correctness".into()],
+        &repo.dir,
+    )
+    .unwrap()
+    .remove(0);
     assert!(matches!(result.status, Status::Failed));
     assert_eq!(models(&stub), ["globex/one"]);
 }
@@ -215,8 +228,9 @@ fn fallback_log_scrubs_other_secret_forms() {
     assert!(!log.contains(&secret), "{log}");
 }
 
+/// A failed fallback call walks on to the next candidate while the step budget holds a call.
 #[test]
-fn reviewer_retries_server_error_once() {
+fn reviewer_walks_on_after_a_failed_fallback() {
     let repo = Repo::default();
     let stub = Stub::with_catalogue(
         vec![
@@ -230,9 +244,12 @@ fn reviewer_retries_server_error_once() {
         ),
     );
     let result = run(&stub, &config(false), &repo);
-    assert!(matches!(result.status, Status::Failed));
-    assert_eq!(models(&stub), ["globex/one", "globex/two"]);
-    assert!(result.error.unwrap().contains("still unavailable"));
+    assert!(matches!(result.status, Status::Passed));
+    assert_eq!(models(&stub), ["globex/one", "globex/two", "acme/second"]);
+    assert_eq!(result.model, "acme/second");
+    let log = std::fs::read_to_string(repo.dir.join("log.jsonl")).unwrap();
+    assert_eq!(log.matches("model-fallback").count(), 2, "{log}");
+    assert!(log.contains("still unavailable"), "{log}");
 }
 
 fn models(stub: &Stub) -> Vec<String> {

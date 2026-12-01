@@ -31,6 +31,19 @@ pub(crate) enum Choice {
 pub(crate) struct RoleSetting {
     pub choice: Choice,
     pub effort: Option<String>,
+    pub fallback: RoleFallback,
+}
+
+/// The per-role `fallback` setting of a packet-only role resolved from a strength.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum RoleFallback {
+    /// Walk the remaining models of the role's strength.
+    #[default]
+    Strength,
+    /// Call only the resolved model.
+    Off,
+    /// Fall back to this model only, at the role's strength limits.
+    Model(ModelId),
 }
 
 #[derive(Debug, Clone)]
@@ -91,9 +104,10 @@ impl ModelsConfig {
                     Value::String(text) => RoleSetting {
                         choice: choice(text, &path)?,
                         effort: None,
+                        fallback: RoleFallback::Strength,
                     },
                     Value::Object(obj) => {
-                        keys(obj, &path, &["strength", "model", "effort"])?;
+                        keys(obj, &path, &["strength", "model", "effort", "fallback"])?;
                         let choice = match (obj.get("strength"), obj.get("model")) {
                             (Some(v), None) => {
                                 let path = format!("{path}.strength");
@@ -114,8 +128,13 @@ impl ModelsConfig {
                                 ));
                             }
                         };
+                        let fallback = match obj.get("fallback") {
+                            None => RoleFallback::Strength,
+                            Some(value) => role_fallback(name, &choice, value, &path)?,
+                        };
                         RoleSetting {
                             choice,
+                            fallback,
                             effort: obj
                                 .get("effort")
                                 .map(|value| effort(value, &format!("{path}.effort")))
@@ -289,6 +308,38 @@ fn effort<'a>(value: &'a Value, path: &str) -> Result<&'a str, ConfigError> {
     }
     Ok(effort)
 }
+fn role_fallback(
+    role: &str,
+    choice: &Choice,
+    value: &Value,
+    path: &str,
+) -> Result<RoleFallback, ConfigError> {
+    let path = format!("{path}.fallback");
+    let packet_only =
+        role == "reviewer" || role == "second-opinion" || role.starts_with("reviewer.");
+    if !packet_only {
+        return Err(error(
+            &path,
+            "remove fallback; only reviewer, reviewer.<id> and second-opinion take a fallback setting.",
+        ));
+    }
+    if matches!(choice, Choice::Model(_)) {
+        return Err(error(
+            &path,
+            "remove fallback from a pinned role, or give the role a strength; a pinned role never falls back.",
+        ));
+    }
+    match value {
+        Value::Bool(true) => Ok(RoleFallback::Strength),
+        Value::Bool(false) => Ok(RoleFallback::Off),
+        Value::String(_) => Ok(RoleFallback::Model(model(value, &path)?)),
+        _ => Err(error(
+            &path,
+            "use false to turn fallback off, true for the strength order, or a family/name model id.",
+        )),
+    }
+}
+
 fn choice(text: &str, path: &str) -> Result<Choice, ConfigError> {
     if let Ok(strength) = Strength::parse(text) {
         return Ok(Choice::Strength(strength));
