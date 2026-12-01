@@ -4165,8 +4165,10 @@ Rules:
 
 - The try counts as it would if publication had succeeded.
 - The refusal keeps the publication failure's code, message and next action.
+- After a review-like `not-ready` result, the refusal message continues with the review's own message.
 - A pass clears its try count only after publication succeeds.
 - A review step that moves on and then fails to publish adds no try. The core keeps its new state.
+- That answer is the step packet with the next dispatch. Its `notice` names the publication failure.
 - The next review result publishes again and counts as above. So a lasting push failure still reaches the owner.
 
 #### Rules for `done`: waiting for the verifier

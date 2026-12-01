@@ -977,7 +977,7 @@ pub(crate) fn record(
                             "{} has no terminal result to record.",
                             adlc_review::step::Kind::for_step(step).title()
                         ),
-                        format!("Finish the {step} before calling done."),
+                        format!("Call next to see what {step} still needs. Do that work, then call done."),
                     )
                 })?,
         )
@@ -1002,7 +1002,11 @@ pub(crate) fn record(
         }
         if reviewed_pass && result != StepResult::Pass {
             notices.push("Restore the reviewed tree, commit the restored changes, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).".into());
-        } else if review.result != StepResult::Pass && review.reviewed_tree != digest.git_tree {
+        } else if review.result == StepResult::NeedsAttention
+            && review.reviewed_tree != digest.git_tree
+        {
+            // Only an owner handoff has questions to show. A not-run review
+            // that the owner continued has none.
             notices.push(format!(
                 "Call next to see the run's current {step} questions and status."
             ));

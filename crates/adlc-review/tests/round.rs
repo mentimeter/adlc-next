@@ -1391,10 +1391,64 @@ fn retry_does_not_duplicate_evidence_ids() {
     assert_eq!(unique.len(), after.len());
 }
 
+/// The reviewers each signal vector must select. Change this list when the
+/// reviewer data changes on purpose.
+const STATED_REVIEWERS: &[(&str, &[&str])] = &[
+    ("steps.none-minimal", &[]),
+    ("steps.tail-pull-request-last", &["correctness", "tests"]),
+    ("steps.none-minimal-tail", &[]),
+    ("steps.tail-unavailable-silent", &["correctness", "tests"]),
+    ("steps.behavior", &["correctness", "tests"]),
+    ("steps.existing-test-change", &["tests"]),
+    ("steps.outside-dependency-no-steps", &["tests"]),
+    ("steps.sensitive-premortem-not-run", &["security"]),
+    ("steps.trust-root", &[]),
+    ("steps.unclear", &[]),
+    (
+        "steps.all-four-order",
+        &["correctness", "security", "tests"],
+    ),
+    ("steps.second-opinion-absent-not-run", &[]),
+    (
+        "steps.existing-work-behavior",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    ("steps.existing-work-no-behavior", &["spec-diff"]),
+    (
+        "steps.existing-work-sensitive",
+        &["correctness", "security", "spec-diff", "tests"],
+    ),
+    (
+        "steps.existing-work-base-proof-unavailable",
+        &["correctness", "spec-diff", "tests"],
+    ),
+    ("steps.dependency-change-builds-without-tests", &[]),
+    (
+        "steps.dependency-change-with-behavior",
+        &["correctness", "tests"],
+    ),
+    ("steps.wide-change-adds-review", &["spec-diff"]),
+    (
+        "steps.lint-ignore-adds-review",
+        &["correctness", "security"],
+    ),
+];
+
 #[test]
-fn signal_vectors_and_review_use_the_same_reviewer_selection() {
+fn signal_vectors_and_review_select_the_stated_reviewers() {
+    let mut seen = std::collections::BTreeSet::new();
     for line in include_str!("../../../conformance/vectors/signals/steps.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = vector["id"].as_str().unwrap();
+        let stated = STATED_REVIEWERS
+            .iter()
+            .find(|(name, _)| *name == id)
+            .unwrap_or_else(|| panic!("State the reviewers for vector {id} in STATED_REVIEWERS."))
+            .1
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>();
+        assert!(seen.insert(id.to_string()), "Vector {id} is repeated.");
         let mut signals = adlc_signals::SignalSet::default();
         signals.merge(
             vector["signals"]
@@ -1415,11 +1469,23 @@ fn signal_vectors_and_review_use_the_same_reviewer_selection() {
             .collect::<Vec<_>>();
         assert_eq!(
             adlc_signals::steps::derive(&signals, &available).reviewers,
+            stated,
+            "signal steps for {id}"
+        );
+        assert_eq!(
             adlc_review::reviewers::select(&signals),
-            "{}",
-            vector["id"]
+            stated,
+            "review selection for {id}"
         );
     }
+    let stated = STATED_REVIEWERS
+        .iter()
+        .map(|(id, _)| id.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        seen, stated,
+        "Remove stated reviewers for vectors that no longer exist."
+    );
 }
 
 #[test]

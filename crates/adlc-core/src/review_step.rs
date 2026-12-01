@@ -81,11 +81,23 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
         Ok(Action::NotRun) => Outcome::Ask { questions: vec![Question { id: "not-run-review".into(), text: "Review could not run without a provider key. Continue without review, or stop and configure the provider?".into(), options: vec!["continue".into(), "stop".into()], recommended: None, reason: None }] },
         Ok(Action::Failed) => {
-            let errors = adlc_review::state::load(ctx.state_dir).ok().flatten().map(|state| state.results.into_iter().filter_map(|r| r.error.map(|error| format!("{}: {error}", r.id))).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-            not_ready(format!("Reviewers failed: {errors} Successful reviewers are saved. Call done to retry only failed reviewers."))
+            let failed = adlc_review::state::load(ctx.state_dir).ok().flatten().map_or_else(|| "The review state cannot be read to name them.".into(), |state| failed_reviewers(&state.results));
+            not_ready(format!("Reviewers failed: {failed} Successful reviewers are saved. Call done to retry only failed reviewers."))
         },
         Err(message) => not_ready(message),
     }
+}
+/// Names every failed reviewer, with its saved error when there is one.
+pub(crate) fn failed_reviewers(results: &[adlc_review::run::ReviewResult]) -> String {
+    results
+        .iter()
+        .filter(|r| matches!(r.status, adlc_review::run::Status::Failed) || r.error.is_some())
+        .map(|r| match r.error.as_deref().map(str::trim) {
+            Some(error) if !error.is_empty() => format!("{}: {error}", r.id),
+            _ => format!("{}: no error text was saved.", r.id),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn approved_plan(
     top: &std::path::Path,
@@ -304,4 +316,40 @@ pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
         format!(".adlc/changes/{run}/spec.md"),
         format!(".adlc/changes/{run}/ticket.json"),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use adlc_review::run::{ReviewResult, Status};
+
+    fn result(id: &str, status: Status, error: Option<&str>) -> ReviewResult {
+        ReviewResult {
+            id: id.into(),
+            model: "synthetic/model".into(),
+            same_family: false,
+            assumed_family: false,
+            status,
+            findings: vec![],
+            error: error.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn failure_message_names_failed_reviewers_without_error_text() {
+        let results = [
+            result("correctness", Status::Failed, None),
+            result("tests", Status::Failed, Some("  ")),
+            result("security", Status::Passed, None),
+        ];
+        assert_eq!(
+            super::failed_reviewers(&results),
+            "correctness: no error text was saved. tests: no error text was saved."
+        );
+    }
+
+    #[test]
+    fn failure_message_keeps_saved_error_text() {
+        let results = [result("correctness", Status::Failed, Some("Timed out."))];
+        assert_eq!(super::failed_reviewers(&results), "correctness: Timed out.");
+    }
 }

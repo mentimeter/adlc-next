@@ -957,6 +957,9 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         )
         .map_err(|e| e.to_string())?,
     );
+    // The verifier's committed reply is part of the reviewed tree. Record it
+    // before any outcome, so the statement compares HEAD with this tree.
+    state.to = after.clone();
     if dismissed_high {
         return owner(
             ctx,
@@ -965,7 +968,6 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         );
     }
     if state.confirmed.is_empty() {
-        state.to = after.clone();
         state.phase = Phase::Passed;
         pin_snapshot(ctx, state, &after)?;
         return Ok(Action::Pass);
@@ -975,9 +977,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         &ctx.kind.file("-findings.json"),
         &state.confirmed,
     )?;
-    state.to = after;
-    let tree = state.to.clone();
-    pin_snapshot(ctx, state, &tree)?;
+    pin_snapshot(ctx, state, &after)?;
     clear_rerun_failure(ctx.run_dir, ctx.kind)?;
     state.phase = Phase::Fixing;
     Ok(Action::Continue)

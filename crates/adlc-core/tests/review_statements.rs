@@ -730,6 +730,15 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
     run.commit();
     let reply = run.call("done");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    // The handoff reviewed the committed verdict reply, so HEAD matches the
+    // reviewed snapshot and no stale-tree notice may show.
+    assert!(
+        !reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("HEAD differs from the reviewed snapshot tree"),
+        "{reply}"
+    );
     let statement = run.assert_rich(StepResult::NeedsAttention);
     let reviewer = statement
         .predicate
