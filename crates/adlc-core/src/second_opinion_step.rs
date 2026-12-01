@@ -135,7 +135,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
-        frozen.extend(crate::review_step::frozen_paths(ctx.run));
+        crate::review_step::extend_frozen(&mut frozen, ctx.run);
         apply_grant(ctx, "second-opinion")?;
         crate::review_step::advance(
             ctx,
