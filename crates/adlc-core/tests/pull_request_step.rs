@@ -819,6 +819,38 @@ fn repeated_check_logs_one_pull_request_event() {
 }
 
 #[test]
+fn unwritable_log_leaves_no_pull_request_record() {
+    let (repo, outcome) = scenario(|repo, _| {
+        // A folder in place of the log makes the append fail.
+        std::fs::create_dir_all(repo.0.join(".git/run/log.jsonl")).unwrap();
+    });
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref message, .. } if message.contains("log.jsonl")),
+        "{outcome:?}"
+    );
+    assert!(!repo.0.join(".git/run/pull-request.json").exists());
+}
+
+#[test]
+fn only_create_and_edit_replies_name_the_inline_description() {
+    for outcome in [
+        scenario(|_, p| p.head_sha = "0".repeat(40)).1,
+        scenario(|r, _| {
+            r.commit("later.txt", "later\n");
+        })
+        .1,
+        scenario(|repo, _| corrupt_certificate(repo, |st| st["subject"] = serde_json::json!([]))).1,
+    ] {
+        assert!(
+            matches!(outcome, Outcome::NotReady { ref next, .. } if !next.contains("inline")),
+            "{outcome:?}"
+        );
+    }
+    next(scenario(|_, p| p.head_ref = "other".into()).1, "inline");
+    next(scenario(|_, p| p.body = " \n".into()).1, "inline");
+}
+
+#[test]
 fn hold_set_while_the_step_is_open_passes_without_host() {
     let (repo, outcome) = scenario_many(|_, pulls| pulls.clear());
     next(outcome, "gh pr create");
