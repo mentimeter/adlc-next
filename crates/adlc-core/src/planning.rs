@@ -491,7 +491,7 @@ fn repeated_test_checks(
                     check.number, check.command
                 ),
                 next: format!(
-                    "Change Check {} to a narrower command, such as one test by name, then call done.",
+                    "Change Check {}: add a word that narrows the command, such as one test by name, then call done. Dropping words does not narrow it.",
                     check.number
                 ),
             });

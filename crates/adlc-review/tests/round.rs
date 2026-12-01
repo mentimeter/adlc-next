@@ -424,6 +424,37 @@ fn rereview_frozen_diffs_are_scrubbed_and_bounded() {
 }
 
 #[test]
+fn rereview_keeps_trying_diffs_after_one_does_not_fit() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write("tests/a.rs", &"a".repeat(60 * 1024));
+    // Too large for the room left after tests/a.rs, but a smaller later diff still fits.
+    repo.write("tests/b.rs", &"b".repeat(100 * 1024));
+    repo.write("tests/c.rs", "small frozen test\n");
+    let requests = rereview_with_frozen(
+        &repo,
+        vec![
+            "tests/a.rs".into(),
+            "tests/b.rs".into(),
+            "tests/c.rs".into(),
+        ],
+        "fixed change\n",
+    );
+    let packet: serde_json::Value =
+        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
+    let earlier = packet["earlier"].as_array().unwrap();
+    let entry = |path: &str| earlier.iter().find(|f| f["path"] == path).unwrap();
+    assert!(entry("tests/a.rs")["diff"].is_string());
+    assert!(entry("tests/b.rs").get("diff").is_none());
+    assert!(
+        entry("tests/c.rs")["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+small frozen test")
+    );
+}
+
+#[test]
 fn rereview_diff_budget_counts_json_escapes() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
