@@ -19,6 +19,7 @@ mod dispatch_state;
 pub mod doctor;
 pub mod engine;
 pub mod existing_work;
+pub mod feedback;
 mod follow_ups;
 mod forward;
 pub mod git;

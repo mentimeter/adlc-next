@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | serve | conformance <area>
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
 
@@ -103,6 +104,23 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 1
             }
         });
+    }
+    if verb == "feedback" {
+        const FORM: &str = "Use adlc-next feedback [--run ID], without --session.";
+        if explicit_session || repeated_run {
+            return Err(usage(FORM));
+        }
+        let run = match rest.as_slice() {
+            [] => run_id.as_deref(),
+            [flag, id] if flag == "--run" && run_id.is_none() => Some(id.as_str()),
+            _ => return Err(usage(FORM)),
+        };
+        // Feedback only reads: no eval setup, no engine and no run lock.
+        let reply = crate::feedback::read(&cwd, run).unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
