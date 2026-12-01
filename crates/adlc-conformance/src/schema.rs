@@ -1053,6 +1053,31 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/grants.jsonl",
+        id_prefix: "grants.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("grant", Ty::Obj),
+            req("gate", Ty::Str),
+            opt("changed", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("error", Ty::OneOf(&["config-invalid", "grant-invalid"])),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("settles").is_some() {
+                return Err("expect either error or settles".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[

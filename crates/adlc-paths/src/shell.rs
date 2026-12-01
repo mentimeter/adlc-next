@@ -202,6 +202,7 @@ pub fn mentions_setting(command: &str, key: &str) -> bool {
 
 pub(crate) enum SigningDenial {
     Eval,
+    Grant,
     Command,
     Stop,
     BranchUpdate,
@@ -1534,6 +1535,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
     if names_eval_variable(command) {
         return Some(SigningDenial::Eval);
     }
+    if names_grant_variable(command) {
+        return Some(SigningDenial::Grant);
+    }
     fn reserved(
         command: &str,
         depth: usize,
@@ -2380,7 +2384,17 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
 }
 
 pub(crate) fn names_eval_variable(command: &str) -> bool {
-    let names = |s: &str| s.to_ascii_uppercase().contains("ADLC_NEXT_EVAL");
+    names_variable(command, "ADLC_NEXT_EVAL")
+}
+
+/// Whether a command names `ADLC_NEXT_GRANT`. Only the process that starts the core sets
+/// a launch grant (contract §12, "Run grants").
+pub(crate) fn names_grant_variable(command: &str) -> bool {
+    names_variable(command, "ADLC_NEXT_GRANT")
+}
+
+fn names_variable(command: &str, variable: &str) -> bool {
+    let names = |s: &str| s.to_ascii_uppercase().contains(variable);
     names(command)
         || tokenise(command).is_ok_and(|tokens| {
             tokens

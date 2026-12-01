@@ -212,6 +212,37 @@ pub fn gates_reply(v: &Value) -> Value {
         "values": values,
     })
 }
+/// Which human gate a grant opens (contract §12, "Run grants"). Without `grant`, the run
+/// holds no grant. The signature is not part of these vectors.
+pub fn grants_reply(v: &Value) -> Value {
+    let Ok(repository) = v
+        .get("repository")
+        .map(|section| gates::HumanGates::from_config(&json!({ gates::KEY: section })))
+        .transpose()
+        .map(Option::flatten)
+    else {
+        return json!({"id": v["id"], "error": "config-invalid"});
+    };
+    let grant = match v.get("grant") {
+        None => None,
+        Some(grant) => match crate::grants::Grant::parse(grant.to_string().as_bytes()) {
+            Ok(grant) => Some(grant),
+            Err(_) => return json!({"id": v["id"], "error": "grant-invalid"}),
+        },
+    };
+    let table = gates::effective(repository.as_ref(), None);
+    let changed = strings(&v["changed"]);
+    let settles = match table.settles(
+        v["gate"].as_str().unwrap_or_default(),
+        &changed,
+        grant.as_ref().map(|grant| grant.scope.as_slice()),
+    ) {
+        Some(gates::Settles::Rules) => "rules",
+        Some(gates::Settles::Grant) => "grant",
+        None => "person",
+    };
+    json!({"id": v["id"], "settles": settles})
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {

@@ -3,7 +3,8 @@
 //! The policy is the second caller of the shared settlement loop. Its answers are
 //! `by: policy`. It answers planner questions with their recommendation, retries a
 //! handover once and approves a plan, only where the run base's effective table lets
-//! the rules settle that gate. Every other question stays with a person.
+//! the rules settle that gate, or the run's grant opens it (contract §12, "Run grants").
+//! Every other question stays with a person.
 use crate::{
     engine::Engine,
     git::Repo,
@@ -11,7 +12,7 @@ use crate::{
     settle::{Choice, Failure, Settler},
     state::{self, AnswerBy, Question, RunState, RunStatus},
 };
-use adlc_signals::gates::Effective;
+use adlc_signals::gates::{Effective, Settles};
 use serde_json::{Value, json};
 
 /// The gate of planner questions.
@@ -21,10 +22,12 @@ pub(crate) const HANDOVER: &str = "handover";
 /// The approver of every policy decision in this version.
 pub(crate) const APPROVER: &str = "rules";
 
-/// The effective table of the run base, with the paths that the run changed.
+/// The effective table of the run base, with the paths that the run changed and the
+/// run's grant while it holds.
 pub(crate) struct Policy {
     table: Effective,
     changed: Vec<String>,
+    grant: Option<crate::grant::Held>,
 }
 
 impl Policy {
@@ -43,17 +46,37 @@ impl Policy {
         Some(Self {
             table,
             changed: diff.files.into_iter().map(|file| file.path).collect(),
+            grant: crate::grant::held(repo, st),
         })
     }
 
-    /// Whether the rules settle `gate` in this run.
+    fn scope(&self) -> Option<&[String]> {
+        self.grant.as_ref().map(|held| held.grant.scope.as_slice())
+    }
+
+    /// Who settles `gate` in this run without a person, if anyone.
+    pub(crate) fn settles(&self, gate: &str) -> Option<Settles> {
+        self.table.settles(gate, &self.changed, self.scope())
+    }
+
+    /// Whether the rules settle `gate` in this run, with or without the grant.
     pub(crate) fn decides(&self, gate: &str) -> bool {
-        self.table.by_policy(gate, &self.changed)
+        self.settles(gate).is_some()
     }
 
     /// Whether the rules may approve a plan with these plan-approval gates.
     pub(crate) fn allows_approval(&self, gates: &[String]) -> bool {
-        self.table.allows_approval(gates, &self.changed)
+        self.table
+            .allows_approval_with(gates, &self.changed, self.scope())
+    }
+
+    /// The id of the grant that a decision on these gates uses, if the grant opens one.
+    pub(crate) fn grant_for(&self, gates: &[String]) -> Option<&str> {
+        let held = self.grant.as_ref()?;
+        gates
+            .iter()
+            .any(|gate| self.settles(gate) == Some(Settles::Grant))
+            .then_some(held.id.as_str())
     }
 }
 
@@ -77,7 +100,7 @@ fn is_retry(text: &str) -> bool {
 pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
     let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
         .unwrap_or_default();
-    let gates: Vec<(String, String)> = log
+    let gates: Vec<(String, String, Option<String>)> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|event| event["event"] == "policy-decision")
@@ -85,6 +108,7 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
             Some((
                 event["question"].as_str()?.to_owned(),
                 event["gate"].as_str()?.to_owned(),
+                event["grant"].as_str().map(str::to_owned),
             ))
         })
         .collect();
@@ -92,13 +116,21 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         .iter()
         .filter(|answer| answer.by == AnswerBy::Policy)
         .flat_map(|answer| {
-            let gate = gates
+            let (gate, grant) = gates
                 .iter()
                 .rev()
-                .find(|(question, _)| *question == answer.question)
-                .map_or("unknown", |(_, gate)| gate.as_str());
+                .find(|(question, _, _)| *question == answer.question)
+                .map_or(("unknown", None), |(_, gate, grant)| {
+                    (gate.as_str(), grant.as_deref())
+                });
             gate.split(", ")
-                .map(|gate| json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":APPROVER,"at":answer.at}))
+                .map(|gate| {
+                    let mut decision = json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":APPROVER,"at":answer.at});
+                    if let Some(grant) = grant {
+                        decision["grant"] = json!(grant);
+                    }
+                    decision
+                })
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -117,19 +149,33 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
         return None;
     }
     let count = |by: &[AnswerBy]| st.answers.iter().filter(|a| by.contains(&a.by)).count() as u64;
+    let decisions = decisions(repo, st);
+    // A policy answer counts under the grant when its decision used the grant.
+    let granted = st
+        .answers
+        .iter()
+        .filter(|answer| answer.by == AnswerBy::Policy)
+        .filter(|answer| {
+            decisions.iter().any(|decision| {
+                decision["question"] == answer.question.as_str() && decision["grant"].is_string()
+            })
+        })
+        .count() as u64;
     Some(Record {
         schema: RECORD_SCHEMA.into(),
         counts: Counts {
             person: count(&[AnswerBy::Owner, AnswerBy::Away]),
-            policy: count(&[AnswerBy::Policy]),
+            policy: count(&[AnswerBy::Policy]) - granted,
+            grant: granted,
         },
-        decisions: decisions(repo, st)
+        decisions: decisions
             .into_iter()
             .map(|decision| Decision {
                 gate: decision["gate"].as_str().unwrap_or_default().into(),
                 question: decision["question"].as_str().unwrap_or_default().into(),
                 answer: decision["answer"].as_str().unwrap_or_default().into(),
                 approver: APPROVER.into(),
+                grant: decision["grant"].as_str().map(str::to_owned),
             })
             .collect(),
     })
@@ -149,9 +195,12 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
         .iter()
         .map(|decision| {
             format!(
-                "{} ({}): {}",
+                "{} ({}{}): {}",
                 decision["question"].as_str().unwrap_or_default(),
                 decision["gate"].as_str().unwrap_or("unknown gate"),
+                decision["grant"]
+                    .as_str()
+                    .map_or_else(String::new, |grant| format!(", grant {grant}")),
                 decision["answer"].as_str().unwrap_or_default()
             )
         })
@@ -176,9 +225,12 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
                 .filter(|decision| decision["question"] == answer.question.as_str())
                 .map(|decision| {
                     format!(
-                        "{} ({}, policy): {}",
+                        "{} ({}, {}): {}",
                         answer.question,
                         decision["gate"].as_str().unwrap_or("unknown gate"),
+                        decision["grant"]
+                            .as_str()
+                            .map_or_else(|| "policy".to_string(), |grant| format!("grant {grant}")),
                         answer.text
                     )
                 })
@@ -213,13 +265,14 @@ impl PolicySettler<'_> {
         gate: &str,
         q: &Question,
         answer: &str,
+        grant: Option<&str>,
     ) -> Result<(), Refusal> {
         let at = st.answers.last().map_or(0, |a| a.at);
-        state::append_log(
-            &state::run_dir(&repo.common_dir, &st.run),
-            &json!({"ts":at,"event":"policy-decision","gate":gate,"question":q.id,"answer":answer,"by":"policy","approver":APPROVER}),
-        )
-        .map_err(|_| {
+        let mut event = json!({"ts":at,"event":"policy-decision","gate":gate,"question":q.id,"answer":answer,"by":"policy","approver":APPROVER});
+        if let Some(grant) = grant {
+            event["grant"] = json!(grant);
+        }
+        state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event).map_err(|_| {
             Refusal::new(
                 "state-io",
                 "Cannot log the policy decision.",
@@ -289,7 +342,8 @@ impl Settler for PolicySettler<'_> {
 
     fn approve(&mut self, repo: &Repo, st: &mut RunState, q: &Question) -> Result<(), Refusal> {
         let gates = crate::approve::approve_policy(repo, st, &self.engine.table, self.policy)?;
-        self.log(repo, st, &gates.join(", "), q, "approve")
+        let grant = self.policy.grant_for(&gates);
+        self.log(repo, st, &gates.join(", "), q, "approve", grant)
     }
 
     fn answered(
@@ -302,7 +356,8 @@ impl Settler for PolicySettler<'_> {
         _cause: Option<&'static str>,
     ) -> Result<(), Refusal> {
         let gate = gate(&q.id).unwrap_or("unknown");
-        self.log(repo, st, gate, q, text)
+        let grant = self.policy.grant_for(&[gate.to_string()]);
+        self.log(repo, st, gate, q, text, grant)
     }
 
     fn stop(
@@ -531,6 +586,202 @@ mod tests {
         assert_eq!(record.counts.person, 1);
         assert_eq!(record.counts.policy, 0);
         assert!(record.decisions.is_empty());
+    }
+
+    /// A grant key made at run time, outside the repository: its private key path and
+    /// its public key line. `None` without ssh-keygen.
+    fn grant_key(dir: &std::path::Path) -> Option<(std::path::PathBuf, String)> {
+        let key = dir.join("grant_key");
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+            .arg(&key)
+            .status();
+        match made {
+            Ok(status) if status.success() => {}
+            _ if std::env::var_os("CI").is_none() => return None,
+            other => panic!("Install ssh-keygen to run the grant tests: {other:?}"),
+        }
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        Some((key, public.trim().to_string()))
+    }
+
+    /// Writes `grant` as a grant file in `dir` and signs it with `key`. Returns its path.
+    fn signed_grant(
+        dir: &std::path::Path,
+        key: &std::path::Path,
+        grant: &Value,
+    ) -> std::path::PathBuf {
+        let path = dir.join("grant.json");
+        std::fs::write(&path, grant.to_string()).unwrap();
+        let _ = std::fs::remove_file(dir.join("grant.json.sig"));
+        let signed = Command::new("ssh-keygen")
+            .args([
+                "-q",
+                "-Y",
+                "sign",
+                "-n",
+                adlc_evidence::GRANT_NAMESPACE,
+                "-f",
+            ])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(signed.success());
+        path
+    }
+
+    fn grant_body(scope: &[&str]) -> Value {
+        json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,"expires":"2999-01-01T00:00:00Z"})
+    }
+
+    /// A run whose base lists `public` as a grant key at level autonomous, with origin on
+    /// a synthetic GitHub repository.
+    fn granted_run(label: &str, public: &str) -> (crate::testutil::Scratch, Repo, RunState) {
+        let (top, repo, st) = run(
+            label,
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public]}}),
+        );
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        (top, repo, st)
+    }
+
+    #[test]
+    fn a_bound_grant_opens_the_grant_gates_that_it_names() {
+        let keys = crate::testutil::temp_dir("grant-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let (_top, repo, mut st) = granted_run("grant-opens", &public);
+        // Without a grant, a `grant` gate needs a person.
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(policy.settles("planApproval.sensitive-code"), None);
+        assert_eq!(policy.settles(QUESTIONS), Some(Settles::Rules));
+        let path = signed_grant(&keys, &key, &grant_body(&["planApproval.sensitive-code"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        let id = crate::grant::bind(&repo, &st, &launch).unwrap();
+        assert_eq!(id, launch.id());
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(
+            policy.settles("planApproval.sensitive-code"),
+            Some(Settles::Grant)
+        );
+        // The grant opens only the gates that it names.
+        assert_eq!(policy.settles("planApproval.existing-work"), None);
+        assert!(policy.allows_approval(&["planApproval.sensitive-code".into()]));
+        assert!(!policy.allows_approval(&[
+            "planApproval.sensitive-code".into(),
+            "planApproval.existing-work".into()
+        ]));
+        assert_eq!(
+            policy.grant_for(&["planApproval.sensitive-code".into()]),
+            Some(id.as_str())
+        );
+        assert_eq!(policy.grant_for(&[QUESTIONS.into()]), None);
+        // An expired grant opens nothing.
+        assert!(crate::grant::held_at(&repo, &st, "3000-01-01T00:00:00Z").is_none());
+        // The record counts the grant's decision apart and names the grant.
+        st.answers = vec![
+            answer("D1", "CSV", AnswerBy::Policy, 10),
+            answer("approval-0123456789ab", "approve", AnswerBy::Policy, 20),
+        ];
+        log(&repo, &st, "D1", QUESTIONS);
+        state::append_log(
+            &state::run_dir(&repo.common_dir, &st.run),
+            &json!({"ts":2,"event":"policy-decision","gate":"planApproval.sensitive-code","question":"approval-0123456789ab","answer":"approve","by":"policy","approver":APPROVER,"grant":id}),
+        )
+        .unwrap();
+        let record = record(&repo, &st).unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            json!({
+                "schema":"adlc.gate-record/1",
+                "counts":{"person":0,"policy":1,"grant":1},
+                "decisions":[
+                    {"gate":"questions","question":"D1","answer":"CSV","approver":"rules"},
+                    {"gate":"planApproval.sensitive-code","question":"approval-0123456789ab","answer":"approve","approver":"rules","grant":id}
+                ]
+            })
+        );
+        assert_eq!(
+            summary(&repo, &st).as_deref(),
+            Some(format!("D1 (questions): CSV; approval-0123456789ab (planApproval.sensitive-code, grant {id}): approve").as_str())
+        );
+        let evidence = crate::grant::evidence(&repo, &st).unwrap();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].name, "run-grant");
+    }
+
+    #[test]
+    fn a_grant_by_an_unlisted_key_or_for_another_repository_does_not_bind() {
+        let keys = crate::testutil::temp_dir("grant-unlisted-keys");
+        let Some((key, _)) = grant_key(&keys) else {
+            return;
+        };
+        let listed = crate::testutil::temp_dir("grant-listed-keys");
+        let Some((listed_key, public)) = grant_key(&listed) else {
+            return;
+        };
+        let (_top, repo, st) = granted_run("grant-unlisted", &public);
+        let path = signed_grant(&keys, &key, &grant_body(&["planApproval.sensitive-code"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        let refusal = crate::grant::bind(&repo, &st, &launch).unwrap_err();
+        assert_eq!(refusal.code, "grant");
+        assert!(refusal.message.contains("grantKeys"), "{}", refusal.message);
+        assert!(crate::grant::record(&repo, &st).is_none());
+        let mut other = grant_body(&["planApproval.sensitive-code"]);
+        other["repository"] = json!("acme/other");
+        let path = signed_grant(&listed, &listed_key, &other);
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
+            .unwrap()
+            .unwrap();
+        let refusal = crate::grant::bind(&repo, &st, &launch).unwrap_err();
+        assert!(
+            refusal.message.contains("acme/other"),
+            "{}",
+            refusal.message
+        );
+    }
+
+    #[test]
+    fn start_refuses_a_launch_grant_that_does_not_apply() {
+        let keys = crate::testutil::temp_dir("grant-start-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let top = crate::testutil::temp_repo("grant-start");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public]}}).to_string(),
+        )
+        .unwrap();
+        git(&top, &["add", "--", ".adlc/config.json"]);
+        git(&top, &["commit", "-q", "-m", "Base"]);
+        // No origin: start must refuse before it reads the repository.
+        let mut body = grant_body(&["planApproval.sensitive-code"]);
+        body["request"] = json!(adlc_signals::grants::request_digest("Another change"));
+        let path = signed_grant(&keys, &key, &body);
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str())).unwrap();
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs()).with_grant(launch);
+        let started =
+            engine.handle(&json!({"op":"start","session":"grant","request":"Synthetic change"}));
+        assert_eq!(started["ok"], false, "{started}");
+        assert_eq!(started["refusal"]["code"], "grant", "{started}");
+        assert!(
+            started["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("another request"),
+            "{started}"
+        );
     }
 
     #[test]
