@@ -83,6 +83,8 @@ pub(crate) struct Runner {
     pub program_word: usize,
     /// An ANSI-C quoted segment contains an escape the path scanner cannot decode.
     pub ansi_escape: bool,
+    /// A Cargo command that is not a known form which writes only its build output.
+    pub cargo_may_edit: bool,
     pub folders: Directories,
 }
 
@@ -4161,7 +4163,12 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
             .iter()
             .map(|word| crate::broad::mask_literal_globs(&word.text))
             .collect(),
-        words: words.into_iter().map(|word| word.text).collect(),
+        cargo_may_edit: name == "cargo"
+            && cargo_may_edit(
+                &words[..words.len() - program_words.len()],
+                &program_words[1..],
+            ),
+        words: words.iter().map(|word| word.text.clone()).collect(),
         ansi_escape: false,
         folders: vec![None],
     })
@@ -4772,6 +4779,11 @@ fn read_checked_inner(
                             .collect(),
                         program_word: cmd.words.len() - words.len(),
                         ansi_escape: cmd.words.iter().any(|word| word.ansi_escape),
+                        cargo_may_edit: name == "cargo"
+                            && cargo_may_edit(
+                                &cmd.words[..cmd.words.len() - words.len()],
+                                &words[1..],
+                            ),
                         folders: before.clone(),
                     });
                 }
@@ -8039,6 +8051,58 @@ fn cargo_subcommand(args: &[Word]) -> Option<&str> {
     None
 }
 
+/// Cargo subcommands that write only their build output, such as `target/`.
+const CARGO_READ_ONLY: &[&str] = &[
+    "bench",
+    "b",
+    "build",
+    "c",
+    "check",
+    "clippy",
+    "d",
+    "doc",
+    "fmt",
+    "help",
+    "locate-project",
+    "metadata",
+    "pkgid",
+    "r",
+    "read-manifest",
+    "run",
+    "t",
+    "test",
+    "tree",
+    "verify-project",
+    "version",
+];
+
+/// Whether a Cargo command may edit files other than its build output. The
+/// words are its leading assignments and the arguments after the program. Only the forms that [`CARGO_READ_ONLY`] names pass:
+/// `fmt` needs `--check`, and no form may take `--fix`. An alias can shadow
+/// `fmt` or `clippy`, so `--config` and `CARGO_ALIAS_` assignments do not pass.
+fn cargo_may_edit(before: &[Word], args: &[Word]) -> bool {
+    let alias = |word: &Word| word.text.to_ascii_uppercase().contains("CARGO_ALIAS_");
+    if before.iter().any(alias)
+        || args
+            .iter()
+            .any(|word| word.literal().is_err() || word.text.starts_with("--config"))
+    {
+        return true;
+    }
+    let Some(sub) = cargo_subcommand(args) else {
+        // `cargo`, `cargo --version` and `cargo --list` only print.
+        return false;
+    };
+    if !CARGO_READ_ONLY.contains(&sub) {
+        return true;
+    }
+    let has = |prefix: &str| args.iter().any(|word| word.text.starts_with(prefix));
+    has("--fix")
+        || has("--out-dir")
+        || has("--artifact-dir")
+        || (sub == "fmt" && (!args.iter().any(|word| word.text == "--check") || has("--emit")))
+}
+
 #[cfg(test)]
 mod runner_tests {
     use super::{has_cargo_command, read_checked};
@@ -8067,6 +8131,49 @@ mod runner_tests {
         ] {
             assert!(!has_cargo_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn cargo_runners_mark_forms_that_may_edit_files() {
+        let may_edit = |command: &str| {
+            let line = read_checked(command, None, None).unwrap();
+            line.commands[0].runner.as_ref().unwrap().cargo_may_edit
+        };
+        for command in [
+            "cargo fmt",
+            "cargo fmt -- tests/frozen.rs",
+            "cargo fmt --check -- --emit files",
+            "cargo fix",
+            "cargo clippy --fix",
+            "cargo clippy --fix=yes",
+            "cargo add serde",
+            "cargo update",
+            "cargo remove serde",
+            "cargo clean",
+            "cargo sort-deps",
+            "cargo --config alias.clippy=fix clippy",
+            "cargo --config=alias.clippy=fix clippy",
+            "CARGO_ALIAS_CLIPPY=fix cargo clippy",
+            "cargo build -Z unstable-options --out-dir out",
+            "cargo.exe fmt",
+        ] {
+            assert!(may_edit(command), "{command}");
+        }
+        for command in [
+            "cargo fmt --check",
+            "cargo fmt -- --check",
+            "cargo +nightly fmt --all --check",
+            "cargo test",
+            "cargo t --offline",
+            "cargo clippy --all-targets -- -D warnings",
+            "cargo -C sub check",
+            "cargo --version",
+            "RUST_BACKTRACE=1 cargo test",
+        ] {
+            assert!(!may_edit(command), "{command}");
+        }
+        let line = read_checked("npm test", None, None).unwrap();
+        assert!(!line.commands[0].runner.as_ref().unwrap().cargo_may_edit);
     }
 
     #[test]

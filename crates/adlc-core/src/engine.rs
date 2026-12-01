@@ -1206,6 +1206,11 @@ impl Engine {
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
             let mut reply = denial.to_json();
+            // The step-scope or frozen reason comes first; the decision is deny either way.
+            let step = decide_for_session(&runs, session, tool, args).to_json();
+            if step["decision"] == "deny" {
+                reply = step;
+            }
             reply["ok"] = json!(true);
             return Ok(reply);
         }
@@ -2904,12 +2909,13 @@ impl Engine {
                     evidence.extend(crate::grant::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    let packs = crate::statements::rule_pack_records(repo, st)?;
                     let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
                     let held = self.table.index_of("pull-request").is_some()
                         && !remaining.iter().any(|step| step == "pull-request");
                     let mut report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_usage(
+                        adlc_evidence::close_run_with_packs(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
                                 ticket: &st.run,
@@ -2918,6 +2924,7 @@ impl Engine {
                                 signer: &signing.signer,
                             },
                             &evidence,
+                            &packs,
                             usage.as_deref(),
                         )
                     });
