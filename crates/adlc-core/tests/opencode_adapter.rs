@@ -211,7 +211,7 @@ fn command_request_is_saved(name: &str, args: Value) {
         &repo,
         &[
             json!({"kind":"command","text":request}),
-            json!({"args":args}),
+            json!({"args":args,"judge":"add"}),
         ],
     ) else {
         return;
@@ -238,7 +238,7 @@ fn opencode_resume_clears_only_its_sessions_pending_request() {
                 json!({"kind":"command","text":request}),
                 json!({"kind":"command","session":session,"text":"Other request"}),
                 json!({"kind":"command","session":session,"text":""}),
-                json!({"args":{"action":"start","request":"Agent request"}}),
+                json!({"judge":"add","args":{"action":"start","request":"Agent request"}}),
             ],
         ) else {
             return;
@@ -266,9 +266,9 @@ fn opencode_command_keeps_request_after_a_retryable_start_refusal() {
         &repo,
         &[
             json!({"kind":"command","text":request}),
-            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"judge":"add","args":{"action":"start","request":"First paraphrase"}}),
             json!({"tool":"read","args":{"filePath":"README.md"},"write":exclude,"content":""}),
-            json!({"args":{"action":"start","request":"Retry paraphrase"}}),
+            json!({"judge":"add","args":{"action":"start","request":"Retry paraphrase"}}),
         ],
     ) else {
         return;
@@ -287,9 +287,9 @@ fn opencode_command_consumes_request_after_a_successful_start() {
         &repo,
         &[
             json!({"kind":"command","text":request}),
-            json!({"args":{"action":"start","request":"First paraphrase"}}),
+            json!({"judge":"add","args":{"action":"start","request":"First paraphrase"}}),
             json!({"kind":"switch-branch","branch":"next-request"}),
-            json!({"args":{"action":"start","request":"Independent request"}}),
+            json!({"judge":"add","args":{"action":"start","request":"Independent request"}}),
         ],
     ) else {
         return;
@@ -307,7 +307,7 @@ fn opencode_command_consumes_request_after_a_run_open_refusal() {
         "run-open-seed",
         Path::new(BIN),
         &repo,
-        &[json!({"args":{"action":"start","request":"Existing request"}})],
+        &[json!({"judge":"add","args":{"action":"start","request":"Existing request"}})],
     ) else {
         return;
     };
@@ -318,9 +318,9 @@ fn opencode_command_consumes_request_after_a_run_open_refusal() {
         &repo,
         &[
             json!({"kind":"command","text":"  Stale request.\n"}),
-            json!({"args":{"action":"start","request":"A paraphrase"}}),
+            json!({"judge":"add","args":{"action":"start","request":"A paraphrase"}}),
             json!({"kind":"switch-branch","branch":"next-request"}),
-            json!({"args":{"action":"start","request":"Independent request"}}),
+            json!({"judge":"add","args":{"action":"start","request":"Independent request"}}),
         ],
     ) else {
         return;
@@ -395,7 +395,7 @@ fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"session":"title-session","args":{"action":"start","request":"Export rows in all supported formats today"}}),
+            json!({"judge":"add","session":"title-session","args":{"action":"start","request":"Export rows in all supported formats today"}}),
             json!({"session":"title-session","args":{"action":"next"}}),
             json!({"kind":"session-updates"}),
             json!({"kind":"prompts"}),
@@ -427,7 +427,7 @@ fn opencode_invalid_provider_option_names_the_config_repair() {
                 "seed-provider-repair",
                 Path::new(BIN),
                 &repo,
-                &[json!({"args":{"action":"start","request":"Synthetic request"}})],
+                &[json!({"judge":"add","args":{"action":"start","request":"Synthetic request"}})],
             ) else {
                 return;
             };
@@ -478,7 +478,7 @@ fn opencode_reports_session_provider_and_default_agent() {
             Path::new(BIN),
             &repo,
             &[
-                json!({"harness":options,"args":{"action":"start","request":"Synthetic request"}}),
+                json!({"judge":"add","harness":options,"args":{"action":"start","request":"Synthetic request"}}),
                 json!({"args":{"action":"next"}}),
             ],
         ) else {
@@ -518,7 +518,7 @@ fn opencode_shim_drives_a_run() {
         &repo,
         &[
             json!({"kind":"command","text":"Synthetic request","harness":{"availableTools":["openchamber_render"]}}),
-            json!({"args":{"action":"start","request":"Synthetic request"}}),
+            json!({"judge":"add","args":{"action":"start","request":"Synthetic request"}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
             json!({"tool":"write","session":"child","parentSession":"s-1","args":{"filePath":"src/lib.rs","content":"x"}}),
             json!({"tool":"read","args":{"filePath":"README.md"}}),
@@ -619,7 +619,7 @@ fn opencode_requires_a_page_to_confirm_a_stop() {
             Path::new(BIN),
             &repo,
             &[
-                json!({"args":{"action":"start","request":"Synthetic change"}}),
+                json!({"judge":"add","args":{"action":"start","request":"Synthetic change"}}),
                 json!({"kind":kind}),
             ],
         ) else {
@@ -661,7 +661,7 @@ fn opencode_done_waits_for_the_turns_other_calls() {
         "done-start",
         Path::new(BIN),
         &repo,
-        &[json!({"args":{"action":"start","request":"x"}})],
+        &[json!({"judge":"add","args":{"action":"start","request":"x"}})],
     ) else {
         return;
     };
@@ -2359,7 +2359,7 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path}}}),
             json!({"kind":"timers"}),
         ],
     ) else {
@@ -2393,7 +2393,7 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
             "after-stuck-git",
             Path::new(BIN),
             &repo,
-            &[json!({"args":{"action":"start","request":"Edit README.md"}})],
+            &[json!({"judge":"add","args":{"action":"start","request":"Edit README.md"}})],
         ) else {
             return;
         };
@@ -2636,7 +2636,7 @@ fn assert_repair_timeout(late: bool) {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
         ],
     ) else {
         return;
@@ -2681,7 +2681,7 @@ fn assert_repair_timeout(late: bool) {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
         ],
     ) else {
         return;
@@ -2718,7 +2718,7 @@ fn opencode_start_cleans_new_run_and_refs_after_a_stuck_base_read() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path}}}),
+            json!({"judge":"add","args":{"action":"start","request":"Edit README.md"},"harness":{"coreEnv":{"PATH":path}}}),
         ],
     ) else {
         return;
@@ -2755,7 +2755,7 @@ fn opencode_start_cleans_new_run_and_refs_after_a_stuck_base_read() {
         "after-stuck-base",
         Path::new(BIN),
         &repo,
-        &[json!({"args":{"action":"start","request":"Edit README.md"}})],
+        &[json!({"judge":"add","args":{"action":"start","request":"Edit README.md"}})],
     ) else {
         return;
     };
@@ -2770,13 +2770,34 @@ fn opencode_fast_start_without_judge_gets_only_git_window() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"args":{"action":"start","request":"Edit README.md"}}),
+            // The plugin option off keeps the conservative path: no judge at all, not even through the harness.
+            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{"config":{"judgeDispatch":false}}}),
             json!({"kind":"timers"}),
         ],
     ) else {
         return;
     };
     assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
+    let signals: Value = serde_json::from_slice(
+        &std::fs::read(
+            repo.join(".git/adlc-next/runs")
+                .join(replies[0]["result"]["run"].as_str().unwrap())
+                .join("signals.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let reasons: Vec<_> = signals["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["reason"].as_str())
+        .collect();
+    assert!(
+        reasons.iter().any(|r| r.contains("judge not configured")),
+        "{signals}"
+    );
+    assert!(signals.get("startJudge").is_none(), "{signals}");
     let timers = replies[1].as_array().unwrap();
     assert_eq!(
         timers.iter().filter(|t| **t == json!(20_000)).count(),
@@ -2971,7 +2992,7 @@ fn opencode_allows_a_write_inside_the_core_packet() {
         "allowed-start",
         Path::new(BIN),
         &repo,
-        &[json!({"args":{"action":"start","request":"Synthetic change"}})],
+        &[json!({"judge":"add","args":{"action":"start","request":"Synthetic change"}})],
     ) else {
         return;
     };
@@ -3000,7 +3021,7 @@ fn opencode_queues_a_prompt_when_synthetic_delivery_fails() {
         Path::new(BIN),
         &repo,
         &[
-            json!({"harness":{"syntheticFails":true},"args":{"action":"start","request":"Synthetic change"}}),
+            json!({"judge":"add","harness":{"syntheticFails":true},"args":{"action":"start","request":"Synthetic change"}}),
             json!({"kind":"turn"}),
             json!({"kind":"turn","session":"unrelated"}),
         ],

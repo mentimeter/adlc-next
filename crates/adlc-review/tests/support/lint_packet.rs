@@ -284,3 +284,59 @@ fn config_lint_ignore_without_a_reason_refuses_the_packet() {
     let error = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap_err();
     assert!(error.contains("lint.ignore[0].reason"), "{error}");
 }
+
+#[test]
+fn long_lint_reasons_are_cut_after_the_scrub_with_a_marker() {
+    let repo = Repo::default();
+    let secret = ["ghp_", &"a".repeat(36)].concat();
+    let limit = adlc_review::packet::LINT_REASON_CHARS;
+    // The secret starts before the cut and ends after it.
+    let padding = "é".repeat(limit - 63);
+    let reason =
+        format!("This fixture exercises trusted generated expressions {padding} {secret} tail");
+    repo.write(
+        "src/sample.ts",
+        &format!("// adlc-lint-ignore code-from-string -- {reason}\neval(source);\n"),
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(&packet).unwrap();
+    let listed = value["lint"]["ignores"][0]["reason"].as_str().unwrap();
+    let marker = adlc_review::packet::LINT_REASON_CUT;
+    let kept = listed.strip_suffix(marker).expect("a visible cut marker");
+    assert_eq!(kept.chars().count(), limit);
+    assert!(!packet.render().unwrap().contains("ghp_"));
+    assert!(!listed.contains("tail"));
+
+    let repo = Repo::default();
+    let short = "This fixture exercises trusted generated expressions";
+    repo.write(
+        "src/sample.ts",
+        &format!("// adlc-lint-ignore code-from-string -- {short}\neval(source);\n"),
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(&packet).unwrap();
+    assert_eq!(value["lint"]["ignores"][0]["reason"], short);
+}
+
+#[test]
+fn files_the_lint_could_not_finish_are_named_in_the_packet() {
+    let repo = Repo::default();
+    repo.write(".gitattributes", "*.ts -diff\n");
+    std::fs::write(
+        repo.top.join("src/sample.ts"),
+        b"eval(source);\nconst name = 'caf\xe9';\n",
+    )
+    .unwrap();
+    repo.write("src/clean.ts", "run();\n");
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(&packet).unwrap();
+    assert_eq!(
+        value["lint"]["incomplete"],
+        serde_json::json!(["src/sample.ts"])
+    );
+    let rebuilt = Packet::between(
+        &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+    )
+    .unwrap();
+    assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());
+}

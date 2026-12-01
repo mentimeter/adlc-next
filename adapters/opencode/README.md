@@ -68,7 +68,7 @@ Run doctor again after you move the binary.
 | Option | What it does |
 |---|---|
 | `modelProvider` | The provider id to report when the session's model has none. |
-| `judgeDispatch` | `true` lets the signal judge run as a subagent at `start` when no provider key is set. The plugin forwards the agent's `judgeReplies`. The default is off. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
+| `judgeDispatch` | Lets the signal judge run as a subagent at `start` and `done` when no provider key is set. The plugin forwards the agent's `judgeReplies`. The default is on. Set `false` to add the signals that need a judgment without asking. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
 
 ## Known limitation
 

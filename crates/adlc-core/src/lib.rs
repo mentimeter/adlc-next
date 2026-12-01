@@ -7,6 +7,7 @@ pub mod away;
 pub mod build_info;
 mod build_steps;
 pub mod cli;
+pub mod completion;
 mod confirm;
 pub mod conformance;
 pub mod dashboard;
@@ -50,6 +51,7 @@ mod team_review;
 mod timing;
 mod uninstall_binary;
 pub mod update;
+pub mod verbs;
 pub mod waive;
 
 mod statements;

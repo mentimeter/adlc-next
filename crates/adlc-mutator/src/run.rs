@@ -304,7 +304,7 @@ fn run_inner(
             armed: true,
         };
         write(&restore.file, &restore.temporary, &mutated, true)?;
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = runner.time_left(deadline);
         if left.is_zero() {
             restore.restore()?;
             break;

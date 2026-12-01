@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
 mod generate;
 pub mod grammar;
 mod rules;
@@ -115,5 +118,9 @@ pub trait Runner {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         self.run(timeout)
+    }
+    /// Time left before `deadline` for the mutant whose command starts next.
+    fn time_left(&mut self, deadline: Instant) -> Duration {
+        deadline.saturating_duration_since(Instant::now())
     }
 }

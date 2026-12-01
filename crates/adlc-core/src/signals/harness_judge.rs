@@ -1,9 +1,11 @@
-//! The signal judge through a harness dispatch, for a `start` without a provider (contract 5).
+//! The signal judge through a harness dispatch, for `start` and `done` without a provider
+//! (contract 5).
 //!
-//! The core writes the typed question to a packet file and refuses `start` with a `judge`
-//! dispatch. The agent runs the subagent and repeats `start` with the reply text. The core
+//! The core writes the typed question to a packet file and refuses the call with a `judge`
+//! dispatch. The agent runs the subagent and repeats the call with the reply text. The core
 //! then checks the reply itself. Only undecided signals are in the packet, so a reply can
-//! never remove a signal that the rules added.
+//! never remove a signal that the rules added. Each packet gets one try: a repeat without its
+//! reply adds the packet's signals.
 use crate::refusal::Refusal;
 use adlc_signals::{Diff, Signal, Source, Undecided};
 use serde_json::Value;
@@ -21,6 +23,8 @@ const PACKET_LIMIT: usize = 1024 * 1024;
 pub(crate) struct HarnessJudge {
     replies: BTreeMap<String, String>,
     folder: PathBuf,
+    /// The call that the agent repeats: `start` or `done`.
+    verb: &'static str,
     dispatch: Box<dyn Fn(&str) -> Value>,
 }
 
@@ -51,14 +55,21 @@ pub(crate) fn packet_id(text: &str) -> String {
 }
 
 impl HarnessJudge {
+    /// `scope` keeps the tries of one session and call apart from other sessions.
     pub(crate) fn new(
         common_dir: &Path,
+        scope: &str,
+        verb: &'static str,
         replies: BTreeMap<String, String>,
         dispatch: Box<dyn Fn(&str) -> Value>,
     ) -> Self {
         Self {
             replies,
-            folder: common_dir.join("adlc-next").join("judge"),
+            folder: common_dir
+                .join("adlc-next")
+                .join("judge")
+                .join(packet_id(&format!("{verb}\0{scope}"))),
+            verb,
             dispatch,
         }
     }
@@ -83,11 +94,17 @@ impl HarnessJudge {
             ));
         }
         let id = packet_id(&text);
+        let path = self.path(&id);
         if let Some(reply) = self.replies.get(&id) {
-            let _ = std::fs::remove_file(self.path(&id));
+            let _ = std::fs::remove_file(&path);
             return Ok(adlc_signals::judge::checked(undecided, from, Some(reply)));
         }
-        let path = self.path(&id);
+        // One try per packet: the dispatch for this packet already went out, and the agent
+        // came back without its reply.
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(adlc_signals::judge::checked(undecided, from, None));
+        }
         std::fs::create_dir_all(&self.folder)
             .and_then(|()| std::fs::write(&path, &text))
             .map_err(|error| {
@@ -113,7 +130,9 @@ impl HarnessJudge {
                 if from == Source::Request { "request" } else { "diff" }
             ),
             format!(
-                "Dispatch refusal.dispatch to a subagent. Then call start again with the same request and `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this start in the same object. If the subagent fails, pass empty text for {id}; the core then adds the signals."
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then adds the signals. The judge gets one try: a repeat without this reply adds the signals.",
+                verb = self.verb,
+                same = if self.verb == "start" { " with the same request" } else { "" },
             ),
         )
         .with_dispatch((self.dispatch)(&brief)))
@@ -124,8 +143,17 @@ impl HarnessJudge {
     }
 }
 
-/// The harness judge for a `start`, when the adapter reports `judgeDispatch`.
-pub(crate) fn for_start(
+/// Where a harness judge answers: the `start` judgments, or the diff judgment at `done` after
+/// the named step.
+pub(crate) enum Point<'a> {
+    Start,
+    Done(&'a str),
+}
+
+/// The harness judge for a `start` or `done`, when the adapter reports `judgeDispatch`.
+pub(crate) fn for_point(
+    point: Point<'_>,
+    session: &str,
     common_dir: &Path,
     top: &Path,
     capabilities: &BTreeMap<String, bool>,
@@ -135,6 +163,10 @@ pub(crate) fn for_start(
     if capabilities.get("judgeDispatch") != Some(&true) {
         return None;
     }
+    let (verb, step) = match point {
+        Point::Start => ("start", "start".to_string()),
+        Point::Done(step) => ("done", step.to_string()),
+    };
     let config = (capabilities.get("modelPerDispatch") == Some(&true))
         .then(|| crate::models::load(top).ok())
         .flatten();
@@ -144,11 +176,16 @@ pub(crate) fn for_start(
                 .dispatch(brief, harness.as_ref()),
             None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
         };
-        dispatch["title"] =
-            serde_json::json!(crate::session_title::dispatch_title("start", "judge"));
+        dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(&step, "judge"));
         dispatch
     };
-    Some(HarnessJudge::new(common_dir, replies, Box::new(dispatch)))
+    Some(HarnessJudge::new(
+        common_dir,
+        session,
+        verb,
+        replies,
+        Box::new(dispatch),
+    ))
 }
 
 /// Deny a tool call that writes to the judge packet folder, also when no run is open. No agent
@@ -186,8 +223,9 @@ pub(crate) fn guard_denial(
     (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`"))).then(|| {
         Decision::Deny {
             reason: "Agents must not write the signal judge's packet folder.".into(),
-            next: "Return the judge's reply as text, and pass it to start in `judgeReplies`."
-                .into(),
+            next:
+                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
+                    .into(),
         }
     })
 }

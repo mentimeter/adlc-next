@@ -31,7 +31,13 @@ fn signals_contract_states_the_harness_judge_route() {
         "| `unclear-request` | No: it adds `questions` and `plan-approval` |",
         "`signals.json` records `startJudge`",
         "The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open.",
-        "The diff judgment at `done` does not use the harness.",
+        "| `done` | The diff judgment after `build`, after `minimal` or at the last step | `done` | `<step> · judge` |",
+        "Each packet gets one try.",
+        "Without a reply, when the packet file exists, the try is spent.",
+        "It does not dispatch again.",
+        "| It failed or timed out | Empty text, or no reply | `judge reply missing; add conservatively` |",
+        "| It refused, or its text breaks the reply check | Its text | `judge reply invalid; add conservatively` |",
+        "The harness judge never changes the model fallback of the provider route (§7.4).",
         "`judge not configured (unavailable); add conservatively`",
         "`judge reply invalid; add conservatively`",
         "`judge reply missing; add conservatively`",
@@ -43,6 +49,12 @@ fn signals_contract_states_the_harness_judge_route() {
     assert!(
         adapter.contains("`usage`, `judgeDispatch`."),
         "§8 must list judgeDispatch"
+    );
+    assert!(
+        adapter.contains(
+            "The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`"
+        ),
+        "§8 must say that OpenCode reports judgeDispatch by default"
     );
     let eval = section(&contract, "### 7.5 Eval mode", "## 8. The adapter");
     assert!(
@@ -71,6 +83,10 @@ fn harness_judge_vectors_cover_missing_invalid_and_uncertain_replies() {
         "signals.harness.signal-outside-packet",
         "signals.harness.unsure-adds",
         "signals.harness.rules-stay",
+        "signals.harness.diff-none",
+        "signals.harness.diff-no-reply",
+        "signals.harness.diff-refused",
+        "signals.harness.diff-add",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

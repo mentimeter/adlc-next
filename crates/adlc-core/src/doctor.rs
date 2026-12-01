@@ -1094,6 +1094,13 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
     )) {
         writeln!(out, "{line}")?;
     }
+    // Completion never fails doctor and never edits a shell startup file.
+    let env = |name: &str| std::env::var(name).ok();
+    let completion = crate::completion::install(&crate::completion::Home {
+        env: &env,
+        zsh_fpath: &crate::completion::zsh_fpath,
+    });
+    writeln!(out, "{}", completion.line())?;
     if let Some(repo) = &repo {
         match crate::run_documents::check(&repo.top) {
             Ok(None) => writeln!(out, "run-documents: ok")?,

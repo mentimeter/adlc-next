@@ -7,7 +7,9 @@ use crate::{
 use adlc_lint::{COMMON_RULES, Doc, ENGINE_IDS, Grammar, Input, Limits, Linter, PathIgnore};
 pub use adlc_lint::{Report, Severity};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, io::Read, path::Path, process::Stdio, time::Instant};
+use std::{
+    collections::BTreeSet, io::Read, path::Path, process::Stdio, sync::OnceLock, time::Instant,
+};
 
 #[cfg(test)]
 thread_local! {
@@ -81,22 +83,7 @@ fn load(
         files: vec!["**".into()],
         grammars: vec![],
     });
-    // Include ids of inactive and replaced checks without loading their grammars.
-    let mut known: BTreeSet<String> = ENGINE_IDS.iter().map(|id| (*id).into()).collect();
-    for pack in manifest::builtin()? {
-        for check in &pack.static_checks {
-            if let Some(file) = &check.lint {
-                let data: serde_json::Value =
-                    serde_json::from_slice(asset(pack, file)?).map_err(|e| error(e.to_string()))?;
-                for rule in data["rules"].as_array().into_iter().flatten() {
-                    let id = rule["id"]
-                        .as_str()
-                        .ok_or_else(|| error("A built-in lint rule needs an id."))?;
-                    known.insert(id.into());
-                }
-            }
-        }
-    }
+    let mut known = builtin_ids()?.clone();
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Ok(None);
     }
@@ -105,6 +92,33 @@ fn load(
     let linter = Linter::load_for(docs, inputs).map_err(|e| PackError::new(e.message, e.next))?;
     known.extend(linter.ids());
     Ok(Some((linter, known)))
+}
+
+/// The engine ids and the rule ids of every built-in pack, even an inactive or replaced
+/// one. The built-in lint data is embedded in the binary, so the core parses it once.
+pub(crate) fn builtin_ids() -> Result<&'static BTreeSet<String>, PackError> {
+    static IDS: OnceLock<Result<BTreeSet<String>, String>> = OnceLock::new();
+    IDS.get_or_init(|| {
+        let mut known: BTreeSet<String> = ENGINE_IDS.iter().map(|id| (*id).into()).collect();
+        for pack in manifest::builtin().map_err(|e| e.message)? {
+            for check in &pack.static_checks {
+                if let Some(file) = &check.lint {
+                    let bytes = asset(pack, file).map_err(|e| e.message)?;
+                    let data: serde_json::Value =
+                        serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+                    for rule in data["rules"].as_array().into_iter().flatten() {
+                        let id = rule["id"]
+                            .as_str()
+                            .ok_or("A built-in lint rule needs an id.")?;
+                        known.insert(id.into());
+                    }
+                }
+            }
+        }
+        Ok(known)
+    })
+    .as_ref()
+    .map_err(|message| error(message.clone()))
 }
 
 /// Check `lint.ignore` in config bytes against every known rule id.
@@ -501,4 +515,17 @@ pub(crate) fn failure(report: &Report) -> Option<String> {
         lines.push(format!("and {} more", findings.len() - 50));
     }
     Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn builtin_rule_ids_load_once_and_include_every_pack_and_engine_id() {
+        let first = super::builtin_ids().unwrap();
+        assert!(std::ptr::eq(first, super::builtin_ids().unwrap()));
+        for id in adlc_lint::ENGINE_IDS {
+            assert!(first.contains(*id), "{id}");
+        }
+        assert!(first.contains("code-from-string"));
+    }
 }

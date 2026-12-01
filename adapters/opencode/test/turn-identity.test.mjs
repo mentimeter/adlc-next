@@ -47,7 +47,7 @@ test("separate plugins deliver one nudge per shared turn event", { timeout: 3000
     assert.ok(ready.every(reply => reply.decision === "allow"), JSON.stringify(ready));
     assert.equal(children.length, fakes.length);
     assert.equal(new Set(children.map(({ child }) => child.pid)).size, fakes.length);
-    const started = await fakes[0].drive({ args: { action: "start", request: "Synthetic change" } });
+    const started = await fakes[0].drive({ judge: "add", args: { action: "start", request: "Synthetic change" } });
     assert.equal(started.result.ok, true, JSON.stringify(started));
     assert.equal(started.result.step, "plan");
     const statePath = join(repo, ".git", "adlc-next", "runs", started.result.run, "state.json");

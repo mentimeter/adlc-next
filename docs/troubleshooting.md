@@ -38,6 +38,7 @@ every line.
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
+| `completion:` | Tab completion for the shell that `SHELL` names. `installed` means doctor wrote or updated it. | On `missing`, follow the printed fix. Open a new shell after `installed`. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
 | `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |

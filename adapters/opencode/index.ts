@@ -68,7 +68,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal), applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter);
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
   false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
-  judgeDispatch: ctx.options?.judgeDispatch === true }; const s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
+  judgeDispatch: ctx.options?.judgeDispatch !== false }; const s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
  options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
  "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
  "start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),params:{type:"object"},
@@ -85,8 +85,8 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ctx.provider?.get({providerID}),new Promise(resolve=>{timer=setTimeout(resolve,2000)})]))?.settings?.baseURL;if(typeof base==="string"){const u=new URL(base);
   args.harness.modelBaseURL=u.origin+u.pathname}}catch{}finally{clearTimeout(timer)}}if(action==="start")args.capabilities={...capabilities,approvalPage:(await
   ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const settle=r=>{if((action==="start"||resume)&&r.ok===true){startedRun=r.run;
-  undo.started(sessionID,resume?{startMessage:true}:captured,
-  r.run)}if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open")&&requests.get(sessionID)?.id===req?.id)requests.delete(sessionID)};
+  undo.started(sessionID,resume?{startMessage:true}:captured,r.run)}else if(r.refusal?.code==="judge-dispatch")undo.judging(sessionID,captured);
+  if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open")&&requests.get(sessionID)?.id===req?.id)requests.delete(sessionID)};
   const r=await ask(sessionID,action,{...args,...captured},undefined,settle);if(typeof r.forward==="string"){nonces.push(r.forward);
   if(nonces.length>64)nonces.shift()}delete r.forward;if(action!=="why")applyTitle(sessionID,r.sessionTitle,r.run);return{content:JSON.stringify(r)}}finally{
   finishStart(startedRun)}}}));await ctx.command.transform(e=>e.add({name:"adlc-next",description:"Start or resume a change.",execute:async ({sessionID,prompt,

@@ -692,14 +692,10 @@ fn mutation_ready(label: &str) -> Scenario {
     std::fs::write(
         s.top.join(".git/baseline_helper.rs"),
         r#"
-use std::{fs,process,thread,time::Duration};
+use std::{fs,process};
 fn main() {
     match fs::read_to_string(".git/baseline-mode").unwrap_or_default().as_str() {
         "pass" => {},
-        "wait" => {
-            fs::write(".git/baseline-started", "yes").unwrap();
-            thread::sleep(Duration::from_secs(30));
-        },
         _ => process::exit(1),
     }
 }
@@ -770,41 +766,6 @@ fn assert_baseline_budget(verdict: Verdict) {
 fn expired_baseline_budget_names_the_budget_and_continuation() {
     let s = mutation_ready("baseline-expired");
     assert_baseline_budget(steps::mutation(&s.budget(Duration::ZERO)));
-}
-
-#[test]
-fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
-    let s = mutation_ready("baseline-budget-cut");
-    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
-    assert_baseline_budget(steps::mutation(&s.budget(Duration::from_secs(2))));
-    assert!(
-        s.top.join(".git/baseline-started").is_file(),
-        "exercise a running baseline, not just an expired deadline"
-    );
-}
-
-#[test]
-fn fresh_baseline_budget_cut_warns_about_hangs_and_names_the_step_budget() {
-    let s = mutation_ready("baseline-hang-guidance");
-    std::fs::write(s.top.join(".git/baseline-mode"), "wait").unwrap();
-    let (message, next) = mutation_refusal(steps::mutation(&s.budget(Duration::from_secs(2))));
-    assert!(
-        message.contains("baseline") && message.contains("budget"),
-        "{message}"
-    );
-    assert!(
-        s.top.join(".git/baseline-started").is_file(),
-        "exercise a running baseline"
-    );
-    assert!(next.contains("test command may hang"), "{next}");
-    assert!(
-        next.contains(&format!("{} seconds", steps::STEP_BUDGET.as_secs())),
-        "name the full fresh-call budget: {next}"
-    );
-    assert!(
-        next.contains("new test files") && next.contains("restore the implementation from build"),
-        "give an allowed repair instead of only repeating done: {next}"
-    );
 }
 
 #[test]

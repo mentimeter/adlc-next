@@ -101,6 +101,9 @@ function snapshot(messages) {
 export function undoReports(ctx, ask, titles) {
   const known = new Map(), notified = new Set(), notifying = new Set(), gates = new Map(), events = new Map();
   const pending = new Map(), retrying = new Set(), storageJobs = new Map();
+  // A start refused with judge-dispatch is repeated with the judge's reply. It keeps its start identity, and an
+  // undo seen before the repeat applies to the run that the repeat opens.
+  const judged = new Map();
   const key = sessionID => `session-undo:${sessionID}`;
   const releaseKey = sessionID => `session-undo-release:${sessionID}`;
   const store = (sessionID, job) => {
@@ -137,7 +140,9 @@ export function undoReports(ctx, ask, titles) {
       if (typeof startMessage !== "string" || !startMessage.trim() || Buffer.byteLength(startMessage) > 512) return {};
       const initial = snapshot(before.slice(Math.max(0, start - 511), start + 1));
       const full = snapshot(before.slice(0, start + 1));
-      return { startMessage, startedAt, ...(initial.messages ? { startContext: initial.messages, startCompaction: full.compaction } : {}) };
+      const held = judged.get(context.sessionID);
+      return { startMessage, startedAt: held && held.startMessage === startMessage ? held.startedAt : startedAt,
+        ...(initial.messages ? { startContext: initial.messages, startCompaction: full.compaction } : {}) };
     } catch { return {}; }
   };
   const starting = sessionID => {
@@ -147,8 +152,18 @@ export function undoReports(ctx, ask, titles) {
     group.add(gate); gates.set(sessionID, group);
     return run => { group.delete(gate); if (!group.size) gates.delete(sessionID); finish(run); };
   };
+  const judging = (sessionID, captured) => {
+    if (!captured.startMessage) return;
+    const held = judged.get(sessionID);
+    judged.set(sessionID, held && held.startMessage === captured.startMessage ? held
+      : { startMessage: captured.startMessage, startedAt: captured.startedAt, reverts: [] });
+  };
   const started = (sessionID, captured, run) => {
+    const held = judged.get(sessionID);
+    judged.delete(sessionID);
     if (typeof run !== "string") return;
+    if (held && held.startMessage === captured.startMessage)
+      for (const { boundary, at } of held.reverts) track(sessionID, report(sessionID, boundary, at, true, run));
     void titles.begin(sessionID, run).catch(() => {});
     notified.delete(sessionID);
     if (!captured.startMessage) return;
@@ -203,8 +218,12 @@ export function undoReports(ctx, ask, titles) {
       const boundary = e.type === "session.revert.staged" ? e.data.revert?.messageID : e.data.to;
       if (typeof boundary !== "string") return;
       const runs = (await Promise.all([...(gates.get(sessionID) ?? [])])).filter(run => typeof run === "string");
+      if (!runs.length) judged.get(sessionID)?.reverts.push({ boundary, at: e.created });
       await report(sessionID, boundary, e.created, true, runs.length === 1 ? runs[0] : undefined);
     })();
+    return track(sessionID, job);
+  };
+  const track = (sessionID, job) => {
     const group = events.get(sessionID) ?? new Set();
     group.add(job); events.set(sessionID, group);
     void job.finally(() => { group.delete(job); if (!group.size) events.delete(sessionID); }).catch(() => {});
@@ -212,5 +231,5 @@ export function undoReports(ctx, ask, titles) {
   };
   const resumes = (action, args) => action === "answer" && typeof args.question === "string" &&
     args.question.startsWith("existing-work-choice-");
-  return { capture, starting, started, before, event, resumes, current: sessionID => known.get(sessionID) };
+  return { capture, starting, judging, started, before, event, resumes, current: sessionID => known.get(sessionID) };
 }

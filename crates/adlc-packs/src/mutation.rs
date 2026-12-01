@@ -106,6 +106,45 @@ pub mod lint_worker;
 pub(crate) mod related;
 pub(crate) mod test_report;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_COMMAND_BUDGET: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    static TEST_COMMAND_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests start the call's budget when its first test command is about to start, so
+/// setup on a loaded machine cannot spend it. `None` restores the real deadline.
+#[cfg(test)]
+pub(crate) fn set_budget_from_first_test_command(budget: Option<Duration>) {
+    TEST_COMMAND_BUDGET.with(|hook| hook.set(budget));
+    TEST_COMMAND_DEADLINE.with(|hook| hook.set(None));
+}
+
+/// When the budget set by `set_budget_from_first_test_command` started, if it has.
+#[cfg(test)]
+pub(crate) fn budget_from_first_test_command_started() -> Option<Instant> {
+    let budget = TEST_COMMAND_BUDGET.with(std::cell::Cell::get)?;
+    TEST_COMMAND_DEADLINE
+        .with(std::cell::Cell::get)
+        .map(|deadline| deadline - budget)
+}
+
+/// Time left before `deadline` for a test command that starts next.
+pub(crate) fn time_left(deadline: Instant) -> Duration {
+    #[cfg(test)]
+    let deadline = match TEST_COMMAND_BUDGET.with(std::cell::Cell::get) {
+        Some(budget) => TEST_COMMAND_DEADLINE
+            .with(|hook| {
+                let started = hook.get().unwrap_or_else(|| Instant::now() + budget);
+                hook.set(Some(started));
+                started
+            })
+            .min(deadline),
+        None => deadline,
+    };
+    deadline.saturating_duration_since(Instant::now())
+}
+
 fn run_tests(
     top: &Path,
     command: &str,
@@ -181,6 +220,10 @@ impl Runner for CommandRunner<'_> {
             Exit::TimedOut => RunResult::TimedOut,
             _ => RunResult::Failed,
         })
+    }
+
+    fn time_left(&mut self, deadline: Instant) -> Duration {
+        time_left(deadline)
     }
 
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
@@ -282,7 +325,7 @@ fn baseline(
             ),
         ).with_cause("budget-exhausted")
     };
-    let left = deadline.saturating_duration_since(Instant::now());
+    let left = time_left(deadline);
     if left.is_zero() {
         return Err(budget_cut());
     }
