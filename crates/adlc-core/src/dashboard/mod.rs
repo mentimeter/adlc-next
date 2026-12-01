@@ -405,7 +405,7 @@ fn state_file_is_old(dir: &Path, now: u64) -> bool {
         })
 }
 
-fn row(
+pub(crate) fn row(
     repo: &Repository,
     dir: &Path,
     st: &RunState,
