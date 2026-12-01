@@ -2195,11 +2195,13 @@ fn dispatch_names_the_configured_planner_model() {
     assert_eq!(reply["dispatch"]["effort"], "high", "{reply}");
     let run = reply["run"].as_str().unwrap().to_owned();
     questions(&mut model, &run);
+    // The open question makes the run wait for the owner, with no dispatch.
+    // The answer leaves the planner dispatch to link it.
+    answer(&mut model, "D1", "CSV");
     assert_eq!(
         model.one(Call::send("next"))["dispatch"]["gatewayModel"],
         "acme/planner"
     );
-    answer(&mut model, "D1", "CSV");
     let mut value = ticket(&model, &run);
     value["decisions"][0]["noChange"] = json!(true);
     save_ticket(&mut model, &run, &value);
@@ -2840,6 +2842,9 @@ fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
         model.replay(vec![Call::write(settings, "{}")]);
         if step == "questions" {
             questions(&mut model, run);
+            // An open question makes the run wait for the owner, with no
+            // dispatch. The answer leaves the planner dispatch to link it.
+            answer(&mut model, "D1", "CSV");
         }
         let baseline = next(&mut model);
         assert_eq!(baseline["step"], step, "{baseline}");

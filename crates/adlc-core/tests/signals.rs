@@ -3942,16 +3942,32 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(started["step"], "plan", "{started}");
     support::planning::write_plan(&r.repo, id);
-    // An open planner question keeps the planner dispatch, which reads the model config.
+    // A recorded planner answer keeps the planner dispatch, which reads the
+    // model config. An open question would make the run wait for the owner,
+    // and then the packet has no dispatch.
     std::fs::write(
         r.repo.join(format!(".adlc/changes/{id}/questions.json")),
         json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
     )
     .unwrap();
+    let ticket_path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["decisions"] = json!([{
+        "id":"D1","question":"Which format?","answer":"CSV","by":"owner",
+        "specSection":null,"noChange":true
+    }]);
+    std::fs::write(&ticket_path, ticket.to_string()).unwrap();
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, id);
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
     state.capabilities.insert("modelPerDispatch".into(), true);
+    state.answers.push(adlc_core::state::Answer {
+        question: "D1".into(),
+        text: "CSV".into(),
+        reply: None,
+        by: adlc_core::state::AnswerBy::Owner,
+        at: 1,
+    });
     adlc_core::state::save_atomic(&dir, &state).unwrap();
     let before = std::fs::read(dir.join("signals.json")).unwrap();
     std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
