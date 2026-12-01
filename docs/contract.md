@@ -6654,10 +6654,24 @@ Rules:
   `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
   decides, so a deeper untracked file can still claim it.
-- More than 20,000 saved files in total refuse `uncommitted-changes`. The refusal names the ignore files and the
-  clone-local sources. Its next action asks the owner to move the rules to a committed `.gitignore` or to remove the
-  files.
+- The core reads each Git path as data, never as a pattern. It lists folders with literal pathspecs. It sends each
+  path to `git check-ignore` as `./<path>`, so a name such as `:foo` is not read as pathspec magic.
+- Each record from `git check-ignore` must answer a path that the core sent, in the order sent, with all four fields.
+  Each path from a listing must be relative, with no empty, `.` or `..` part. Other output refuses `evidence`.
 - A path or ignore rule that cannot be represented as UTF-8 refuses. The core does not check it under a different name.
+
+Limits of one baseline read:
+
+| Limit | Value | When it is passed |
+|---|---|---|
+| Saved files in total | 20,000 | Refuses `uncommitted-changes` |
+| Paths in one Git listing | 200,000 | Refuses `uncommitted-changes` |
+| Output of one Git command | 32 MiB | Stops Git and refuses `uncommitted-changes` |
+| Folder names in one folder listing | 16 KiB | Splits the listing into more commands |
+
+- The saved-files refusal names the ignore files and the clone-local sources.
+- Each `uncommitted-changes` refusal for a limit asks the owner to remove the hidden files, or to move the rules to a
+  committed `.gitignore`.
 - The core streams file hashes without loading whole files.
 - A run without the baseline file, or with an unreadable one, exempts nothing. A core that does not know a field of the
   file cannot read it, so it uses the strict rule.

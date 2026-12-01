@@ -657,6 +657,10 @@ fn signal_start_local_exclude_vectors() {
     {
         adlc_conformance::schema::check_vector(file, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        if !cfg!(unix) && case.str("before").contains(':') {
+            eprintln!("{}: skipped, Windows names cannot hold ':'", case.at());
+            continue;
+        }
         ran += 1;
         let r = Run::new("signals-local-exclude");
         std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
@@ -729,7 +733,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, 4);
+    assert_eq!(ran, if cfg!(unix) { 6 } else { 5 });
 }
 
 #[test]

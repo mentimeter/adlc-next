@@ -12,20 +12,42 @@
 //! each untracked file that only such a source hides, with its hash. A later clean check
 //! exempts it only while its hash is unchanged. It never reads the local sources again, so
 //! a rule added after start hides nothing. Run files under `.adlc/changes/` are never saved.
+//!
+//! Git paths are data, never patterns. Listings pass folders as literal pathspecs, and
+//! `check-ignore` reads each path as `./<path>`, so a name such as `:foo` keeps its
+//! meaning. Each record git returns must match what was asked, and [`LIMITS`] bounds
+//! every read. A read that breaks either rule refuses.
 
 use crate::{git::Repo, refusal::Refusal, state};
 use adlc_evidence::GitReader;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 pub(crate) const FILE: &str = "ignore-baseline.json";
 const SCHEMA: &str = "adlc.ignore-baseline/1";
-/// Every clean check hashes the hidden files again, so a larger set refuses.
-const LIMIT: usize = 20_000;
+/// The bounds of one baseline read.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// Saved files in total. Every clean check hashes them again.
+    files: usize,
+    /// Paths that one git listing may return.
+    entries: usize,
+    /// Bytes that one git command may write.
+    bytes: usize,
+    /// Bytes of folder paths that one folder listing may name.
+    batch: usize,
+}
+
+const LIMITS: Limits = Limits {
+    files: 20_000,
+    entries: 200_000,
+    bytes: 32 * 1024 * 1024,
+    batch: 16 * 1024,
+};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +72,9 @@ pub(crate) struct LocalFile {
     source: String,
     hash: String,
 }
+
+/// The next action of every refusal for a limit.
+const LIMIT_NEXT: &str = "Ask the owner to remove the hidden files, or to move these ignore rules to a committed .gitignore, then retry.";
 
 const INFO_EXCLUDE: &str = ".git/info/exclude";
 const EXCLUDES_FILE: &str = "core.excludesFile";
@@ -114,6 +139,10 @@ pub(crate) fn save(dir: &Path, baseline: &Baseline) -> Result<(), Refusal> {
 }
 
 pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
+    current_with(repo, LIMITS)
+}
+
+fn current_with(repo: &Repo, limits: Limits) -> Result<Baseline, Refusal> {
     let reader = GitReader::open(&repo.top).map_err(failure)?;
     let mut ignore_files = BTreeMap::new();
     let mut others = Vec::new();
@@ -126,10 +155,10 @@ pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
         }
     }
     let sources: BTreeSet<String> = ignore_files.keys().cloned().collect();
-    let hidden = hidden(&reader, &repo.top, &sources)?;
+    let hidden = hidden(&reader, &repo.top, &sources, limits)?;
     let mut accepted = BTreeMap::new();
     let mut refused_local = BTreeMap::new();
-    for (path, source) in local_sources(repo, &others)? {
+    for (path, source) in local_sources(repo, &others, limits)? {
         // A folder entry is a nested repository; its contents cannot be hashed here.
         if is_run_file(&path) || path.ends_with('/') {
             refused_local.insert(path, source);
@@ -137,16 +166,17 @@ pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
             accepted.insert(path, source);
         }
     }
-    if hidden.len() + accepted.len() > LIMIT {
+    if hidden.len() + accepted.len() > limits.files {
         let mut names: Vec<String> = sources.into_iter().collect();
         names.extend(accepted.values().cloned().collect::<BTreeSet<_>>());
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
-                "Ignore sources hide more than {LIMIT} untracked files, too many to check: {}.",
+                "Ignore sources hide more than {} untracked files, too many to check: {}.",
+                limits.files,
                 names.join(", ")
             ),
-            "Ask the owner to move these ignore rules to a committed .gitignore, or to remove the hidden files, then retry.",
+            LIMIT_NEXT,
         ));
     }
     let mut local_ignored = BTreeMap::new();
@@ -165,28 +195,26 @@ pub(crate) fn current(repo: &Repo) -> Result<Baseline, Refusal> {
 
 /// The `paths` that only a clone-local source hides, with that source's name. This
 /// uses the owner's own git settings, like the run-documents check.
-fn local_sources(repo: &Repo, paths: &[String]) -> Result<BTreeMap<String, String>, Refusal> {
+fn local_sources(
+    repo: &Repo,
+    paths: &[String],
+    limits: Limits,
+) -> Result<BTreeMap<String, String>, Refusal> {
     let mut out = BTreeMap::new();
     if paths.is_empty() {
         return Ok(out);
     }
-    let input: Vec<u8> = paths
-        .iter()
-        .flat_map(|path| path.bytes().chain([0]))
-        .collect();
-    let output = crate::git::git_input(
-        &repo.top,
-        &[
-            "-c",
-            "core.fsmonitor=false",
-            "check-ignore",
-            "--no-index",
-            "-v",
-            "-z",
-            "--stdin",
-        ],
-        &input,
-    )?;
+    let mut command = Command::new("git");
+    command.current_dir(&repo.top).args([
+        "-c",
+        "core.fsmonitor=false",
+        "check-ignore",
+        "--no-index",
+        "-v",
+        "-z",
+        "--stdin",
+    ]);
+    let output = run(&mut command, &check_input(paths), limits)?;
     // check-ignore exits 1 when it matched nothing.
     match output.status.code() {
         Some(0) => {}
@@ -204,21 +232,23 @@ fn local_sources(repo: &Repo, paths: &[String]) -> Result<BTreeMap<String, Strin
     }
     let info_exclude = repo.common_dir.join("info").join("exclude");
     let info_exclude = info_exclude.canonicalize().unwrap_or(info_exclude);
-    let mut records = fields(&output.stdout)?;
-    records.pop();
-    for record in records.chunks_exact(4) {
-        let (source, pattern, path) = (&record[0], &record[2], &record[3]);
+    for Record {
+        source,
+        pattern,
+        path,
+    } in records(&output.stdout, paths, false)?
+    {
         // A matching negation means git does not hide the path.
         if source.is_empty() || pattern.starts_with('!') {
             continue;
         }
-        let file = repo.top.join(source);
+        let file = repo.top.join(&source);
         let label = if source == INFO_EXCLUDE
             || file.canonicalize().is_ok_and(|file| file == info_exclude)
         {
             INFO_EXCLUDE
-        } else if Path::new(source).is_relative()
-            && is_ignore_file(source)
+        } else if Path::new(&source).is_relative()
+            && is_ignore_file(&source)
             && !source.split('/').any(|part| part == "..")
         {
             // A per-directory ignore file would already hide the path from the
@@ -227,7 +257,7 @@ fn local_sources(repo: &Repo, paths: &[String]) -> Result<BTreeMap<String, Strin
         } else {
             EXCLUDES_FILE
         };
-        out.insert(path.clone(), label.to_owned());
+        out.insert(path, label.to_owned());
     }
     Ok(out)
 }
@@ -303,7 +333,7 @@ impl Baseline {
         if exempt.is_empty() {
             return Ok(());
         }
-        for (path, now) in hidden(reader, top, &exempt)? {
+        for (path, now) in hidden(reader, top, &exempt, LIMITS)? {
             if self.hidden.get(&path) != Some(&now) {
                 changed.push(path);
             }
@@ -317,11 +347,25 @@ fn hidden(
     reader: &GitReader,
     top: &Path,
     sources: &BTreeSet<String>,
+    limits: Limits,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let mut out = BTreeMap::new();
     if sources.is_empty() {
         return Ok(out);
     }
+    let names = || sources.iter().cloned().collect::<Vec<_>>().join(", ");
+    let too_many = || {
+        Refusal::new(
+            "uncommitted-changes",
+            format!(
+                "Untracked ignore files hide more than {} files, too many to check: {}.",
+                limits.files,
+                names()
+            ),
+            LIMIT_NEXT,
+        )
+    };
+    // The reader passes `--literal-pathspecs`, so a folder name is never a pattern.
     let listing = |extra: &[&str]| -> Result<Vec<String>, Refusal> {
         let mut args = vec![
             "ls-files",
@@ -331,62 +375,171 @@ fn hidden(
             "--exclude-per-directory=.gitignore",
         ];
         args.extend(extra);
-        Ok(fields(&git(reader, &args, None)?)?
-            .into_iter()
-            .filter(|path| !path.is_empty())
-            .collect())
+        let paths = paths(&git(reader, &args, None, limits)?)?;
+        if paths.len() > limits.entries {
+            return Err(Refusal::new(
+                "uncommitted-changes",
+                format!(
+                    "Git lists more than {} ignored paths, too many to check for: {}.",
+                    limits.entries,
+                    names()
+                ),
+                LIMIT_NEXT,
+            ));
+        }
+        Ok(paths)
     };
     let ignored = listing(&["--directory"])?;
-    let input: Vec<u8> = ignored
-        .iter()
-        .flat_map(|path| path.bytes().chain([0]))
-        .collect();
     let matches = git(
         reader,
         &["check-ignore", "-v", "-z", "--non-matching", "--stdin"],
-        Some(input),
+        Some(check_input(&ignored)),
+        limits,
     )?;
-    let mut matches = fields(&matches)?;
-    matches.pop();
     let (mut files, mut folders) = (Vec::new(), Vec::new());
-    for record in matches.chunks_exact(4) {
-        let (source, path) = (&record[0], &record[3]);
+    for Record { source, path, .. } in records(&matches, &ignored, true)? {
         // Tracked ignore files, unmatched folders and new untracked ignore files do not
         // hide a change from a saved file. An unexpected source counts, to stay strict.
-        let counts = sources.contains(source) || (!source.is_empty() && !is_ignore_file(source));
-        if !counts || sources.contains(path) {
+        let counts = sources.contains(&source) || (!source.is_empty() && !is_ignore_file(&source));
+        if !counts || sources.contains(&path) {
             continue;
         }
         if path.ends_with('/') {
-            folders.push(path.as_str());
+            folders.push(path);
         } else {
-            files.push(path.clone());
+            files.push(path);
+        }
+        if files.len() > limits.files {
+            return Err(too_many());
         }
     }
-    if !folders.is_empty() {
+    for batch in batches(&folders, limits.batch) {
         let mut extra = vec!["--"];
-        extra.extend(&folders);
-        files.extend(
-            listing(&extra)?
-                .into_iter()
-                .filter(|path| !sources.contains(path)),
-        );
-    }
-    if files.len() > LIMIT {
-        return Err(Refusal::new(
-            "uncommitted-changes",
-            format!(
-                "Untracked ignore files hide more than {LIMIT} files, too many to check: {}.",
-                sources.iter().cloned().collect::<Vec<_>>().join(", ")
-            ),
-            "Remove the hidden files or the untracked ignore file, then retry.",
-        ));
+        extra.extend(batch.iter().map(String::as_str));
+        for path in listing(&extra)? {
+            if !batch.iter().any(|folder| path.starts_with(folder.as_str())) {
+                return Err(malformed(&format!(
+                    "{path} is outside the folders that were listed"
+                )));
+            }
+            if !sources.contains(&path) {
+                files.push(path);
+            }
+        }
+        if files.len() > limits.files {
+            return Err(too_many());
+        }
     }
     for path in files {
         let digest = digest(top, &path)?;
         out.insert(path, digest);
     }
     Ok(out)
+}
+
+/// Splits `folders` into groups whose names hold at most `bytes` bytes, so that no
+/// command line grows too long. A longer single name forms its own group.
+fn batches(folders: &[String], bytes: usize) -> Vec<&[String]> {
+    let mut out = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (index, folder) in folders.iter().enumerate() {
+        if index > start && size + folder.len() > bytes {
+            out.push(&folders[start..index]);
+            (start, size) = (index, 0);
+        }
+        size += folder.len();
+    }
+    if start < folders.len() {
+        out.push(&folders[start..]);
+    }
+    out
+}
+
+/// The `check-ignore --stdin -z` input for `paths`. The `./` prefix keeps a path that
+/// starts with `:` from being read as pathspec magic.
+fn check_input(paths: &[String]) -> Vec<u8> {
+    paths
+        .iter()
+        .flat_map(|path| b"./".iter().copied().chain(path.bytes()).chain([0]))
+        .collect()
+}
+
+/// One `check-ignore -v -z` record. Empty `source` and `pattern` mean no rule matched.
+#[derive(Debug, PartialEq)]
+struct Record {
+    source: String,
+    pattern: String,
+    path: String,
+}
+
+/// Parses `check-ignore -v -z` output for the paths that [`check_input`] sent. Git
+/// answers in input order. With `every`, it answers each path once (`--non-matching`).
+fn records(output: &[u8], sent: &[String], every: bool) -> Result<Vec<Record>, Refusal> {
+    let mut fields = fields(output)?;
+    if fields.pop().is_none_or(|last| !last.is_empty()) || !fields.len().is_multiple_of(4) {
+        return Err(malformed("git check-ignore wrote an incomplete record"));
+    }
+    let mut expected = sent.iter();
+    let mut out = Vec::with_capacity(fields.len() / 4);
+    for record in fields.chunks_exact(4) {
+        let [source, line, pattern, path] = record else {
+            unreachable!("chunks hold four fields");
+        };
+        let Some(path) = path.strip_prefix("./") else {
+            return Err(malformed(&format!("{path} is not a path that was sent")));
+        };
+        let known = if every {
+            expected.next().is_some_and(|next| next == path)
+        } else {
+            expected.any(|next| next == path)
+        };
+        let matched = !source.is_empty();
+        let well_formed = matched != line.is_empty()
+            && matched != pattern.is_empty()
+            && line.bytes().all(|byte| byte.is_ascii_digit());
+        if !known || !well_formed {
+            return Err(malformed(&format!(
+                "the record for {path} does not match the paths that were sent"
+            )));
+        }
+        out.push(Record {
+            source: source.clone(),
+            pattern: pattern.clone(),
+            path: path.to_owned(),
+        });
+    }
+    if every && expected.next().is_some() {
+        return Err(malformed("git check-ignore did not answer every path"));
+    }
+    Ok(out)
+}
+
+/// The paths in NUL-terminated `ls-files -z` output. Each one must be relative, with
+/// no empty, `.` or `..` part. A folder ends in `/`.
+fn paths(output: &[u8]) -> Result<Vec<String>, Refusal> {
+    let mut paths = fields(output)?;
+    if paths.pop().is_none_or(|last| !last.is_empty()) {
+        return Err(malformed("git ls-files wrote an incomplete path"));
+    }
+    for path in &paths {
+        let body = path.strip_suffix('/').unwrap_or(path);
+        if body.is_empty()
+            || body
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+        {
+            return Err(malformed(&format!("{path:?} is not a relative path")));
+        }
+    }
+    Ok(paths)
+}
+
+fn malformed(detail: &str) -> Refusal {
+    Refusal::new(
+        "evidence",
+        format!("Cannot check ignored files: {detail}."),
+        "Check that `git --version` runs a standard Git build, then retry.",
+    )
 }
 
 /// NUL-separated fields, keeping empty ones and refusing lossy paths.
@@ -406,14 +559,12 @@ fn fields(bytes: &[u8]) -> Result<Vec<String>, Refusal> {
 }
 
 /// Runs git with the same ignore rules as the untracked-file listing.
-fn git(reader: &GitReader, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, Refusal> {
-    let unavailable = |error: std::io::Error| {
-        Refusal::new(
-            "evidence",
-            format!("Cannot run git: {error}."),
-            "Install git and put it on PATH, then retry.",
-        )
-    };
+fn git(
+    reader: &GitReader,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    limits: Limits,
+) -> Result<Vec<u8>, Refusal> {
     let mut command = if args[0] == "check-ignore" {
         reader.check_ignore_command()
     } else {
@@ -430,33 +581,8 @@ fn git(reader: &GitReader, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<
             "-c",
             "core.ignoreCase=false",
         ])
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = if adlc_evidence::git_deadline().is_some() {
-        adlc_evidence::git_output(&mut command, input.as_deref().unwrap_or_default())
-            .map_err(unavailable)?
-    } else {
-        let mut child = command.spawn().map_err(unavailable)?;
-        // Write from a thread so that a full stdout pipe cannot block the input.
-        let writer = input.and_then(|bytes| {
-            let mut stdin = child.stdin.take()?;
-            Some(std::thread::spawn(move || stdin.write_all(&bytes)))
-        });
-        let output = child.wait_with_output().map_err(unavailable)?;
-        if let Some(writer) = writer {
-            writer
-                .join()
-                .expect("the git input thread does not panic")
-                .map_err(unavailable)?;
-        }
-        output
-    };
+        .args(args);
+    let output = run(&mut command, input.as_deref().unwrap_or_default(), limits)?;
     // check-ignore exits 1 when it matched nothing.
     let matched_nothing = args[0] == "check-ignore" && output.status.code() == Some(1);
     if !output.status.success() && !matched_nothing {
@@ -467,6 +593,43 @@ fn git(reader: &GitReader, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<
         ));
     }
     Ok(output.stdout)
+}
+
+fn size(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// Runs a git command with at most `limits.bytes` of output. Git is killed and reaped
+/// when it writes more.
+fn run(
+    command: &mut Command,
+    input: &[u8],
+    limits: Limits,
+) -> Result<std::process::Output, Refusal> {
+    command.stdin(Stdio::piped());
+    adlc_evidence::git_output_limited(command, input, limits.bytes).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            Refusal::new(
+                "uncommitted-changes",
+                format!(
+                    "Git wrote more than {} of ignored paths, too many to check.",
+                    size(limits.bytes)
+                ),
+                LIMIT_NEXT,
+            )
+        } else {
+            Refusal::new(
+                "evidence",
+                format!("Cannot run git: {error}."),
+                "Install git and put it on PATH, then retry.",
+            )
+        }
+    })
 }
 
 /// Hashes a file's kind, execute bit and bytes, or a link's target.
@@ -786,6 +949,206 @@ mod tests {
         let older = format!(r#"{{"schema":"{SCHEMA}","ignoreFiles":{{}},"hidden":{{}}}}"#);
         let older: Baseline = serde_json::from_str(&older).unwrap();
         assert!(older.local_ignored.is_empty());
+    }
+
+    /// Names that git could read as pathspec magic or patterns keep their meaning.
+    #[cfg(unix)]
+    #[test]
+    fn unusual_names_are_saved_and_checked_literally() {
+        let (_tmp, repo) = repo();
+        write(
+            &repo.top,
+            ".opencode/.gitignore",
+            "deps\nsettings.json\n.gitignore\n:foo\n:(glob)x\n\\[ab\\]/\n\\*/\nsp ace/\n",
+        );
+        for path in [
+            ".opencode/:foo",
+            ".opencode/:(glob)x",
+            ".opencode/[ab]/in.txt",
+            ".opencode/*/star.txt",
+            ".opencode/sp ace/in.txt",
+        ] {
+            write(&repo.top, path, "synthetic\n");
+        }
+        let baseline = current(&repo).unwrap();
+        assert_eq!(
+            baseline.hidden.keys().collect::<Vec<_>>(),
+            [
+                ".opencode/*/star.txt",
+                ".opencode/:(glob)x",
+                ".opencode/:foo",
+                ".opencode/[ab]/in.txt",
+                ".opencode/deps/a/lib.txt",
+                ".opencode/settings.json",
+                ".opencode/sp ace/in.txt",
+            ]
+        );
+        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+        write(&repo.top, ".opencode/:foo", "edited\n");
+        write(&repo.top, ".opencode/*/new.txt", "new\n");
+        assert_eq!(
+            changes(&repo, &baseline),
+            [".opencode/*/new.txt", ".opencode/:foo"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_colon_name_that_only_a_local_source_hides_keeps_its_meaning() {
+        let (_tmp, repo) = repo();
+        write(&repo.top, ".git/info/exclude", "/:tool.mjs\n");
+        write(&repo.top, ":tool.mjs", "owner tool\n");
+        write(&repo.top, "tool.mjs", "not excluded\n");
+        let baseline = current(&repo).unwrap();
+        assert_eq!(
+            baseline.local_ignored.keys().collect::<Vec<_>>(),
+            [":tool.mjs"]
+        );
+    }
+
+    #[test]
+    fn folder_listings_in_small_batches_find_the_same_files() {
+        let (_tmp, repo) = repo();
+        write(
+            &repo.top,
+            ".opencode/.gitignore",
+            "deps\nsettings.json\n.gitignore\ncache-*/\n",
+        );
+        for index in 0..5 {
+            write(&repo.top, &format!(".opencode/cache-{index}/f.txt"), "x\n");
+        }
+        let small = Limits { batch: 1, ..LIMITS };
+        assert_eq!(current_with(&repo, small).unwrap(), current(&repo).unwrap());
+        assert_eq!(current(&repo).unwrap().hidden.len(), 7);
+    }
+
+    #[test]
+    fn folder_batches_keep_order_and_respect_the_byte_limit() {
+        let folders: Vec<String> = ["aa/", "bb/", "cccccc/", "d/"].map(str::to_owned).into();
+        let sizes = |bytes| {
+            batches(&folders, bytes)
+                .iter()
+                .map(|batch| batch.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(sizes(6), [2, 1, 1]);
+        assert_eq!(sizes(1), [1, 1, 1, 1]);
+        assert_eq!(sizes(100), [4]);
+        assert!(batches(&[], 10).is_empty());
+    }
+
+    #[test]
+    fn each_limit_refuses_with_an_actionable_error() {
+        let cases = [
+            (
+                Limits { files: 1, ..LIMITS },
+                "uncommitted-changes",
+                "more than 1 files",
+            ),
+            (
+                Limits {
+                    entries: 1,
+                    ..LIMITS
+                },
+                "uncommitted-changes",
+                "more than 1 ignored paths",
+            ),
+            (
+                Limits {
+                    bytes: 16,
+                    ..LIMITS
+                },
+                "uncommitted-changes",
+                "more than 16 bytes",
+            ),
+        ];
+        for (limits, code, text) in cases {
+            let (_tmp, repo) = repo();
+            let error = current_with(&repo, limits).unwrap_err();
+            assert_eq!(error.code, code, "{error:?}");
+            assert!(error.message.contains(text), "{error:?}");
+            assert!(error.next.contains("then retry"), "{error:?}");
+        }
+        let (_tmp, repo) = repo();
+        let mut local = Limits { files: 2, ..LIMITS };
+        assert!(current_with(&repo, local).is_ok());
+        write(&repo.top, ".git/info/exclude", "owner.txt\n");
+        write(&repo.top, "owner.txt", "owner\n");
+        let error = current_with(&repo, local).unwrap_err();
+        assert!(error.message.contains(".git/info/exclude"), "{error:?}");
+        local.files = 3;
+        assert!(current_with(&repo, local).is_ok());
+    }
+
+    #[test]
+    fn check_ignore_records_must_answer_the_paths_that_were_sent() {
+        let sent: Vec<String> = ["a", "b/"].map(str::to_owned).into();
+        assert_eq!(check_input(&sent), b"./a\0./b/\0");
+        let good = b".gitignore\x003\0b/\0./a\0\0\0\0./b/\0";
+        assert_eq!(
+            records(good, &sent, true).unwrap(),
+            [
+                Record {
+                    source: ".gitignore".to_owned(),
+                    pattern: "b/".to_owned(),
+                    path: "a".to_owned(),
+                },
+                Record {
+                    source: String::new(),
+                    pattern: String::new(),
+                    path: "b/".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(records(b"", &sent, false).unwrap(), []);
+        assert_eq!(
+            records(b".gitignore\x001\0x\0./b/\0", &sent, false)
+                .unwrap()
+                .len(),
+            1
+        );
+        let bad: [&[u8]; 8] = [
+            // Missing the final terminator.
+            b".gitignore\x001\0x\0./a",
+            // Not four fields per record.
+            b".gitignore\x001\0./a\0",
+            // A path without the `./` that was sent.
+            b".gitignore\x001\0x\0a\0\0\0\0./b/\0",
+            // Out of order.
+            b"\0\0\0./b/\0\0\0\0./a\0",
+            // A path that was not sent.
+            b".gitignore\x001\0x\0./c\0",
+            // A source without a line number.
+            b".gitignore\0\0x\0./a\0\0\0\0./b/\0",
+            // A line that is not a number.
+            b".gitignore\0one\0x\0./a\0\0\0\0./b/\0",
+            // A missing answer with --non-matching.
+            b"\0\0\0./a\0",
+        ];
+        for output in bad {
+            let error = records(output, &sent, true).unwrap_err();
+            assert_eq!(error.code, "evidence", "{output:?}");
+            assert!(error.message.starts_with("Cannot check ignored files"));
+        }
+        let error = records(b".gitignore\x001\0x\0./c\0", &sent, false).unwrap_err();
+        assert_eq!(error.code, "evidence");
+    }
+
+    #[test]
+    fn listed_paths_must_be_relative_and_terminated() {
+        assert_eq!(paths(b"").unwrap(), Vec::<String>::new());
+        assert_eq!(paths(b"a b\0[x]/\0:y\0").unwrap(), ["a b", "[x]/", ":y"]);
+        for bad in [
+            &b"a"[..],
+            b"/abs\0",
+            b"a//b\0",
+            b"../a\0",
+            b"a/./b\0",
+            b"\0",
+            b"/\0",
+        ] {
+            assert_eq!(paths(bad).unwrap_err().code, "evidence", "{bad:?}");
+        }
     }
 
     #[test]
