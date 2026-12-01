@@ -303,17 +303,27 @@ fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackErro
     })
 }
 
+/// Read attributes from the base's own attribute files through a temporary index.
+/// Writing that index can start index hooks, so both steps carry the reader's
+/// pins that turn off config-defined hooks.
 fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let reader = adlc_evidence::GitReader::open(top).map_err(|e| {
+        PackError::new(
+            format!("Cannot read base attributes: {}", e.message),
+            e.next,
+        )
+    })?;
     let temp = LineDiffDir::new()?;
     let index = temp.0.join("index");
-    let out = trusted_git(top)?
+    let out = reader
+        .command()
         .env("GIT_INDEX_FILE", &index)
         .args(["read-tree", base])
         .stdin(Stdio::null())
         .output()
         .map_err(|e| error(format!("Cannot read base attributes: {e}.")))?;
     success(out)?;
-    let mut command = trusted_git(top)?;
+    let mut command = reader.command();
     command.env("GIT_INDEX_FILE", index).args([
         "check-attr",
         "--cached",
