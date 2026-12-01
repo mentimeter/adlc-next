@@ -445,6 +445,8 @@ The approval also freezes each repository file that an approved check runs.
 - `build` compares each such file with the same path at `planCommit`, before it runs any command. A file that
   changed, was added or was removed stops `build`. No check runs. The next action names the file to restore.
 - For a link, `build` compares the link and the file it points to.
+- A file in the run's freeze record keeps that freeze instead. An example is a test that `test-first` wrote after
+  approval, such as `node --test test/fee.test.mjs`. `build` checks it against the record (§6).
 - A path that git ignores is a build output, such as `./target/debug/tool`. `build` does not compare it while no
   `.gitignore` file changed since approval.
 - A check whose files the core cannot name stops `build`. An example is `sh -s`, which reads its script from standard

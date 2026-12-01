@@ -5,6 +5,8 @@
 //! `build` compares each such file inside the repository with the same path at
 //! the approval's plan commit. A changed, added or removed file stops `build`
 //! before any check runs. So does a check whose files the scan cannot name.
+//! A file in the run's freeze record, such as a test that `test-first` wrote,
+//! keeps that freeze instead: the core checks it against the record.
 
 use crate::{PackError, changes};
 use adlc_ticket::{Problem, spec::Check};
@@ -24,10 +26,12 @@ enum Entry {
 }
 
 /// The problems with the files that `checks` run, compared with `commit`.
+/// The paths in `frozen` are in the run's freeze record and are not compared.
 pub(crate) fn changed_run_files(
     top: &Path,
     commit: &str,
     checks: &[Check],
+    frozen: &[String],
 ) -> Result<Vec<Problem>, PackError> {
     let mut problems = Vec::new();
     let root = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
@@ -58,6 +62,9 @@ pub(crate) fn changed_run_files(
                 continue;
             }
             seen.push(path.clone());
+            if frozen.contains(&path) {
+                continue;
+            }
             if let Some(problem) = compare(top, &root, commit, check, &path, &mut queue)? {
                 problems.push(problem);
                 break;

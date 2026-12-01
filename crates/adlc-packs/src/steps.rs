@@ -1051,7 +1051,10 @@ fn build_checked<'a>(
             return Err(problems(unapproved).with_cause("spec-invalid"));
         }
         // The files that the approved checks run are frozen with them.
-        let changed = crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks())?;
+        // Tests that `test-first` froze after approval keep their own freeze.
+        let tests = crate::freeze::frozen_paths(ctx.run_dir)?;
+        let changed =
+            crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks(), &tests)?;
         if !changed.is_empty() {
             return Err(problems(changed).with_cause("spec-invalid"));
         }
