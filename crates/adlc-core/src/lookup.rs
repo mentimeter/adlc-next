@@ -496,9 +496,21 @@ impl StoreLookup<'_> {
             frozen: frozen.into_iter().collect(),
             harness_owned,
         };
+        // A pending answer refusal lets the agent run the one restore it names.
+        let restore = if crate::second_opinion_step::review_like(step.id) {
+            adlc_review::step::pending_restore_kind(
+                &state_dir,
+                adlc_review::step::Kind::for_step(step.id),
+            )
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         Some(GuardedStep {
             context,
             test_config_repair,
+            restore,
         })
     }
 }

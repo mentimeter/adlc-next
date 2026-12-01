@@ -1168,7 +1168,23 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
             }
             _ => unreachable!(),
         }
-        let error = step::advance(&ctx).unwrap_err();
+        // Outside files get a structured refusal; its next names the restore.
+        let error = if case == "outside" {
+            let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+                panic!("{case}: outside files must be refused");
+            };
+            let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+            let restore = step::pending_restore_kind(&repo.dir, step::Kind::Review)
+                .unwrap()
+                .unwrap();
+            assert_eq!(restore.source, state.to);
+            assert_eq!(restore.paths, ["extra.md"]);
+            let command = restore.command().unwrap();
+            assert!(next.contains(&format!("Run `{command}`")), "{next}");
+            format!("{message} {next}")
+        } else {
+            step::advance(&ctx).unwrap_err()
+        };
         assert!(
             error.contains("review-r1-correctness.json")
                 && error.contains("commit")
@@ -1189,6 +1205,95 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn keyless_outside_files_restore_with_the_named_command() {
+    let repo = Repo::default();
+    support::git(&repo.top, &["config", "commit.gpgsign", "false"]);
+    repo.write("src/a.rs", "original\nchanged\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    // One committed new file, one edited tracked file and one untracked file.
+    repo.write("src/committed.rs", "committed\n");
+    support::git(&repo.top, &["add", "--", "src/committed.rs"]);
+    support::git(
+        &repo.top,
+        &["commit", "-qm", "Outside", "--", "src/committed.rs"],
+    );
+    repo.write("src/a.rs", "original\nchanged again\n");
+    repo.write("src/new.rs", "new\n");
+    let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+        panic!("outside files must be refused");
+    };
+    assert!(
+        message.contains("src/a.rs, src/committed.rs, src/new.rs"),
+        "{message}"
+    );
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    let restore = step::pending_restore_kind(&repo.dir, step::Kind::Review)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restore.source, state.to);
+    assert_eq!(
+        restore.paths,
+        ["src/a.rs", "src/committed.rs", "src/new.rs"]
+    );
+    assert_eq!(restore.add, ["src/new.rs"]);
+    assert_eq!(restore.commit, ["src/a.rs", "src/committed.rs"]);
+    let command = restore.command().unwrap();
+    assert!(next.contains(&format!("Run `{command}` alone")), "{next}");
+    let out = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .current_dir(&repo.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("src/a.rs")).unwrap(),
+        "original\nchanged\n"
+    );
+    assert!(!repo.top.join("src/new.rs").exists());
+    assert!(!repo.top.join("src/committed.rs").exists());
+    let committed = support::git(&repo.top, &["ls-tree", "--name-only", "HEAD", "--", "src/"]);
+    assert_eq!(committed, "src/a.rs");
+    // The answer is all that is left, so the refusal and its restore end.
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert_eq!(
+        step::pending_restore_kind(&repo.dir, step::Kind::Review).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn keyless_frozen_outside_files_go_to_the_owner_without_a_restore() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "original\nchanged\n");
+    let config = ModelsConfig::builtin();
+    let mut ctx = context(&repo, &config);
+    ctx.reviewers = vec!["correctness".into()];
+    ctx.frozen = vec!["tests/**".into()];
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    repo.write("src/b.rs", "outside\n");
+    repo.write("tests/a.rs", "frozen\n");
+    let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
+        panic!("outside files must be refused");
+    };
+    assert!(message.contains("src/b.rs, tests/a.rs"), "{message}");
+    assert!(next.starts_with("Ask the owner to restore"), "{next}");
+    assert!(!next.contains("git restore"), "{next}");
+    assert_eq!(
+        step::pending_restore_kind(&repo.dir, step::Kind::Review).unwrap(),
+        None
+    );
 }
 
 #[test]

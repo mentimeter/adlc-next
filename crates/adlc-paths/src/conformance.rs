@@ -5,6 +5,7 @@ use crate::decide::{
     StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
 };
 use crate::glob;
+use crate::restore::PendingRestore;
 use serde_json::{Map, Value, json};
 
 /// A reply that says what is wrong with the input.
@@ -60,6 +61,21 @@ fn object_field<'a>(
     }
 }
 
+/// The optional `context.restore`: `{source, paths, add, commit}`.
+fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore>, String> {
+    let place = "context.restore.";
+    match context.get("restore") {
+        None => Ok(None),
+        Some(Value::Object(restore)) => Ok(Some(PendingRestore {
+            source: string_field(restore, "source", place)?,
+            paths: list_field(restore, "paths", place)?,
+            add: list_field(restore, "add", place)?,
+            commit: list_field(restore, "commit", place)?,
+        })),
+        Some(_) => Err("field `context.restore` must be an object".into()),
+    }
+}
+
 /// The reply to `{id, pattern, path}`: `{id, match}`. A malformed input gets
 /// `{id, error}`, and the error names the missing field.
 pub fn glob_reply(input: &Value) -> Value {
@@ -89,13 +105,21 @@ pub fn tool_before_reply(input: &Value) -> Value {
         Err(reply) => return reply,
     };
     let object = input.as_object().expect("id_of checked that");
-    let read = || -> Result<(StepContext, TestConfigRepair, String, Value), String> {
+    type Read = (
+        StepContext,
+        TestConfigRepair,
+        Option<PendingRestore>,
+        String,
+        Value,
+    );
+    let read = || -> Result<Read, String> {
         let context = object_field(object, "context")?;
         let repair = match context.get("testConfigRepair") {
             None | Some(Value::Bool(false)) => TestConfigRepair::Inactive,
             Some(Value::Bool(true)) => TestConfigRepair::Writable,
             Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
         };
+        let restore = pending_restore(context)?;
         let request = object_field(object, "request")?;
         let place = "context.";
         let step = StepContext {
@@ -111,10 +135,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, tool, args))
+        Ok((step, repair, restore, tool, args))
     };
     match read() {
-        Ok((step, repair, tool, args)) => {
+        Ok((step, repair, restore, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -131,6 +155,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
                             None
                         }
                     })
+                    .or_else(|| crate::restore::check(&step, restore.as_ref(), &tool, &args))
                     .unwrap_or_else(|| {
                         decide_guarded(&step, &[], &tool, &args, None, repair, false)
                     })

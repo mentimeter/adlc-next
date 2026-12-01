@@ -41,6 +41,8 @@ pub struct StepContext {
 pub struct GuardedStep {
     pub context: StepContext,
     pub test_config_repair: TestConfigRepair,
+    /// The restore that an open review refusal asks for, if any.
+    pub restore: Option<crate::restore::PendingRestore>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1037,7 +1039,7 @@ fn unresolved_link_path(path: &str) -> Decision {
     )
 }
 
-fn root_workdir(root: &str, args: &Value) -> bool {
+pub(crate) fn root_workdir(root: &str, args: &Value) -> bool {
     let cwd = match args.get("workdir") {
         None | Some(Value::Null) => "",
         Some(Value::String(cwd)) => cwd,
@@ -1270,27 +1272,13 @@ fn check_commit_paths(
     next: &str,
     test_config_repair: TestConfigRepair,
 ) -> Decision {
-    let frozen = frozen_spellings(ctx, true);
     for path in paths {
         let resolved = match resolve(&ctx.root, None, path) {
             Ok(paths) => paths,
             Err(error) => return resolution_denial(ctx, error),
         };
-        for path in frozen_paths(ctx, &resolved) {
-            if crate::broad::is_git_dir(&path)
-                || frozen
-                    .iter()
-                    .any(|pattern| glob::may_match_below(pattern, &path))
-            {
-                return deny(
-                    format!(
-                        "{} is frozen or may contain frozen paths in step `{}`.",
-                        place_first(&path),
-                        ctx.step
-                    ),
-                    next.into(),
-                );
-            }
+        if let Some(denial) = frozen_resolved_denial(ctx, &resolved, next) {
+            return denial;
         }
         match repair_path(ctx, &resolved, test_config_repair) {
             Ok(true) => continue,
@@ -1316,6 +1304,40 @@ fn check_commit_paths(
         }
     }
     Decision::Allow
+}
+
+/// A denial when `path`, or anything below it, is frozen or in `.git`.
+pub(crate) fn frozen_or_git_denial(ctx: &StepContext, path: &str, next: &str) -> Option<Decision> {
+    match resolve(&ctx.root, None, path) {
+        Ok(resolved) => frozen_resolved_denial(ctx, &resolved, next),
+        Err(error) => Some(resolution_denial(ctx, error)),
+    }
+}
+
+fn frozen_resolved_denial(
+    ctx: &StepContext,
+    resolved: &crate::resolve::Paths,
+    next: &str,
+) -> Option<Decision> {
+    let frozen = frozen_spellings(ctx, true);
+    frozen_paths(ctx, resolved)
+        .into_iter()
+        .find(|path| {
+            crate::broad::is_git_dir(path)
+                || frozen
+                    .iter()
+                    .any(|pattern| glob::may_match_below(pattern, path))
+        })
+        .map(|path| {
+            deny(
+                format!(
+                    "{} is frozen or may contain frozen paths in step `{}`.",
+                    place_first(&path),
+                    ctx.step
+                ),
+                next.into(),
+            )
+        })
 }
 
 fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPlan) -> Decision {
@@ -1914,6 +1936,7 @@ pub trait RunLookup {
                         GuardedStep {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
+                            restore: None,
                         },
                     )
                 })
@@ -1982,6 +2005,7 @@ pub fn decide_for_session(
         GuardedStep {
             context,
             test_config_repair,
+            restore,
         },
     ) in steps
     {
@@ -2000,15 +2024,18 @@ pub fn decide_for_session(
             && args["command"].as_str().is_some_and(|command| {
                 runs.confirmed_hook_command(&run, session).as_deref() == Some(command)
             });
-        let decision = decide_guarded(
-            &context,
-            &listed,
-            tool,
-            args,
-            number,
-            test_config_repair,
-            hooks_confirmed,
-        );
+        let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
+            .unwrap_or_else(|| {
+                decide_guarded(
+                    &context,
+                    &listed,
+                    tool,
+                    args,
+                    number,
+                    test_config_repair,
+                    hooks_confirmed,
+                )
+            });
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");

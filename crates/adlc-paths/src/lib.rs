@@ -12,6 +12,7 @@
 //! - `read_only`: proves that a line with substitutions or loops only reads;
 //! - [`session_tools`]: the read-only session calls the planning steps allow;
 //! - [`config`]: reads the harness-owned patterns from `.adlc/config.json`;
+//! - [`restore`]: the one restore that a pending review refusal asks for;
 //! - [`decide`]: puts it together into [`decide::Decision`];
 //! - [`conformance`]: the reply of `adlc-next conformance glob` and
 //!   `adlc-next conformance tool-before`, one input line at a time.
@@ -29,6 +30,7 @@ pub mod normalise;
 pub mod patch;
 mod read_only;
 mod resolve;
+pub mod restore;
 pub mod run_files;
 pub mod session_tools;
 pub mod shell;

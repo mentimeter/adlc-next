@@ -1464,6 +1464,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
+            opt("restore", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
@@ -1472,6 +1473,18 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         ],
         "context",
     )?;
+    if let Some(restore) = v["context"].get("restore") {
+        check_fields(
+            restore,
+            &[
+                req("source", Ty::NonEmptyStr),
+                req("paths", Ty::StrList),
+                req("add", Ty::StrList),
+                req("commit", Ty::StrList),
+            ],
+            "context.restore",
+        )?;
+    }
     check_request(&v["request"])?;
     check_fields(
         &v["expect"],

@@ -2085,6 +2085,10 @@ typed judgments have no harness route.
 
 A failed provider round needs its key restored. Otherwise the agent asks the owner to stop this run and start a new one.
 
+While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
+such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
+refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
+
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used.
 
@@ -6879,6 +6883,36 @@ A hard link to a frozen file is a known gap. `{files}` can still match the link.
 - A command that does not split is not listed.
 - A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
+
+#### Restores that a review refusal asks for
+
+In `review` and `second-opinion`, a pending answer refusal (§6, "Review: routes for reviewers") lets the agent run one
+exact command line. The core builds it from these parts:
+
+| Part | Meaning |
+|---|---|
+| `source` | The reviewed tree, as a full lowercase object id. |
+| `paths` | The changed paths outside the reviewer answers, in the refusal's order. |
+| `add` | The listed paths that only the working tree holds. `git restore` cannot name them until they are staged. |
+| `commit` | The listed paths in `HEAD` or in `source`. `git commit` can name only these. |
+
+The line joins these commands with ` && `, in this order. A command with an empty path list is left out.
+
+1. `git add -- <add>`
+2. `git restore --source=<source> --staged --worktree -- <paths>`
+3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+
+The guard allows the call only when:
+
+- the refusal is still pending: the review waits for reviewer answers, in the same round, on the same reviewed tree;
+- the call is a shell call whose command equals the line exactly, from the repository root;
+- every path is a plain relative path: letters, digits, `.`, `_`, `-` and `/`, with no `.` or `..` segment, no leading
+  `-` and nothing under `.git`;
+- the line names at most 64 paths, without duplicates;
+- no listed path is frozen, and no frozen path is below a listed path.
+
+A frozen listed path denies the call, and the next action asks the owner. Any other call gets the normal decision. The
+restore does not widen `mayWrite`: file tools and other commands still may not write the listed paths.
 
 #### `pushd` and `popd`
 
