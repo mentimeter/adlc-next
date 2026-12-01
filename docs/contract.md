@@ -563,6 +563,73 @@ General rules:
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   The `judge` row in §7.4 defines its model and fallback.
+- A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
+- Without a provider, `start` can ask the judge through the harness (see "The judge through the harness" below).
+
+#### The judge through the harness
+
+At `start`, when no provider route for the judge exists (§7.4) and the adapter reports `judgeDispatch` (§8), the
+harness answers each judgment. A provider route always wins.
+
+1. The core writes the judge packet to `adlc-next/judge/<id>.txt` under the Git common directory. The packet holds the
+   task, the reply's JSON Schema and the data. `<id>` is the first 16 hex digits of the packet's SHA-256.
+2. The core refuses `judge-dispatch`. The refusal's `dispatch` has role `judge` and title `start · judge`. Its brief
+   names the packet file. With `modelPerDispatch`, its model is the resolved `judge` model.
+3. The agent runs the dispatch. Then it repeats `start` with the same request and `judgeReplies`: an object that maps
+   each packet id to the subagent's reply text. It keeps earlier replies of the same `start` in the object.
+4. The core rebuilds the packet. It uses only the reply under that packet's id, and checks the reply itself.
+
+Rules for the reply check:
+
+- The text, without surrounding whitespace, is one JSON object of at most 64 KiB.
+- It has only `verdicts`. Each verdict has only `signal`, `verdict` and `reason`.
+- `signal` is a signal of this packet. `verdict` is `add`, `none` or `unsure`. `reason` is at most 1,000 bytes.
+- A reply that breaks a rule is invalid. An invalid reply adds every signal of the packet.
+- Empty text is a missing reply. It adds every signal of the packet.
+- Only one `none` verdict leaves a signal out. `add`, `unsure`, no verdict or more than one verdict adds it.
+- A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
+  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
+  `security` reviewer. The core adds it even after `none`.
+- Replies for other packet ids are ignored. Without a reply for this packet, the core refuses `judge-dispatch` again.
+- `judgeReplies` that is not an object of text refuses `bad-request`.
+- A packet over 1 MiB adds its signals without a dispatch.
+
+Of the signals that a judgment can decide, the harness can leave out these:
+
+| Signal | Harness can leave it out |
+|---|---|
+| `behavior-change` | Yes |
+| `outside-dependency` | Yes |
+| `unclear-request` | No: it adds `questions` and `plan-approval` |
+
+Records:
+
+- `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
+  subagent did. It is absent when no judge answered or no judgment was needed.
+- `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment.
+- A signal that a harness verdict added has a reason that starts `harness judge:`.
+
+The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open. No agent
+writes a packet or a reply file. The reply reaches the core only through `start`.
+
+Other rules:
+
+- An answer that resumes `start` from an existing-work question cannot carry replies. It adds the signals.
+- The diff judgment at `done` does not use the harness. Without a provider, it adds the signals.
+- The `start` record in run state does not keep `judgeReplies`.
+
+A signal reason names the cause when no judge answered:
+
+| Cause | Reason |
+|---|---|
+| No provider route and no harness judge | `judge not configured (unavailable); add conservatively` |
+| A provider call failed | `judge unavailable; add conservatively` |
+| A provider or harness reply was invalid | `judge reply invalid; add conservatively` |
+| A harness reply was empty | `judge reply missing; add conservatively` |
+| A packet was too large for the harness | `judge packet too large; add conservatively` |
+| A harness `none` for a gated signal | `a harness judge cannot leave out a signal that gates an owner or security step; add conservatively` |
+
+The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
 #### `existing-work`
 
@@ -4768,6 +4835,9 @@ time. The note and the log show the change.
 
 A pinned judge uses the gateway. It skips the preferred model and the fallback.
 
+Without any provider route, the judge for signals at `start` can run as a harness subagent instead (§5, "The judge
+through the harness"). It reads only its packet and returns its typed answer, which the core checks.
+
 For signals and chat approval, an unpinned judge uses the first of these that applies:
 
 1. The System One endpoint, when both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` are set.
@@ -5039,6 +5109,12 @@ logs `eval-stop`.
 In eval, a `config` refusal that comes with a settlement saves the settled state and does not roll it back. So the core
 does not repeat an owner moment that it already settled.
 
+#### Signals without a judge key
+
+An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
+These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
+and compare them only with runs that used the same judge route.
+
 #### Unattended runs
 
 For unattended runs, the harness forwards every tool call to `tool-before` as usual. The core settles its own prompts
@@ -5145,7 +5221,7 @@ start" below. The adapter has these duties:
 
 At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `subagents`, `modelPerDispatch`,
 `turnEnded`, `questions`, `notifications`, `commandExpansion`, `approvalPrompt`, `approvalPage`, `confirmPrompt`,
-`usage`.
+`usage`, `judgeDispatch`.
 
 - A run on a harness that lacks a capability still runs. The certificate lists what was missing.
 - A policy can require capabilities where the gate enforces.
@@ -5162,6 +5238,8 @@ Some capabilities need more detail:
 - `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
   core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
+- `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` (§5). The
+  OpenCode adapter reports it only when its plugin option `judgeDispatch` is `true`, and forwards `judgeReplies`.
 
 #### The `harness` report
 

@@ -504,6 +504,36 @@ mod tests {
     use crate::{engine::Engine, steps, testutil::temp_repo};
     use serde_json::json;
 
+    #[test]
+    fn tool_before_denies_writes_to_judge_packets_without_a_run() {
+        let top = temp_repo("protect-judge-packets");
+        let engine = Engine::new(top.clone(), steps::build_steps());
+        let packet = ".git/adlc-next/judge/0123456789abcdef.txt";
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": top.join(packet), "content": "x"}),
+            ),
+            (
+                "edit",
+                json!({"filePath": top.join(packet), "oldString": "a", "newString": "b"}),
+            ),
+            ("bash", json!({"command": format!("echo x > {packet}")})),
+            ("bash", json!({"command": "rm -rf .git/adlc-next/judge"})),
+            ("bash", json!({"command": "rm -rf .git/adlc-next"})),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "deny", "{tool} {args}: {reply}");
+        }
+        let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"read", "args":{"filePath": top.join(packet)}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
+        for path in ["notes.txt", ".git/info/exclude"] {
+            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath": top.join(path), "content":"x"}}));
+            assert_eq!(reply["decision"], "allow", "{path}: {reply}");
+        }
+    }
+
     fn shared_root_runs(label: &str) -> (Engine, crate::git::Repo, [String; 2]) {
         let top = temp_repo(label);
         let engine = Engine::new(top.clone(), steps::build_steps());

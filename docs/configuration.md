@@ -164,7 +164,7 @@ This table lists the common variables.
 
 | Variable | What it does |
 |---|---|
-| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and the judge needs its own endpoint. |
+| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and the judge needs its own endpoint. Without a judge, signals that need a judgment are added, unless the adapter can [run the judge as a subagent](contract.md#the-judge-through-the-harness). |
 | `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
 | `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
 | `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |

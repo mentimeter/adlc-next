@@ -1157,6 +1157,11 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
         match crate::settings::configured_path()
             .and_then(|path| std::path::absolute(path).ok())
             .and_then(|path| adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args))
@@ -1438,6 +1443,22 @@ impl Engine {
         } else {
             harness.as_ref().is_some_and(adapter::harness_base_gateway)
         };
+        let judge_replies = crate::signals::harness_judge::replies(
+            obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+        )?;
+        // An answer that resumes start cannot carry judge replies, so it keeps the conservative path.
+        let harness_judge = approved_work
+            .is_none()
+            .then(|| {
+                crate::signals::harness_judge::for_start(
+                    &repo.common_dir,
+                    &repo.top,
+                    &capabilities,
+                    harness.clone(),
+                    judge_replies,
+                )
+            })
+            .flatten();
         let harness = harness.map(|report| report.to_value());
         let request = match obj.get("request") {
             None | Some(Value::Null) => None,
@@ -1905,6 +1926,7 @@ impl Engine {
                         announce(budget);
                     }
                 },
+                harness_judge.as_ref(),
                 |announce| {
                     check_start_git_deadline(phased)?;
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
@@ -1946,8 +1968,9 @@ impl Engine {
             let request = Value::Object(
                 obj.iter()
                     .filter(|(key, _)| {
-                        !context_discarded
-                            || !matches!(key.as_str(), "startContext" | "startCompaction")
+                        (!context_discarded
+                            || !matches!(key.as_str(), "startContext" | "startCompaction"))
+                            && key.as_str() != crate::signals::harness_judge::REPLIES_FIELD
                     })
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
