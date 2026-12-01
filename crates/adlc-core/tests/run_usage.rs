@@ -1,28 +1,12 @@
 use adlc_core::{run_usage, state::RunState};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::fs;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Dir(PathBuf);
+struct Dir(adlc_conformance::fixture::Scratch);
 impl Dir {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "usage-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Self(adlc_conformance::fixture::Scratch::temp("usage-test"))
     }
 }
 fn state() -> RunState {

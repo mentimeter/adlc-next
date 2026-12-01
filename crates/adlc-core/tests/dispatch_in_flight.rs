@@ -49,11 +49,14 @@ struct Fixture {
     engine: Engine,
     run: String,
     step: &'static str,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Fixture {
     fn new(role: &str) -> (Self, Value) {
-        let path = support::scratch_repo("in-flight");
+        let scratch = support::scratch_repo("in-flight");
+        let path = scratch.path.clone();
         let (step, dispatch): (_, fn(&CheckCtx) -> Option<Dispatch>) = if role == "planner" {
             ("draft", planner)
         } else {
@@ -94,6 +97,7 @@ impl Fixture {
                 engine,
                 run,
                 step,
+                _scratch: scratch,
             },
             started,
         )
@@ -280,7 +284,8 @@ fn stale_started_dispatch_is_explained_and_offered_again() {
 
 #[test]
 fn a_later_offer_uses_the_recorded_child_parent() {
-    let path = support::scratch_repo("later-offer");
+    let scratch = support::scratch_repo("later-offer");
+    let path = scratch.path.clone();
     let table = StepTable::new(vec![
         Step {
             id: "first",
@@ -314,6 +319,7 @@ fn a_later_offer_uses_the_recorded_child_parent() {
         engine,
         run,
         step: "draft",
+        _scratch: scratch,
     };
     fs::write(f.path.join("ready"), "done").unwrap();
     let reply = f.ask("holder", "done", json!({}));
@@ -408,7 +414,7 @@ fn start_succeeds_when_the_offer_cannot_be_recorded() {
         dispatch: Some(broken_dispatch),
     }])
     .unwrap();
-    let engine = Engine::new(path.clone(), table);
+    let engine = Engine::new(path.to_path_buf(), table);
     let reply = support::handle(
         &engine,
         &json!({"op":"start","session":"holder","request":"Add a synthetic note"}),

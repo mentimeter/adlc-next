@@ -1108,7 +1108,9 @@ fn tools(label: &str, programs: &[&str]) -> adlc_conformance::fixture::Scratch {
 
 /// Doctor in `repo`, with an isolated home and GitHub settings, plus `envs`.
 fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::OsStr)]) -> Output {
-    let home = repo.with_extension("home");
+    // The home folder itself does not exist yet, as before.
+    let outer = adlc_conformance::target_scratch!("doctor-home");
+    let home = outer.join("home");
     let mut command = support::command();
     command
         .arg("doctor")
@@ -1142,10 +1144,16 @@ fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::Os
 
 /// A repository whose origin is a local bare repository, bound to `acme/widget`
 /// through `GITHUB_REPOSITORY`, as the core binds a local origin.
-fn bound_repo(label: &str) -> std::path::PathBuf {
+/// A repository and its bare origin. Both folders are removed when the values drop.
+fn bound_repo(
+    label: &str,
+) -> (
+    adlc_conformance::fixture::Scratch,
+    adlc_conformance::fixture::Scratch,
+) {
     use evidence_support::git;
     let root = scratch_repo(label);
-    let remote = root.with_extension("origin");
+    let remote = adlc_conformance::target_scratch!(&format!("{label}-origin"));
     git(
         &root,
         &["init", "--quiet", "--bare", remote.to_str().unwrap()],
@@ -1154,7 +1162,7 @@ fn bound_repo(label: &str) -> std::path::PathBuf {
         &root,
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
-    root
+    (root, remote)
 }
 
 fn line_with<'a>(text: &'a str, prefix: &str) -> &'a str {
@@ -1166,7 +1174,7 @@ fn line_with<'a>(text: &'a str, prefix: &str) -> &'a str {
 #[cfg(unix)]
 #[test]
 fn doctor_reads_the_repository_with_a_token_that_cannot_read_the_user() {
-    let root = bound_repo("doctor-github-read");
+    let (root, _origin) = bound_repo("doctor-github-read");
     let tools = tools("doctor-github-read-tools", &["git", "curl"]);
     let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
     let token = ["synthetic", "read", &std::process::id().to_string()].join("-");
@@ -1204,7 +1212,7 @@ fn doctor_reads_the_repository_with_a_token_that_cannot_read_the_user() {
 #[cfg(unix)]
 #[test]
 fn doctor_names_a_token_that_github_refuses_or_that_cannot_read_the_repository() {
-    let root = bound_repo("doctor-github-refused");
+    let (root, _origin) = bound_repo("doctor-github-refused");
     let tools = tools("doctor-github-refused-tools", &["git", "curl"]);
     let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
     let token = ["synthetic", "refused", &std::process::id().to_string()].join("-");
@@ -1243,7 +1251,7 @@ fn doctor_names_a_token_that_github_refuses_or_that_cannot_read_the_repository()
 #[test]
 fn doctor_reports_a_stalled_github_read_as_missing_without_failing() {
     use std::time::{Duration, Instant};
-    let root = bound_repo("doctor-github-stall");
+    let (root, _origin) = bound_repo("doctor-github-stall");
     let tools = tools("doctor-github-stall-tools", &["git", "curl"]);
     let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
     let token = ["synthetic", "stall"].join("-");
@@ -1273,7 +1281,7 @@ fn doctor_reports_a_stalled_github_read_as_missing_without_failing() {
 #[test]
 fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
     use std::time::{Duration, Instant};
-    let root = bound_repo("doctor-gh-causes");
+    let (root, _origin) = bound_repo("doctor-gh-causes");
     let tools = tools("doctor-gh-causes-tools", &["git"]);
     let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
     let output = repo_doctor(
@@ -1364,7 +1372,8 @@ fn doctor_notes_when_opencode_is_not_on_path() {
 fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
     let root = scratch_repo("doctor-eval");
     // A dedicated folder outside the clone, as an eval process needs.
-    let folder = root.with_extension("eval");
+    let outer = adlc_conformance::target_scratch!("doctor-eval-config");
+    let folder = outer.join("eval");
     std::fs::create_dir_all(&folder).unwrap();
     let folder = folder.canonicalize().unwrap();
     let config = folder.join("config.json");
@@ -1462,7 +1471,8 @@ fn doctor_outside_a_repository_checks_only_for_a_token() {
 fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
     let root = scratch_repo("doctor-plain-signing-key");
     // A throwaway key, made for this test only.
-    let folder = root.with_extension("keys");
+    let outer = adlc_conformance::target_scratch!("doctor-keys");
+    let folder = outer.join("keys");
     std::fs::create_dir_all(&folder).unwrap();
     let key = folder.join("throwaway");
     let made = std::process::Command::new("ssh-keygen")

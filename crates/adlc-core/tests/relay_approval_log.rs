@@ -20,7 +20,7 @@ fn git_cmd(repo: &Path, args: &[&str]) {
     );
 }
 
-fn setup() -> (Engine, std::path::PathBuf, String, String) {
+fn setup() -> (Engine, adlc_conformance::fixture::Scratch, String, String) {
     let repo = support::scratch_repo("relay-approval-log");
     git_cmd(&repo, &["config", "user.name", "Synthetic"]);
     git_cmd(&repo, &["config", "user.email", "a@example.org"]);
@@ -28,7 +28,7 @@ fn setup() -> (Engine, std::path::PathBuf, String, String) {
         &repo,
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
-    let engine = Engine::new(repo.clone(), steps::planning());
+    let engine = Engine::new(repo.path.clone(), steps::planning());
     let start =
         engine.handle(&json!({"session":"owner", "op":"start", "request":"Synthetic change"}));
     let run = start["run"].as_str().unwrap().to_owned();

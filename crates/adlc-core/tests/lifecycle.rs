@@ -858,7 +858,7 @@ fn finish_for_session_title(model: &mut Model) -> String {
 fn session_title_failed_close_clears_an_earlier_pass() {
     let mut model = Model::new("session-title-failed-close");
     let run = finish_for_session_title(&mut model);
-    let repo = run_documents_fixture::Repo(model.repo.clone());
+    let repo = run_documents_fixture::Repo::existing(model.repo.clone());
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     std::fs::write(dir.join("pull-request.json"), r#"{"number":470}"#).unwrap();
     assert_eq!(
@@ -916,7 +916,7 @@ fn session_title_failed_close_clears_an_earlier_pass() {
 fn finished_session_title_uses_recorded_close_and_live_branch_tip() {
     let mut model = Model::new("session-title-recorded-close");
     let run = finish_for_session_title(&mut model);
-    let repo = run_documents_fixture::Repo(model.repo.clone());
+    let repo = run_documents_fixture::Repo::existing(model.repo.clone());
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     let path = dir.join("state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

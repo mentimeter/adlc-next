@@ -18,6 +18,8 @@ struct Fixture {
     serve: Serve,
     base: String,
     head: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 impl Fixture {
     fn new(label: &str) -> Self {
@@ -25,7 +27,8 @@ impl Fixture {
     }
 
     fn with_existing_test(label: &str, rewrite: bool) -> Self {
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
@@ -69,6 +72,7 @@ impl Fixture {
             serve,
             base,
             head,
+            _scratch: scratch,
         }
     }
     fn ask(&mut self, op: &str, mut fields: Value) -> Value {

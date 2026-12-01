@@ -1,26 +1,10 @@
 use adlc_core::{run_usage, state::RunState};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Dir(PathBuf);
+use std::fs;
+struct Dir(adlc_conformance::fixture::Scratch);
 impl Dir {
     fn new() -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "usage-more-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        Self(adlc_conformance::fixture::Scratch::temp("usage-more"))
     }
 }
 fn state() -> RunState {

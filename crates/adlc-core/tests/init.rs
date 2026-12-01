@@ -1,34 +1,18 @@
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
-struct Repo(PathBuf);
+struct Repo(adlc_conformance::fixture::Scratch);
 impl Repo {
     fn new() -> Self {
+        // Outside every checkout on Unix, as before.
         #[cfg(unix)]
-        let dir = {
-            let output = Command::new("mktemp")
-                .arg("-d")
-                .arg(std::env::temp_dir().join("init-test.XXXXXXXX"))
-                .output()
-                .unwrap();
-            assert!(output.status.success());
-            PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
-        };
+        let dir = adlc_conformance::fixture::Scratch::temp("init-test");
         #[cfg(not(unix))]
-        let dir = {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("init-{}-{nonce}", std::process::id()));
-            fs::create_dir_all(&dir).unwrap();
-            dir
-        };
+        let dir = adlc_conformance::target_scratch!("init");
         let repo = Self(dir);
         repo.git(&["init", "--quiet", "--initial-branch=master"]);
         repo.git(&["config", "user.email", "fixture@example.test"]);

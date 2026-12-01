@@ -26,7 +26,7 @@ fn binary_table_starts_with_plan() {
     let out = support::command()
         .args(["start", "Export rows"])
         .env_remove("ADLC_NEXT_STEP_TABLE")
-        .current_dir(repo)
+        .current_dir(&repo)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -132,8 +132,9 @@ fn missing_table_binding_is_unknown_not_a_planning_run() {
 
 #[test]
 fn unknown_step_table_exits_2() {
+    let repo = scratch_repo("cli-unknown-table");
     let out = support::command()
-        .current_dir(scratch_repo("cli-unknown-table"))
+        .current_dir(&repo)
         .args(["start", "Export rows"])
         .env("ADLC_NEXT_STEP_TABLE", "unknown")
         .output()
@@ -420,7 +421,7 @@ fn stop_extra_arguments_are_usage_errors_and_help_lists_stop() {
     }
     let out = support::command()
         .arg("--help")
-        .current_dir(repo)
+        .current_dir(&repo)
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -447,10 +448,11 @@ fn stop_refuses_an_explicit_session_with_a_next_action() {
 
 #[test]
 fn version_flag_prints_the_crate_version() {
+    let dir = adlc_conformance::target_scratch!("version-flag");
     for flag in ["-V", "--version"] {
         let out = support::command()
             .arg(flag)
-            .current_dir(env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&dir)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(0));
@@ -465,9 +467,10 @@ fn version_flag_prints_the_crate_version() {
 fn conformance(area: &str, input: &str) -> Vec<Value> {
     use std::io::Write;
     use std::process::Stdio;
+    let dir = adlc_conformance::target_scratch!("conformance");
     let mut child = support::command()
         .args(["conformance", area])
-        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -528,10 +531,11 @@ fn conformance_tool_before_answers() {
 
 #[test]
 fn conformance_usage_errors_exit_2() {
+    let dir = adlc_conformance::target_scratch!("conformance-usage");
     for args in [&["conformance"][..], &["conformance", "x"]] {
         let out = support::command()
             .args(args)
-            .current_dir(env!("CARGO_TARGET_TMPDIR"))
+            .current_dir(&dir)
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2));
@@ -754,6 +758,7 @@ esac
         fixtures: PathBuf,
         log: PathBuf,
         original: Vec<u8>,
+        _scratch: adlc_conformance::fixture::Scratch,
     }
 
     impl Bed {
@@ -762,9 +767,8 @@ esac
         }
 
         fn at(name: &str, install: &str) -> Self {
-            let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-                .join(format!("update-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&root);
+            let scratch = adlc_conformance::target_scratch!(&format!("update-{name}"));
+            let root = scratch.path.clone();
             let fixtures = root.join("fixtures");
             for folder in [
                 root.join(install),
@@ -776,7 +780,8 @@ esac
             }
             let installed = root.join(install).join("adlc-next");
             let original = fs::read(BIN).unwrap();
-            fs::copy(BIN, &installed).unwrap();
+            // Update renames a new file over the installed one and never writes it in place.
+            adlc_conformance::fixture::link_or_copy(std::path::Path::new(BIN), &installed).unwrap();
             // Update runs gh from plain PATH, so a gh inside the checkout still runs.
             write_executable_in_checkout(&root.join("stubs/gh"), GH, 0o755);
             write_executable(&root.join("stubs/cargo"), CARGO, 0o755);
@@ -792,6 +797,7 @@ esac
                 installed,
                 fixtures,
                 original,
+                _scratch: scratch,
             };
             fs::write(&bed.log, "").unwrap();
             bed

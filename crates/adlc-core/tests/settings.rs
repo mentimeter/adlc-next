@@ -581,7 +581,8 @@ fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
         r#"{"approval":{"express":"yes"},"planReview":false}"#,
     )
     .unwrap();
-    let eval_dir = repo.0.with_extension("eval");
+    let outer = adlc_conformance::fixture::Scratch::temp("settings-eval");
+    let eval_dir = outer.join("eval");
     std::fs::create_dir(&eval_dir).unwrap();
     let eval = eval_dir.canonicalize().unwrap().join("config.json");
     std::fs::write(&eval, r#"{"schema":"adlc.eval/1"}"#).unwrap();
@@ -1421,20 +1422,13 @@ fn empty_override_uses_defaults() {
     );
 }
 fn invalid(text: &str) {
-    let dir = std::env::temp_dir().join(format!(
-        "settings-test-{}-{}",
-        std::process::id(),
-        text.len()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = adlc_conformance::fixture::Scratch::temp("settings-test");
     let path = dir.join("settings.json");
     std::fs::write(&path, text).unwrap();
     let error = Settings::read(&path).unwrap_err();
     assert_eq!(error.code, "settings-invalid");
     assert!(error.next.contains("pullRequest.hold"));
     assert!(error.next.contains(path.to_str().unwrap()));
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
 }
 #[test]
 fn invalid_json() {

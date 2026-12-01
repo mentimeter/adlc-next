@@ -35,9 +35,9 @@ fn assert_lines(text: &str, lines: &[&str]) {
     }
 }
 
-fn setup(label: &str, request: &str) -> (PathBuf, PathBuf, String) {
+fn setup(label: &str, request: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, String) {
     let root = support::scratch_repo(label);
-    let engine = Engine::new(root.clone(), steps::stubs());
+    let engine = Engine::new(root.path.clone(), steps::stubs());
     let reply = support::handle(
         &engine,
         &json!({"session":"fixture","op":"start","request":request}),
@@ -61,9 +61,8 @@ fn git_output(root: &Path, args: &[&str]) -> Vec<u8> {
 #[test]
 fn reports_no_run_in_or_outside_git() {
     let root = support::scratch_repo("report-empty");
-    let outside = root.with_extension("outside-git");
-    fs::create_dir(&outside).unwrap();
-    for cwd in [&root, &outside] {
+    let outside = adlc_conformance::target_scratch!("report-outside-git");
+    for cwd in [&root.path, &outside.path] {
         let text = bundle(report(cwd, &["report"]));
         assert_lines(
             &text,

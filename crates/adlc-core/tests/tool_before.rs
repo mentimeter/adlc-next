@@ -454,14 +454,21 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
 }
 
 /// A model whose personal settings file is a synthetic path outside its repository.
-fn model_with_settings_outside(label: &str) -> (Model, std::path::PathBuf) {
+/// The first value keeps the settings folder until the test ends.
+fn model_with_settings_outside(
+    label: &str,
+) -> (
+    adlc_conformance::fixture::Scratch,
+    Model,
+    std::path::PathBuf,
+) {
     let home = support::scratch_repo(&format!("{label}-home"));
     let settings = home.join(".config/adlc/settings.json");
     let model = Model::new(label).with_env(vec![(
         "ADLC_NEXT_SETTINGS",
         settings.to_str().unwrap().to_string(),
     )]);
-    (model, settings)
+    (home, model, settings)
 }
 
 fn shell_before(model: &mut Model, command: &str, workdir: &std::path::Path) -> Value {
@@ -483,7 +490,7 @@ const SETTINGS_UNPROVEN_NEXT: &str = "Do not retry it in another form to get pas
 
 #[test]
 fn an_unproven_command_is_refused_without_claiming_a_settings_write() {
-    let (mut model, settings) = model_with_settings_outside("tool-before-settings-unproven");
+    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-unproven");
     let work = support::scratch_repo("tool-before-settings-unproven-work");
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let clone_and_checkout = format!(
@@ -511,7 +518,7 @@ fn an_unproven_command_is_refused_without_claiming_a_settings_write() {
 
 #[test]
 fn a_git_writer_in_a_plain_scratch_repository_passes_the_settings_guard() {
-    let (mut model, settings) = model_with_settings_outside("tool-before-settings-separate");
+    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-separate");
     let work = support::scratch_repo("tool-before-settings-separate-work");
     for command in [
         "git -C . checkout --quiet -b topic".to_string(),
@@ -547,7 +554,7 @@ fn a_git_writer_in_a_plain_scratch_repository_passes_the_settings_guard() {
 
 #[test]
 fn a_direct_settings_write_keeps_its_refusal() {
-    let (mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
+    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
     let work = support::scratch_repo("tool-before-settings-direct-work");
     let path = settings.display();
     for command in [
@@ -580,7 +587,7 @@ fn a_direct_settings_write_keeps_its_refusal() {
 
 #[test]
 fn an_unproven_part_never_hides_a_direct_settings_write() {
-    let (mut model, settings) = model_with_settings_outside("tool-before-settings-combined");
+    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-combined");
     let work = support::scratch_repo("tool-before-settings-combined-work");
     let path = settings.display();
     let sha = "0123456789abcdef0123456789abcdef01234567";

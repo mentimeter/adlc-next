@@ -1,4 +1,5 @@
 mod support;
+use adlc_conformance::fixture::Scratch;
 use adlc_core::{
     engine::Engine,
     eval::EvalMode,
@@ -28,7 +29,7 @@ fn generate_key(path: &Path) {
 fn conflicting_start_cannot_adopt_an_eval_run() {
     use support::model::{Call, Model};
     let mut model = Model::new("eval-conflicting-start");
-    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     assert_eq!(started["ok"], true, "{started}");
@@ -68,7 +69,7 @@ fn conflicting_start_does_not_write_policy_with_mismatched_eval_mode() {
     let mut model = Model::new("eval-conflicting-start-mismatch");
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
-    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
     let refused = model.one(Call::send_with(
         "start",
@@ -86,7 +87,7 @@ fn conflicting_start_does_not_write_policy_with_mismatched_eval_mode() {
 #[test]
 fn eval_start_ignores_personal_titles_and_planning_preferences() {
     let mut model = support::model::Model::builtin("eval-personal-prefs").with_personal_settings();
-    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     let stub = support::notifier::Stub::new(&model.repo, true, "");
     model = model.with_env(vec![
         ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
@@ -137,7 +138,7 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
         notifier::{Stub, events},
     };
     let mut model = Model::new("notify-eval").with_personal_settings();
-    let (_, path) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     let stub = Stub::new(&model.repo, true, "");
     model = model.with_env(vec![
         ("ADLC_NEXT_EVAL", path.to_str().unwrap().into()),
@@ -169,7 +170,7 @@ fn notification_eval_finish_is_silent_even_with_personal_opt_in() {
 fn finished_eval_session_title_rejects_even_a_recorded_pass() {
     use support::model::{Call, Model, note_path};
     let model = Model::new("eval-finished-title");
-    let (_, config) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
+    let (_, config, _eval) = config(&model.repo, json!({"schema":"adlc.eval/1"}));
     let mut model = model.with_env(vec![("ADLC_NEXT_EVAL", config.to_str().unwrap().into())]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     assert_eq!(started["ok"], true, "{started}");
@@ -220,12 +221,12 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
             "Synthetic base",
         ],
     );
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
     let engine =
-        Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
     let started = start(&engine);
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -280,7 +281,7 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
             "Synthetic base",
         ],
     );
-    let (_, path) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
     let key = path.parent().unwrap().join("eval_key");
     generate_key(&key);
     std::fs::write(
@@ -290,7 +291,8 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     )
     .unwrap();
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
+    let e =
+        Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -374,11 +376,11 @@ fn stop_policy_wins_even_when_an_eval_approval_exists() {
             "Synthetic base",
         ],
     );
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -409,7 +411,7 @@ fn real_process_person_approval_refuses_an_eval_run() {
         }
     }
     let repo = support::scratch_repo("eval-real-approve");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     let reply = start(&e);
     let discovered = git::discover(&repo).unwrap();
     let error = adlc_core::approve::approve(&discovered, reply["run"].as_str().unwrap(), &mut Yes)
@@ -428,9 +430,9 @@ fn real_process_person_approval_refuses_an_eval_run() {
 #[test]
 fn other_session_turn_ended_stays_silent_on_an_eval_run() {
     let repo = support::scratch_repo("eval-turn-session");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
-    let real = Engine::new(repo.clone(), steps::stubs());
+    let real = Engine::new(repo.path.clone(), steps::stubs());
     let reply = support::handle(&real, &json!({"op":"turn-ended","session":"unrelated"}));
     assert_eq!(reply, json!({"ok":true,"nudge":null}));
     // A recorded ancestor can find the run, but still does not hold it.
@@ -453,20 +455,22 @@ fn git_text(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-fn config(repo: &Path, value: Value) -> (EvalMode, PathBuf) {
+/// The last value keeps the eval folder until the caller drops it.
+fn config(repo: &Path, value: Value) -> (EvalMode, PathBuf, Scratch) {
     // A sibling dedicated folder, never inside the clone.
-    let folder = repo.with_extension("eval");
-    std::fs::create_dir_all(&folder).unwrap();
-    let folder = folder.canonicalize().unwrap();
+    let scratch = Scratch::under(repo.parent().unwrap(), "eval");
+    let folder = scratch.canonicalize().unwrap();
     let path = folder.join("config.json");
     std::fs::write(&path, value.to_string()).unwrap();
-    (EvalMode::load(repo, &path).unwrap(), path)
+    (EvalMode::load(repo, &path).unwrap(), path, scratch)
 }
-fn engine(repo: &Path, value: Value) -> (Engine, PathBuf) {
-    let (mode, path) = config(repo, value);
+/// The last value keeps the eval folder until the caller drops it.
+fn engine(repo: &Path, value: Value) -> (Engine, PathBuf, Scratch) {
+    let (mode, path, scratch) = config(repo, value);
     (
         Engine::new(repo.into(), steps::stubs()).with_eval(Some(mode)),
         path,
+        scratch,
     )
 }
 fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
@@ -511,7 +515,7 @@ fn questions(repo: &Path, mode: EvalMode) -> Engine {
 #[test]
 fn start_ignores_an_eval_request_field() {
     let repo = support::scratch_repo("eval-request");
-    let e = Engine::new(repo.clone(), steps::stubs());
+    let e = Engine::new(repo.path.clone(), steps::stubs());
     let reply = ask(
         &e,
         "start",
@@ -532,7 +536,7 @@ fn start_ignores_an_eval_request_field() {
 #[test]
 fn start_records_eval_and_it_never_changes() {
     let repo = support::scratch_repo("eval-record");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     let reply = start(&e);
     assert_eq!(reply["eval"], true);
     for op in ["next", "status"] {
@@ -558,8 +562,8 @@ fn start_records_eval_and_it_never_changes() {
 #[test]
 fn eval_process_refuses_a_real_run() {
     let repo = support::scratch_repo("eval-real");
-    start(&Engine::new(repo.clone(), steps::stubs()));
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    start(&Engine::new(repo.path.clone(), steps::stubs()));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     assert_eq!(
         ask(&e, "status", json!({}))["refusal"]["code"],
         "eval-mismatch"
@@ -568,9 +572,9 @@ fn eval_process_refuses_a_real_run() {
 #[test]
 fn real_process_refuses_an_eval_run() {
     let repo = support::scratch_repo("real-eval");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
-    let real = Engine::new(repo, steps::stubs());
+    let real = Engine::new(repo.path.clone(), steps::stubs());
     assert_eq!(
         ask(&real, "next", json!({}))["refusal"]["code"],
         "eval-mismatch"
@@ -579,7 +583,7 @@ fn real_process_refuses_an_eval_run() {
 #[test]
 fn changed_eval_config_refuses_to_resume() {
     let repo = support::scratch_repo("eval-changed");
-    let (e, path) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, path, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     std::fs::write(path, "{\"schema\":\"adlc.eval/1\"}\n").unwrap();
     assert_eq!(
@@ -590,7 +594,7 @@ fn changed_eval_config_refuses_to_resume() {
 #[test]
 fn stop_policy_ends_the_run_with_a_reason() {
     let repo = support::scratch_repo("eval-stop");
-    let (mode, _) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let (mode, _, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
     let e = questions(&repo, mode);
     let reply = start(&e);
     assert_eq!(reply["status"], "stopped", "{reply}");
@@ -633,11 +637,11 @@ fn plan_approval_stop_policy_is_terminal() {
             "Synthetic base",
         ],
     );
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let reply = start(&e);
     support::planning::write_plan(&repo, reply["run"].as_str().unwrap());
     for _ in 0..8 {
@@ -658,7 +662,7 @@ fn plan_approval_stop_policy_is_terminal() {
 #[test]
 fn handover_stops_instead_of_waiting_for_a_person() {
     let repo = support::scratch_repo("eval-handover-stop");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     for _ in 0..adlc_core::engine::FLAIL_LIMIT {
         ask(&e, "done", json!({}));
@@ -677,7 +681,7 @@ fn all_other_owner_moments_stop_before_status_replies() {
         ("new-owner-question", "unknown"),
     ] {
         let repo = support::scratch_repo("eval-other-stop");
-        let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+        let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
         let reply = start(&e);
         let repo = git::discover(&repo).unwrap();
         let mut st = state::load(&repo.common_dir, reply["run"].as_str().unwrap()).unwrap();
@@ -704,7 +708,7 @@ fn all_other_owner_moments_stop_before_status_replies() {
 #[test]
 fn agent_answer_is_refused_in_an_eval_run() {
     let repo = support::scratch_repo("eval-answer");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     assert_eq!(
         ask(&e, "answer", json!({"question":"D1","text":"CSV"}))["refusal"]["code"],
@@ -714,7 +718,7 @@ fn agent_answer_is_refused_in_an_eval_run() {
 #[test]
 fn answer_cannot_approve_in_eval_mode() {
     let repo = support::scratch_repo("eval-answer-approve");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     assert_eq!(
         ask(
@@ -728,7 +732,7 @@ fn answer_cannot_approve_in_eval_mode() {
 #[test]
 fn approve_and_approve_chat_refuse_in_eval_mode() {
     let repo = support::scratch_repo("eval-endpoints");
-    let (_, path) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let (_, path, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
     for args in [vec!["approve"], vec!["approve", "--chat"]] {
         let out = support::command()
             .current_dir(&repo)
@@ -744,7 +748,7 @@ fn approve_and_approve_chat_refuse_in_eval_mode() {
 fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
     let repo = support::scratch_repo("eval-guard-question");
     let config = json!({"schema":"adlc.eval/1"});
-    let (e, path) = engine(&repo, config);
+    let (e, path, _eval) = engine(&repo, config);
     let question = json!({"tool":"question","args":{"questions":[{"question":"Which format?"}]}});
     assert_eq!(
         ask(&e, "tool-before", question.clone())["decision"],
@@ -776,7 +780,7 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
     }
 
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let resumed = Engine::new(repo.clone(), steps::stubs()).with_eval(Some(mode));
+    let resumed = Engine::new(repo.path.clone(), steps::stubs()).with_eval(Some(mode));
     for _ in 0..2 {
         let status = ask(&resumed, "status", json!({"run":run}));
         assert_eq!(
@@ -808,7 +812,7 @@ fn guard_denies_and_counts_harness_questions_in_an_eval_run() {
 #[test]
 fn eval_process_refuses_confirmations() {
     let repo = support::scratch_repo("eval-confirmation");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     for kind in ["stop", "setting", "archive", "skip-team-review"] {
         let reply = ask(
@@ -823,9 +827,9 @@ fn eval_process_refuses_confirmations() {
 #[test]
 fn real_process_cannot_request_settings_confirmation_for_an_eval_session() {
     let repo = support::scratch_repo("eval-real-confirmation");
-    let (eval, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (eval, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&eval);
-    let real = Engine::new(repo, steps::stubs());
+    let real = Engine::new(repo.path.clone(), steps::stubs());
     let reply = ask(
         &real,
         "confirm",
@@ -837,7 +841,7 @@ fn real_process_cannot_request_settings_confirmation_for_an_eval_session() {
 #[test]
 fn guard_denies_answer_seeking_pages_in_an_eval_run() {
     let repo = support::scratch_repo("eval-guard-page");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     start(&e);
     for args in [
         json!({"parameters":{"awaitAnswer":true}}),
@@ -869,7 +873,7 @@ fn guard_denies_answer_seeking_pages_in_an_eval_run() {
 #[test]
 fn guard_denies_harness_questions_without_waiting_for_a_busy_eval_run() {
     let repo = support::scratch_repo("eval-guard-busy");
-    let (e, _) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, _, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     let started = start(&e);
     let run = started["run"].as_str().unwrap();
     let discovered = git::discover(&repo).unwrap();
@@ -904,7 +908,7 @@ fn guard_denies_harness_questions_without_waiting_for_a_busy_eval_run() {
 #[test]
 fn guard_denies_commands_that_name_the_eval_variable() {
     let repo = support::scratch_repo("eval-guard-var");
-    let e = Engine::new(repo, steps::stubs());
+    let e = Engine::new(repo.path.clone(), steps::stubs());
     for open in [false, true] {
         if open {
             start(&e);
@@ -950,7 +954,7 @@ fn guard_denies_commands_that_name_the_eval_variable() {
 #[test]
 fn guard_denies_reads_and_writes_of_the_eval_folder() {
     let repo = support::scratch_repo("eval-guard-folder");
-    let (e, path) = engine(&repo, json!({"schema":"adlc.eval/1"}));
+    let (e, path, _eval) = engine(&repo, json!({"schema":"adlc.eval/1"}));
     for open in [false, true] {
         if open {
             start(&e);
@@ -980,7 +984,7 @@ fn settings_and_repository_config_have_no_eval_key() {
     let repo = support::scratch_repo("eval-settings");
     std::fs::create_dir(repo.join(".adlc")).unwrap();
     std::fs::write(repo.join(".adlc/config.json"), r#"{"eval":true}"#).unwrap();
-    let e = Engine::new(repo.clone(), steps::stubs());
+    let e = Engine::new(repo.path.clone(), steps::stubs());
     assert!(start(&e).get("eval").is_none());
     let r = adlc_core::settings::set(&repo, "eval", "true").unwrap_err();
     assert_eq!(r.code, "setting-unknown");
@@ -1010,7 +1014,7 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
         stub::{Response, Stub},
     };
     let repo = support::scratch_repo("eval-minimal");
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
@@ -1083,7 +1087,7 @@ fn eval_pull_request_hold_overrides_the_personal_setting() {
             "Synthetic base",
         ],
     );
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","pullRequest":{"policy":"hold"}}),
     );
@@ -1116,7 +1120,12 @@ fn eval_pull_request_hold_overrides_the_personal_setting() {
 }
 #[test]
 fn config_inside_the_repository_is_refused() {
-    let repo = support::scratch_repo("eval-inside").canonicalize().unwrap();
+    // The repository sits in its own folder, so the ancestor below is removed too.
+    let outer = adlc_conformance::target_scratch!("eval-inside");
+    let repo = outer.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    support::init_repo(&repo);
+    let repo = repo.canonicalize().unwrap();
     let file = repo.join("eval.json");
     std::fs::write(&file, r#"{"schema":"adlc.eval/1"}"#).unwrap();
     assert!(
@@ -1161,7 +1170,7 @@ fn serve_refuses_to_start_with_a_bad_eval_config() {
 #[test]
 fn eval_plan_approval_is_signed_as_eval() {
     let repo = support::scratch_repo("eval-plan");
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
@@ -1176,7 +1185,7 @@ fn eval_plan_approval_is_signed_as_eval() {
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"},"signing":{"key":key}});
     std::fs::write(&path, value.to_string()).unwrap();
     let mode = EvalMode::load(&repo, &path).unwrap();
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let r = start(&e);
     let run = r["run"].as_str().unwrap();
     git_text(
@@ -1258,7 +1267,7 @@ fn real_run_refuses_a_forged_eval_approval() {
             "Synthetic base",
         ],
     );
-    let e = Engine::new(repo.clone(), steps::stubs());
+    let e = Engine::new(repo.path.clone(), steps::stubs());
     let reply = start(&e);
     let run = reply["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -1274,10 +1283,13 @@ fn real_run_refuses_a_forged_eval_approval() {
 
 #[test]
 fn eval_key_is_external_validated_and_its_separate_folder_is_guarded() {
-    let repo = support::scratch_repo("eval-key-boundary")
-        .canonicalize()
-        .unwrap();
-    let (_, path) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    // The repository sits in its own folder, so its siblings below are removed too.
+    let outer = adlc_conformance::target_scratch!("eval-key-boundary");
+    let repo = outer.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    support::init_repo(&repo);
+    let repo = repo.canonicalize().unwrap();
+    let (_, path, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
     for key in [
         repo.join("key"),
         repo.join(".git/key"),
@@ -1400,14 +1412,16 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
         git_text(&repo, &["add", "--", "src/rows.rs", "tests/rows.rs"]);
         git_text(&repo, &["commit", "-m", "Pin the empty row count"]);
 
-        let mode = recommended.then(|| {
+        let (mode, _eval) = match recommended.then(|| {
             config(
                 &repo,
                 json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
             )
-            .0
-        });
-        let engine = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(mode);
+        }) {
+            Some((mode, _, eval)) => (Some(mode), Some(eval)),
+            None => (None, None),
+        };
+        let engine = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(mode);
         let started = ask(
             &engine,
             "start",
@@ -1454,11 +1468,11 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
 #[test]
 fn recommended_policy_answers_planning_questions() {
     let repo = support::scratch_repo("eval-recommended");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let started = start(&e);
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -1519,7 +1533,7 @@ fn recommended_policy_answers_planning_questions() {
 #[test]
 fn recommended_without_a_recommendation_stops() {
     let repo = support::scratch_repo("eval-no-recommendation");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
@@ -1535,7 +1549,7 @@ fn recommended_without_a_recommendation_stops() {
 #[test]
 fn script_answers_by_id_then_by_text() {
     let repo = support::scratch_repo("eval-script");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"script","answers":[
             {"contains":"format","answer":"TSV"}, {"id":"D1","answer":"CSV"},
@@ -1567,7 +1581,7 @@ fn script_answer_outside_the_options_uses_otherwise() {
         if let Some(otherwise) = otherwise {
             value["questions"]["otherwise"] = json!(otherwise);
         }
-        let (e, _) = engine(&repo, value);
+        let (e, _, _eval) = engine(&repo, value);
         let started = start(&e);
         let run = started["run"].as_str().unwrap();
         inject(&repo, run, "D1", &["CSV"], Some("CSV"));
@@ -1590,12 +1604,12 @@ fn handover_retries_n_times_then_stops() {
     for retries in [0, 1, 2, 10] {
         let repo = support::scratch_repo("eval-retries");
         let value = json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":retries}});
-        let (mut e, path) = engine(&repo, value);
+        let (mut e, path, _eval) = engine(&repo, value);
         let started = start(&e);
         let run = started["run"].as_str().unwrap();
         for attempt in 0..=retries {
             // Retry counts are answers in saved state, so a restart cannot reset them.
-            e = Engine::new(repo.clone(), steps::stubs())
+            e = Engine::new(repo.path.clone(), steps::stubs())
                 .with_eval(Some(EvalMode::load(&repo, &path).unwrap()));
             for _ in 0..adlc_core::engine::FLAIL_LIMIT {
                 ask(&e, "done", json!({}));
@@ -1624,7 +1638,7 @@ fn handover_retries_n_times_then_stops() {
 #[test]
 fn review_rounds_limit_counts_as_a_retry() {
     let repo = support::scratch_repo("eval-round-grants");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":1}}),
     );
@@ -1653,7 +1667,7 @@ fn review_rounds_limit_counts_as_a_retry() {
 #[test]
 fn stop_only_handover_stops() {
     let repo = support::scratch_repo("eval-stop-only");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":10}}),
     );
@@ -1672,7 +1686,7 @@ fn stop_only_handover_stops() {
 fn not_run_policy_continues_or_stops() {
     for policy in ["continue", "stop"] {
         let repo = support::scratch_repo("eval-not-run");
-        let (e, _) = engine(
+        let (e, _, _eval) = engine(
             &repo,
             json!({"schema":"adlc.eval/1","notRun":{"policy":policy}}),
         );
@@ -1696,7 +1710,7 @@ fn not_run_policy_continues_or_stops() {
 fn design_loop_policy_is_parsed_and_mapped() {
     for policy in ["accept", "stop"] {
         let repo = support::scratch_repo("eval-design");
-        let (e, _) = engine(
+        let (e, _, _eval) = engine(
             &repo,
             json!({"schema":"adlc.eval/1","designLoop":{"policy":policy}}),
         );
@@ -1718,7 +1732,7 @@ fn design_loop_policy_is_parsed_and_mapped() {
 #[test]
 fn unknown_question_stops() {
     let repo = support::scratch_repo("eval-no-policy");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"},"handover":{"policy":"retry","retries":10}}),
     );
@@ -1842,7 +1856,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
         let repo = support::scratch_repo("eval-count-policy");
         let mut config = json!({"schema":"adlc.eval/1"});
         config[section] = config_policy;
-        let (e, _) = engine(&repo, config);
+        let (e, _, _eval) = engine(&repo, config);
         let started = start(&e);
         let run = started["run"].as_str().unwrap();
         assert_eq!(ask(&e, "status", json!({}))["interventions"], json!({}));
@@ -1870,7 +1884,7 @@ fn status_counts_simulated_answers_by_moment_and_policy() {
 #[test]
 fn counts_survive_a_restart_and_real_runs_omit_them() {
     let repo = support::scratch_repo("eval-count-restart");
-    let (e, path) = engine(
+    let (e, path, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
@@ -1881,7 +1895,7 @@ fn counts_survive_a_restart_and_real_runs_omit_them() {
         ask(&e, "status", json!({}))["interventions"],
         json!({"questions":{"recommended":1}})
     );
-    let restarted = Engine::new(repo.clone(), steps::stubs())
+    let restarted = Engine::new(repo.path.clone(), steps::stubs())
         .with_eval(Some(EvalMode::load(&repo, &path).unwrap()));
     inject(&repo, run, "D2", &["CSV"], Some("CSV"));
     assert_eq!(
@@ -1894,7 +1908,7 @@ fn counts_survive_a_restart_and_real_runs_omit_them() {
         json!({"questions":{"recommended":3}})
     );
     let repo = support::scratch_repo("real-no-counts");
-    let real = Engine::new(repo.clone(), steps::stubs());
+    let real = Engine::new(repo.path.clone(), steps::stubs());
     let started = start(&real);
     let status = ask(&real, "status", json!({}));
     assert!(status.get("interventions").is_none());
@@ -1925,7 +1939,7 @@ fn owner_model_serve_uses_startup_config_and_logs_fallback_causes() {
         (None, None, None, Some("provider-call-failed")),
     ] {
         let repo = support::scratch_repo("eval-owner-serve");
-        let (_, path) = config(
+        let (_, path, _eval) = config(
             &repo,
             json!({
                 "schema":"adlc.eval/1",
@@ -2064,7 +2078,7 @@ fn owner_model_serve_uses_startup_config_and_logs_fallback_causes() {
 fn owner_model_refuses_changed_gateway_inputs_before_sending() {
     use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
     let repo = support::scratch_repo("eval-owner-service-binding");
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({
             "schema":"adlc.eval/1",
@@ -2134,7 +2148,7 @@ fn owner_model_refuses_changed_gateway_inputs_before_sending() {
 fn owner_model_operations_that_cannot_send_skip_the_gateway_pin() {
     use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
     let repo = support::scratch_repo("eval-owner-pin-only-on-send");
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({
             "schema":"adlc.eval/1",
@@ -2185,7 +2199,7 @@ fn owner_model_operations_that_cannot_send_skip_the_gateway_pin() {
 #[test]
 fn owner_model_chain_verifies_without_the_model_credential() {
     let repo = support::scratch_repo("eval-owner-verify");
-    let (mode, path) = config(
+    let (mode, path, _eval) = config(
         &repo,
         json!({
             "schema":"adlc.eval/1",
@@ -2193,7 +2207,7 @@ fn owner_model_chain_verifies_without_the_model_credential() {
             "questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}
         }),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let r = start(&e);
     let run = r["run"].as_str().unwrap();
     git_text(
@@ -2267,7 +2281,7 @@ fn pull_request_open_overrides_the_personal_setting() {
             "Synthetic base",
         ],
     );
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","pullRequest":{"policy":"open"}}),
     );
@@ -2276,7 +2290,7 @@ fn pull_request_open_overrides_the_personal_setting() {
     let output = support::command()
         .current_dir(&repo)
         .env("ADLC_NEXT_SETTINGS", settings)
-        .env("ADLC_NEXT_EVAL", path)
+        .env("ADLC_NEXT_EVAL", &path)
         .args(["start", "Add a feature"])
         .output()
         .unwrap();
@@ -2298,7 +2312,7 @@ fn pull_request_open_overrides_the_personal_setting() {
             .any(|s| s == "pull-request"),
         "{signals}"
     );
-    let mode = EvalMode::load(&repo, &repo.with_extension("eval").join("config.json")).unwrap();
+    let mode = EvalMode::load(&repo, &path).unwrap();
     let outcome = adlc_core::pull_request_step::check_with(
         &CheckCtx {
             eval: Some(&mode),
@@ -2342,12 +2356,13 @@ fn successive_questions(ctx: &CheckCtx) -> Outcome {
     }
 }
 
-fn question_engine(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> Engine {
-    let (mode, _) = config(
+/// The second value keeps the eval folder until the caller drops it.
+fn question_engine(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> (Engine, Scratch) {
+    let (mode, _, eval) = config(
         repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
-    Engine::new(
+    let engine = Engine::new(
         repo.into(),
         StepTable::new(vec![Step {
             id: "custom",
@@ -2359,13 +2374,14 @@ fn question_engine(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> Engine {
         }])
         .unwrap(),
     )
-    .with_eval(Some(mode))
+    .with_eval(Some(mode));
+    (engine, eval)
 }
 
 #[test]
 fn an_answer_can_expose_the_next_question_before_replying() {
     let repo = support::scratch_repo("eval-following-question");
-    let e = question_engine(&repo, successive_questions);
+    let (e, _eval) = question_engine(&repo, successive_questions);
     let reply = start(&e);
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     assert!(reply["questions"].is_null());
@@ -2383,7 +2399,7 @@ fn an_answer_can_expose_the_next_question_before_replying() {
 fn a_step_that_repeats_a_question_stops_at_the_settlement_bound() {
     let repo = support::scratch_repo("eval-settlement-bound");
     // This deliberately faulty step keeps asking D1 after it has been answered.
-    let e = question_engine(&repo, question);
+    let (e, _eval) = question_engine(&repo, question);
     let reply = start(&e);
     assert_eq!(reply["status"], "stopped", "{reply}");
     assert!(reply["questions"].is_null());
@@ -2402,7 +2418,7 @@ fn a_step_that_repeats_a_question_stops_at_the_settlement_bound() {
 #[test]
 fn handover_settlement_keeps_the_refusal_and_logs_the_true_reply() {
     let repo = support::scratch_repo("eval-refused-done");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":1}}),
     );
@@ -2433,12 +2449,12 @@ fn handover_settlement_keeps_the_refusal_and_logs_the_true_reply() {
 #[test]
 fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
     let repo = support::scratch_repo("eval-ticket-write-failure");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
     let e = Engine::new(
-        repo.clone(),
+        repo.path.clone(),
         StepTable::new(vec![Step {
             id: "questions",
             instruction: "Answer.",
@@ -2499,7 +2515,7 @@ fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
 #[test]
 fn script_with_no_match_and_no_otherwise_stops() {
     let repo = support::scratch_repo("eval-script-no-match");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{
             "policy":"script","answers":[{"id":"D1","answer":"TSV"}]
@@ -2523,7 +2539,7 @@ fn explicit_questions_and_handover_stop_policies_are_terminal() {
         let repo = support::scratch_repo("eval-explicit-stop");
         let mut value = json!({"schema":"adlc.eval/1"});
         value[section] = json!({"policy":"stop"});
-        let (e, _) = engine(&repo, value);
+        let (e, _, _eval) = engine(&repo, value);
         let started = start(&e);
         let run = started["run"].as_str().unwrap();
         inject(&repo, run, question, &options, Some("CSV"));
@@ -2548,7 +2564,7 @@ fn eval_run_ignores_owner_away() {
             "Synthetic base",
         ],
     );
-    let (_, path) = config(
+    let (_, path, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{
             "policy":"script","answers":[{"id":"D1","answer":"TSV"}]
@@ -2611,12 +2627,12 @@ fn eval_run_ignores_owner_away() {
 #[test]
 fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     let repo = support::scratch_repo("eval-settled-packet");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
     let e = Engine::new(
-        repo.clone(),
+        repo.path.clone(),
         StepTable::new(vec![Step {
             id: "questions",
             instruction: "Continue with the builder.",
@@ -2686,11 +2702,11 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
 #[test]
 fn settled_plan_approval_drops_the_open_approval_prompt() {
     let repo = support::scratch_repo("eval-settled-approval");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let started = ask(
         &e,
         "start",
@@ -2736,7 +2752,7 @@ fn settled_plan_approval_drops_the_open_approval_prompt() {
 fn status_rebuilds_settled_handover_flail_and_stop_fields() {
     for retries in [0, 1] {
         let repo = support::scratch_repo("eval-settled-status");
-        let (e, _) = engine(
+        let (e, _, _eval) = engine(
             &repo,
             json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":retries}}),
         );
@@ -2788,12 +2804,12 @@ fn status_rebuilds_settled_handover_flail_and_stop_fields() {
 #[test]
 fn config_refusal_with_settlement_saves_the_terminal_state() {
     let repo = support::scratch_repo("eval-settled-config-refusal");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
     let e = Engine::new(
-        repo.clone(),
+        repo.path.clone(),
         StepTable::new(vec![Step {
             id: "custom",
             instruction: "Synthetic dispatch.",
@@ -2863,7 +2879,7 @@ fn config_refusal_with_settlement_saves_the_terminal_state() {
 #[test]
 fn why_keeps_its_reply_after_settlement() {
     let repo = support::scratch_repo("eval-settled-why");
-    let (e, _) = engine(
+    let (e, _, _eval) = engine(
         &repo,
         json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
     );
@@ -2888,11 +2904,11 @@ fn why_keeps_its_reply_after_settlement() {
 #[test]
 fn eval_plan_approval_packet_after_approval_only_asks_for_done() {
     let repo = support::scratch_repo("eval-approved-packet");
-    let (mode, _) = config(
+    let (mode, _, _eval) = config(
         &repo,
         json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
     );
-    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode));
     let r = ask(
         &e,
         "start",
@@ -2956,7 +2972,7 @@ fn eval_start_skips_a_named_issue_and_says_so() {
         ),
     ] {
         let mut model = support::model::Model::builtin(name);
-        let (_, path) = config(
+        let (_, path, _eval) = config(
             &model.repo,
             json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
         );

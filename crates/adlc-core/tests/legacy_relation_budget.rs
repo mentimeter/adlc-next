@@ -31,7 +31,7 @@ fn git(repo: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().into()
 }
 
-fn repo(label: &str) -> (PathBuf, String, String) {
+fn repo(label: &str) -> (adlc_conformance::fixture::Scratch, String, String) {
     let repo = support::scratch_repo(label);
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
@@ -117,7 +117,7 @@ fn run(request: &str, named_issue: bool) {
         .env("ADLC_JUDGE_URL", judge.url())
         .env("ADLC_JUDGE_API_KEY", key);
     #[cfg(unix)]
-    let tools = named_issue.then(|| IssueTools::new(&repo));
+    let tools = named_issue.then(IssueTools::new);
     #[cfg(unix)]
     if let Some(tools) = &tools {
         command.env("PATH", &tools.0);
@@ -191,26 +191,15 @@ fn run(request: &str, named_issue: bool) {
 }
 
 #[cfg(unix)]
-struct IssueTools(PathBuf);
-
-#[cfg(unix)]
-impl Drop for IssueTools {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+struct IssueTools(adlc_conformance::fixture::Scratch);
 
 #[cfg(unix)]
 impl IssueTools {
-    fn new(repo: &Path) -> Self {
+    fn new() -> Self {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
         // Only these tools are on PATH, so a failed fixture lookup cannot run a real gh.
-        let dir = std::env::temp_dir().join(format!(
-            "{}.tools",
-            repo.file_name().unwrap().to_string_lossy()
-        ));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = adlc_conformance::fixture::Scratch::temp("issue-tools");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         for name in ["git", "curl"] {
             let path = std::iter::once(PathBuf::from("/usr/bin").join(name))

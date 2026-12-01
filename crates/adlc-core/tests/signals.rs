@@ -12,6 +12,8 @@ struct Run {
     stub: Stub,
     key: String,
     table: &'static str,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 #[test]
@@ -54,7 +56,8 @@ impl Run {
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1}
             }),
         )]);
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         support::signing::signal_repo(&repo);
         let status = Command::new("git")
             .args([
@@ -78,6 +81,7 @@ impl Run {
             stub,
             key: ["test", "key"].join("-"),
             table: "signals-fixture",
+            _scratch: scratch,
         }
     }
     fn call(&self, args: &[&str]) -> Value {
@@ -343,15 +347,7 @@ fn failed_start_refs_without_origin_are_removed() {
     let mut r = Run::new("failed-start-refs-local");
     // Evidence writes run no clone hooks, so a trusted git wrapper outside the
     // checkout makes the run's state path unwritable once the cert ref exists.
-    let tools = std::env::temp_dir().join(format!(
-        "adlc-failed-start-git-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&tools).unwrap();
+    let tools = adlc_conformance::fixture::Scratch::temp("adlc-failed-start-git");
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -373,7 +369,7 @@ fn failed_start_refs_without_origin_are_removed() {
         0o755,
     );
     let path = std::env::join_paths(
-        std::iter::once(tools.clone())
+        std::iter::once(tools.path.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
@@ -382,7 +378,6 @@ fn failed_start_refs_without_origin_are_removed() {
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
     ]))]);
     let reply = r.call_with_path(&["start", "Edit README.md"], Some(&path));
-    let _ = std::fs::remove_dir_all(&tools);
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
         r.repo.join(".git/ref-created").exists(),
@@ -491,7 +486,8 @@ fn judged_start_frames(name: &str, phased: bool) {
         return;
     }
     let repo = support::scratch_repo("serve-start-judge");
-    let engine = adlc_core::engine::Engine::new(repo, adlc_core::steps::signals_fixture());
+    let engine =
+        adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::signals_fixture());
     let mut request = json!({"id":1,"session":"signals-test","op":"start","request":"Edit README.md","replyBudget":true});
     if phased {
         request["replyPhases"] = json!(true);

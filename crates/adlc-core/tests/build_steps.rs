@@ -391,8 +391,7 @@ fn test_first_takes_no_machine_lock() {
     use std::{path::Path, time::Duration};
 
     let s = Scenario::new("test-first-no-machine-lock", true, "");
-    let temp = std::env::temp_dir().join(s.top.file_name().unwrap());
-    std::fs::create_dir(&temp).unwrap();
+    let temp = adlc_conformance::fixture::Scratch::temp("test-first-no-machine-lock");
     let lock = std::fs::File::create(temp.join("adlc-next-heavy-step.lock")).unwrap();
     lock.lock().unwrap();
     let mut serve = Serve::start_with_env(
@@ -411,7 +410,6 @@ fn test_first_takes_no_machine_lock() {
     );
     drop(lock);
     drop(serve);
-    std::fs::remove_dir_all(temp).unwrap();
     let reply = reply.expect("test-first must answer while the machine lock is held");
     assert_refusal(&reply, "not-ready");
     assert_eq!(
@@ -436,7 +434,8 @@ fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
 
 #[test]
 fn commit_packets_name_the_scoped_commit_forms() {
-    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let scratch = adlc_conformance::target_scratch!("brief-top");
+    let top: &std::path::Path = &scratch;
     let ctx = adlc_core::steps::CheckCtx {
         eval: None,
         top,
@@ -478,7 +477,8 @@ fn commit_packets_name_the_scoped_commit_forms() {
 
 #[test]
 fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
-    let top = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let scratch = adlc_conformance::target_scratch!("brief-top");
+    let top: &std::path::Path = &scratch;
     let ctx = adlc_core::steps::CheckCtx {
         eval: None,
         top,

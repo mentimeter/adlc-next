@@ -10,13 +10,16 @@ struct Fixture {
     run: String,
     serve: Serve,
     _stub: Stub,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 impl Fixture {
     fn new(label: &str) -> Self {
         Self::setup(label, false, false, false)
     }
     fn setup(label: &str, rust: bool, generated: bool, mutation_generated: bool) -> Self {
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         if rust {
             let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../conformance/packs/rust/test-repo");
@@ -80,6 +83,7 @@ impl Fixture {
             run: String::new(),
             serve,
             _stub: stub,
+            _scratch: scratch,
         };
         let started = f.ask("start", json!({"request":"Export synthetic rows"}));
         assert_eq!(started["step"], "plan", "{started}");

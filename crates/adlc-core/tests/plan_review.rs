@@ -1033,7 +1033,8 @@ fn team_review_opening_failure_leaves_only_terminal_skip() {
 fn team_review_eval_never_contacts_host_or_pushes_run_branch() {
     let host = pull_server::Server::new();
     let (mut model, origin) = setup(true, &host);
-    let eval_dir = model.repo.with_extension("eval");
+    let outer = adlc_conformance::target_scratch!("team-review-eval");
+    let eval_dir = outer.join("eval");
     std::fs::create_dir(&eval_dir).unwrap();
     let eval = eval_dir.canonicalize().unwrap().join("config.json");
     std::fs::write(
@@ -1606,7 +1607,8 @@ fn eval_keeps_its_own_approval_policy_with_express_on() {
         r#"{"approval":{"express":true},"planReview":{"team":true}}"#,
     )
     .unwrap();
-    let eval_dir = repo.with_extension("eval");
+    let outer = adlc_conformance::target_scratch!("express-eval-config");
+    let eval_dir = outer.join("eval");
     std::fs::create_dir(&eval_dir).unwrap();
     let eval = eval_dir.canonicalize().unwrap().join("config.json");
     std::fs::write(

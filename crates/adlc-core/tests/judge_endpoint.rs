@@ -4,7 +4,7 @@ mod support;
 
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 fn secret(part: &str) -> String {
@@ -22,7 +22,7 @@ fn completion(model: &str, reason: &str) -> Response {
     )
 }
 
-fn repo(label: &str) -> PathBuf {
+fn repo(label: &str) -> adlc_conformance::fixture::Scratch {
     let root = support::scratch_repo(label);
     support::signing::signal_repo(&root);
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
@@ -131,9 +131,7 @@ fn eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key() {
         return;
     }
     let root = support::scratch_repo("eval-endpoint-digest");
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("eval-endpoint-config-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = adlc_conformance::target_scratch!("eval-endpoint-config");
     let path = dir.join("config.json");
     std::fs::write(&path, r#"{"schema":"adlc.eval/1","questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}}"#).unwrap();
     let digest = |url: &str, model: &str, key: &str| {
@@ -599,8 +597,8 @@ fn system_one_key_is_not_in_curl_argv_or_environment() {
         }),
         None,
     )]);
-    let program = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("system-one-curl-wrapper-{}", std::process::id()));
+    let wrapper = adlc_conformance::target_scratch!("system-one-curl-wrapper");
+    let program = wrapper.join("system-one-curl-wrapper");
     std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *'{key}'*) exit 98;; esac\n[ -z \"${{ADLC_JUDGE_API_KEY+x}}\" ] || exit 99\n[ -z \"${{AI_GATEWAY_API_KEY+x}}\" ] || exit 99\nexec curl \"$@\"\n")).unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let out = support::command()

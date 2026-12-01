@@ -286,6 +286,7 @@ fn missing_token_names_gh_token() {
             .env_remove("GITHUB_API_URL")
             .env(
                 "ADLC_NEXT_GH",
+                // scratch: allow; this gh path must not exist, and nothing creates it.
                 std::env::temp_dir().join(format!("missing-gh-{}", std::process::id())),
             )
             .output()
@@ -333,7 +334,8 @@ fn token_lookup_uses_origin_and_api_hosts() {
         return;
     }
     let repo = Repo::new();
-    let gh = repo.0.with_extension("fake-gh");
+    let tools = adlc_conformance::fixture::Scratch::temp("fake-gh");
+    let gh = tools.join("fake-gh");
     fixture::write_executable(
         &gh,
         "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
@@ -595,7 +597,8 @@ fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures()
         if let Some(fetch) = case.extra_fetch {
             git(&repo.0, &["config", "--add", "remote.origin.url", fetch]);
         }
-        let gh = repo.0.with_extension("binding-gh");
+        let tools = adlc_conformance::fixture::Scratch::temp("binding-gh");
+        let gh = tools.join("binding-gh");
         fixture::write_executable(
             &gh,
             "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
@@ -691,7 +694,8 @@ fn destination_preflight_never_runs_clone_configured_helpers() {
             helper.to_str().unwrap(),
         ],
     );
-    let gh = repo.0.with_extension("helper-test-gh");
+    let tools = adlc_conformance::fixture::Scratch::temp("helper-test-gh");
+    let gh = tools.join("helper-test-gh");
     fixture::write_executable(
         &gh,
         "#!/bin/sh\nprintf called > \"$TEST_GH_MARKER\"\n",

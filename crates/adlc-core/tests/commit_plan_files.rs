@@ -4,7 +4,10 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
-fn start_shape_plan(name: &str, behavior: bool) -> (std::path::PathBuf, Serve, Value) {
+fn start_shape_plan(
+    name: &str,
+    behavior: bool,
+) -> (adlc_conformance::fixture::Scratch, Serve, Value) {
     let repo = support::scratch_repo(name);
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
@@ -937,7 +940,7 @@ fn agent_commits_planning_files_before_test_first() {
         let denied = ask(
             &mut serve,
             "tool-before",
-            json!({"tool":"bash","args":{"command":command,"workdir":repo}}),
+            json!({"tool":"bash","args":{"command":command,"workdir":repo.path}}),
         );
         assert_eq!(denied["decision"], "deny", "{denied}");
         assert!(

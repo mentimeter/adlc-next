@@ -331,7 +331,7 @@ fn opencode_command_consumes_request_after_a_run_open_refusal() {
     assert_ne!(seed[0]["result"]["run"], replies[3]["result"]["run"]);
 }
 
-fn request_lifecycle_repo(name: &str) -> std::path::PathBuf {
+fn request_lifecycle_repo(name: &str) -> adlc_conformance::fixture::Scratch {
     let repo = scratch_repo(name);
     let output = std::process::Command::new("git")
         .args(["commit", "--allow-empty", "-qm", "Synthetic base"])
@@ -551,7 +551,7 @@ fn opencode_shim_drives_a_run() {
         "{r:?}"
     );
     assert_eq!(r[1]["result"]["step"], "plan", "{r:?}");
-    let engine = adlc_core::engine::Engine::new(repo.clone(), adlc_core::steps::builtin());
+    let engine = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::builtin());
     let denied = support::handle(
         &engine,
         &json!({"session":"s-2","op":"tool-before","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}}),
@@ -997,7 +997,7 @@ fn write_state(repo: &Path, state: &str) {
     std::fs::write(path, state).unwrap();
 }
 
-fn open_run_repo() -> std::path::PathBuf {
+fn open_run_repo() -> adlc_conformance::fixture::Scratch {
     let repo = scratch_repo("shim-open-run");
     write_state(&repo, r#"{"status":"open"}"#);
     repo
@@ -1154,9 +1154,7 @@ fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
     let repo = open_run_repo();
     let subdir = repo.join("nested");
     std::fs::create_dir(&subdir).unwrap();
-    let outside =
-        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "shim-project-link")
-            .unwrap();
+    let outside = adlc_conformance::fixture::Scratch::temp("shim-project-link");
     let Some(real_outside) = shim::outside_git("symlinked-project", &outside.path) else {
         return;
     };
@@ -1404,11 +1402,7 @@ fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
 
 #[test]
 fn opencode_retries_a_missing_binary_on_a_later_call() {
-    let scratch = adlc_conformance::fixture::Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "shim-restore-binary",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("shim-restore-binary");
     let repo = &scratch.path;
     support::init_repo(repo);
     let bin = repo.join(format!("restored-core{}", std::env::consts::EXE_SUFFIX));
@@ -2100,30 +2094,17 @@ fn opencode_start_waits_past_ten_seconds_for_a_slow_judge() {
 /// A git on PATH that sleeps once, on the first call after repository discovery.
 /// It lives outside every checkout, so the core's trusted lookup keeps it.
 #[cfg(unix)]
-fn slow_preflight_git(label: &str, delay: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+fn slow_preflight_git(
+    label: &str,
+    delay: &str,
+) -> (adlc_conformance::fixture::Scratch, std::path::PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let real = std::process::Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
         .unwrap();
     let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = loop {
-        let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "adlc-slow-git-{label}-{}-{}-{serial}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        match std::fs::create_dir(&dir) {
-            Ok(()) => break dir,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => panic!("cannot create slow git fixture {}: {error}", dir.display()),
-        }
-    };
+    let dir = adlc_conformance::fixture::Scratch::temp(&format!("adlc-slow-git-{label}"));
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     let marker = dir.join("delay-once");
     std::fs::write(&marker, []).unwrap();
@@ -2163,7 +2144,7 @@ fn slow_preflight_start(label: &str, repo: &Path, request: &str) -> Option<(Vec<
         ],
     );
     let delayed = !marker.exists();
-    std::fs::remove_dir_all(&dir).ok();
+    drop(dir);
     Some((replies?, delayed))
 }
 
@@ -2204,7 +2185,7 @@ fn opencode_start_refused_after_a_slow_git_preflight_returns_its_refusal() {
 
 #[cfg(unix)]
 struct StuckGit {
-    dir: std::path::PathBuf,
+    dir: adlc_conformance::fixture::Scratch,
 }
 
 #[cfg(unix)]
@@ -2356,7 +2337,6 @@ impl Drop for StuckGit {
                     .output();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -2422,7 +2402,7 @@ fn assert_stuck_git_is_stopped(discovery: bool) {
 }
 
 #[cfg(unix)]
-fn committed_start_repo(label: &str) -> std::path::PathBuf {
+fn committed_start_repo(label: &str) -> adlc_conformance::fixture::Scratch {
     let repo = scratch_repo(label);
     // A successful start records evidence; keep it independent of any signing key.
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();

@@ -34,7 +34,7 @@ fn engine(repo: &Path) -> Engine {
     )
 }
 
-fn repo(first: &str) -> std::path::PathBuf {
+fn repo(first: &str) -> adlc_conformance::fixture::Scratch {
     let repo = support::scratch_repo("fallback-regression");
     let output = std::process::Command::new("git")
         .current_dir(&repo)

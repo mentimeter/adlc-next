@@ -32,11 +32,14 @@ struct Fixture {
     repo: PathBuf,
     serve: Option<Serve>,
     base: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Fixture {
     fn new(label: &str) -> Self {
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(repo.join(".adlc/config.json"), BASE_CONFIG).unwrap();
         std::fs::write(repo.join(".gitignore"), BASE_IGNORE).unwrap();
@@ -57,6 +60,7 @@ impl Fixture {
             repo,
             serve: None,
             base,
+            _scratch: scratch,
         }
     }
     fn write(&self, path: &str, text: &str) {

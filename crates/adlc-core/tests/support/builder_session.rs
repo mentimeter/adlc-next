@@ -86,11 +86,7 @@ impl BuilderRun {
         test_first: bool,
         base_tests: &[(&str, &str)],
     ) -> (Self, Value) {
-        let scratch = adlc_conformance::fixture::Scratch::new(
-            Path::new(env!("CARGO_TARGET_TMPDIR")),
-            "one-builder",
-        )
-        .unwrap();
+        let scratch = adlc_conformance::target_scratch!("one-builder");
         let top = scratch.path.clone();
         support::init_repo(&top);
         std::fs::create_dir_all(top.join("src")).unwrap();

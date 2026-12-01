@@ -51,6 +51,8 @@ pub struct Model {
     personal_settings: bool,
     env: Vec<(&'static str, String)>,
     nonces: Vec<Value>,
+    // Keep the guard last so the process stops before its folder is removed.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Model {
@@ -102,7 +104,7 @@ impl Model {
             );
         }
         let mut model = Model {
-            repo,
+            repo: repo.path.clone(),
             session: "s-1".into(),
             serve: None,
             sent: 0,
@@ -110,6 +112,7 @@ impl Model {
             personal_settings: false,
             env: vec![],
             nonces: vec![],
+            _scratch: repo,
         };
         model.start_process();
         model

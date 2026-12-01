@@ -15,6 +15,8 @@ struct Run {
     top: PathBuf,
     engine: Engine,
     id: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Run {
@@ -31,7 +33,8 @@ impl Run {
         has_config: bool,
         engine: impl FnOnce(&Path) -> Engine,
     ) -> Self {
-        let top = support::scratch_repo("test-command");
+        let scratch = support::scratch_repo("test-command");
+        let top = scratch.path.clone();
         fs::create_dir(top.join(".adlc")).unwrap();
         let mut config = json!({"signing":{"mode":"unsigned"},"unrelated":{"keep":true}});
         if let Some(test) = test {
@@ -50,6 +53,7 @@ impl Run {
             top,
             engine,
             id: String::new(),
+            _scratch: scratch,
         };
         run.commit(".");
         let start = run.ask("start", json!({"request":"Export rows as readable text","capabilities":{"approvalPrompt":true}}));
@@ -667,8 +671,9 @@ fn test_command_answer_rejects_empty_multiline_and_dirty_config() {
 
 #[test]
 fn eval_answers_the_test_command_through_its_question_policy() {
+    let outer = adlc_conformance::target_scratch!("test-command-eval");
     let run = Run::with_engine(None, |top| {
-        let folder = top.with_extension("eval");
+        let folder = outer.join("eval");
         fs::create_dir(&folder).unwrap();
         let path = folder.canonicalize().unwrap().join("config.json");
         fs::write(&path, r#"{"schema":"adlc.eval/1","questions":{"policy":"script","answers":[{"id":"test-command","answer":"node --test"}]}}"#).unwrap();
