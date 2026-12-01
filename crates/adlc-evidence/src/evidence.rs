@@ -497,6 +497,7 @@ pub fn put_evidence(
         &Signer::Unsigned,
         "run",
         None,
+        None,
     )?;
     git::update(repo, &reference, &commit, old.as_deref())?;
     Ok(result)

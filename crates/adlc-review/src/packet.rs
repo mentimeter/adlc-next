@@ -70,6 +70,12 @@ pub struct Packet {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     test_move_candidates: BTreeMap<String, Vec<String>>,
+    #[serde(
+        default,
+        rename = "mutationTests",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    mutation_tests: Vec<String>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -223,6 +229,25 @@ fn diff_text(top: &Path, from: &str, to: &str, path: &str) -> Result<String> {
         ],
     )
 }
+/// The tree that the last passing mutation started from and the tree it passed on.
+/// Mutation starts from the last passing static-checks, build or minimal tree.
+fn mutation_trees(top: &Path, run: &str) -> Option<(String, String)> {
+    let mut before = None;
+    let mut trees = None;
+    for (_, bytes) in adlc_evidence::read_chain(top, run).ok()? {
+        let statement: adlc_evidence::Statement = serde_json::from_slice(&bytes).ok()?;
+        if statement.predicate.result != adlc_evidence::StepResult::Pass {
+            continue;
+        }
+        let tree = statement.subject.first()?.digest.git_tree.clone();
+        match statement.predicate.step.as_str() {
+            "build" | "minimal" | "static-checks" => before = Some(tree),
+            "mutation" => trees = before.clone().map(|from| (from, tree)),
+            _ => {}
+        }
+    }
+    trees
+}
 impl Packet {
     pub(crate) fn has_lint_ignores(&self) -> bool {
         !self.lint.ignores.is_empty() || self.lint.ignores_more > 0
@@ -230,6 +255,31 @@ impl Packet {
 
     pub(crate) fn has_new_tests(&self) -> bool {
         !self.test_neighbors.is_empty()
+    }
+
+    pub(crate) fn tests_data(&self) -> crate::reviewers::TestsData {
+        crate::reviewers::TestsData {
+            new_tests: self.has_new_tests(),
+            changed_tests: self.has_changed_tests(),
+            move_candidates: self.has_test_move_candidates(),
+            mutation_tests: !self.mutation_tests.is_empty(),
+        }
+    }
+
+    /// List the added test files that the last passing mutation added, in path order.
+    /// Mutation accepts only new test files, so these files are new by rule. The list
+    /// is optional context: a chain that cannot be read leaves it empty.
+    pub(crate) fn add_mutation_tests(&mut self, top: &Path, run: &str) {
+        let Some((from, to)) = mutation_trees(top, run) else {
+            return;
+        };
+        let Ok(added) = snapshot::added_paths(top, &from, &to) else {
+            return;
+        };
+        self.mutation_tests = added
+            .into_iter()
+            .filter(|path| self.test_neighbors.contains_key(path))
+            .collect();
     }
 
     pub(crate) fn has_changed_tests(&self) -> bool {
@@ -527,6 +577,7 @@ impl Packet {
             test_neighbors: BTreeMap::new(),
             changed_tests: vec![],
             test_move_candidates: BTreeMap::new(),
+            mutation_tests: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides,
@@ -548,6 +599,7 @@ impl Packet {
             fields.remove("testNeighbors");
             fields.remove("changedTests");
             fields.remove("testMoveCandidates");
+            fields.remove("mutationTests");
         }
         let rendered = format!("{DATA_HEADER}\n{data}");
         if rendered.len() > MAX_PACKET_BYTES {

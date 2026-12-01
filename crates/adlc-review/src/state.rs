@@ -96,6 +96,25 @@ impl State {
         (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
+impl State {
+    /// This round's findings, with each claim that several reviewers raised merged into one.
+    pub fn round_findings(&self) -> Vec<Finding> {
+        crate::findings::merge_duplicates(
+            self.results
+                .iter()
+                .flat_map(|r| &r.findings)
+                .cloned()
+                .collect(),
+        )
+    }
+    /// The findings the verifier judges this round: the merged findings of medium or higher severity.
+    pub fn verifier_findings(&self) -> Vec<Finding> {
+        self.round_findings()
+            .into_iter()
+            .filter(|f| f.severity >= crate::findings::Severity::Medium)
+            .collect()
+    }
+}
 pub fn load(dir: &Path) -> Result<Option<State>> {
     load_kind(dir, crate::step::Kind::Review)
 }

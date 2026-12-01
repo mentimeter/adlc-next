@@ -28,6 +28,27 @@ fn invalid(message: impl Into<String>) -> Refusal {
     )
 }
 
+/// The program name in a "Cannot find a trusted <tool> executable." message.
+fn missing_tool(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Cannot find a trusted ")?;
+    rest.split_once(" executable")
+        .map(|(tool, _)| tool)
+        .filter(|tool| !tool.is_empty() && !tool.contains(char::is_whitespace))
+}
+
+/// Code of the refusal for a program that the process needs and cannot find.
+pub const MISSING_TOOL: &str = "missing-tool";
+
+fn missing_tool_refusal(tool: &str) -> Refusal {
+    Refusal::new(
+        MISSING_TOOL,
+        format!("Cannot find a trusted {tool} executable."),
+        format!(
+            "Run `adlc-next doctor` to see where {tool} is missing or not trusted, then restart the process."
+        ),
+    )
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
@@ -226,8 +247,12 @@ impl EvalMode {
         }
         let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
             *key = checked_file(&repo, key, EvalFile::Key)?;
-            let public_key = adlc_evidence::eval_public_key(&repo.top, key)
-                .map_err(|e| invalid(format!("{} {}", e.message, e.next)))?;
+            let public_key = adlc_evidence::eval_public_key(&repo.top, key).map_err(|e| {
+                match missing_tool(&e.message) {
+                    Some(tool) => missing_tool_refusal(tool),
+                    None => invalid(format!("{} {}", e.message, e.next)),
+                }
+            })?;
             let digest = adlc_evidence::sha256(
                 &std::fs::read(&*key).map_err(|_| invalid("Cannot read the eval key."))?,
             );
@@ -958,141 +983,179 @@ impl crate::engine::Engine {
         if st.questions.is_empty() {
             return (false, None);
         }
-        let mut error = None;
-        // An answer may expose another owner moment. Never let a faulty step
-        // keep the process in this loop, or return a question for a person.
-        let mut failed_call = None;
-        for _ in 0..128 {
-            let Some(q) = st.questions.first().cloned() else {
-                break;
+        let mut settler = EvalSettler {
+            mode,
+            deadline,
+            provider,
+            failed_call: None,
+        };
+        self.settle(repo, st, &mut settler)
+    }
+}
+
+/// The eval caller of the shared settlement loop: answers are `by: eval`.
+struct EvalSettler<'a> {
+    mode: &'a EvalMode,
+    deadline: Option<Instant>,
+    provider: Option<&'a dyn adlc_models::Provider>,
+    /// The first failed owner-model call of this settlement.
+    failed_call: Option<&'static str>,
+}
+
+impl crate::settle::Settler for EvalSettler<'_> {
+    fn by(&self) -> AnswerBy {
+        AnswerBy::Eval
+    }
+
+    fn choose(&mut self, repo: &Repo, st: &RunState, q: &Question) -> crate::settle::Choice {
+        use crate::settle::Choice;
+        let mode = self.mode;
+        let mut cause = None;
+        let (policy, answer) = if moment(q) == "questions"
+            && matches!(mode.config.questions, Some(Questions::OwnerModel { .. }))
+        {
+            let Some(deadline) = self.deadline else {
+                // Only done reserves time for model calls by the eval owner.
+                // Keep the internal question; the reply asks the agent for done.
+                return Choice::Defer;
             };
-            let approval = moment(&q) == "plan-approval" && mode.approves();
-            let mut cause = None;
-            let (policy, answer) = if moment(&q) == "questions"
-                && matches!(mode.config.questions, Some(Questions::OwnerModel { .. }))
-            {
-                let Some(deadline) = deadline else {
-                    // Only done reserves time for model calls by the eval owner.
-                    // Keep the internal question; the reply asks the agent for done.
-                    return (true, None);
-                };
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if failed_call.is_none() && remaining.is_zero() {
-                    // The lock wait or the step check used the whole deadline, so no
-                    // call was tried. Defer like any other operation; the next done
-                    // gets a fresh deadline.
-                    return (true, None);
-                }
-                let result = if let Some(cause) = failed_call {
-                    Err(cause)
-                } else {
-                    provider.ok_or("provider-unavailable").and_then(|provider| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if self.failed_call.is_none() && remaining.is_zero() {
+                // The lock wait or the step check used the whole deadline, so no
+                // call was tried. Defer like any other operation; the next done
+                // gets a fresh deadline.
+                return Choice::Defer;
+            }
+            let result = if let Some(cause) = self.failed_call {
+                Err(cause)
+            } else {
+                self.provider
+                    .ok_or("provider-unavailable")
+                    .and_then(|provider| {
                         mode.owner_model_answer(
                             provider,
-                            &q,
+                            q,
                             &st.request,
                             &state::run_dir(&repo.common_dir, &st.run).join("spend.jsonl"),
                             remaining,
                         )
                     })
-                };
-                let answer = match result {
-                    Ok(answer) => Some(answer),
-                    Err(error) => {
-                        cause = Some(error);
-                        // A service/transport failure is not a reason to pay for
-                        // more attempts in this settlement. Billed bad replies and
-                        // spend failures also stop further calls.
-                        if matches!(
-                            error,
-                            "provider-call-failed"
-                                | "provider-unavailable"
-                                | "bad-reply"
-                                | "spend-record-failed"
-                        ) {
-                            failed_call = Some(error);
-                        }
-                        mode.owner_model_fallback(&q)
-                    }
-                };
-                ("owner-model", answer)
-            } else if approval {
-                ("approve", None)
-            } else {
-                let (policy, answer) = mode.answer(&q, st);
-                (policy, answer.map(str::to_owned))
             };
-            let settled = (|| -> Result<(), Refusal> {
-                if approval {
-                    crate::approve::approve_eval(repo, st, mode)?;
-                    return Ok(());
+            let answer = match result {
+                Ok(answer) => Some(answer),
+                Err(error) => {
+                    cause = Some(error);
+                    // A service/transport failure is not a reason to pay for
+                    // more attempts in this settlement. Billed bad replies and
+                    // spend failures also stop further calls.
+                    if matches!(
+                        error,
+                        "provider-call-failed"
+                            | "provider-unavailable"
+                            | "bad-reply"
+                            | "spend-record-failed"
+                    ) {
+                        self.failed_call = Some(error);
+                    }
+                    mode.owner_model_fallback(q)
                 }
-                if let Some(answer) = answer.as_deref() {
-                    let before = st.answers.len();
-                    let recorded = self.record_owner_answer(st, repo, 0, answer, AnswerBy::Eval);
-                    if st.answers.len() > before {
-                        st.count_intervention(moment(&q), policy);
-                    }
-                    recorded?;
-                    // A `continue` past a not-run step is an eval waiver, never a person's.
-                    let waiver = if moment(&q) == "not-run" && answer == "continue" {
-                        crate::waive::waive_eval(repo, st, mode, &q.id)?
-                    } else {
-                        None
-                    };
-                    if st.status == RunStatus::Stopped {
-                        stop(
-                            repo,
-                            st,
-                            &q,
-                            policy,
-                            "The simulated answer stopped the run.",
-                        );
-                    }
-                    let at = st.answers.last().expect("recorded eval answer").at;
-                    let mut event = serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(&q),"policy":policy,"question":q.id,"answer":answer,"cause":cause,"interventions":st.interventions});
-                    if let Some(commit) = waiver {
-                        event["waiver"] = serde_json::json!(commit);
-                    }
-                    state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event).map_err(
-                        |_| invalid("Cannot write eval-answer; make the run log writable."),
-                    )?;
+            };
+            ("owner-model", answer)
+        } else if moment(q) == "plan-approval" && mode.approves() {
+            return Choice::Approve;
+        } else {
+            let (policy, answer) = mode.answer(q, st);
+            (policy, answer.map(str::to_owned))
+        };
+        match answer {
+            Some(text) => Choice::Answer {
+                policy,
+                text,
+                cause,
+            },
+            None => {
+                let reason = if let Some(cause) = cause {
+                    cause
+                } else if moment(q) == "no-policy" {
+                    "no-policy"
+                } else if policy == "stop" {
+                    "configured stop policy"
                 } else {
-                    let reason = if let Some(cause) = cause {
-                        cause
-                    } else if moment(&q) == "no-policy" {
-                        "no-policy"
-                    } else if policy == "stop" {
-                        "configured stop policy"
-                    } else {
-                        mode.no_answer_reason(&q)
-                    };
-                    stop(repo, st, &q, policy, reason);
+                    mode.no_answer_reason(q)
+                };
+                Choice::Stop {
+                    policy,
+                    reason: reason.into(),
                 }
-                Ok(())
-            })();
-            if let Err(refusal) = settled {
-                stop(
-                    repo,
-                    st,
-                    &q,
-                    "error",
-                    &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
-                );
-                error = Some(refusal);
-                break;
             }
         }
-        if let Some(q) = st.questions.first().cloned() {
-            stop(
-                repo,
-                st,
-                &q,
-                "stop",
-                "The eval settlement limit was reached.",
-            );
+    }
+
+    fn approve(&mut self, repo: &Repo, st: &mut RunState, _q: &Question) -> Result<(), Refusal> {
+        crate::approve::approve_eval(repo, st, self.mode).map(|_| ())
+    }
+
+    fn count(&mut self, st: &mut RunState, q: &Question, policy: &str) {
+        st.count_intervention(moment(q), policy);
+    }
+
+    fn answered(
+        &mut self,
+        repo: &Repo,
+        st: &mut RunState,
+        q: &Question,
+        policy: &str,
+        answer: &str,
+        cause: Option<&'static str>,
+    ) -> Result<(), Refusal> {
+        // A `continue` past a not-run step is an eval waiver, never a person's.
+        let waiver = if moment(q) == "not-run" && answer == "continue" {
+            crate::waive::waive_eval(repo, st, self.mode, &q.id)?
+        } else {
+            None
+        };
+        if st.status == RunStatus::Stopped {
+            stop(repo, st, q, policy, "The simulated answer stopped the run.");
         }
-        (true, error)
+        let at = st.answers.last().expect("recorded eval answer").at;
+        let mut event = serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(q),"policy":policy,"question":q.id,"answer":answer,"cause":cause,"interventions":st.interventions});
+        if let Some(commit) = waiver {
+            event["waiver"] = serde_json::json!(commit);
+        }
+        state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event)
+            .map_err(|_| invalid("Cannot write eval-answer; make the run log writable."))
+    }
+
+    fn stop(&mut self, repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str) {
+        stop(repo, st, q, policy, reason);
+    }
+
+    fn fail(
+        &mut self,
+        repo: &Repo,
+        st: &mut RunState,
+        q: &Question,
+        _before: RunState,
+        refusal: Refusal,
+    ) -> crate::settle::Failure {
+        stop(
+            repo,
+            st,
+            q,
+            "error",
+            &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
+        );
+        crate::settle::Failure::Stop(refusal)
+    }
+
+    fn limit(&mut self, repo: &Repo, st: &mut RunState, q: &Question) {
+        stop(
+            repo,
+            st,
+            q,
+            "stop",
+            "The eval settlement limit was reached.",
+        );
     }
 }
 

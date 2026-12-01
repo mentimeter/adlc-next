@@ -60,10 +60,18 @@ pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> 
     judge_with_express(v, domain, step, actor, false)
 }
 
-pub(crate) fn approval_refusal(step: &str, actor: &str, allow_express: bool) -> Option<Outcome> {
+pub(crate) fn approval_refusal(
+    step: &str,
+    actor: &str,
+    allow_express: bool,
+    allow_policy: bool,
+) -> Option<Outcome> {
     let reason = match (step, actor) {
         ("plan-approval", "express") if !allow_express => "approval-by-express",
-        ("plan-approval", "person" | "express") => return None,
+        // The gate allows a policy approval only when the base policy lets the rules
+        // settle every plan-approval gate of the change (contract §10).
+        ("plan-approval", "policy") if !allow_policy => "approval-by-policy",
+        ("plan-approval", "person" | "express" | "policy") => return None,
         ("plan-approval", _) => "approval-by-run",
         (crate::WAIVER_STEP, "person") => return None,
         (crate::WAIVER_STEP, _) => "waiver-not-by-person",
@@ -81,10 +89,23 @@ pub fn judge_with_express(
     actor: &str,
     allow_express: bool,
 ) -> Outcome {
+    judge_with_approvals(v, domain, step, actor, allow_express, false)
+}
+
+/// Judges like [`judge_with_express`]. `allow_policy` accepts a plan approval by the
+/// human gate policy, when the gate found that the base policy allows it.
+pub fn judge_with_approvals(
+    v: &HostVerification,
+    domain: &Domain,
+    step: &str,
+    actor: &str,
+    allow_express: bool,
+    allow_policy: bool,
+) -> Outcome {
     if actor == "eval" {
         return Outcome::Eval;
     }
-    if let Some(refusal) = approval_refusal(step, actor, allow_express) {
+    if let Some(refusal) = approval_refusal(step, actor, allow_express, allow_policy) {
         return refusal;
     }
     if !v.verified && v.reason == "unsigned" {

@@ -3,7 +3,10 @@ use crate::{
     git::{self, HISTORY_NEXT, error},
 };
 use adlc_evidence::{Error, Settings, signing_settings};
-use adlc_signals::RepoRules;
+use adlc_signals::{
+    RepoRules,
+    gates::{Effective, HumanGates, effective},
+};
 use serde_json::Value;
 use std::path::{Component, Path};
 
@@ -13,6 +16,17 @@ pub struct BasePolicy {
     pub mode: Mode,
     pub signing: Settings,
     pub rules: RepoRules,
+    /// The effective `humanGates` table of the base config and its policy file, when
+    /// either holds the section (contract §12).
+    pub human_gates: Option<Effective>,
+}
+fn human_gates(value: &Value, file: &str) -> Result<Option<HumanGates>, Error> {
+    HumanGates::from_config(value).map_err(|e| {
+        error(
+            format!("Fix humanGates in the trusted base {file}: {}", e.message),
+            HISTORY_NEXT,
+        )
+    })
 }
 fn gate_boolean(value: &Value, key: &str) -> Result<Option<bool>, Error> {
     value
@@ -87,6 +101,8 @@ impl BasePolicy {
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
+        let repository_gates = human_gates(&config, "config")?;
+        let mut organisation_gates = None;
         if let Some(policy) = config.get("policy") {
             let path = policy.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
                 error(
@@ -114,6 +130,7 @@ impl BasePolicy {
             selected = mode(&org)?.unwrap_or(selected);
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
             express = allow_express(&org)?.unwrap_or(express);
+            organisation_gates = human_gates(&org, "policy")?;
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
             }
@@ -135,6 +152,8 @@ impl BasePolicy {
             mode: selected,
             signing,
             rules,
+            human_gates: (repository_gates.is_some() || organisation_gates.is_some())
+                .then(|| effective(repository_gates.as_ref(), organisation_gates.as_ref())),
         })
     }
 }

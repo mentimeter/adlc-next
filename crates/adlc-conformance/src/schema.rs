@@ -350,7 +350,10 @@ pub const SPECS: &[Spec] = &[
                         req("question", Ty::NonEmptyStr),
                         req("text", Ty::Str),
                         opt("reply", Ty::Str),
-                        req("by", Ty::OneOf(&["owner", "away", "eval", "express"])),
+                        req(
+                            "by",
+                            Ty::OneOf(&["owner", "away", "eval", "express", "policy"]),
+                        ),
                         req("at", Ty::Count),
                     ],
                     "answer",
@@ -365,7 +368,7 @@ pub const SPECS: &[Spec] = &[
                             "kind",
                             Ty::OneOf(&["planning", "approval", "handover", "core"]),
                         ),
-                        req("source", Ty::OneOf(&["owner", "away", "express"])),
+                        req("source", Ty::OneOf(&["owner", "away", "express", "policy"])),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),
                         req("answer", Ty::Str),
@@ -933,6 +936,7 @@ pub const SPECS: &[Spec] = &[
             req("step", Ty::NonEmptyStr),
             req("actor", Ty::Str),
             opt("allowExpress", Ty::Bool),
+            opt("allowPolicy", Ty::Bool),
             req(
                 "expect",
                 Ty::OneOf(&[
@@ -1047,6 +1051,26 @@ pub const SPECS: &[Spec] = &[
                 return Err("expect either error or values".into());
             }
             Ok(())
+        },
+    },
+    Spec {
+        file: "packs/rule-packs.jsonl",
+        id_prefix: "rule-packs.",
+        fields: &[
+            opt("config", Ty::Obj),
+            opt("configText", Ty::Str),
+            opt("shape", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v.get("config").is_some() && v.get("configText").is_some() {
+                return Err("set at most one of config and configText".into());
+            }
+            check_rule_pack_result(&v["expect"], "expect")?;
+            match v.get("shape") {
+                Some(shape) => check_rule_pack_result(shape, "shape"),
+                None => Ok(()),
+            }
         },
     },
     Spec {
@@ -1377,6 +1401,31 @@ const SIGNAL_IDS: &[&str] = &[
     "lint-ignore",
     "gate-policy-change",
 ];
+
+/// A rule pack choice: either the active packs or a refusal.
+fn check_rule_pack_result(value: &Value, what: &str) -> Result<(), String> {
+    check_fields(
+        value,
+        &[
+            opt("source", Ty::OneOf(&["recommended", "config"])),
+            opt("packs", Ty::StrList),
+            opt("off", Ty::StrList),
+            opt("evidence", Ty::StrList),
+            opt("refused", Ty::NonEmptyStr),
+        ],
+        what,
+    )?;
+    let refused = value.get("refused").is_some();
+    let chosen = ["source", "packs", "off"]
+        .iter()
+        .all(|key| value.get(*key).is_some());
+    if refused == chosen || (refused && value.get("evidence").is_some()) {
+        return Err(format!(
+            "{what} needs either refused or source, packs and off"
+        ));
+    }
+    Ok(())
+}
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
@@ -1769,6 +1818,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("survivorsMin", Ty::Count),
                     opt("survivorsMax", Ty::Count),
                     opt("unviableMin", Ty::Count),
+                    opt("killedMin", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
                 ],
