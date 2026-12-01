@@ -1,0 +1,700 @@
+//! Proof that a shell line only reads, for lines that the main shell reader
+//! cannot read: command substitutions, plain variable assignments, variable
+//! expansions and `for` loops (contract section 8, "Read-only substitutions
+//! and loops").
+//!
+//! The proof accepts a small grammar and refuses everything else:
+//!
+//! - commands joined by `;`, newlines, `&&`, `||` and pipes;
+//! - a simple command whose program is a literal name on the read-only list;
+//! - a command made only of assignments to plain lower-case names;
+//! - `for NAME in WORDS; do LIST; done`;
+//! - `$NAME`, `${NAME}` and `$(LIST)` in words, also inside double quotes;
+//! - read redirects, descriptor copies, and writes to the discard files.
+//!
+//! The proof never names paths. A line that it accepts writes nothing, so the
+//! caller treats it as a read.
+
+use crate::shell::{DISCARDS, READ_ONLY};
+
+/// The most nested substitutions and loops one line may hold.
+const MAX_DEPTH: usize = 8;
+
+/// Lower-case names that zsh ties to program lookup, folders, files or the
+/// shell's own tables. An assignment to one of them can change what a later
+/// command runs or reads, so the proof refuses it.
+const SPECIAL_NAMES: &[&str] = &[
+    "aliases",
+    "argv",
+    "builtins",
+    "cdpath",
+    "commands",
+    "dis_aliases",
+    "dis_builtins",
+    "dis_functions",
+    "dis_galiases",
+    "dis_reswords",
+    "dis_saliases",
+    "fignore",
+    "fpath",
+    "functions",
+    "galiases",
+    "histchars",
+    "history",
+    "mailpath",
+    "manpath",
+    "mapfile",
+    "module_path",
+    "modules",
+    "nameddirs",
+    "options",
+    "parameters",
+    "path",
+    "pipestatus",
+    "prompt",
+    "psvar",
+    "reswords",
+    "saliases",
+    "signals",
+    "status",
+    "userdirs",
+    "watch",
+];
+
+/// True when the proof shows that `command` only runs read-only programs and
+/// writes no file.
+pub(crate) fn proven(command: &str) -> bool {
+    if command.trim().is_empty()
+        || command.contains(['\0', '\r'])
+        || crate::broad::has_glob_markers(command)
+    {
+        return false;
+    }
+    let mut parser = Parser {
+        chars: command.chars().collect(),
+        at: 0,
+        depth: 0,
+        pending: None,
+    };
+    parser.list(Stop::End).is_ok()
+}
+
+type Proof<T> = Result<T, ()>;
+
+#[derive(Debug, Default)]
+struct Word {
+    text: String,
+    /// No quote or escape was used.
+    plain: bool,
+    /// The word holds an expansion or substitution.
+    dollar: bool,
+    /// An unquoted wildcard or brace.
+    glob: bool,
+    /// The word starts with an unquoted `~`.
+    tilde: bool,
+    /// The text before an unquoted `=` is a plain name.
+    assignment: Option<String>,
+}
+
+impl Word {
+    fn literal(&self) -> bool {
+        !self.dollar && !self.glob && !self.tilde
+    }
+
+    fn keyword(&self, name: &str) -> bool {
+        self.plain && self.literal() && self.text == name
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Redirect {
+    /// The next word is written.
+    Write,
+    /// `>&`: the next word is written unless it names a descriptor.
+    Duplicate,
+    /// Nothing is written.
+    Read,
+}
+
+#[derive(Debug)]
+enum Token {
+    Word(Word),
+    /// `;`, a newline, `&&` or `||`.
+    Next,
+    Newline,
+    /// `|` or `|&`.
+    Pipe,
+    Redirect(Redirect),
+    /// The `)` that closes a substitution.
+    Close,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The end of the line.
+    End,
+    /// The `)` of a substitution.
+    Close,
+    /// The `done` of a loop.
+    Done,
+}
+
+struct Parser {
+    chars: Vec<char>,
+    at: usize,
+    depth: usize,
+    pending: Option<Token>,
+}
+
+impl Parser {
+    fn peek_char(&self) -> Option<char> {
+        self.chars.get(self.at).copied()
+    }
+
+    fn take_char(&mut self) -> Option<char> {
+        let c = self.peek_char();
+        self.at += usize::from(c.is_some());
+        c
+    }
+
+    fn take_if(&mut self, c: char) -> bool {
+        let found = self.peek_char() == Some(c);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn push_back(&mut self, token: Token) {
+        debug_assert!(self.pending.is_none());
+        self.pending = Some(token);
+    }
+
+    /// Commands up to `stop`, which is consumed.
+    fn list(&mut self, stop: Stop) -> Proof<()> {
+        loop {
+            match self.token()? {
+                Token::Newline => continue,
+                Token::End if stop == Stop::End => return Ok(()),
+                Token::Close if stop == Stop::Close => return Ok(()),
+                Token::Word(word) if stop == Stop::Done && word.keyword("done") => return Ok(()),
+                token => self.push_back(token),
+            }
+            self.pipeline()?;
+            match self.token()? {
+                Token::Next | Token::Newline => {}
+                token @ (Token::End | Token::Close) => self.push_back(token),
+                _ => return Err(()),
+            }
+        }
+    }
+
+    fn pipeline(&mut self) -> Proof<()> {
+        loop {
+            self.command()?;
+            match self.token()? {
+                Token::Pipe => loop {
+                    match self.token()? {
+                        Token::Newline => continue,
+                        token => {
+                            self.push_back(token);
+                            break;
+                        }
+                    }
+                },
+                token => {
+                    self.push_back(token);
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn command(&mut self) -> Proof<()> {
+        match self.token()? {
+            Token::Word(word) if word.keyword("for") => self.for_loop(),
+            token => {
+                self.push_back(token);
+                self.simple()
+            }
+        }
+    }
+
+    /// `for NAME in WORDS; do LIST; done`. The words may hold substitutions,
+    /// which the lexer proves while it reads them.
+    fn for_loop(&mut self) -> Proof<()> {
+        self.nest()?;
+        let Token::Word(name) = self.token()? else {
+            return Err(());
+        };
+        if !(name.plain && name.literal() && assignable(&name.text)) {
+            return Err(());
+        }
+        match self.token()? {
+            Token::Word(word) if word.keyword("in") => {}
+            _ => return Err(()),
+        }
+        loop {
+            match self.token()? {
+                Token::Word(_) => {}
+                Token::Next | Token::Newline => break,
+                _ => return Err(()),
+            }
+        }
+        loop {
+            match self.token()? {
+                Token::Newline => {}
+                Token::Word(word) if word.keyword("do") => break,
+                _ => return Err(()),
+            }
+        }
+        self.list(Stop::Done)?;
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn simple(&mut self) -> Proof<()> {
+        let mut words: Vec<Word> = Vec::new();
+        loop {
+            match self.token()? {
+                Token::Word(word) => words.push(word),
+                Token::Redirect(kind) => {
+                    let Token::Word(target) = self.token()? else {
+                        return Err(());
+                    };
+                    if !safe_redirect(kind, &target) {
+                        return Err(());
+                    }
+                }
+                token => {
+                    self.push_back(token);
+                    break;
+                }
+            }
+        }
+        let assignments = words
+            .iter()
+            .take_while(|word| word.assignment.is_some())
+            .count();
+        for word in &words[..assignments] {
+            if !word.assignment.as_deref().is_some_and(assignable) {
+                return Err(());
+            }
+        }
+        let rest = &words[assignments..];
+        match rest.split_first() {
+            // A bare redirect or an empty command proves nothing.
+            None if assignments == 0 => Err(()),
+            None => Ok(()),
+            // Assignments before a program reach its environment.
+            Some(_) if assignments > 0 => Err(()),
+            Some((program, args)) => read_only_program(program, args),
+        }
+    }
+
+    fn nest(&mut self) -> Proof<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            Err(())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn token(&mut self) -> Proof<Token> {
+        if let Some(token) = self.pending.take() {
+            return Ok(token);
+        }
+        loop {
+            match self.peek_char() {
+                Some(' ' | '\t') => self.at += 1,
+                Some('\\') if self.chars.get(self.at + 1) == Some(&'\n') => self.at += 2,
+                _ => break,
+            }
+        }
+        let Some(c) = self.peek_char() else {
+            return Ok(Token::End);
+        };
+        match c {
+            '\n' => {
+                self.at += 1;
+                Ok(Token::Newline)
+            }
+            // A comment could hide text from this reader; refuse it.
+            '#' | '(' | '`' => Err(()),
+            ')' => {
+                self.at += 1;
+                Ok(Token::Close)
+            }
+            ';' => {
+                self.at += 1;
+                if self.peek_char() == Some(';') {
+                    return Err(());
+                }
+                Ok(Token::Next)
+            }
+            '&' => {
+                self.at += 1;
+                if self.take_if('&') {
+                    Ok(Token::Next)
+                } else if self.take_if('>') {
+                    self.take_if('>');
+                    Ok(Token::Redirect(Redirect::Write))
+                } else {
+                    // A background job.
+                    Err(())
+                }
+            }
+            '|' => {
+                self.at += 1;
+                if self.take_if('|') {
+                    Ok(Token::Next)
+                } else {
+                    self.take_if('&');
+                    Ok(Token::Pipe)
+                }
+            }
+            '<' | '>' => self.redirect(),
+            _ => {
+                let word = self.word()?;
+                if matches!(self.peek_char(), Some('<' | '>')) {
+                    // Only a plain descriptor number may lead a redirect.
+                    // `{name}>` assigns a variable.
+                    if word.plain && word.literal() && word.text.bytes().all(|b| b.is_ascii_digit())
+                    {
+                        return self.redirect();
+                    }
+                    return Err(());
+                }
+                Ok(Token::Word(word))
+            }
+        }
+    }
+
+    fn redirect(&mut self) -> Proof<Token> {
+        let kind = match self.take_char() {
+            Some('>') => {
+                if self.take_if('&') {
+                    Redirect::Duplicate
+                } else if self.take_if('(') {
+                    // Process substitution.
+                    return Err(());
+                } else {
+                    let _ = self.take_if('>') || self.take_if('|');
+                    Redirect::Write
+                }
+            }
+            Some('<') => {
+                if self.take_if('<') {
+                    if !self.take_if('<') {
+                        // A here-document.
+                        return Err(());
+                    }
+                    Redirect::Read
+                } else if self.take_if('>') {
+                    // `<>` opens the file for writing too.
+                    Redirect::Write
+                } else if self.take_if('(') {
+                    return Err(());
+                } else {
+                    self.take_if('&');
+                    Redirect::Read
+                }
+            }
+            _ => return Err(()),
+        };
+        Ok(Token::Redirect(kind))
+    }
+
+    fn word(&mut self) -> Proof<Word> {
+        let mut word = Word {
+            plain: true,
+            ..Word::default()
+        };
+        let mut started = false;
+        while let Some(c) = self.peek_char() {
+            match c {
+                ' ' | '\t' | '\n' | ';' | '&' | '|' | '<' | '>' | ')' => break,
+                '(' | '`' => return Err(()),
+                '\\' => {
+                    self.at += 1;
+                    match self.take_char() {
+                        None => return Err(()),
+                        Some('\n') => {}
+                        Some(escaped) => {
+                            word.plain = false;
+                            word.text.push(escaped);
+                        }
+                    }
+                }
+                '\'' => {
+                    self.at += 1;
+                    word.plain = false;
+                    loop {
+                        match self.take_char() {
+                            None => return Err(()),
+                            Some('\'') => break,
+                            Some(inside) => word.text.push(inside),
+                        }
+                    }
+                }
+                '"' => {
+                    self.at += 1;
+                    word.plain = false;
+                    self.double_quoted(&mut word)?;
+                }
+                '$' => {
+                    self.at += 1;
+                    self.dollar(&mut word)?;
+                }
+                '*' | '?' | '[' | '{' | '}' => {
+                    self.at += 1;
+                    word.glob = true;
+                    word.text.push(c);
+                }
+                '~' => {
+                    self.at += 1;
+                    word.tilde |= !started;
+                    word.text.push(c);
+                }
+                '=' => {
+                    self.at += 1;
+                    if word.plain
+                        && word.assignment.is_none()
+                        && !word.dollar
+                        && !word.glob
+                        && !word.tilde
+                        && name(word.text.strip_suffix('+').unwrap_or(&word.text))
+                    {
+                        word.assignment = Some(word.text.trim_end_matches('+').to_owned());
+                    }
+                    word.text.push('=');
+                }
+                other => {
+                    self.at += 1;
+                    word.text.push(other);
+                }
+            }
+            started = true;
+        }
+        if !started {
+            return Err(());
+        }
+        Ok(word)
+    }
+
+    fn double_quoted(&mut self, word: &mut Word) -> Proof<()> {
+        loop {
+            match self.take_char() {
+                None | Some('`') => return Err(()),
+                Some('"') => return Ok(()),
+                Some('\\') => match self.peek_char() {
+                    Some('\n') => self.at += 1,
+                    Some(escaped @ ('"' | '\\' | '$' | '`')) => {
+                        self.at += 1;
+                        word.text.push(escaped);
+                    }
+                    _ => word.text.push('\\'),
+                },
+                Some('$') => self.dollar(word)?,
+                Some(inside) => word.text.push(inside),
+            }
+        }
+    }
+
+    /// The text after a `$`. Only plain expansions and substitutions pass.
+    fn dollar(&mut self, word: &mut Word) -> Proof<()> {
+        word.dollar = true;
+        word.text.push('$');
+        match self.peek_char() {
+            Some('(') => {
+                self.at += 1;
+                if self.peek_char() == Some('(') {
+                    // Arithmetic can assign variables.
+                    return Err(());
+                }
+                self.nest()?;
+                let pending = self.pending.take();
+                self.list(Stop::Close)?;
+                self.pending = pending;
+                self.depth -= 1;
+                word.text.push_str("(…)");
+                Ok(())
+            }
+            Some('{') => {
+                self.at += 1;
+                let mut inner = String::new();
+                loop {
+                    match self.take_char() {
+                        Some('}') => break,
+                        Some(c) => inner.push(c),
+                        None => return Err(()),
+                    }
+                }
+                // `${x:=y}` and the like can assign; only a bare name passes.
+                if name(&inner) || special_parameter(&inner) {
+                    word.text.push_str(&inner);
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            }
+            Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+                while let Some(c) = self.peek_char() {
+                    if !(c.is_ascii_alphanumeric() || c == '_') {
+                        break;
+                    }
+                    self.at += 1;
+                    word.text.push(c);
+                }
+                Ok(())
+            }
+            Some(c) if special_parameter(&c.to_string()) => {
+                self.at += 1;
+                word.text.push(c);
+                Ok(())
+            }
+            // `$'…'` and `$"…"` decode text in ways this reader does not.
+            Some('\'' | '"') => Err(()),
+            _ => Ok(()),
+        }
+    }
+}
+
+fn name(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+fn special_parameter(text: &str) -> bool {
+    matches!(text, "?" | "#" | "@" | "*" | "$" | "!" | "-")
+        || (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A name the line may assign: lower case, and not special to a shell.
+/// Upper-case names include `PATH`, `IFS`, `CDPATH` and the Git variables.
+fn assignable(text: &str) -> bool {
+    name(text)
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        && !SPECIAL_NAMES.contains(&text)
+}
+
+fn safe_redirect(kind: Redirect, target: &Word) -> bool {
+    let discard = target.literal() && DISCARDS.contains(&target.text.as_str());
+    match kind {
+        Redirect::Read => true,
+        Redirect::Write => discard,
+        Redirect::Duplicate => {
+            discard
+                || (target.literal()
+                    && (target.text == "-"
+                        || (!target.text.is_empty()
+                            && target.text.bytes().all(|b| b.is_ascii_digit()))))
+        }
+    }
+}
+
+fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
+    let literal = program.plain && !program.dollar && !program.tilde;
+    let glob_free = !program.glob || program.text == "[";
+    if !(literal && glob_free && READ_ONLY.contains(&program.text.as_str())) {
+        return Err(());
+    }
+    // `printf -v NAME` assigns a variable, which may be `PATH`.
+    if program.text == "printf" {
+        let Some(first) = args.first() else {
+            return Err(());
+        };
+        if !first.literal() || (first.text.starts_with('-') && first.text != "--") {
+            return Err(());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proven;
+
+    #[test]
+    fn accepts_the_example_inspection() {
+        assert!(proven(
+            "ls .adlc/changes/ | head; f=$(ls -d .adlc/changes/*/spec.md | grep -v T-sample | head -3); for x in $f; do grep -n -A3 \"### Checks\" $x; done"
+        ));
+    }
+
+    #[test]
+    fn accepts_supported_forms() {
+        for command in [
+            "echo \"$(pwd)\"",
+            "n=$(ls | wc -l); echo $n",
+            "for x in a b\ndo\n  cat $x 2>/dev/null\ndone",
+            "grep -n x $(ls src) 2>&1 | head",
+            "cat \"${f}\" < input.txt",
+            "for x in $(ls); do for y in $(ls $x); do wc -l $y; done; done",
+            "a=1 b=$(echo x)",
+            "test -f $(pwd)/a && echo yes || echo no",
+            "printf '%s\\n' $(ls)",
+            "[ -n \"$(ls)\" ] && echo some",
+        ] {
+            assert!(proven(command), "should be proven read-only: {command}");
+        }
+    }
+
+    #[test]
+    fn refuses_writers_and_unknown_forms() {
+        for command in [
+            "f=$(rm -rf src)",
+            "f=$(ls > out.txt)",
+            "for x in $(ls); do cp $x /tmp; done",
+            "for x in a; do cat $x; done > out.txt",
+            "echo $(ls) >> notes.md",
+            "cat a >&out.txt",
+            "x=$(ls); $x",
+            "PATH=$(pwd); ls",
+            "IFS=x; ls",
+            "path=$(pwd); ls",
+            "cdpath=/tmp",
+            "x=1 ls",
+            "printf -v PATH %s /tmp",
+            "printf $(echo -v) PATH x",
+            "echo $((x=1))",
+            "echo ${x:=1}",
+            "echo `ls`",
+            "echo $'\\x41'",
+            "ls & cat a",
+            "(ls)",
+            "cat <(ls)",
+            "cat <<EOF\nx\nEOF",
+            "ls {fd}>/dev/null",
+            "ls # comment",
+            "for x; do ls; done",
+            "for PATH in a; do ls; done",
+            "f=$(ls",
+            "echo $(adlc-next approve)",
+            "sh -c \"$(cat a)\"",
+            "find . -delete $(ls)",
+            "./ls $(pwd)",
+            "\"ls\"x $(pwd)",
+            "",
+        ] {
+            assert!(!proven(command), "should be refused: {command}");
+        }
+    }
+
+    #[test]
+    fn refuses_deep_nesting() {
+        let mut command = "ls".to_owned();
+        for _ in 0..9 {
+            command = format!("echo $({command})");
+        }
+        assert!(!proven(&command));
+        let mut command = "ls".to_owned();
+        for _ in 0..7 {
+            command = format!("echo $({command})");
+        }
+        assert!(proven(&command));
+    }
+}
