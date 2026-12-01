@@ -9240,6 +9240,10 @@ The human gates, in the order of the table, with the value of each level preset:
 
 The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
 
+- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` is one of them. It is `person`
+  by default, and a team can name it in `gates`.
+- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
+
 - A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
 - `max` caps the value that each human gate can reach:
 
