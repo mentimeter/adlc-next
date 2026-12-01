@@ -8333,6 +8333,20 @@ The always-on common rule `run-data-reference` refuses changed text lines outsid
 - It allows the usual reasoned ignore.
 - It has the limits in §9.2.
 
+#### Secret file names
+
+Two always-on common rules report a changed file by its name alone, at line 1:
+
+| Rule | Severity | Names |
+|---|---|---|
+| `secret-named-file` | error | Names that are never public, such as `.env.local`, `id_rsa`, `*.key` and `*.p12`. |
+| `secret-named-file-maybe` | advice | A bare `.env` and `*.pem`. |
+
+- A bare `.env` can hold only public defaults, and `*.pem` also names public certificates. So the second rule only
+  advises a check of the file.
+- The secret value rules still scan the text of both files and report what they match as errors.
+- The exact globs are in the [common rules](../crates/adlc-lint/rules/common.json).
+
 #### Rule format
 
 The `adlc.lint/1` format is data, never executable code. The

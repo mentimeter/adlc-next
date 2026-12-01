@@ -264,3 +264,10 @@
 {"section":"11.3","issue":182,"id":"common.file.pfx-store","for":"secret-named-file","file":"keys/client.pfx","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
 {"section":"11.3","issue":182,"id":"common.file.private-key","for":"secret-named-file","file":"tls/server.key","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
 {"section":"11.3","issue":182,"id":"common.file.key-suffix-only","for":"secret-named-file","file":"docs/keyboard.keymap","text":"","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.file.bare-env","for":"secret-named-file-maybe","file":".env","text":"","changed":null,"expect":[{"rule":"secret-named-file-maybe","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.nested-bare-env","for":"secret-named-file-maybe","file":"web/.env","text":"","changed":null,"expect":[{"rule":"secret-named-file-maybe","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.pem","for":"secret-named-file-maybe","file":"tls/server.pem","text":"","changed":null,"expect":[{"rule":"secret-named-file-maybe","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.pem-no-changed-line","for":"secret-named-file-maybe","file":"certs/ca.pem","text":"public\npublic","changed":[],"expect":[]}
+{"section":"11.3","issue":182,"id":"common.file.env-local-is-error-only","for":"secret-named-file-maybe","file":".env.local","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.envrc","for":"secret-named-file-maybe","file":".envrc","text":"","changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.file.pem-suffix-only","for":"secret-named-file-maybe","file":"docs/poem.md","text":"","changed":null,"expect":[]}
