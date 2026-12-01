@@ -980,6 +980,7 @@ const SIGNAL_IDS: &[&str] = &[
     "outside-dependency",
     "dependency-change",
     "wide-change",
+    "lint-ignore",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {

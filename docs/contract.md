@@ -529,6 +529,7 @@ The starting list of signals:
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
+| `lint-ignore` | `review` with reviewers `correctness` and `security` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner.
@@ -599,6 +600,18 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
 
+#### `lint-ignore`
+
+A diff raises `lint-ignore` when it adds a line that turns off a check. The reviewers then audit each added ignore.
+
+- A marker is an `adlc-lint-ignore` comment (§11.3) or a comment that turns off another tool's check.
+- [lint-ignore.json](../crates/adlc-signals/lint-ignore.json) lists the markers.
+- Matching ignores ASCII case and whitespace. It finds a marker anywhere in a line, in every file type, docs included.
+- Only new lines count. An unchanged line, a removed line or a deleted file adds nothing. A second copy of an existing
+  line counts.
+- The rule skips run data, binary files, symbolic link changes and generated paths that the generated-file rule
+  exempts.
+
 #### `dependency-change`
 
 A file that changes only dependency versions raises `dependency-change` from the diff, instead of `behavior-change`.
@@ -649,8 +662,8 @@ that the branch adds counts only after it merges.
 - If the core cannot read the marks, no path is generated.
 - A marked path counts as generated only when the same diff also changes a path that is neither marked nor exempt run
   data. Without such a change, a regeneration and a hand edit look the same. So every file follows the normal rules.
-- A generated path raises no `behavior-change` or `outside-dependency` by itself. Path rules, such as trust roots,
-  still apply.
+- A generated path raises no `behavior-change`, `outside-dependency` or `lint-ignore` by itself. Path rules, such as
+  trust roots, still apply.
 - The core does not mutate a generated path (§6).
 - A review packet shows a stub instead of a diff of at least 16 KiB.
 
@@ -7706,7 +7719,7 @@ An `ignores` entry is one of two kinds:
 
 - Rule names and reasons use the existing secret scrub.
 - Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
-  cuts these ignores. They raise no signal on their own.
+  cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
 - `ignoresMore` and `adviceMore` appear only when nonzero.

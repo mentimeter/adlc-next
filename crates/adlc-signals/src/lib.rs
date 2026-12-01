@@ -37,9 +37,10 @@ pub enum SignalId {
     OutsideDependency,
     DependencyChange,
     WideChange,
+    LintIgnore,
 }
 impl SignalId {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -49,6 +50,7 @@ impl SignalId {
         Self::OutsideDependency,
         Self::DependencyChange,
         Self::WideChange,
+        Self::LintIgnore,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -61,6 +63,7 @@ impl SignalId {
             Self::OutsideDependency => "outside-dependency",
             Self::DependencyChange => "dependency-change",
             Self::WideChange => "wide-change",
+            Self::LintIgnore => "lint-ignore",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {

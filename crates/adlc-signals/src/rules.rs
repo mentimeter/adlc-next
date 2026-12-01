@@ -2,6 +2,7 @@ use crate::*;
 use adlc_paths::glob::matches;
 
 mod dependency;
+mod lint_ignore;
 mod outside;
 mod wide;
 pub use wide::{manifest_dirs, wide_change};
@@ -94,6 +95,25 @@ fn fold_case(path: &str) -> String {
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
         .collect()
+}
+/// Whether `new` holds a matching line that `old` lacks. Only new occurrences count: a line
+/// between two edits is not new, and a second copy of an existing line is.
+fn adds_line(old: &str, new: &str, keep: impl Fn(&str) -> bool) -> bool {
+    let mut added = new.lines().filter(|line| keep(line)).peekable();
+    if added.peek().is_none() {
+        return false;
+    }
+    let mut old_counts = std::collections::HashMap::new();
+    for line in old.lines().filter(|line| keep(line)) {
+        *old_counts.entry(line).or_insert(0usize) += 1;
+    }
+    added.any(|line| match old_counts.get_mut(line) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            false
+        }
+        _ => true,
+    })
 }
 fn signal(id: SignalId, from: Source, reason: impl Into<String>) -> Signal {
     Signal {
@@ -563,6 +583,19 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if generated_exempt && f.generated && !ignored(&f.path) {
             continue;
+        }
+        if !set.contains(SignalId::LintIgnore)
+            && !ignored(&f.path)
+            && !f.binary
+            && !f.symlink_changed
+            && let Some(new) = f.new.as_deref()
+            && lint_ignore::added_marker(f.old.as_deref().unwrap_or_default(), new)
+        {
+            set.merge([signal(
+                SignalId::LintIgnore,
+                Source::Diff,
+                format!("{} adds a comment that turns off a check.", f.path),
+            )]);
         }
         if !ignored(&f.path) && dependency::version_only(f) {
             set.merge([signal(
