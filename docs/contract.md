@@ -92,6 +92,19 @@ published JSON Schema.
 - A plain request uses `kind: "text"`.
 - A run for existing work also reads named issues, but keeps `kind: "existing-work"`.
 
+#### The stack parent
+
+A stacked run starts on a branch that already carries another run's committed ticket. That other run is the parent.
+
+- At `start` of a new-work run, the core reads the tickets that the commits between the run base and the starting
+  commit add or change. It leaves out the run's own ticket.
+- With one such ticket, the core records its run id as the stack parent.
+- With several, the parent is the one ticket that no other carried ticket names in `links.stack.parent`. Without
+  exactly one such ticket, the parent is `null`.
+- The core writes the parent into `links.stack.parent` each time it rewrites the run fields. A planner's value is
+  replaced.
+- A run for existing work keeps `links.stack.parent: null`.
+
 #### Existing work in the ticket
 
 A run for existing work uses `request.source.kind: "existing-work"`.
@@ -7893,7 +7906,8 @@ Not built yet: this protection. The gate status comment reports it as not checke
 steps:
 
 1. Computes the signals from the diff.
-2. Finds the ticket in the pull request's files, or finds none.
+2. Finds the ticket in the pull request's files, or finds none. A stacked pull request has its own rule (see "Stacked
+   pull requests" below).
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks the chain:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
@@ -8192,6 +8206,41 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
 [Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
+#### Stacked pull requests
+
+A stacked pull request carries the commits of its parent run. After the parent is squash-merged and the child pull
+request is retargeted to the base, the diff holds two or more changed `ticket.json` files. The gate then chooses one run.
+
+- A changed ticket is merged when the same ticket path exists on the base commit. The gate reads a merged ticket's
+  `links.stack.parent` from the base, and the child's from the head.
+- Exactly one changed ticket must not be merged. That ticket is the child.
+- The child's `links.stack.parent` must name a merged ticket. The gate follows each parent link through the changed
+  tickets. The chain must reach every merged ticket on the branch, with no loop.
+- The gate then judges the child run only. It reads the child's ticket and certificate chain, and not the parent's.
+- The gate judges the same diff as for any pull request: `merge-base(base, head)..head`. That diff still holds the
+  parent's changes. The child run's base is the same merge base, so the child's statements certify that diff. The
+  signals, the patch id and the diff checks use it.
+
+The status comment adds one line before the findings:
+
+```text
+Stacked pull request: judged run `<child>` only. Its merged parent runs: `<parent>`.
+```
+
+The gate fails closed. Each case is a finding with a next action:
+
+| Case | Next action |
+|---|---|
+| Two or more changed tickets are not merged | Keep one run's ticket; merge the parent first, or rebase without the parent's commits |
+| Every changed ticket is merged | Rebase without the parent's commits |
+| The child has no `links.stack.parent` | Rebase without the parent's commits |
+| The parent link does not reach every merged ticket | Rebase without the parent's commits |
+
+The rebase example in the next action is `git rebase --onto main <parent branch>`. With one changed ticket, the gate
+judges that run as before and adds no line.
+
+[Stack vectors](../conformance/vectors/gate/stack.jsonl) pin the choice. [Gate scenarios](../crates/adlc-gate/tests/stack.rs)
+pin the report.
 ## 11. Packs
 
 ### 11.1 Language pack

@@ -9,6 +9,7 @@ mod mode;
 pub mod policy;
 mod refreeze;
 mod report;
+pub mod stack;
 mod ticket;
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
@@ -73,6 +74,7 @@ fn verify_scoped(
     }
     let mut eval_report = None;
     let mut eval_seen = false;
+    let mut stacked = None;
     let checked = (|| {
         let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
         let mut diff =
@@ -83,7 +85,12 @@ fn verify_scoped(
                 )
             })?;
         adlc_signals::mark_generated(&view.path, &merge, &mut diff);
-        let (id, ticket) = ticket::find(&view.path, &view.head, &diff)?;
+        let ticket::Found {
+            id,
+            ticket,
+            stacked: selected,
+        } = ticket::find(&view.path, &view.base, &view.head, &diff)?;
+        stacked = selected;
         git.certificate(&view.path, &id)?;
         eval_seen = adlc_evidence::read_chain(&view.path, &id)?
             .iter()
@@ -146,6 +153,18 @@ fn verify_scoped(
         ));
     } else if matches!(policy.signing.signer, adlc_evidence::Signer::Unsigned) {
         text.push_str("Signing mode: unsigned (not certified).\n");
+    }
+    if let Some(stack) = &stacked {
+        text.push_str(&format!(
+            "Stacked pull request: judged run {} only. Its merged parent runs: {}.\n",
+            report::name(&stack.child),
+            stack
+                .merged
+                .iter()
+                .map(|id| report::name(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     for finding in findings {
         text.push_str(&format!("- {finding}\n"));

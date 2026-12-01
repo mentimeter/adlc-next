@@ -504,6 +504,12 @@ pub const SPECS: &[Spec] = &[
         check: existing_work::proof,
     },
     Spec {
+        file: "gate/stack.jsonl",
+        id_prefix: "stack.",
+        fields: &[req("tickets", Ty::List), req("expect", Ty::Obj)],
+        check: stack,
+    },
+    Spec {
         file: "evidence/patch-id.jsonl",
         id_prefix: "patch-id.",
         fields: &[
@@ -1140,6 +1146,62 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// Changed tickets of a stacked pull request and the run the gate chooses (§10).
+fn stack(v: &Value) -> Result<(), String> {
+    let tickets = v["tickets"].as_array().unwrap();
+    if tickets.len() < 2 {
+        return Err("tickets needs two or more changed tickets".into());
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for ticket in tickets {
+        check_fields(
+            ticket,
+            &[
+                req("id", Ty::NonEmptyStr),
+                req("parent", Ty::Str),
+                req("merged", Ty::Bool),
+            ],
+            "tickets[]",
+        )
+        .or_else(|_| {
+            check_fields(
+                ticket,
+                &[
+                    req("id", Ty::NonEmptyStr),
+                    req("parent", Ty::Null),
+                    req("merged", Ty::Bool),
+                ],
+                "tickets[]",
+            )
+        })?;
+        if !ids.insert(ticket["id"].as_str().unwrap()) {
+            return Err("tickets[].id must be unique".into());
+        }
+    }
+    let expect = &v["expect"];
+    if expect.get("refusal").is_some() {
+        check_fields(
+            expect,
+            &[req(
+                "refusal",
+                Ty::OneOf(&[
+                    "no-child",
+                    "several-children",
+                    "missing-parent",
+                    "wrong-parent",
+                ]),
+            )],
+            "expect",
+        )
+    } else {
+        check_fields(
+            expect,
+            &[req("child", Ty::NonEmptyStr), req("merged", Ty::StrList)],
+            "expect",
+        )
+    }
+}
+
 const SIGNAL_IDS: &[&str] = &[
     "behavior-change",
     "sensitive-code",

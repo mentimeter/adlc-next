@@ -487,3 +487,56 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
     let problems = check_decisions(&plan, &state, &answers);
     assert!(problems.is_empty(), "{problems:?}");
 }
+
+#[test]
+fn the_core_stack_parent_replaces_the_planner_value() {
+    let (_dir, path) = ticket();
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let steps = strings(&value["steps"]);
+    value["links"]["stack"]["parent"] = json!("T-PLANNER-GUESS");
+    std::fs::write(&path, value.to_string()).unwrap();
+    for (recorded, expected) in [
+        (
+            json!("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YA"),
+            json!("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YA"),
+        ),
+        (Value::Null, Value::Null),
+    ] {
+        let baseline =
+            json!({"signals": value["signals"], "steps": steps, "stackParent": recorded});
+        adlc_ticket::set_run_fields(
+            &path,
+            &value["signals"],
+            &steps,
+            "standard",
+            true,
+            Some(&baseline),
+            None,
+        )
+        .unwrap();
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["links"]["stack"], json!({"parent": expected}));
+        assert_eq!(written["links"]["issue"], value["links"]["issue"]);
+    }
+}
+
+#[test]
+fn without_a_recorded_stack_parent_the_link_stays() {
+    let (_dir, path) = ticket();
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let steps = strings(&value["steps"]);
+    value["links"]["stack"]["parent"] = json!("T-KEPT");
+    std::fs::write(&path, value.to_string()).unwrap();
+    adlc_ticket::set_run_fields(
+        &path,
+        &value["signals"],
+        &steps,
+        "standard",
+        true,
+        None,
+        None,
+    )
+    .unwrap();
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written["links"]["stack"]["parent"], json!("T-KEPT"));
+}
