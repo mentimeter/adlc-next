@@ -1147,6 +1147,56 @@ fn refusal_cause_is_logged_and_the_reply_is_unchanged() {
 }
 
 #[test]
+fn refusal_before_state_is_saved_is_logged() {
+    let mut model = Model::new("refused-before-save");
+    let run = start(&mut model);
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let state = std::fs::read(dir.join("state.json")).unwrap();
+    let lines = model.log(&run).len();
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"name":"planning","steps":["plan"]}"#,
+    )
+    .unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_refusal(&reply, "table-mismatch");
+    let log = model.log(&run);
+    assert_eq!(log.len(), lines + 1, "{log:?}");
+    let line = log.last().unwrap();
+    assert_eq!(line["request"]["op"], "next", "{line}");
+    assert_eq!(line["reply"]["refusal"], reply["refusal"], "{line}");
+    assert_eq!(line["cause"], "table-mismatch", "{line}");
+    assert!(line["ms"].as_u64().is_some(), "{line}");
+    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), state);
+}
+
+#[test]
+fn refusal_before_state_is_saved_says_when_it_cannot_be_logged() {
+    let mut model = Model::new("refused-unlogged");
+    let run = start(&mut model);
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(
+        dir.join("step-table.json"),
+        r#"{"name":"planning","steps":["plan"]}"#,
+    )
+    .unwrap();
+    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
+    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_refusal(&reply, "table-mismatch");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("The request and its refusal could not be logged."),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.ends_with("Make the run log writable before the next request."),
+        "{reply}"
+    );
+}
+
+#[test]
 fn status_reports_step_timing_and_old_logs_are_unknown() {
     let mut s =
         support::scenario::Scenario::new("timing-status", false, "Synthetic metadata-only change");

@@ -76,6 +76,13 @@ pub struct Spec {
 
 const DECISION: Ty = Ty::OneOf(&["allow", "deny"]);
 const OUTCOME: Ty = Ty::OneOf(&["killed", "survives"]);
+const STEP_TABLE: Ty = Ty::OneOf(&[
+    "builtin",
+    "planning",
+    "stubs",
+    "signals-fixture",
+    "build-steps",
+]);
 const TEST_REPO_FILE: &str = "mutator/<pack>-test-repo.jsonl";
 
 /// Every vector file of the suite.
@@ -218,6 +225,57 @@ pub const SPECS: &[Spec] = &[
             ),
         ],
         check: |_| Ok(()),
+    },
+    Spec {
+        file: "planning/check-lines.jsonl",
+        id_prefix: "check-lines.",
+        fields: &[
+            // The text under `### Checks` in a spec with two Done-when outcomes.
+            req("checks", Ty::Str),
+            req("expect", Ty::OneOf(&["accept", "missing"])),
+            // The outcome that has no usable check line.
+            opt("outcome", Ty::Count),
+        ],
+        check: |v| {
+            let missing = v["expect"] == "missing";
+            match v.get("outcome").and_then(Value::as_u64) {
+                Some(1 | 2) if missing => Ok(()),
+                None if !missing => Ok(()),
+                _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
+            }
+        },
+    },
+    Spec {
+        file: "run-state/step-table.jsonl",
+        id_prefix: "step-table.",
+        fields: &[
+            // The exact bytes of the run's step-table.json.
+            opt("saved", Ty::Str),
+            // Or: the step-table.json that this table writes at start.
+            opt("boundBy", STEP_TABLE),
+            // The step table of the binary that reads the run.
+            req("table", STEP_TABLE),
+            req(
+                "expect",
+                Ty::OneOf(&[
+                    "accept",
+                    "table-mismatch",
+                    "table-unknown",
+                    "state-unreadable",
+                ]),
+            ),
+            // The exact refusal message.
+            opt("message", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            if v.get("saved").is_some() && v.get("boundBy").is_some() {
+                return Err("give saved or boundBy, not both".into());
+            }
+            if v["expect"] == "accept" && v.get("message").is_some() {
+                return Err("an acceptance has no message".into());
+            }
+            Ok(())
+        },
     },
     Spec {
         file: "planning/validation-retry.jsonl",
