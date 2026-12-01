@@ -363,7 +363,7 @@ Rules for the approval:
 - After such an edit, the next approval request shows only what changed.
 - The request ends by saying that the Appendix is not covered.
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
-- The approval does not cover the checks. Not built yet: a rule on whether the checks freeze at approval.
+- The approval digest does not cover the checks. The checks freeze at approval instead.
 
 For existing work, the approval also covers:
 
@@ -386,6 +386,24 @@ The approval prompt for existing work also shows the base, head, commit count, o
 - The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
 - Not built yet: binding these fields to the approval.
+
+#### Checks freeze at approval
+
+- Each approval records `planCommit` in its run-log event: the repository HEAD that holds the approved plan (§13).
+  The owner, away answers, express approval and eval approval all record it.
+- `build` reads `spec.md` at the last `planCommit` and compares its Appendix checks with the current checks. It does
+  this before it runs any command.
+- A check that changed, was added or was removed since approval stops `build`. No check runs. The next action names
+  the approved check to restore.
+- A run approved before `planCommit` existed has none in its log. `build` then compares nothing.
+- When `planCommit` names a missing commit, or a commit without the run's `spec.md`, `build` refuses. It never skips the
+  comparison then.
+- `build` enforces the freeze. The pull request gate does not verify it yet.
+- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
+  [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
+  `build_refuses_a_check_changed_after_approval_contract`,
+  `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
+  `build_refuses_an_unreadable_plan_commit_contract` in [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
 
 #### Changed tests
 
@@ -6726,7 +6744,8 @@ committer email is in the organisation's email domain. The project stores no key
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
 - When the same owner already approved the same plan, the existing statement and its first source stay.
-- The run log also gets a `plan-approved` event with `source`, `commit` and `digest`.
+- The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
+  the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
 - Approval binds the ticket, the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed
   covered text voids the approval.
@@ -8102,7 +8121,7 @@ The log records these answer events:
 |---|---|
 | `away-answer` | `ts`, `question`, `answer` and `setting` |
 | `away-answer-replaced` | The time, the question and the replacement answer |
-| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` |
+| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit` |
 | `eval-stop` | `ts` and the terminal `stopped` record (§7.5) |
 | `eval-question-denied` | `ts`. It does not record the prompt text (§7.5) |
 

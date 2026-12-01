@@ -356,6 +356,36 @@ fn approval_preserves_state_written_during_confirmation() {
 }
 
 #[test]
+fn owner_approval_freezes_the_appendix_checks_contract() {
+    let (_engine, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    approve(&discovered, &run, &mut Yes).unwrap();
+    let dir = state::run_dir(&discovered.common_dir, &run);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event: Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .rfind(|entry| entry["event"] == "plan-approved")
+        .unwrap();
+    let head = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(event["planCommit"], head.trim(), "{event}");
+    let spec = git_cmd(
+        &repo,
+        &[
+            "show",
+            &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
+        ],
+    );
+    let checks: Vec<_> = adlc_ticket::spec::parse(&spec)
+        .unwrap()
+        .checks()
+        .into_iter()
+        .map(|check| check.command)
+        .collect();
+    assert_eq!(checks, ["cargo test", "cargo test"]);
+}
+
+#[test]
 fn approval_retries_brief_lock_contention() {
     use std::{sync::mpsc, time::Duration};
     let (_, repo, run, _) = setup();

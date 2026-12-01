@@ -19,7 +19,7 @@ fn trusted_git(top: &Path) -> Result<Command, PackError> {
         .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))
 }
 
-fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
+pub(crate) fn git(top: &Path, args: &[&str]) -> Result<Output, PackError> {
     let mut command = trusted_git(top)?;
     command.args(args).stdin(Stdio::null());
     let output = if args.first() == Some(&"hash-object") && args.contains(&"-w") {

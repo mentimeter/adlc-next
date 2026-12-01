@@ -242,6 +242,150 @@ fn a_piped_check_is_refused_at_plan_not_build() {
 
 #[cfg(unix)]
 #[test]
+fn build_refuses_a_check_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-frozen-check", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/frozen-check-runs\n",
+        0o755,
+    );
+    s.spec("./record", "git --version");
+    // The approval names the plan commit that holds the approved checks.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&s.top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
+    let plan_commit = git(&["rev-parse", "HEAD"]);
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(s.state().join("log.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut log,
+        format!(
+            "{}\n",
+            json!({"event":"plan-approved","planCommit":plan_commit})
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    s.spec("./record", "git --help");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "Check 2 changed after the owner approved the plan. The approved check is `git --version`."
+        ),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("Restore Check 2: `git --version` under ### Checks in the Appendix"),
+        "{reply}"
+    );
+    assert!(
+        !s.top.join(".git/frozen-check-runs").exists(),
+        "no check may run"
+    );
+
+    s.spec("./record", "git --version");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/frozen-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+fn log_approval(s: &Scenario, entry: Value) {
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(s.state().join("log.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut log, format!("{entry}\n").as_bytes()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_checks_for_an_approval_without_a_plan_commit_contract() {
+    let mut s = Scenario::new("build-no-plan-commit", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/unfrozen-check-runs\n",
+        0o755,
+    );
+    // An approval recorded before the freeze names no plan commit.
+    log_approval(&s, json!({"event":"plan-approved","commit":"0".repeat(40)}));
+    s.spec("./record", "git --help");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/unfrozen-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_an_unreadable_plan_commit_contract() {
+    let mut s = Scenario::new(
+        "build-bad-plan-commit",
+        false,
+        "Synthetic check-only change",
+    );
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/bad-commit-check-runs\n",
+        0o755,
+    );
+    s.spec("./record", "git --version");
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&s.top)
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    assert_eq!(s.done()["step"], "build");
+    for (commit, reason) in [
+        ("1".repeat(40), "git cannot find it"),
+        // The fixture commit has no spec.md for this run.
+        (head, "git cannot find it"),
+    ] {
+        log_approval(&s, json!({"event":"plan-approved","planCommit":commit}));
+        let reply = s.done();
+        let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains(&format!(
+                "Cannot read spec.md at the approved plan commit {commit}: {reason}."
+            )),
+            "{reply}"
+        );
+        assert!(!s.top.join(".git/bad-commit-check-runs").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn test_first_takes_no_machine_lock() {
     use adlc_conformance::core::Serve;
     use std::{path::Path, time::Duration};

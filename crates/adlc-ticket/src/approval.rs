@@ -93,6 +93,57 @@ pub fn record_person_approval(state_dir: &Path, now: &Covered) -> io::Result<()>
     current(state_dir, &id(now), "approved")
 }
 
+/// Each Appendix check in `current` that differs from the checks in the
+/// `approved` spec, which is the spec at the approval's plan commit.
+pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {
+    let frozen: std::collections::BTreeMap<_, _> = approved
+        .checks()
+        .into_iter()
+        .map(|check| (check.number, check.command))
+        .collect();
+    let current = current.checks();
+    let mut problems = Vec::new();
+    for check in &current {
+        match frozen.get(&check.number) {
+            Some(approved) if *approved == check.command => {}
+            Some(approved) => problems.push(crate::spec::problem(
+                Some(check.line),
+                format!(
+                    "Check {} changed after the owner approved the plan. The approved check is `{approved}`.",
+                    check.number
+                ),
+                format!(
+                    "Restore Check {}: `{approved}` under ### Checks in the Appendix, then call done.",
+                    check.number
+                ),
+            )),
+            None => problems.push(crate::spec::problem(
+                Some(check.line),
+                format!(
+                    "Check {} was added after the owner approved the plan.",
+                    check.number
+                ),
+                format!(
+                    "Remove Check {} from ### Checks in the Appendix, then call done.",
+                    check.number
+                ),
+            )),
+        }
+    }
+    for (number, approved) in &frozen {
+        if !current.iter().any(|check| check.number == *number) {
+            problems.push(crate::spec::problem(
+                None,
+                format!("Check {number} was removed after the owner approved the plan."),
+                format!(
+                    "Restore Check {number}: `{approved}` under ### Checks in the Appendix, then call done."
+                ),
+            ));
+        }
+    }
+    problems
+}
+
 pub(crate) fn canonical(text: &str) -> String {
     let text = text.replace("\r\n", "\n");
     let lines: Vec<_> = text.lines().map(str::trim_end).collect();

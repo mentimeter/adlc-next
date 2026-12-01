@@ -239,3 +239,44 @@ fn wrapped_done_when_keeps_its_digest_text() {
         "Rows are exported.\n   Even long ones.\nEmpty input works."
     );
 }
+
+#[test]
+fn approval_freezes_the_appendix_checks() {
+    let approved = spec::parse(SPEC).unwrap();
+    assert!(approval::changed_checks(&approved, &approved).is_empty());
+
+    let edited = SPEC.replace(
+        "Check 2: `cargo test`",
+        "Check 2: `grep -q \"text writer\" README.md`",
+    );
+    let edited = spec::parse(&edited).unwrap();
+    assert_eq!(
+        approval::covered(&edited, &[]).hash(),
+        approval::covered(&approved, &[]).hash()
+    );
+    let problems = approval::changed_checks(&approved, &edited);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(edited.checks()[1].line));
+    assert_eq!(
+        problems[0].message,
+        "Check 2 changed after the owner approved the plan. The approved check is `cargo test`."
+    );
+    assert_eq!(
+        problems[0].next,
+        "Restore Check 2: `cargo test` under ### Checks in the Appendix, then call done."
+    );
+
+    let removed = spec::parse(&SPEC.replace("Check 2: `cargo test`\n", "")).unwrap();
+    let problems = approval::changed_checks(&approved, &removed);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(
+        problems[0].message,
+        "Check 2 was removed after the owner approved the plan."
+    );
+    let problems = approval::changed_checks(&removed, &approved);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(
+        problems[0].next,
+        "Remove Check 2 from ### Checks in the Appendix, then call done."
+    );
+}
