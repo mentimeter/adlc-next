@@ -129,16 +129,30 @@ fn compare_index(
         || (autocrlf && mode != "120000" && crlf_checkout(&output.stdout, &content)))
 }
 
+/// Report whether `new` is the `core.autocrlf=true` checkout of blob `old`.
+///
+/// Git does not convert a blob that already holds a CR, so such a blob never matches a converted file.
 pub fn crlf_checkout(old: &[u8], new: &[u8]) -> bool {
     !old.contains(&0)
+        && !old.contains(&b'\r')
         && !new.contains(&0)
         && old
             .iter()
-            .enumerate()
-            .flat_map(|(i, byte)| {
-                let pair = [b'\r', *byte];
-                let start = usize::from(*byte != b'\n' || i > 0 && old[i - 1] == b'\r');
-                pair.into_iter().skip(start)
-            })
+            .flat_map(|byte| [b'\r', *byte].into_iter().skip(usize::from(*byte != b'\n')))
             .eq(new.iter().copied())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crlf_checkout;
+
+    #[test]
+    fn crlf_checkout_accepts_only_lf_to_crlf_of_a_blob_without_cr() {
+        assert!(crlf_checkout(b"a\nb\n", b"a\r\nb\r\n"));
+        assert!(crlf_checkout(b"a\nb", b"a\r\nb"));
+        assert!(!crlf_checkout(b"a\nb\r\n", b"a\r\nb\r\n"));
+        assert!(!crlf_checkout(b"a\r\n", b"a\r\n"));
+        assert!(!crlf_checkout(b"a\rb\n", b"a\rb\r\n"));
+        assert!(!crlf_checkout(b"a\nb\n", b"a\r\nc\r\n"));
+    }
 }
