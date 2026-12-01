@@ -8058,6 +8058,9 @@ The loader refuses:
 
 Optional `same` pairs compare captured text.
 
+A relation can hold its own `unless` list, one level deep. A context node does not count when a nested entry holds
+from that node. Nested `same` pairs compare the outer context captures with the inner ones.
+
 Queries allow only the ten text predicates: `eq?`, `not-eq?`, `any-eq?`, `any-not-eq?`, `match?`, `not-match?`,
 `any-match?`, `any-not-match?`, `any-of?` and `not-any-of?`. Queries cannot set properties, test properties or call a
 general predicate. These checks are syntactic. They do not follow data flow across files.

@@ -100,6 +100,12 @@ Globs use [adlc-paths](../adlc-paths/src/glob.rs):
 
 `same: {"binding": "alias"}` compares the main query's `@binding` text with the context query's `@alias` text.
 
+A relation can hold its own `unless` list of relations, one level deep.
+
+- The engine checks a nested entry from each outer `@context` node, as if that node were the finding.
+- A nested `same` maps outer context capture names to inner context capture names.
+- A context node that a nested entry holds for does not count. Other context nodes still count.
+
 - Optional captures that a match lacks do not compare equal.
 - Repeated captures compare in order.
 

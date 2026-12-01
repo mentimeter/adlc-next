@@ -106,3 +106,24 @@ fn recovered_parse_errors_and_character_columns() {
     assert_eq!(report.findings.len(), 1);
     assert_eq!(report.findings[0].column, 13);
 }
+
+#[test]
+fn nested_unless_drops_a_context_node_and_keeps_the_others() {
+    let fresh = "((let_declaration pattern: (identifier) @local) @context)";
+    let r = rule(json!({
+        "query":"(call_expression function: (identifier) @name (#eq? @name \"hit\")) @finding",
+        "scope":["function_item"],
+        "unless":[{
+            "relation":"before",
+            "query":"((identifier) @context @seen (#eq? @seen \"seen\"))",
+            "unless":[
+                {"relation":"inside", "query":fresh, "same":{"seen":"local"}},
+                {"relation":"before", "query":fresh, "same":{"seen":"local"}}
+            ]
+        }]
+    }));
+    let source = "fn f() { seen.check(); hit(); }\n\
+                  fn g() { let seen = 1; seen.check(); hit(); }\n\
+                  fn h() { let other = 1; seen.check(); hit(); }";
+    assert_eq!(lines(&run(vec![r], source, true)), vec![2]);
+}

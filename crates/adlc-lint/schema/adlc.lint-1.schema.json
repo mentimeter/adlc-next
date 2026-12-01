@@ -18,7 +18,17 @@
       "properties": {
         "relation": {"enum": ["in-file", "inside", "contains", "before"]},
         "query": {"type": "string", "minLength": 1},
-        "same": {"type": "object", "description": "Maps main capture names to context capture names. The loader checks every entry."}
+        "same": {"type": "object", "description": "Maps main capture names to context capture names. The loader checks every entry."},
+        "unless": {"type": "array", "items": {"$ref": "#/$defs/nestedRelation"}, "description": "Exceptions checked from each context node, one level deep."}
+      }
+    },
+    "nestedRelation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["relation", "query"],
+      "properties": {
+        "relation": {"enum": ["in-file", "inside", "contains", "before"]},
+        "query": {"type": "string", "minLength": 1},
+        "same": {"type": "object", "description": "Maps outer context capture names to inner context capture names. The loader checks every entry."}
       }
     },
     "nesting": {
