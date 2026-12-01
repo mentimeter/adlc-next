@@ -6853,7 +6853,7 @@ mod carry_tests {
     }
 
     #[test]
-    fn uncovered_root_restore_glob_names_the_whole_worktree() {
+    fn uncovered_root_restore_glob_names_the_repository_root() {
         let ctx = crate::decide::StepContext {
             harness: "opencode".into(),
             root: "/work/repo".into(),
@@ -6869,7 +6869,7 @@ mod carry_tests {
         );
         match result {
             crate::decide::Decision::Deny { reason, .. } => {
-                assert!(reason.contains("the whole worktree"), "{reason}");
+                assert!(reason.contains("the repository root"), "{reason}");
                 assert!(!reason.contains("``"), "{reason}");
             }
             _ => panic!("must deny root restore: {result:?}"),

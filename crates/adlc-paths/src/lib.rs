@@ -29,6 +29,7 @@ pub mod normalise;
 pub mod patch;
 mod read_only;
 mod resolve;
+pub mod run_files;
 pub mod session_tools;
 pub mod shell;
 mod staged;

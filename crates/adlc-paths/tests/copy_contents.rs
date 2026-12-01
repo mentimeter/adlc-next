@@ -116,7 +116,7 @@ fn install_files_check_the_entry_inside_a_destination_folder() {
     for (command, expected) in [
         ("install src/a/fee_test.rs tests/unit", "deny"),
         ("install src/a/other.rs tests/unit", "allow"),
-        ("install -d tests/unit", "allow"),
+        ("install -d tests/unit", "deny"),
     ] {
         let result = reply(
             command,
@@ -126,11 +126,11 @@ fn install_files_check_the_entry_inside_a_destination_folder() {
         );
         assert_eq!(result["decision"], expected, "{command}: {result}");
         if expected == "deny" {
+            let reason = result["reason"].as_str().unwrap();
+            // `install -d` writes the folder that holds the frozen file.
             assert!(
-                result["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("tests/unit/fee_test.rs` is frozen"),
+                reason.contains("tests/unit/fee_test.rs` is frozen")
+                    || reason.contains("`tests/unit` holds frozen `tests/unit/fee_test.rs`"),
                 "{result}"
             );
         }

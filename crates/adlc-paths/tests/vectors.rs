@@ -217,6 +217,13 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
         if case.id() == "tool-before.copy-folder-review-earlier-rename-denied" {
             assert!(reason.contains("src/new.rs/other.rs"), "{reply}");
             assert!(next.contains("src/new.rs, src/a/other.rs"), "{reply}");
+        } else if case.id() == "tool-before.copy-folder-review-leading-no-target-denied" {
+            // `-T` names the folder itself, which holds a frozen file.
+            assert!(
+                reason.contains("`tests/unit` holds frozen"),
+                "{}: {reply}",
+                case.id()
+            );
         } else {
             assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
             assert!(reason.contains("tests/unit"), "{}: {reply}", case.id());
@@ -255,6 +262,11 @@ fn late_dash_folder_vectors_check_the_frozen_subtree() {
                 .unwrap();
             let reason = reply["reason"].as_str().unwrap();
             assert!(reason.contains(folder), "{}: {reply}", case.id());
+            if case.id() == "tool-before.copy-folder-dash-leading-no-target-denied" {
+                // `-T` names the folder itself, which holds a frozen file.
+                assert!(reason.contains("holds frozen"), "{}: {reply}", case.id());
+                continue;
+            }
             assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
             assert!(
                 reply["next"]
