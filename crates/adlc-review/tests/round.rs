@@ -1041,15 +1041,41 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
     let findings: Vec<adlc_review::findings::Finding> =
         serde_json::from_slice(&std::fs::read(repo.dir.join("review-findings.json")).unwrap())
             .unwrap();
-    let verdict =
-        serde_json::json!({"id":findings[0].id,"verdict":"confirmed","reason":"Synthetic check"});
+    let checked = serde_json::json!({"paths":[findings[0].path],"commands":[{"command":"cargo test","exit":0}]});
+    let verdict = serde_json::json!({"id":findings[0].id,"verdict":"confirmed","reason":"Synthetic check","checked":checked});
+    assert!(
+        adlc_review::verify::parse_verdicts(&serde_json::json!({"verdicts":[verdict]}), &findings)
+            .is_ok()
+    );
     for reply in [
         serde_json::json!({"verdicts":[]}),
         serde_json::json!({"verdicts":[verdict.clone(),verdict]}),
-        serde_json::json!({"verdicts":[{"id":"invented","verdict":"dismissed","reason":"x"}]}),
-        serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","extra":true}]}),
+        serde_json::json!({"verdicts":[{"id":"invented","verdict":"dismissed","reason":"x","checked":checked}]}),
+        serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","checked":checked,"extra":true}]}),
     ] {
         assert!(adlc_review::verify::parse_verdicts(&reply, &findings).is_err());
+    }
+    // A verdict must say what the verifier read and ran, and cite the finding's path.
+    for (reply, message) in [
+        (
+            serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x"}]}),
+            "checked object",
+        ),
+        (
+            serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","checked":{"paths":["src/other.rs"],"commands":[]}}]}),
+            "does not cite the finding's path",
+        ),
+        (
+            serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","checked":{"paths":[findings[0].path],"commands":[{"command":" ","exit":0}]}}]}),
+            "empty checked path or command",
+        ),
+        (
+            serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","checked":{"paths":[findings[0].path],"commands":[{"command":"cargo test"}]}}]}),
+            "checked object",
+        ),
+    ] {
+        let error = adlc_review::verify::parse_verdicts(&reply, &findings).unwrap_err();
+        assert!(error.contains(message), "{error}");
     }
     assert_eq!(step::advance(&context).unwrap(), Action::Continue);
 }
@@ -1359,6 +1385,9 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
         "relevant tests or commands",
         "reason",
         "what you read and ran",
+        "\"checked\"",
+        "the finding's path",
+        "exit code",
         "Leave no new files",
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");

@@ -277,7 +277,7 @@ impl Run {
     }
     fn write_verdicts(&self, verdict: &str) {
         let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
-        let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":verdict,"reason":"Read the code and ran the synthetic check"})).collect::<Vec<_>>();
+        let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":verdict,"reason":"Read the code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
         self.repo.write(
             &format!(".adlc/changes/{}/review-verdicts.json", self.id),
             &json!({"verdicts":verdicts}).to_string(),
@@ -722,7 +722,7 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
     run.commit();
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-    let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read the cited code and ran the synthetic check"})).collect::<Vec<_>>();
+    let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read the cited code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
     run.repo.write(
         &format!(".adlc/changes/{}/review-verdicts.json", run.id),
         &json!({"verdicts":verdicts}).to_string(),
@@ -761,7 +761,7 @@ fn rounds_limit_statement_retains_confirmed_counts_from_both_rounds() {
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
     for fix in ["first fix\n", "second fix\n"] {
         let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-        let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"confirmed","reason":"Read the code and ran the synthetic check"})).collect::<Vec<_>>();
+        let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"confirmed","reason":"Read the code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
         run.repo.write(
             &format!(".adlc/changes/{}/review-verdicts.json", run.id),
             &json!({"verdicts":verdicts}).to_string(),
@@ -932,7 +932,7 @@ fn owner_statement_signing_failure_remains_retryable_before_questions() {
     run.commit();
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-    let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read code and ran the synthetic check"})).collect::<Vec<_>>();
+    let verdicts = state.results.iter().flat_map(|r| &r.findings).map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
     run.repo.write(
         &format!(".adlc/changes/{}/review-verdicts.json", run.id),
         &json!({"verdicts":verdicts}).to_string(),

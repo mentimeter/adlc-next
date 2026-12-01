@@ -928,6 +928,12 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
         decision.reason = crate::scrub::evidence_text(&decision.reason);
+        for path in &mut decision.checked.paths {
+            *path = crate::scrub::evidence_text(path);
+        }
+        for command in &mut decision.checked.commands {
+            command.command = crate::scrub::evidence_text(&command.command);
+        }
     }
     state.confirmed = findings
         .iter()

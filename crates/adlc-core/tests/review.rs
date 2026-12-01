@@ -55,7 +55,7 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior"}))
+        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     let changes = repo.top.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&changes).unwrap();
