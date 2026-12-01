@@ -377,6 +377,7 @@ struct Attributes {
     filter: Vec<u8>,
     text: Vec<u8>,
     eol: Vec<u8>,
+    ident: Vec<u8>,
 }
 
 fn active(value: &[u8]) -> bool {
@@ -445,7 +446,7 @@ impl<'a> ChangeSnapshot<'a> {
             .cloned()
             .collect();
         context.contents = blob_contents(top, &context.blobs, &inspect)?;
-        filtered_changes(top, &context.contents, &context.filtered, &mut changed)?;
+        filtered_changes(top, &context, &mut changed)?;
         Ok(Self {
             paths: changed.into_iter().collect(),
             renames,
@@ -484,12 +485,14 @@ impl<'a> ChangeSnapshot<'a> {
                 b"filter" => entry.filter = attr[2].to_vec(),
                 b"text" => entry.text = attr[2].to_vec(),
                 b"eol" => entry.eol = attr[2].to_vec(),
+                b"ident" => entry.ident = attr[2].to_vec(),
                 _ => {}
             }
         }
         let mut filtered: BTreeSet<_> = attrs
             .iter()
-            .filter(|(_, attr)| active(&attr.filter))
+            // `ident` collapses `$Id: ...$` when staged, so it can hide an edit too.
+            .filter(|(_, attr)| active(&attr.filter) || active(&attr.ident))
             .map(|(path, _)| path.clone())
             .collect();
         // Without base .gitattributes, only info/attributes can set a base
@@ -530,11 +533,11 @@ impl<'a> ChangeSnapshot<'a> {
 /// paths by raw bytes here until that reader can own the same conservative rule.
 fn filtered_changes(
     top: &Path,
-    contents: &BTreeMap<Vec<u8>, Vec<u8>>,
-    filtered: &BTreeSet<Vec<u8>>,
+    context: &ChangeSnapshot,
     changed: &mut BTreeSet<String>,
 ) -> Result<(), PackError> {
-    for raw_path in filtered {
+    let contents = &context.contents;
+    for raw_path in &context.filtered {
         let path = std::str::from_utf8(raw_path).map_err(|_| {
             error("A filtered path is not UTF-8. Rename it to a UTF-8 path.".into())
         })?;
@@ -561,11 +564,39 @@ fn filtered_changes(
                 )));
             }
         };
-        if contents.get(raw_path) != Some(&bytes) {
+        let Some(before) = contents.get(raw_path) else {
+            changed.insert(path.into());
+            continue;
+        };
+        let ident = context
+            .attrs
+            .get(raw_path)
+            .is_some_and(|attr| active(&attr.ident) && !active(&attr.filter));
+        let expanded = ident
+            .then(|| context.blobs.get(raw_path))
+            .flatten()
+            .map(|oid| expand_ident(before, oid));
+        if *before != bytes && expanded.as_ref() != Some(&bytes) {
             changed.insert(path.into());
         }
     }
     Ok(())
+}
+
+/// The checkout form of a base blob with `ident`: each `$Id$` becomes `$Id: <blob id> $`.
+fn expand_ident(bytes: &[u8], oid: &[u8]) -> Vec<u8> {
+    let mut keyword = b"$Id: ".to_vec();
+    keyword.extend_from_slice(oid);
+    keyword.extend_from_slice(b" $");
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(at) = rest.windows(4).position(|w| w == b"$Id$") {
+        out.extend_from_slice(&rest[..at]);
+        out.extend_from_slice(&keyword);
+        rest = &rest[at + 4..];
+    }
+    out.extend_from_slice(rest);
+    out
 }
 
 pub(crate) fn blob_contents(
