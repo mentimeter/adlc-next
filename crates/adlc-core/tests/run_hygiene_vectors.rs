@@ -375,6 +375,66 @@ fn spec_readability_vectors_run_at_planning_stages() {
 }
 
 #[test]
+fn check_line_vectors_run_at_planning_stages() {
+    use adlc_ticket::{
+        plan::{self, CheckError, Stage},
+        program::Lookup,
+    };
+    let mut failures = Vec::new();
+    for case in cases("planning/check-lines.jsonl") {
+        let repo = Repo::new();
+        let run = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+        support::planning::write_plan(&repo.0, run);
+        let dir = repo.0.join(".adlc/changes").join(run);
+        fs::write(dir.join("questions.json"), "[]").unwrap();
+        let listed = "Check 1: `cargo test`\nCheck 2: `cargo test`";
+        assert!(support::planning::SPEC.contains(listed));
+        let spec = support::planning::SPEC.replace(listed, case.str("checks"));
+        fs::write(dir.join("spec.md"), spec).unwrap();
+        let missing = |n: u64| format!("Done-when line {n} (");
+        for (name, stage) in [
+            ("plan", Stage::Plan),
+            ("questions", Stage::Questions),
+            ("plan-approval", Stage::Approval),
+        ] {
+            let result = plan::check_step(
+                &repo.0,
+                run,
+                &dir,
+                &[],
+                &Lookup::from_env(&repo.0),
+                stage,
+                &mut |_| Ok(None),
+            );
+            let outcome = case.value.get("outcome").and_then(Value::as_u64);
+            let passed = match (outcome, &result) {
+                (None, Ok(_)) => true,
+                (Some(n), Err(CheckError::Problems(problems))) => {
+                    let named: Vec<_> = (1..=2)
+                        .filter(|k| problems.iter().any(|p| p.message.starts_with(&missing(*k))))
+                        .collect();
+                    named == [n]
+                }
+                _ => false,
+            };
+            if !passed {
+                let got = match &result {
+                    Ok(_) => "accepted".to_string(),
+                    Err(CheckError::Problems(problems)) => problems
+                        .iter()
+                        .map(|p| p.message.clone())
+                        .collect::<Vec<_>>()
+                        .join(" | "),
+                    Err(_) => "another error".to_string(),
+                };
+                failures.push(format!("{} {name}: {got}", case.at()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn start_ignore_vectors_execute_through_serve() {
     for case in cases("planning/start-ignore.jsonl") {
         // The local-exclude kinds need a signal-driven table; signals.rs runs them.

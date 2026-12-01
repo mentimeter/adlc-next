@@ -259,7 +259,7 @@ The core refuses a check that has:
 #### The shape of a spec
 
 - Only blank lines may sit between the `---` line and `## Appendix`.
-- The core reads `Check N:` lines only under `### Checks`. Each line may start with `- `.
+- The core reads `Check N:` lines only under `### Checks`. See [Check lines](#check-lines).
 - A heading or a `---` line inside a code fence is prose.
 - The core refuses any other shape. The refusal names the fix.
 - The core also refuses the older shape, with `## Behavior` and no `---` line.
@@ -272,6 +272,28 @@ In `## Done when`, the core finds outcomes this way:
 - Blank lines do not end an outcome.
 - Outcomes are numbered in order. Outcome N needs exactly one `Check N:`.
 - A refusal quotes the whole outcome, names the line it starts on and shows the check form for that outcome.
+
+#### Check lines
+
+Under `### Checks`, a check line ties one command to one Done-when outcome. Any other line there is prose.
+
+After the core trims spaces at both ends, a check line has these parts, in this order:
+
+1. An optional `- `.
+2. `Check`, one space, the outcome number N in digits, and `:`.
+3. Optional spaces, then the command in one pair of backticks. Nothing follows the closing backtick.
+
+The core reads a line as prose, not as a check line, when:
+
+- the command holds a backtick;
+- text follows the closing backtick;
+- the line has another list marker, such as `* `, or no `:` after the number;
+- `Check` is not written with a capital `C`;
+- the line is inside a code fence.
+
+Check lines may come in any order, and prose may sit between them. An outcome whose check line is missing or
+repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
 
 #### Readability of the approved text
 
@@ -8824,10 +8846,38 @@ config (§7.5). No repository strength or effort override applies to it.
 - The core keeps run state under the git directory that all worktrees share:
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
 - The log holds every request and its answer.
+  - This includes a request that the core refuses after it finds the run and before it saves the state. The core
+    logs that refusal and does not save the state.
+  - If the core cannot write that log line, the refusal says so and names the next action.
+  - A request refused before the core finds a run has no run log to go to.
+  - One refusal changes no file, the log included: a late answer that cannot replace an away answer because the run
+    started before away answers kept their questions.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are builds, test suites and mutation. A waiting run says what it
   waits for.
+
+#### Step table
+
+A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
+build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release build refuses a fixture step table name.
+
+- At `start`, the core writes `step-table.json` to the run's state folder. It holds `name`, the step table name, and
+  `steps`, the step ids in order. An example: `{"name":"builtin","steps":["plan","questions",…]}`.
+- A run stays bound to that step table. The core never moves a run to another step table or another list of steps.
+- Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
+  values. Key order and spaces do not count. Every other difference refuses.
+
+| `step-table.json` | Result |
+|---|---|
+| The same `name` and `steps` | Accepted |
+| Missing | `table-unknown` |
+| Unreadable, or not JSON | `state-unreadable` |
+| Another `name`, no `name`, other `steps` or an extra field | `table-mismatch` |
+
+- So a binary whose `builtin` steps differ refuses a run that a binary with other steps started. The next action
+  names the binary with the run's original steps, or a stop and an archive of the run.
+- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases.
 
 #### Eval runs and stopped runs
 

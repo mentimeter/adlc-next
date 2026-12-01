@@ -282,6 +282,9 @@ impl StepTable {
             ),
         };
         let message = match name {
+            Some(name) if name == self.name => format!(
+                "This run's `{name}` step table differs from the `{name}` step table of this binary."
+            ),
             Some(name) => format!(
                 "This run uses the `{name}` step table, not `{}`.",
                 self.name
