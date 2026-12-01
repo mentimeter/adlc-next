@@ -8708,8 +8708,8 @@ excludes run data under `.adlc/changes/` (§5).
 - The core runs the command of each selected scope once, in config order.
 - Without `dependents`, the core runs only the covering scopes.
 
-A changed frozen config still refuses the check. A fix that reaches the rounds limit skips the quick rerun. If
-review later passes, the final full build covers that fix.
+A changed frozen config still refuses the check. A fix that reaches the rounds limit skips the quick rerun, also when the owner then answers `another round`. The fixer
+brief says so. If review later passes, the final full build covers that fix.
 
 These quick checks are not statement evidence.
 

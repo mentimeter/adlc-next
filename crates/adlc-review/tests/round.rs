@@ -250,6 +250,7 @@ fn fixer_brief_puts_tests_in_scope() {
         "Do not change review verdicts or run state",
         "Do not run the test command or the test scopes yourself",
         "the core reruns the test scopes that cover the changed files",
+        "The core skips the rerun when this fix reaches the rounds limit",
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");
     }
