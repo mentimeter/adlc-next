@@ -7248,6 +7248,9 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 
 - The cutoff is `APPROVED_CHECKS_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). The tool writes
   `approved-checks` in every approval from that time on.
+- The cutoff is a time because nothing else tells an older approval from a new one. No statement field marks the
+  change, and the tool version is the same on both sides of it. The statement `time` is signed with the approval.
+- Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
 
