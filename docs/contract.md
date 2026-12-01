@@ -8770,17 +8770,32 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix}`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`:
 
 | Field | Meaning |
 |---|---|
-| `tools` | Repository-relative paths of tool files. |
+| `tools` | Paths of tool files, relative to the folder that holds them. |
 | `missing` | Literal error strings. |
 | `fix` | How the reader installs the tools. |
+| `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
 overrides or package scripts.
+
+- At `static-checks`, the core looks for each tool under the repository root.
+- Without `packageFile`, mutation `syntaxCheck` also looks under the repository root.
+- With `packageFile`, mutation `syntaxCheck` resolves the tools for each file, as follows.
+
+**Nested packages.** The nearest package of a file is the nearest folder above it that holds `packageFile`. When no
+folder holds it, the nearest package is the repository root.
+
+1. The core looks at the folders from the nearest package up to the repository root, nearest first.
+2. It picks the first folder that holds every tool that the command names. A folder that resolves outside the
+   repository does not count.
+3. `syntaxCheck` runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
+   The next action names the nearest package as the folder for the install.
 
 The core scans the output of failing commands for missing tools. The scan covers:
 
@@ -8830,6 +8845,8 @@ together, the core reports both and counts the try.
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of
   the pack. For classification, it expands to the one mutant file.
+- With `setup.packageFile`, `syntaxCheck` runs in the folder that the nested package rule picks (Tool setup). The
+  baseline fails when any of its runs fails. The runs share the baseline deadline.
 - A classification timeout uses the remainder of the mutant's limit. The core never treats it as a compile failure.
 - Pack authors must choose a check that covers the viability of their language.
 
