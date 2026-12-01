@@ -584,6 +584,22 @@ impl Fixture {
         express: bool,
         edit: impl Fn(usize, &mut Statement),
     ) {
+        self.chain_steps_by(
+            steps,
+            signed,
+            if express { "express" } else { "person" },
+            edit,
+        );
+    }
+    /// Appends `steps`; `approver` is the actor of the plan approval: `person`,
+    /// `express` or `policy`.
+    fn chain_steps_by(
+        &self,
+        steps: &[&str],
+        signed: bool,
+        approver: &str,
+        edit: impl Fn(usize, &mut Statement),
+    ) {
         // Appending statements changes the certificate ref, not these commit objects.
         let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
@@ -621,8 +637,10 @@ impl Fixture {
                 },
             };
             edit(index, &mut st);
-            let commit = if *step == "plan-approval" && express {
+            let commit = if *step == "plan-approval" && approver == "express" {
                 append_express(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else if *step == "plan-approval" && approver == "policy" {
+                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Rules)
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
             } else if *step == WAIVER_STEP {
@@ -3721,4 +3739,223 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
     // The real gate never accepts an eval waiver.
     let report = verify_eval(false);
     assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
+}
+
+const POLICY_SIGNED: &str =
+    r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard"}}"#;
+
+/// A run with an `unclear-request` plan that `approver` approved. The certificate
+/// carries `record` as its `gate-record`, when given.
+fn policy_report(
+    config: &str,
+    approver: &str,
+    record: Option<serde_json::Value>,
+    mode: Mode,
+) -> Report {
+    let mut f = Fixture::new(config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let record = record.map(|record| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = "gate-record".into();
+        entry
+    });
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
+            st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = vec![EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                }];
+            }
+            if st.predicate.step == "certificate"
+                && let Some(record) = &record
+            {
+                st.predicate.evidence.push(record.clone());
+            }
+        })
+    });
+    f.report(mode)
+}
+
+fn gate_record(decisions: serde_json::Value) -> serde_json::Value {
+    let policy = decisions.as_array().unwrap().len();
+    json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":policy},"decisions":decisions})
+}
+
+fn approval_decision() -> serde_json::Value {
+    json!({"gate":"planApproval.unclear-request","question":"approval-0123456789ab","answer":"approve","approver":"rules"})
+}
+
+#[test]
+fn an_allowed_policy_approval_is_certified_with_counts() {
+    let report = policy_report(
+        POLICY_SIGNED,
+        "policy",
+        Some(gate_record(json!([
+            {"gate":"questions","question":"D1","answer":"CSV","approver":"rules"},
+            approval_decision()
+        ]))),
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    for line in [
+        "Human gates: 1 decided by a person, 2 by the policy.\n",
+        "Decided by the human gate policy (`rules`): `questions` for `D1`: `CSV`\n",
+        "Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`\n",
+    ] {
+        assert!(report.text.contains(line), "{line}: {}", report.text);
+    }
+}
+
+#[test]
+fn a_policy_decision_that_the_base_needs_a_person_for_fails_in_every_mode() {
+    let strict =
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"strict"}}"#;
+    let none = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+    for mode in [Mode::Warn, Mode::Enforce] {
+        for config in [strict, none] {
+            let report = policy_report(
+                config,
+                "policy",
+                Some(gate_record(json!([approval_decision()]))),
+                mode,
+            );
+            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+            assert!(
+                report.text.contains("- The human gate policy approved the plan, but the base policy needs a person for `planApproval.unclear-request`; a person must approve the plan in a new run.\n"),
+                "{}",
+                report.text
+            );
+        }
+        // A question decided by policy where the base needs a person.
+        let report = policy_report(
+            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","gates":{"questions":"person"}}}"#,
+            "person",
+            Some(gate_record(json!([
+                {"gate":"questions","question":"D1","answer":"CSV","approver":"rules"}
+            ]))),
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report.text.contains("- The human gate policy decided `questions` for `D1`, but the base policy needs a person for it; a person must decide in a new run.\n"),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn no_policy_decision_passes_with_gate_policy_change() {
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let mut f = Fixture::new(POLICY_SIGNED);
+        // A change to the configuration raises gate-policy-change at the gate.
+        f.head = f
+            .repo
+            .commit(".adlc/config.json", &format!("{}\n", POLICY_SIGNED));
+        let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+        f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+        let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+        let mut steps = vec!["plan-approval"];
+        steps.extend_from_slice(STEPS);
+        reuse_object_reads(|| {
+            f.chain_steps_by(&steps, true, "policy", |_, st| {
+                st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+                if st.predicate.step == "plan-approval" {
+                    st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                    st.predicate.evidence = vec![EvidenceRef {
+                        name: "approved-plan".into(),
+                        digest: covered.hash(),
+                    }];
+                }
+            })
+        });
+        let report = f.report(mode);
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        assert!(
+            report.text.contains(
+                "- The human gate policy approved the plan, but the base policy needs a person for `policyChange`,"
+            ),
+            "{}",
+            report.text
+        );
+    }
+}
+
+#[test]
+fn a_policy_approval_without_a_gate_record_fails() {
+    let report = policy_report(POLICY_SIGNED, "policy", None, Mode::Warn);
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("- The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.\n"),
+        "{}",
+        report.text
+    );
+    let report = policy_report(
+        POLICY_SIGNED,
+        "policy",
+        Some(gate_record(json!([]))),
+        Mode::Warn,
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("the gate-record does not list the approval"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_person_approval_with_a_gate_record_shows_counts() {
+    let report = policy_report(
+        POLICY_SIGNED,
+        "person",
+        Some(gate_record(json!([]))),
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Human gates: 1 decided by a person, 0 by the policy.\n"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_paths_cap_names_the_changed_path_and_the_gate() {
+    let config = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","paths":[{"paths":["src.rs"],"gate":"person"}]}}"#;
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let report = policy_report(
+            config,
+            "policy",
+            Some(gate_record(json!([
+                {"gate":"questions","question":"D1","answer":"CSV","approver":"rules"},
+                approval_decision()
+            ]))),
+            mode,
+        );
+        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+        for line in [
+            "- The human gate policy approved the plan, but humanGates.paths caps `planApproval.unclear-request` at person for the changed path `src.rs`; a person must approve the plan in a new run.\n",
+            "- The human gate policy decided `questions` for `D1`, but humanGates.paths caps it at person for the changed path `src.rs`; a person must decide in a new run.\n",
+        ] {
+            assert!(report.text.contains(line), "{line}: {}", report.text);
+        }
+    }
 }

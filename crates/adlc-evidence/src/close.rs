@@ -157,7 +157,7 @@ fn close(
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
         .iter()
-        .filter(|entry| entry.name != "usage" && keep_other)
+        .filter(|entry| entry.name != "usage" && (keep_other || entry.name == "gate-record"))
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
         .collect();

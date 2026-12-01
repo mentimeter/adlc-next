@@ -1562,20 +1562,13 @@ pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value>
     None
 }
 
-/// The plan approval gates of a run: one for each signal that adds `plan-approval`.
-/// `None` when a signal is not known.
+/// The plan approval gates of a run. `None` when a signal is not known.
 pub(crate) fn approval_gates(signals: &[String]) -> Option<Vec<String>> {
-    let mut gates = Vec::new();
-    for signal in signals {
-        let id = adlc_signals::SignalId::parse(signal)?;
-        if adlc_signals::steps::added_by(id).contains(&"plan-approval") {
-            let gate = adlc_signals::gates::approval_gate(signal);
-            if !gates.contains(&gate) {
-                gates.push(gate);
-            }
-        }
-    }
-    Some(gates)
+    let ids = signals
+        .iter()
+        .map(|signal| adlc_signals::SignalId::parse(signal))
+        .collect::<Option<Vec<_>>>()?;
+    Some(adlc_signals::gates::approval_gates(&ids))
 }
 
 /// The covered plan that the human gate policy may approve (contract §6). Every
@@ -1615,7 +1608,7 @@ pub(crate) fn policy_approvable(
     let Some(gates) = approval_gates(&signals) else {
         return Ok(None);
     };
-    if gates.is_empty() || !gates.iter().all(|gate| policy.decides(gate)) {
+    if !policy.allows_approval(&gates) {
         return Ok(None);
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);

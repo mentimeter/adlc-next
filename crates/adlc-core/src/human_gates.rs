@@ -50,6 +50,11 @@ impl Policy {
     pub(crate) fn decides(&self, gate: &str) -> bool {
         self.table.by_policy(gate, &self.changed)
     }
+
+    /// Whether the rules may approve a plan with these plan-approval gates.
+    pub(crate) fn allows_approval(&self, gates: &[String]) -> bool {
+        self.table.allows_approval(gates, &self.changed)
+    }
 }
 
 /// The gate that decides `question`, when the policy can ever settle it.
@@ -67,33 +72,75 @@ fn is_retry(text: &str) -> bool {
     matches!(text, "retry" | crate::second_opinion_step::ANOTHER_ROUND)
 }
 
-/// The decisions the policy made in this run, in order (contract §7.2, `status`).
+/// The decisions the policy made in this run, in order (contract §7.2, `status`). A
+/// plan approval gives one entry for each of its gates.
 pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
     let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
         .unwrap_or_default();
-    let gates: Vec<(String, Value)> = log
+    let gates: Vec<(String, String)> = log
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|event| event["event"] == "policy-decision")
         .filter_map(|event| {
             Some((
                 event["question"].as_str()?.to_owned(),
-                event["gate"].clone(),
+                event["gate"].as_str()?.to_owned(),
             ))
         })
         .collect();
     st.answers
         .iter()
         .filter(|answer| answer.by == AnswerBy::Policy)
-        .map(|answer| {
+        .flat_map(|answer| {
             let gate = gates
                 .iter()
                 .rev()
                 .find(|(question, _)| *question == answer.question)
-                .map_or(Value::Null, |(_, gate)| gate.clone());
-            json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":APPROVER,"at":answer.at})
+                .map_or("unknown", |(_, gate)| gate.as_str());
+            gate.split(", ")
+                .map(|gate| json!({"gate":gate,"question":answer.question,"answer":answer.text,"by":"policy","approver":APPROVER,"at":answer.at}))
+                .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// The `gate-record` of a run's closing statement (contract §9.2). `None` when the run
+/// base has no `humanGates` section and the policy decided nothing, so such a run keeps
+/// its bytes.
+pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::Record> {
+    use adlc_signals::gates::{Counts, Decision, RECORD_SCHEMA, Record};
+    let decided = st
+        .answers
+        .iter()
+        .any(|answer| answer.by == AnswerBy::Policy);
+    if st.eval || !(decided || base_has_section(repo, st)) {
+        return None;
+    }
+    let count = |by: &[AnswerBy]| st.answers.iter().filter(|a| by.contains(&a.by)).count() as u64;
+    Some(Record {
+        schema: RECORD_SCHEMA.into(),
+        counts: Counts {
+            person: count(&[AnswerBy::Owner, AnswerBy::Away]),
+            policy: count(&[AnswerBy::Policy]),
+        },
+        decisions: decisions(repo, st)
+            .into_iter()
+            .map(|decision| Decision {
+                gate: decision["gate"].as_str().unwrap_or_default().into(),
+                question: decision["question"].as_str().unwrap_or_default().into(),
+                answer: decision["answer"].as_str().unwrap_or_default().into(),
+                approver: APPROVER.into(),
+            })
+            .collect(),
+    })
+}
+
+fn base_has_section(repo: &Repo, st: &RunState) -> bool {
+    crate::signals::trusted_run_base(repo, st)
+        .ok()
+        .flatten()
+        .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
+        .is_some_and(|policy| policy.human_gates.is_some())
 }
 
 /// One line per policy decision, for a notice or the finished reply.
@@ -350,6 +397,34 @@ pub(crate) fn settled_reply(
 mod tests {
     use super::*;
     use crate::state::Answer;
+    use std::process::Command;
+
+    fn git(top: &std::path::Path, args: &[&str]) {
+        assert!(
+            Command::new("git")
+                .args(args)
+                .current_dir(top)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    /// A started run whose base commit holds `config` as `.adlc/config.json`.
+    fn run(label: &str, config: Value) -> (crate::testutil::Scratch, Repo, RunState) {
+        let top = crate::testutil::temp_repo(label);
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        git(&top, &["add", "--", ".adlc/config.json"]);
+        git(&top, &["commit", "-q", "-m", "Base"]);
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let started =
+            engine.handle(&json!({"op":"start","session":"record","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let st = state::load(&repo.common_dir, started["run"].as_str().unwrap()).unwrap();
+        (top, repo, st)
+    }
 
     fn answer(question: &str, text: &str, by: AnswerBy, at: u64) -> Answer {
         Answer {
@@ -397,6 +472,76 @@ mod tests {
         assert_eq!(
             without_you(&repo, &st).as_deref(),
             Some("D1 (questions, person (away)): Keep; D2 (questions, policy): CSV")
+        );
+    }
+
+    fn log(repo: &Repo, st: &RunState, question: &str, gate: &str) {
+        state::append_log(
+            &state::run_dir(&repo.common_dir, &st.run),
+            &json!({"ts":1,"event":"policy-decision","gate":gate,"question":question,"answer":"x","by":"policy","approver":APPROVER}),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_record_counts_deciders_and_lists_each_policy_gate() {
+        let (_top, repo, mut st) = run(
+            "gate-record",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"standard"}}),
+        );
+        st.answers = vec![
+            answer("D1", "CSV", AnswerBy::Policy, 10),
+            answer("D2", "Short", AnswerBy::Owner, 20),
+            answer("D3", "Keep", AnswerBy::Away, 25),
+            answer("approval-0123456789ab", "approve", AnswerBy::Policy, 30),
+            answer("handover-build", "retry", AnswerBy::Policy, 40),
+        ];
+        log(&repo, &st, "D1", QUESTIONS);
+        log(
+            &repo,
+            &st,
+            "approval-0123456789ab",
+            "planApproval.unclear-request, planApproval.sensitive-code",
+        );
+        log(&repo, &st, "handover-build", HANDOVER);
+        let record = record(&repo, &st).unwrap();
+        assert_eq!(
+            serde_json::to_value(&record).unwrap(),
+            json!({
+                "schema":"adlc.gate-record/1",
+                "counts":{"person":2,"policy":3},
+                "decisions":[
+                    {"gate":"questions","question":"D1","answer":"CSV","approver":"rules"},
+                    {"gate":"planApproval.unclear-request","question":"approval-0123456789ab","answer":"approve","approver":"rules"},
+                    {"gate":"planApproval.sensitive-code","question":"approval-0123456789ab","answer":"approve","approver":"rules"},
+                    {"gate":"handover","question":"handover-build","answer":"retry","approver":"rules"}
+                ]
+            })
+        );
+    }
+
+    #[test]
+    fn a_section_at_the_base_records_even_without_a_policy_decision() {
+        let (_top, repo, mut st) = run(
+            "gate-record-person",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"strict"}}),
+        );
+        st.answers = vec![answer("D1", "CSV", AnswerBy::Owner, 10)];
+        let record = record(&repo, &st).unwrap();
+        assert_eq!(record.counts.person, 1);
+        assert_eq!(record.counts.policy, 0);
+        assert!(record.decisions.is_empty());
+    }
+
+    #[test]
+    fn without_a_section_or_a_policy_decision_there_is_no_record() {
+        let (_top, repo, mut st) = run("gate-record-none", json!({"signing":{"mode":"unsigned"}}));
+        st.answers = vec![answer("D1", "CSV", AnswerBy::Owner, 10)];
+        assert!(record(&repo, &st).is_none());
+        assert!(
+            crate::statements::gate_record_evidence(&repo, &st)
+                .unwrap()
+                .is_empty()
         );
     }
 }
