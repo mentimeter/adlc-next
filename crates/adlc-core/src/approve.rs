@@ -1673,7 +1673,7 @@ pub(crate) fn approve_policy(
     })?;
     state::append_log(
         &dir,
-        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":"rules","gates":gates,"commit":commit,"planCommit":plan_commit,"digest":digest}),
+        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":"rules","gates":gates,"grant":policy.grant_for(&gates),"commit":commit,"planCommit":plan_commit,"digest":digest}),
     ).map_err(|_| Refusal::new("state-io", "Cannot log the policy approval.", "Make the run folder writable and retry done."))?;
     Ok(gates)
 }

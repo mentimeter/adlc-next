@@ -8,6 +8,7 @@ mod config_only_tests;
 pub mod conformance;
 mod diff;
 pub mod gates;
+pub mod grants;
 pub mod judge;
 pub mod reviewers;
 mod rules;

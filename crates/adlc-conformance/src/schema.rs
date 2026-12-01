@@ -1053,6 +1053,52 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signals/grants.jsonl",
+        id_prefix: "grants.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("grant", Ty::Obj),
+            opt("gate", Ty::Str),
+            opt("changed", Ty::StrList),
+            opt("binding", Ty::Obj),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "config-invalid",
+                            "grant-invalid",
+                            "grant-request",
+                            "grant-expired",
+                            "grant-unknown-repository",
+                            "grant-repository",
+                            "grant-key",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            let answers = ["error", "settles", "bound"]
+                .iter()
+                .filter(|key| v["expect"].get(**key).is_some())
+                .count();
+            if answers != 1 {
+                return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
+                return Err("a settles vector needs gate".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/rule-packs.jsonl",
         id_prefix: "rule-packs.",
         fields: &[

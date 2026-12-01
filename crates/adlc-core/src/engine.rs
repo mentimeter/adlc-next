@@ -56,6 +56,7 @@ pub struct Engine {
     pub(crate) table: StepTable,
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
+    grant: Option<crate::grant::LaunchGrant>,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
 }
@@ -311,6 +312,7 @@ impl Engine {
             table,
             repo_list: None,
             eval: None,
+            grant: None,
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
@@ -330,6 +332,12 @@ impl Engine {
         self.repo_list = path;
         self
     }
+    /// The launch grant that the process read at start (contract §12, "Run grants").
+    pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
+        self.grant = grant;
+        self
+    }
+
     pub fn with_eval(mut self, mode: Option<crate::eval::EvalMode>) -> Self {
         self.eval = mode;
         self
@@ -1998,6 +2006,10 @@ impl Engine {
             check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
             check_start_git_deadline(phased)?;
+            // A launch grant binds only to a real run; eval mode settles by its own config.
+            if let Some(grant) = self.grant.as_ref().filter(|_| !st.eval) {
+                crate::grant::bind(repo, &st, grant)?;
+            }
             if let Some(mode) = &self.eval {
                 if phased {
                     // Eval settlement can sign or write refs; do not kill its children.
@@ -2894,6 +2906,7 @@ impl Engine {
                         self.eval.as_ref(),
                     )?);
                     evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
+                    evidence.extend(crate::grant::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let packs = crate::statements::rule_pack_records(repo, st)?;
@@ -3651,6 +3664,9 @@ impl Engine {
         let automated = crate::human_gates::decisions(repo, st);
         if !automated.is_empty() {
             reply["automated"] = json!(automated);
+        }
+        if let Some(grant) = crate::grant::status(repo, st) {
+            reply["grant"] = grant;
         }
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
