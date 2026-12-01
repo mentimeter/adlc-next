@@ -1627,10 +1627,12 @@ fn handover_retries_n_times_then_stops() {
             assert!(saved(&repo, run).questions.is_empty());
         }
         assert_eq!(saved(&repo, run).answers.len(), retries as usize);
-        assert_eq!(
-            ask(&e, "status", json!({}))["interventions"],
-            json!({"handover":{"retry":retries + 1}})
-        );
+        // The final stop counts apart from the granted retries.
+        let mut counts = json!({"handover":{"stop":1}});
+        if retries > 0 {
+            counts["handover"]["retry"] = json!(retries);
+        }
+        assert_eq!(ask(&e, "status", json!({}))["interventions"], counts);
         assert_eq!(ask(&e, "done", json!({}))["refusal"]["code"], "run-stopped");
     }
 }

@@ -5543,10 +5543,12 @@ reaching that limit stops the run terminally.
 |---|---|
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
-| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
+
+A policy that finds no valid answer for another moment stops with reason `no-valid-answer`.
 
 Not built yet: the `design-loop` step. The core only parses its config and maps its question.
 
@@ -5637,6 +5639,8 @@ When settlement changes state, a successful request rebuilds its packet or statu
 rebuild covers instructions, dispatch, position and approval prompt.
 
 - The reply keeps the request's own notice and merges the current eval notice.
+- It drops the sentences of the request's notice that start with "Ask the owner". Settlement already handled that
+  owner moment.
 - It drops the eval notice from before settlement.
 
 A refusal keeps its code, message and next action. It gains eval fields. On a stop, it also gains the eval-stopped
@@ -5690,6 +5694,7 @@ Status, packets and dashboard rows carry `eval: true`. Recorded answers have `by
 - Each simulated answer logs `eval-answer` with its moment, policy, question, answer and `ts` (Unix milliseconds).
 - Approval also records the statement commit.
 - Replies carry a `notice` that names the simulated answers.
+- After an eval stop, the `notice` is the stop sentence of the packet instead. It does not name earlier answers.
 
 Eval state and status include `interventions`. It maps a moment or intervention type to a policy or outcome, and that
 to a count. For example:
@@ -5697,6 +5702,7 @@ to a count. For example:
 
 - Each simulated answer and each eval stop increments its own entry in the same state write.
 - A simulated stop answer counts both the answer and the resulting stop.
+- A handover stop under policy `retry` counts as `handover.stop`, apart from the granted retries in `handover.retry`.
 - Repeated status reads do not increment counts.
 - Answer, stop and question-denial log events include the current counts. Restarts keep the counts.
 - Real runs omit the field.
