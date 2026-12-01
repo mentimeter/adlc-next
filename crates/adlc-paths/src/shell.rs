@@ -3784,7 +3784,10 @@ fn read_checked_inner(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                if name == "gh" && cmd.words.len() != words.len() {
+                if name == "gh"
+                    && (cmd.words.len() != words.len()
+                        || commands[..index].iter().any(sets_shell_variable))
+                {
                     unknown.get_or_insert("gh after an environment assignment".into());
                     if keep_known {
                         line.unread = true;
@@ -6732,6 +6735,20 @@ mod carry_tests {
     }
 }
 
+/// A command that sets a shell variable for later commands on the line: an
+/// assignment-only command or a builtin such as `export` or `read`.
+fn sets_shell_variable(cmd: &Command) -> bool {
+    match skip_assignments(&cmd.words).first() {
+        None => !cmd.words.is_empty(),
+        Some(program) => program_name(program).is_ok_and(|name| {
+            matches!(
+                name,
+                "export" | "declare" | "typeset" | "local" | "readonly" | "read"
+            )
+        }),
+    }
+}
+
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {
     let skip = words.iter().take_while(|w| w.assignment).count();
@@ -7385,6 +7402,82 @@ mod gh_tests {
         }
     }
 
+    fn step_targets(shell: &str, number: Option<u64>) -> ShellTargets {
+        targets_for_step(shell, None, Some(PullRequest { number }))
+    }
+
+    #[test]
+    fn pull_request_step_accepts_only_its_create_and_reopen_options() {
+        for shell in [
+            "gh pr create --head change --title Title --body Description",
+            "gh pr create --draft --head=change --base main --title=Title --body-file notes.md",
+            "gh pr create",
+            "gh pr reopen",
+            "gh pr reopen 7",
+        ] {
+            assert_eq!(
+                step_targets(shell, None),
+                ShellTargets::Known(vec![]),
+                "{shell}"
+            );
+        }
+        assert_eq!(
+            step_targets("gh pr reopen 7", Some(7)),
+            ShellTargets::Known(vec![])
+        );
+        for shell in [
+            "gh pr create -R other/repo --head change --body Description",
+            "gh pr create --repo other/repo --head change --body Description",
+            "gh pr create --head change --body Description --reviewer someone",
+            "gh pr create --head change --body Description --fill",
+            "gh pr create --draft=false --head change --body Description",
+            "gh pr create --head change --body Description extra",
+            "gh pr create --head",
+            "gh pr reopen 7 --comment Reason",
+            "gh pr reopen --comment=Reason 7",
+            "gh pr reopen 7 8",
+            "gh pr reopen https://github.com/other/repo/pull/7",
+            "gh pr reopen change",
+            "gh pr reopen $NUMBER",
+        ] {
+            assert!(
+                matches!(step_targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+        assert!(matches!(
+            step_targets("gh pr reopen 8", Some(7)),
+            ShellTargets::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn gh_after_an_earlier_assignment_on_the_line_is_unknown() {
+        for shell in [
+            "PAGER=custom; gh pr view 7",
+            "PAGER=custom && gh pr view 7",
+            "export PAGER=custom; gh pr view 7",
+            "declare -x GH_REPO=other/repo; gh pr status",
+            "read GH_PAGER < /dev/null; gh issue view 7",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+        assert!(matches!(
+            step_targets(
+                "GH_REPO=other/repo; gh pr create --head change --body Description",
+                None
+            ),
+            ShellTargets::Unknown { .. }
+        ));
+        assert_eq!(
+            targets("gh pr view 7; PAGER=custom; true", None),
+            ShellTargets::Known(vec![])
+        );
+    }
+
     #[test]
     fn pull_request_redirects_still_have_local_targets() {
         assert!(
@@ -7646,7 +7739,40 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     };
     match command.text.as_str() {
         "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
-        "create" | "reopen" if pull_request.is_some() => Ok(Vec::new()),
+        // Only the options the step names: no other repository, no reviewers.
+        "create" if pull_request.is_some() => {
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                let (option, inline) = arg
+                    .text
+                    .split_once('=')
+                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
+                let allowed = match option {
+                    "--draft" => !inline,
+                    "--head" | "--base" | "--title" | "--body" | "--body-file" => {
+                        inline || args.next().is_some()
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(unknown());
+                }
+            }
+            Ok(Vec::new())
+        }
+        // At most one literal number and no option, such as `--comment`.
+        "reopen" if pull_request.is_some() => match rest {
+            [] => Ok(Vec::new()),
+            [number]
+                if number.literal().is_ok_and(|text| {
+                    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+                }) && (pull_request.and_then(|pr| pr.number).is_none()
+                    || is_run_number(number)) =>
+            {
+                Ok(Vec::new())
+            }
+            _ => Err(unknown()),
+        },
         "ready"
             if pull_request.is_some()
                 && (rest.is_empty() || matches!(rest, [number] if is_run_number(number))) =>

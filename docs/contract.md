@@ -1786,6 +1786,8 @@ HEAD and the run branch must also still name the certified commit.
 - When the pull request is stale or empty, the refusal names the command to fix it.
 - When there is no open match but a merged match exists, the core asks the owner to stop.
 - When there is no match at all, the core names `gh pr create`.
+- The lookup skips a pull request with no head repository, such as one from a deleted fork.
+- Only the replies that name `gh pr create` or `gh pr edit` ask for an inline description.
 
 #### `pull-request`: CI-skip markers
 
@@ -5717,9 +5719,14 @@ and `status` have none either.
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
 - `edit` accepts only the long title and body options. Instructions always use inline text.
+- `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
+  `-R`, `--repo` and the reviewer options stay unknown.
+- `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
 - `pr` or `issue` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
+- `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
+  alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
 - All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
   every other `gh issue` command.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
@@ -8378,7 +8385,8 @@ does not read it.
 #### Pull request
 
 `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha` after the pull-request
-check passes. The log adds a `pull-request` event with the number and the URL. This file is run state. It is not a
+check passes. The log adds a `pull-request` event with the number and the URL. The core appends the log line before it
+writes the file, so a file on disk always has its log line. This file is run state. It is not a
 statement and not a merge authorization.
 
 #### Timing in the log
