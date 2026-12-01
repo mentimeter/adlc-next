@@ -158,47 +158,66 @@ impl Daemon {
             "#!/bin/sh\nwhile read old new name; do\n  case \"$name\" in\n    refs/adlc/*) echo \"synthetic policy: refs/adlc/* is not allowed\" >&2; exit 1 ;;\n  esac\ndone\n",
             0o755,
         );
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         let base = remote.parent().unwrap();
-        let child = std::process::Command::new("git")
-            .args([
-                "daemon",
-                "--export-all",
-                "--enable=receive-pack",
-                "--reuseaddr",
-                "--listen=127.0.0.1",
-                &format!("--port={port}"),
-                &format!("--base-path={}", base.display()),
-            ])
-            .arg(base)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-        let Ok(child) = child else {
-            assert!(std::env::var_os("CI").is_none(), "git daemon is missing");
-            eprintln!("skipped: git daemon not found ({name})");
+        // Another process can take the free port before the daemon binds it.
+        // Then the daemon exits, and the next attempt picks a new port.
+        let mut daemon = None;
+        for _ in 0..5 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let child = std::process::Command::new("git")
+                .args([
+                    "daemon",
+                    "--export-all",
+                    "--enable=receive-pack",
+                    "--reuseaddr",
+                    "--listen=127.0.0.1",
+                    &format!("--port={port}"),
+                    &format!("--base-path={}", base.display()),
+                ])
+                .arg(base)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let url = format!(
+                "git://127.0.0.1:{port}/{}",
+                remote.file_name().unwrap().to_str().unwrap()
+            );
+            let mut started = Self { child, url };
+            let ready = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let up = loop {
+                if output(&repo.0, &["ls-remote", &started.url], b"")
+                    .status
+                    .success()
+                {
+                    break true;
+                }
+                if started.child.try_wait().unwrap().is_some() {
+                    break false;
+                }
+                assert!(
+                    std::time::Instant::now() < ready,
+                    "git daemon did not answer within 30 s"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            if up {
+                daemon = Some(started);
+                break;
+            }
+        }
+        let Some(daemon) = daemon else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "git daemon did not start in five attempts"
+            );
+            eprintln!("skipped: git daemon did not start ({name})");
             return None;
         };
-        let url = format!(
-            "git://127.0.0.1:{port}/{}",
-            remote.file_name().unwrap().to_str().unwrap()
-        );
-        let daemon = Self { child, url };
-        let ready = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !output(&repo.0, &["ls-remote", &daemon.url], b"")
-            .status
-            .success()
-        {
-            assert!(
-                std::time::Instant::now() < ready,
-                "git daemon did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
         git(&repo.0, &["remote", "set-url", "origin", &daemon.url]);
         Some(daemon)
     }

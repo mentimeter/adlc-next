@@ -6859,7 +6859,11 @@ publication probe finds this before planning starts.
   reports the error.
 - When a push URL uses SSH, `start` does not run the probe. So `start` never runs the SSH command.
 
-Doctor runs the probe for every push URL (§7.1).
+Doctor runs the probe for every push URL, SSH URLs included (§7.1). It reports an origin that git cannot read as
+missing. So doctor covers both cases that `start` skips.
+
+When `start` skips the probe, the first failed publication push still names the refused refs and the `refs/adlc/*`
+family, as described above.
 
 #### The run branch
 
