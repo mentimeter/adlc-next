@@ -1269,6 +1269,9 @@ fn away_partial_injected_turn() {
     }
     fn check(ctx: &steps::CheckCtx) -> steps::Outcome {
         if ctx.answers.len() == 1 {
+            // D3 makes the run wait for the owner, so no dispatch is built for
+            // D2. A frozen ticket makes the D2 away answer fail instead.
+            std::fs::write(ctx.state_dir.join("ticket-lock.json"), "{}").unwrap();
             steps::Outcome::Ask {
                 questions: vec![
                     serde_json::from_value(json!({
