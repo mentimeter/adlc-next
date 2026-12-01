@@ -4483,7 +4483,20 @@ These also count as checkouts that enclose the repository:
 
 - the git folder of a linked worktree;
 - the shared git folder;
-- the checkouts that enclose the shared folder, including the main worktree and the superproject of a submodule.
+- the checkouts that enclose the shared folder, including the main worktree and the superproject of a submodule;
+- the checkout of each linked worktree of the shared folder.
+
+A git-new-workdir checkout has a `.git` folder without `commondir`, whose `objects`, `refs` or `config` is a link. The
+lookup follows the first such link. The folder that holds its target counts as the shared git folder. A link that
+cannot be followed refuses.
+
+To find the linked worktrees, the lookup reads `worktrees/*/gitdir` in each shared git folder:
+
+- Each `gitdir` file names the `.git` file of a checkout. The folder that holds that file counts as a checkout.
+- A missing `worktrees` folder, a missing `gitdir` file or a missing checkout is skipped. `git worktree prune` removes
+  such entries.
+- An unreadable `worktrees` folder or `gitdir` file refuses. So does an empty `gitdir` file. The refusal names
+  `git worktree repair` or `git worktree prune`.
 
 The lookup refuses when a `.git` file or link cannot be followed. This covers an unreadable or malformed git link and
 a missing target. The refusal names one repair:
@@ -4545,11 +4558,8 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
   the main worktree.
 - With `core.worktree`, the link back is in repository config. The lookup does not parse repository config, because
   of `include` and `includeIf`. Telling bare clones apart (`core.bare`) would need the same config parsing.
-- The lookup does not exclude other linked worktrees of the same repository (`<shared>/worktrees/*/gitdir`). Like
-  unrelated clones, they do not enclose the repository or the working folder. Unrelated clones elsewhere on disk
-  remain possible PATH folders.
-- A git-new-workdir checkout has a `.git` folder whose objects, refs and config are symlinks, without `commondir`.
-  The lookup does not find its main checkout.
+- Unrelated clones elsewhere on disk remain possible PATH folders. So do other git-new-workdir checkouts of the same
+  shared git folder, because nothing in the shared folder points to them.
 - A checkout that encloses the repository also excludes every tool under it. Examples are a dotfiles clone at the
   home folder (`~/.local/bin`, `~/.cargo/bin`, `~/.nix-profile/bin`) or a Homebrew tap under `/opt/homebrew`. This
   fails closed. The refusal names the folder and the checkout.
@@ -4559,7 +4569,6 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
   `SupplementaryGroups=`. The lookup trusts root, so it trusts that choice too.
 - Account sources other than `files` and `systemd`, such as `sss`, `ldap` or `compat`, make the Linux check refuse.
   Those users set `ADLC_NEXT_GH` or install `gh` in a folder only they or root can write.
-Not built yet: exclusion of sibling worktrees and git-new-workdir checkouts.
 
 #### Requests and replies
 

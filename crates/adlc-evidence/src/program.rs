@@ -109,6 +109,7 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
     let mut pending = anchors.to_vec();
     let mut visited = std::collections::HashSet::new();
     let mut roots = Vec::new();
+    let mut listed = std::collections::HashSet::new();
     while let Some(anchor) = pending.pop() {
         for top in anchor.ancestors() {
             if !visited.insert(top.to_path_buf()) {
@@ -181,7 +182,10 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
                 Ok(_) => std::fs::read_to_string(&common_link).map(Some),
             };
             let shared = match common {
-                Ok(None) => gitdir.clone(),
+                Ok(None) => match new_workdir_shared(&gitdir)? {
+                    Some(shared) => shared,
+                    None => gitdir.clone(),
+                },
                 // A real folder is already excluded; unreadable links still refuse.
                 Err(e) if optional_folder_error(&e) => continue,
                 Err(e) => return Err(common_error(e.to_string())),
@@ -205,10 +209,105 @@ fn checkout_roots(anchors: &[PathBuf]) -> Result<Vec<PathBuf>, Error> {
             if shared != gitdir {
                 roots.push(shared.clone());
             }
+            if listed.insert(shared.clone()) {
+                roots.extend(linked_worktrees(&shared)?);
+            }
             pending.push(shared);
         }
     }
     Ok(roots)
+}
+
+/// Find the shared git folder of a git-new-workdir checkout: its `objects`, `refs` or `config` is a link into it.
+fn new_workdir_shared(gitdir: &Path) -> Result<Option<PathBuf>, Error> {
+    for entry in ["objects", "refs", "config"] {
+        let link = gitdir.join(entry);
+        let is_link = link
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink());
+        if !is_link {
+            continue;
+        }
+        let shared = link
+            .canonicalize()
+            .ok()
+            .and_then(|target| target.parent().map(Path::to_path_buf))
+            .filter(|shared| shared.is_dir())
+            .ok_or_else(|| {
+                Error::new(
+                    format!("Cannot follow the shared git link at {}.", link.display()),
+                    "Point the link at the main checkout's git folder, or replace the checkout with git worktree add, then retry.",
+                )
+            })?;
+        if shared != gitdir {
+            return Ok(Some(shared));
+        }
+    }
+    Ok(None)
+}
+
+/// List the checkouts of the linked worktrees in a shared git folder (`worktrees/*/gitdir`).
+fn linked_worktrees(shared: &Path) -> Result<Vec<PathBuf>, Error> {
+    let folder = shared.join("worktrees");
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(Error::new(
+                format!(
+                    "Cannot list the linked worktrees in {}: {e}.",
+                    folder.display()
+                ),
+                "Make the folder readable by you, or run git worktree prune from the main checkout, then retry.",
+            ));
+        }
+    };
+    let mut checkouts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            Error::new(
+                format!(
+                    "Cannot list the linked worktrees in {}: {e}.",
+                    folder.display()
+                ),
+                "Make the folder readable by you, or run git worktree prune from the main checkout, then retry.",
+            )
+        })?;
+        let metadata = entry.path().join("gitdir");
+        let entry_error = |why: String| {
+            Error::new(
+                format!(
+                    "Cannot read the linked worktree entry at {}: {why}.",
+                    metadata.display()
+                ),
+                "Make the file readable by you, or run git worktree repair or git worktree prune from the main checkout, then retry.",
+            )
+        };
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let text = match std::fs::read_to_string(&metadata) {
+            Ok(text) => text,
+            // An entry without gitdir names no checkout; git worktree prune removes it.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(entry_error(e.to_string())),
+        };
+        let target = text.trim_end_matches(['\r', '\n']);
+        if target.is_empty() || target.contains(['\r', '\n']) {
+            return Err(entry_error("expected the path of a .git file".into()));
+        }
+        // The checkout is the folder that holds the named .git file.
+        let Some(checkout) = entry.path().join(target).parent().map(Path::to_path_buf) else {
+            return Err(entry_error("expected the path of a .git file".into()));
+        };
+        match checkout.canonicalize() {
+            Ok(checkout) => checkouts.push(checkout),
+            // A pruned worktree: its checkout is gone.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(entry_error(e.to_string())),
+        }
+    }
+    Ok(checkouts)
 }
 
 fn inside(path: &Path, root: &Path) -> bool {

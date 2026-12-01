@@ -53,9 +53,33 @@ fn child(name: &str) -> bool {
             assert!(error.next.contains("write permission"));
             assert!(error.next.contains("A PATH folder inside the clone, an enclosing clone or the main worktree never counts."));
         }
-        "separate_git_dir_main_checkout_is_a_known_limit"
-        | "sibling_worktree_is_a_known_limit"
-        | "new_workdir_main_checkout_is_a_known_limit" => {
+        "unreadable_worktree_entry_refuses" => {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .message
+                    .starts_with("Cannot read the linked worktree entry at "),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Make the file readable by you, or run git worktree repair or git worktree prune from the main checkout, then retry."
+            );
+        }
+        "broken_new_workdir_link_refuses" => {
+            let error = result.unwrap_err();
+            assert!(
+                error
+                    .message
+                    .starts_with("Cannot follow the shared git link at "),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.next,
+                "Point the link at the main checkout's git folder, or replace the checkout with git worktree add, then retry."
+            );
+        }
+        "separate_git_dir_main_checkout_is_a_known_limit" => {
             // Pin location only. Never execute the planted program, even on Unix.
             assert!(
                 Path::new(result.unwrap().get_program())
@@ -436,12 +460,8 @@ fn git_folder_link_to_worktree_metadata_is_followed() {
     check(name, &work, &work, &main.0.join("bin"), &main.0, false);
 }
 
-#[test]
-fn sibling_worktree_is_a_known_limit() {
-    let name = "sibling_worktree_is_a_known_limit";
-    if child(name) {
-        return;
-    }
+/// Add linked worktrees `first` and `second` of a new main clone, below a plain folder.
+fn worktrees() -> (Repo, Repo, PathBuf, PathBuf) {
     let main = Repo::new();
     let scratch = Repo::empty();
     std::fs::remove_dir_all(scratch.0.join(".git")).unwrap();
@@ -459,13 +479,70 @@ fn sibling_worktree_is_a_known_limit() {
             ],
         );
     }
-    check(name, &first, &first, &second.join("bin"), &main.0, false);
+    (main, scratch, first, second)
+}
+
+#[test]
+fn sibling_worktree_skips_git_in_sibling() {
+    let name = "sibling_worktree_skips_git_in_sibling";
+    if child(name) {
+        return;
+    }
+    let (_main, _scratch, first, second) = worktrees();
+    check(name, &first, &first, &second.join("bin"), &second, false);
+}
+
+#[test]
+fn main_checkout_skips_git_in_linked_worktree() {
+    let name = "main_checkout_skips_git_in_linked_worktree";
+    if child(name) {
+        return;
+    }
+    let (main, _scratch, first, _second) = worktrees();
+    check(name, &main.0, &main.0, &first.join("bin"), &first, false);
+}
+
+#[test]
+fn pruned_worktree_entry_is_skipped() {
+    let name = "pruned_worktree_entry_is_skipped";
+    if child(name) {
+        return;
+    }
+    let (_main, _scratch, first, second) = worktrees();
+    // The checkout is gone, but its entry stays until git worktree prune.
+    std::fs::remove_dir_all(&second).unwrap();
+    let gitdir = PathBuf::from(git(&first, &["rev-parse", "--git-common-dir"]));
+    let gitdir = if gitdir.is_absolute() {
+        gitdir
+    } else {
+        first.join(gitdir)
+    };
+    assert!(gitdir.join("worktrees/second/gitdir").is_file());
+    check(name, &first, &first, &first.join("bin"), &first, false);
 }
 
 #[cfg(unix)]
 #[test]
-fn new_workdir_main_checkout_is_a_known_limit() {
-    let name = "new_workdir_main_checkout_is_a_known_limit";
+fn unreadable_worktree_entry_refuses() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let name = "unreadable_worktree_entry_refuses";
+    if child(name) {
+        return;
+    }
+    let (main, _scratch, first, _second) = worktrees();
+    if main.0.metadata().unwrap().uid() == 0 {
+        eprintln!("skipped: {name}: root ignores permission modes");
+        return;
+    }
+    let entry = main.0.join(".git/worktrees/second/gitdir");
+    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o000)).unwrap();
+    check(name, &first, &first, &main.0.join("bin"), &main.0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_workdir_skips_git_in_main_checkout() {
+    let name = "new_workdir_skips_git_in_main_checkout";
     if child(name) {
         return;
     }
@@ -490,4 +567,23 @@ fn new_workdir_main_checkout_is_a_known_limit() {
     std::os::unix::fs::symlink(main.0.join(".git/config"), work.join(".git/config")).unwrap();
     assert!(!work.join(".git/commondir").exists());
     check(name, &work, &work, &main.0.join("bin"), &main.0, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn broken_new_workdir_link_refuses() {
+    let name = "broken_new_workdir_link_refuses";
+    if child(name) {
+        return;
+    }
+    let outer = Repo::new();
+    let source = Repo::new();
+    let work = outer.0.join("inner");
+    git(
+        &outer.0,
+        &["clone", source.0.to_str().unwrap(), work.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(work.join(".git/refs")).unwrap();
+    std::os::unix::fs::symlink(outer.0.join("missing/refs"), work.join(".git/refs")).unwrap();
+    check(name, &work, &work, &outer.0.join("bin"), &outer.0, false);
 }
