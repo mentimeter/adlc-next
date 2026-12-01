@@ -91,7 +91,7 @@ fn lock_start(
     let Some(branch) = &repo.branch else {
         return Ok((None, false));
     };
-    let digest = format!("{:x}", Sha256::digest(branch.as_bytes()));
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(branch.as_bytes()));
     let dir = repo.common_dir.join("adlc-next");
     std::fs::create_dir_all(&dir).map_err(|error| state_io(&dir, &error))?;
     let path = dir.join(format!("start-{digest}.lock"));

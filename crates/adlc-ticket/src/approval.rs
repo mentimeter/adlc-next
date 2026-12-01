@@ -317,7 +317,7 @@ impl Covered {
             }
             field(work["intent"]["source"].as_str().unwrap_or_default());
         }
-        format!("sha256:{:x}", hash.finalize())
+        format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
         let mut value = json!({"intent":self.intent,"doneWhen":self.done_when,"behaviorChoices":self.behavior_choices,"outOfScope":self.out_of_scope,"decisions":self.decisions});

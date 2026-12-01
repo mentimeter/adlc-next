@@ -889,7 +889,7 @@ fn lint_new_tests(
         }
         selected.push((pack, docs));
     }
-    let key = format!("{:x}", hash.finalize());
+    let key = adlc_evidence::lower_hex(&hash.finalize());
     let state = ctx.run_dir.join("mutation");
     let cache_path = state.join("lint-clean.json");
     let saved: Value = fs::read(&cache_path)
@@ -998,7 +998,7 @@ fn lint_new_tests(
         let Some(bytes) = crate::lint::read_new_test(ctx.top, path, deadline)? else {
             return Err(cut());
         };
-        if format!("{:x}", Sha256::digest(bytes)) != digest {
+        if adlc_evidence::lower_hex(&Sha256::digest(bytes)) != digest {
             return Err(error(format!("New test `{path}` changed while lint ran."))
                 .with_cause("code-changed"));
         }
@@ -1136,7 +1136,7 @@ fn check_inner(
             assets.update(Sha256::digest(bytes));
         }
     }
-    let assets = format!("{:x}", assets.finalize());
+    let assets = adlc_evidence::lower_hex(&assets.finalize());
     let mut hash = Sha256::new();
     for value in [
         snapshot.to_string(),
@@ -1148,7 +1148,7 @@ fn check_inner(
         hash.update((value.len() as u64).to_le_bytes());
         hash.update(value);
     }
-    let key = format!("sha256:{:x}", hash.finalize());
+    let key = format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()));
     let cached = match fs::read(state.join("result.json")) {
         Ok(bytes) => Some(
             serde_json::from_slice::<Value>(&bytes)

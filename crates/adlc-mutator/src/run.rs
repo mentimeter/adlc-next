@@ -101,7 +101,7 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
         .ok_or_else(|| error("journal needs file"))?;
     let target = path(top, file)?;
     let original = fs::read(state.join("restore.bin")).map_err(error)?;
-    let digest = format!("{:x}", Sha256::digest(&original));
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(&original));
     if journal["originalSha256"].as_str() != Some(digest.as_str()) {
         return Err(MutatorError {
             message: format!("Cannot recover `{file}`: restore.bin does not match originalSha256."),
@@ -140,7 +140,7 @@ pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
     }
     let current = fs::read(&target).map_err(error)?;
     if current != original {
-        let digest = format!("{:x}", Sha256::digest(&current));
+        let digest = adlc_evidence::lower_hex(&Sha256::digest(&current));
         if journal["mutantSha256"].as_str() != Some(digest.as_str()) {
             return Err(MutatorError {
                 message: format!("Cannot recover `{file}`: its bytes are neither the original nor the recorded mutant."),
@@ -290,7 +290,7 @@ fn run_inner(
         let temporary = temporary(&file.canonicalize().map_err(error)?);
         save_synced(
             &state.join("restore.json.tmp"),
-            json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":format!("{:x}", Sha256::digest(&original)),"mutantSha256":format!("{:x}", Sha256::digest(&mutated))})
+            json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutated))})
                 .to_string().as_bytes(),
         )?;
         fs::rename(state.join("restore.json.tmp"), state.join("restore.json")).map_err(error)?;

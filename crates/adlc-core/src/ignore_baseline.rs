@@ -672,7 +672,7 @@ fn digest(top: &Path, path: &str) -> Result<String, Refusal> {
     } else {
         hash.update(b"other\0");
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(adlc_evidence::lower_hex(&hash.finalize()))
 }
 
 #[cfg(test)]
@@ -857,7 +857,7 @@ mod tests {
             expected.update(&bytes);
             assert_eq!(
                 digest(&repo.top, "digest-fixture").unwrap(),
-                format!("{:x}", expected.finalize())
+                adlc_evidence::lower_hex(&expected.finalize())
             );
         }
     }

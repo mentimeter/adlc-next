@@ -97,7 +97,7 @@ fn invalid_record() -> Refusal {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    adlc_evidence::lower_hex(&Sha256::digest(bytes))
 }
 
 // Directory sync is required on Unix. Windows cannot open directories this way.

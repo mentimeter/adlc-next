@@ -42,7 +42,7 @@ fn report(session: &str, parent: Option<&str>, dispatch: Value, messages: Vec<Va
     json!({"op":"usage","session":session,"parentSession":parent,"source":"opencode","semantics":"opencode-v2","dispatch":dispatch,"messages":messages})
 }
 fn dispatch(call: &str, model: &str, brief: &str) -> Value {
-    json!({"call":call,"agent":"agent","model":model,"briefSha256":format!("{:x}",Sha256::digest(brief.as_bytes()))})
+    json!({"call":call,"agent":"agent","model":model,"briefSha256":adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes()))})
 }
 #[test]
 fn record_validates_before_append_and_reports_next_action() {

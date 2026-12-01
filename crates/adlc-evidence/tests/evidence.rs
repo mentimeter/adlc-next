@@ -66,7 +66,10 @@ fn token_is_scrubbed_before_write() {
     assert_eq!(bytes, expected);
     assert_eq!(
         evidence.digest,
-        format!("sha256:{:x}", Sha256::digest(expected))
+        format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(expected))
+        )
     );
 }
 
@@ -243,7 +246,7 @@ fn content_addressed_and_preserves_previous_files() {
     let data = b"synthetic test summary\n";
     let evidence = put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, data).unwrap();
     assert_eq!(evidence.name, "test-output");
-    let hex = format!("{:x}", Sha256::digest(data));
+    let hex = adlc_evidence::lower_hex(&Sha256::digest(data));
     assert_eq!(evidence.digest, format!("sha256:{hex}"));
     let reference = format!("refs/adlc/evidence/{}/{TICKET}", shard(TICKET));
     let tip = git(&repo.0, &["rev-parse", &reference]);
@@ -295,7 +298,7 @@ fn shard_vector() {
     assert_eq!(shard("abc"), "ba");
     assert_eq!(
         shard(TICKET),
-        format!("{:x}", Sha256::digest(TICKET.as_bytes()))[..2]
+        adlc_evidence::lower_hex(&Sha256::digest(TICKET.as_bytes()))[..2]
     );
 }
 

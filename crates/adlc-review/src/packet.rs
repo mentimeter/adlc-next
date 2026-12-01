@@ -152,7 +152,10 @@ impl Lint {
     }
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(bytes))
+    )
 }
 fn check_path(path: &str) -> Result<()> {
     if scrub(path) != path {

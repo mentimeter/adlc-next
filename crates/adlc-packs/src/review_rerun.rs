@@ -105,7 +105,10 @@ pub fn reused(run_dir: &Path) -> Result<Option<Value>, PackError> {
 
 fn config_digest(top: &Path) -> Result<String, PackError> {
     match std::fs::read(top.join(".adlc/config.json")) {
-        Ok(bytes) => Ok(format!("sha256:{:x}", Sha256::digest(bytes))),
+        Ok(bytes) => Ok(format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(bytes))
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("none".into()),
         Err(error) => Err(PackError::new(
             format!("Cannot read .adlc/config.json: {error}."),
@@ -120,8 +123,8 @@ fn wrapper_digest() -> Value {
         .filter(|value| !value.is_empty())
         .map_or(Value::Null, |value| {
             json!(format!(
-                "sha256:{:x}",
-                Sha256::digest(value.as_encoded_bytes())
+                "sha256:{}",
+                adlc_evidence::lower_hex(&Sha256::digest(value.as_encoded_bytes()))
             ))
         })
 }

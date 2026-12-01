@@ -255,7 +255,7 @@ impl Run {
         table.bind(&dir).unwrap();
         self.engine = Engine::new(self.repo.top.clone(), table);
         let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string();
-        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         std::fs::write(dir.join("signals.json"), bytes).unwrap();
         adlc_core::state::save_atomic(&dir, &state).unwrap();
     }

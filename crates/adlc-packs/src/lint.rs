@@ -325,7 +325,9 @@ fn run_files_inner(
                 )
             })?
         };
-        if expected.is_some_and(|digest| format!("{:x}", Sha256::digest(&bytes)) != digest) {
+        if expected
+            .is_some_and(|digest| adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != digest)
+        {
             return Err(PackError::new(
                 format!("New test `{path}` changed before lint read it."),
                 "Keep the new tests unchanged while checks run, then call done again.",
