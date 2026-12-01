@@ -3418,6 +3418,7 @@ A refusal exits one. The refusals are:
 | `stop-cancelled` | The owner cancelled the confirmation. |
 | `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
 | `person-stop-required` | The call did not come from a terminal. |
+| `eval-confirm` | `confirm` with kind `stop` named an eval run (§7.5). |
 
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
 
@@ -5779,6 +5780,10 @@ A stop is terminal. The run has `status: stopped`, no open questions, and
 
 The owner stops an eval run with `adlc-next stop --run ID` in a terminal. `ADLC_NEXT_EVAL` must be set to that run's
 original config. This stop records `by: owner`.
+
+A stop without a terminal in an eval process refuses `person-stop-required`. `confirm` with kind `stop` refuses
+`eval-confirm`, in the eval process and in a real process that sees an open eval run. Both refusals name this terminal
+command as the next action. No other route stops an eval run.
 
 #### Marks, logs and counts
 

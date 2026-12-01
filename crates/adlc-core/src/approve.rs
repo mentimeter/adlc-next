@@ -1378,6 +1378,18 @@ pub(crate) fn eval_refusal() -> Refusal {
     )
 }
 
+/// Next action for a stop that an eval run cannot take from the chat or a pipe.
+pub(crate) const EVAL_STOP_NEXT: &str = "Ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+
+/// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
+pub(crate) fn eval_stop_refusal() -> Refusal {
+    Refusal::new(
+        "eval-confirm",
+        "An eval run cannot be stopped with confirm.",
+        EVAL_STOP_NEXT,
+    )
+}
+
 /// Engine-only approval, under the run lock. No request reaches this endpoint.
 pub(crate) fn approve_eval(
     repo: &Repo,

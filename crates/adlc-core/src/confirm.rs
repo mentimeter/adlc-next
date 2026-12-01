@@ -676,7 +676,11 @@ pub(crate) fn request(
         .iter()
         .any(|run| run.eval)
     {
-        return Err(crate::approve::eval_refusal());
+        return Err(if obj.get("kind").and_then(Value::as_str) == Some("stop") {
+            crate::approve::eval_stop_refusal()
+        } else {
+            crate::approve::eval_refusal()
+        });
     }
     away_off()?;
     let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {

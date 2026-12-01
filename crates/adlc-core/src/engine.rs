@@ -546,7 +546,11 @@ impl Engine {
         }
         if op == "confirm" {
             if self.eval.is_some() {
-                return Err(crate::approve::eval_refusal());
+                return Err(if obj.get("kind").and_then(Value::as_str) == Some("stop") {
+                    crate::approve::eval_stop_refusal()
+                } else {
+                    crate::approve::eval_refusal()
+                });
             }
             match obj.get("parentSession") {
                 None | Some(Value::Null) => {}
