@@ -3784,7 +3784,10 @@ fn read_checked_inner(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                if name == "gh" && cmd.words.len() != words.len() {
+                if name == "gh"
+                    && (cmd.words.len() != words.len()
+                        || commands[..index].iter().any(sets_shell_variable))
+                {
                     unknown.get_or_insert("gh after an environment assignment".into());
                     if keep_known {
                         line.unread = true;
@@ -6732,6 +6735,20 @@ mod carry_tests {
     }
 }
 
+/// A command that sets a shell variable for later commands on the line: an
+/// assignment-only command or a builtin such as `export` or `read`.
+fn sets_shell_variable(cmd: &Command) -> bool {
+    match skip_assignments(&cmd.words).first() {
+        None => !cmd.words.is_empty(),
+        Some(program) => program_name(program).is_ok_and(|name| {
+            matches!(
+                name,
+                "export" | "declare" | "typeset" | "local" | "readonly" | "read"
+            )
+        }),
+    }
+}
+
 /// The words of a command without its leading `NAME=value` assignments.
 fn skip_assignments(words: &[Word]) -> &[Word] {
     let skip = words.iter().take_while(|w| w.assignment).count();
@@ -7385,6 +7402,82 @@ mod gh_tests {
         }
     }
 
+    fn step_targets(shell: &str, number: Option<u64>) -> ShellTargets {
+        targets_for_step(shell, None, Some(PullRequest { number }))
+    }
+
+    #[test]
+    fn pull_request_step_accepts_only_its_create_and_reopen_options() {
+        for shell in [
+            "gh pr create --head change --title Title --body Description",
+            "gh pr create --draft --head=change --base main --title=Title --body-file notes.md",
+            "gh pr create",
+            "gh pr reopen",
+            "gh pr reopen 7",
+        ] {
+            assert_eq!(
+                step_targets(shell, None),
+                ShellTargets::Known(vec![]),
+                "{shell}"
+            );
+        }
+        assert_eq!(
+            step_targets("gh pr reopen 7", Some(7)),
+            ShellTargets::Known(vec![])
+        );
+        for shell in [
+            "gh pr create -R other/repo --head change --body Description",
+            "gh pr create --repo other/repo --head change --body Description",
+            "gh pr create --head change --body Description --reviewer someone",
+            "gh pr create --head change --body Description --fill",
+            "gh pr create --draft=false --head change --body Description",
+            "gh pr create --head change --body Description extra",
+            "gh pr create --head",
+            "gh pr reopen 7 --comment Reason",
+            "gh pr reopen --comment=Reason 7",
+            "gh pr reopen 7 8",
+            "gh pr reopen https://github.com/other/repo/pull/7",
+            "gh pr reopen change",
+            "gh pr reopen $NUMBER",
+        ] {
+            assert!(
+                matches!(step_targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+        assert!(matches!(
+            step_targets("gh pr reopen 8", Some(7)),
+            ShellTargets::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn gh_after_an_earlier_assignment_on_the_line_is_unknown() {
+        for shell in [
+            "PAGER=custom; gh pr view 7",
+            "PAGER=custom && gh pr view 7",
+            "export PAGER=custom; gh pr view 7",
+            "declare -x GH_REPO=other/repo; gh pr status",
+            "read GH_PAGER < /dev/null; gh issue view 7",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+        assert!(matches!(
+            step_targets(
+                "GH_REPO=other/repo; gh pr create --head change --body Description",
+                None
+            ),
+            ShellTargets::Unknown { .. }
+        ));
+        assert_eq!(
+            targets("gh pr view 7; PAGER=custom; true", None),
+            ShellTargets::Known(vec![])
+        );
+    }
+
     #[test]
     fn pull_request_redirects_still_have_local_targets() {
         assert!(
@@ -7394,6 +7487,98 @@ mod gh_tests {
             targets("gh pr view 7 && gh pr merge 7", None),
             ShellTargets::Unknown { .. }
         ));
+    }
+
+    #[test]
+    fn gh_api_reads_of_one_issue_or_pull_request_have_no_writes() {
+        for shell in [
+            "gh api repos/o/r/issues/7",
+            "gh api repos/o/r/pulls/7",
+            "gh api repos/o/r/issues/7/comments",
+            "gh api repos/o/r/pulls/7/comments",
+            "gh api /repos/o/r/issues/7",
+            "gh api 'repos/{owner}/{repo}/issues/7'",
+            "gh api repos/my-org/my.repo_2/pulls/12",
+            "gh api -X GET repos/o/r/issues/7",
+            "gh api --method GET repos/o/r/issues/7",
+            "gh api --method=GET repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7/comments --paginate",
+            "gh api repos/o/r/issues/7 --jq .title",
+            "gh api repos/o/r/issues/7 -q '.title,.body'",
+            "gh api repos/o/r/issues/7 --jq='.[].body'",
+            "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
+            "gh api --header='accept: application/json' repos/o/r/pulls/7",
+        ] {
+            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
+        }
+        assert!(
+            matches!(targets("gh api repos/o/r/issues/7 > x.json", None), ShellTargets::Known(paths) if !paths.is_empty())
+        );
+    }
+
+    #[test]
+    fn other_gh_api_forms_have_unknown_writes() {
+        for shell in [
+            "gh api",
+            "gh api -X POST repos/o/r/issues/7/comments",
+            "gh api -X get repos/o/r/issues/7",
+            "gh api --method PATCH repos/o/r/issues/7",
+            "gh api --method=DELETE repos/o/r/issues/7",
+            "gh api -XPOST repos/o/r/issues/7",
+            "gh api -X",
+            "gh api repos/o/r/issues/7 -f x=y",
+            "gh api repos/o/r/issues/7 -F x=y",
+            "gh api repos/o/r/issues/7 --field x=y",
+            "gh api repos/o/r/issues/7 --raw-field x=y",
+            "gh api repos/o/r/issues/7 --input body.json",
+            "gh api repos/o/r/issues/7 --input=body.json",
+            "gh api graphql -f query=q",
+            "gh api graphql",
+            "gh api --hostname example.com repos/o/r/issues/7",
+            "gh --hostname example.com api repos/o/r/issues/7",
+            "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
+            "gh api -H 'Accept' repos/o/r/issues/7",
+            "gh api --cache 1h repos/o/r/issues/7",
+            "gh api -t '{{.title}}' repos/o/r/issues/7",
+            "gh api -i repos/o/r/issues/7",
+            "gh api -p squirrel-girl repos/o/r/issues/7",
+            "gh api --verbose repos/o/r/issues/7",
+            "gh api -- repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
+            "gh api repos/o/r/issues",
+            "gh api repos/o/r/issues/7/labels",
+            "gh api repos/o/r/issues/7/comments/9",
+            "gh api repos/o/r/issues/comments/9",
+            "gh api repos/o/r/pulls/7/merge",
+            "gh api repos/o/r/pulls/7/reviews",
+            "gh api repos/o/r/issues/x",
+            "gh api repos/o/r/issues/",
+            "gh api repos/o/r/issues/7/",
+            "gh api repos/o/r/issues/7?state=all",
+            "gh api 'repos/o/r/issues/7#x'",
+            "gh api repos/o/r/issues/7%2Fcomments",
+            "gh api repos/o/r%2Fx/issues/7",
+            "gh api repos/../r/issues/7",
+            "gh api repos/o/./issues/7",
+            "gh api repos/o/r/issues/../pulls/7/merge",
+            "gh api repos//r/issues/7",
+            "gh api //repos/o/r/issues/7",
+            "gh api https://api.github.com/repos/o/r/issues/7",
+            "gh api user",
+            "gh api repos/o/r",
+            "gh api 'repos/{owner}/{other}/issues/7'",
+            "gh api repos/$OWNER/r/issues/7",
+            "gh api repos/o/r/issues/$N",
+            "gh api repos/o/r/issues/7 --jq $FILTER",
+            "gh api repos/o/r/issues/7 --jq",
+            "GH_HOST=example.com gh api repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7 --web",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
     }
 }
 
@@ -7625,6 +7810,9 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     }) {
         return Err(unknown());
     }
+    if args.first().is_some_and(|group| group.text == "api") {
+        return gh_api_read(&args[1..]).ok_or_else(unknown);
+    }
     let [group, command, rest @ ..] = args else {
         return Err(unknown());
     };
@@ -7646,7 +7834,40 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     };
     match command.text.as_str() {
         "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
-        "create" | "reopen" if pull_request.is_some() => Ok(Vec::new()),
+        // Only the options the step names: no other repository, no reviewers.
+        "create" if pull_request.is_some() => {
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                let (option, inline) = arg
+                    .text
+                    .split_once('=')
+                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
+                let allowed = match option {
+                    "--draft" => !inline,
+                    "--head" | "--base" | "--title" | "--body" | "--body-file" => {
+                        inline || args.next().is_some()
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(unknown());
+                }
+            }
+            Ok(Vec::new())
+        }
+        // At most one literal number and no option, such as `--comment`.
+        "reopen" if pull_request.is_some() => match rest {
+            [] => Ok(Vec::new()),
+            [number]
+                if number.literal().is_ok_and(|text| {
+                    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+                }) && (pull_request.and_then(|pr| pr.number).is_none()
+                    || is_run_number(number)) =>
+            {
+                Ok(Vec::new())
+            }
+            _ => Err(unknown()),
+        },
         "ready"
             if pull_request.is_some()
                 && (rest.is_empty() || matches!(rest, [number] if is_run_number(number))) =>
@@ -7696,6 +7917,78 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
             Ok(Vec::new())
         }
         _ => Err(unknown()),
+    }
+}
+
+/// `gh api` arguments that only read one issue or pull request, or its
+/// comments, with a `GET`. Any other argument, a field or input option, another
+/// method, `graphql` and any other endpoint give `None`. The output options
+/// change only what is printed.
+fn gh_api_read(args: &[Word]) -> Option<Vec<String>> {
+    let mut endpoint = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.literal().ok()?;
+        if !text.starts_with('-') {
+            if endpoint.replace(text).is_some() {
+                return None;
+            }
+            continue;
+        }
+        if text == "--paginate" {
+            continue;
+        }
+        let (option, value) = match text.split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, value),
+            Some(_) => return None,
+            None if matches!(text, "-X" | "--method" | "-H" | "--header" | "-q" | "--jq") => {
+                (text, words.next()?.literal().ok()?)
+            }
+            None => return None,
+        };
+        let allowed = match option {
+            "-X" | "--method" => value == "GET",
+            "-H" | "--header" => accept_header(value),
+            "-q" | "--jq" => true,
+            _ => false,
+        };
+        if !allowed {
+            return None;
+        }
+    }
+    gh_api_read_endpoint(endpoint?).then(Vec::new)
+}
+
+/// An `Accept` header on one line. Other headers, such as a method override,
+/// could change what the request does.
+fn accept_header(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(name, rest)| {
+        name.eq_ignore_ascii_case("accept") && !rest.contains(['\r', '\n'])
+    })
+}
+
+/// `repos/OWNER/REPO/issues/N`, `.../pulls/N`, or either with `/comments`.
+/// The owner and repository are plain names or the `{owner}` and `{repo}`
+/// placeholders. No query, fragment, escape or dot segment is accepted.
+fn gh_api_read_endpoint(endpoint: &str) -> bool {
+    let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
+    let name = |part: &str, placeholder: &str| {
+        part == placeholder
+            || (!part.is_empty()
+                && !part.bytes().all(|b| b == b'.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    };
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["repos", owner, repo, "issues" | "pulls", n, tail @ ..] => {
+            name(owner, "{owner}")
+                && name(repo, "{repo}")
+                && number(n)
+                && matches!(tail, [] | ["comments"])
+        }
+        _ => false,
     }
 }
 

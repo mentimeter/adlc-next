@@ -1235,6 +1235,113 @@ fn gitlink_under_a_symlinked_folder_is_not_read() {
 
 #[cfg(unix)]
 #[test]
+fn gitlink_replaced_by_a_symlink_is_a_type_change() {
+    for committed in [false, true] {
+        let scratch = repo("signals-gitlink-replaced-by-symlink");
+        let outside = scratch.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        git(&outside, &["init", "--quiet", "--initial-branch=master"]);
+        std::fs::write(outside.join("tracked"), "outside fixture content\n").unwrap();
+        commit(&outside);
+        // Leave the outside repository dirty too, so neither its HEAD nor its
+        // state can reach the diff.
+        std::fs::write(outside.join("tracked"), "outside dirty content\n").unwrap();
+        let outside_head = oid(&outside);
+
+        let top = scratch.join("clone");
+        std::fs::create_dir(&top).unwrap();
+        git(&top, &["init", "--quiet", "--initial-branch=master"]);
+        std::fs::write(top.join("a.rs"), "base\n").unwrap();
+        commit(&top);
+        let base = oid(&top);
+        let link = base.as_str();
+        git(
+            &top,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("160000,{link},sub"),
+            ],
+        );
+        if committed {
+            git(
+                &top,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-qm",
+                    "Gitlink",
+                ],
+            );
+        }
+        std::os::unix::fs::symlink(&outside, top.join("sub")).unwrap();
+
+        // Older git reports a type change. Newer git refuses to read a
+        // submodule path that is a symbolic link; both never open the target.
+        let status = git_command(&top)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        if status.status.success() {
+            let status = String::from_utf8(status.stdout).unwrap();
+            let expected = if committed { " T sub" } else { "AT sub" };
+            assert!(status.lines().any(|line| line == expected), "{status}");
+        } else {
+            assert!(
+                stderr.contains("symbolic link"),
+                "git status failed: {stderr}"
+            );
+        }
+
+        let compared = if committed { "HEAD" } else { base.as_str() };
+        let diff = read_diff(&top, Some(compared)).unwrap();
+        assert!(
+            diff.files.iter().all(|file| {
+                file.old
+                    .iter()
+                    .chain(file.new.iter())
+                    .all(|value| !value.contains(&outside_head) && !value.contains("outside"))
+                    || file.new.as_deref() == outside.to_str()
+            }),
+            "committed={committed}: {diff:?}"
+        );
+        assert_eq!(diff.files.len(), 1, "committed={committed}: {diff:?}");
+        let file = &diff.files[0];
+        assert_eq!(file.path, "sub", "{diff:?}");
+        assert_eq!(file.new.as_deref(), outside.to_str(), "{diff:?}");
+        if committed {
+            assert_eq!(file.status, Status::Modified, "{diff:?}");
+            assert!(file.symlink_changed, "{diff:?}");
+            assert_eq!(file.old.as_deref(), Some(link), "{diff:?}");
+            assert!(file.mode_changed, "{diff:?}");
+        } else {
+            assert_eq!(file.status, Status::Added, "{diff:?}");
+            assert!(file.old.is_none(), "{diff:?}");
+            assert!(!file.symlink_changed, "{diff:?}");
+        }
+
+        // A target that git cannot open as a repository must not fail the
+        // diff either: the reader never opens the link's target.
+        let broken = scratch.join("broken");
+        std::fs::create_dir(&broken).unwrap();
+        std::fs::write(broken.join(".git"), "gitdir: missing\n").unwrap();
+        std::fs::remove_file(top.join("sub")).unwrap();
+        std::os::unix::fs::symlink(&broken, top.join("sub")).unwrap();
+        let diff = read_diff(&top, Some(compared)).unwrap();
+        assert_eq!(diff.files.len(), 1, "committed={committed}: {diff:?}");
+        assert_eq!(diff.files[0].new.as_deref(), broken.to_str(), "{diff:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn gitlink_under_a_symlinked_folder_inside_clone_is_deleted() {
     let top = repo("signals-gitlink-inside-symlink");
     commit(&top);

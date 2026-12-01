@@ -529,6 +529,7 @@ The starting list of signals:
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
+| `lint-ignore` | `review` with reviewers `correctness` and `security` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner.
@@ -599,6 +600,18 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
 Diff rules check added lines for `fetch(`, `WebSocket`, `EventSource`, `localStorage`, `reqwest` and `redis`, at
 identifier boundaries. They do not check paths or removed lines.
 
+#### `lint-ignore`
+
+A diff raises `lint-ignore` when it adds a line that turns off a check. The reviewers then audit each added ignore.
+
+- A marker is an `adlc-lint-ignore` comment (§11.3) or a comment that turns off another tool's check.
+- [lint-ignore.json](../crates/adlc-signals/lint-ignore.json) lists the markers.
+- Matching ignores ASCII case and whitespace. It finds a marker anywhere in a line, in every file type, docs included.
+- Only new lines count. An unchanged line, a removed line or a deleted file adds nothing. A second copy of an existing
+  line counts.
+- The rule skips run data, binary files, symbolic link changes and generated paths that the generated-file rule
+  exempts.
+
 #### `dependency-change`
 
 A file that changes only dependency versions raises `dependency-change` from the diff, instead of `behavior-change`.
@@ -649,8 +662,8 @@ that the branch adds counts only after it merges.
 - If the core cannot read the marks, no path is generated.
 - A marked path counts as generated only when the same diff also changes a path that is neither marked nor exempt run
   data. Without such a change, a regeneration and a hand edit look the same. So every file follows the normal rules.
-- A generated path raises no `behavior-change` or `outside-dependency` by itself. Path rules, such as trust roots,
-  still apply.
+- A generated path raises no `behavior-change`, `outside-dependency` or `lint-ignore` by itself. Path rules, such as
+  trust roots, still apply.
 - The core does not mutate a generated path (§6).
 - A review packet shows a stub instead of a diff of at least 16 KiB.
 
@@ -1786,6 +1799,8 @@ HEAD and the run branch must also still name the certified commit.
 - When the pull request is stale or empty, the refusal names the command to fix it.
 - When there is no open match but a merged match exists, the core asks the owner to stop.
 - When there is no match at all, the core names `gh pr create`.
+- The lookup skips a pull request with no head repository, such as one from a deleted fork.
+- Only the replies that name `gh pr create` or `gh pr edit` ask for an inline description.
 
 #### `pull-request`: CI-skip markers
 
@@ -3211,7 +3226,7 @@ The core finds the reference by these rules:
   `issue`, `implement`.
 - `do` counts only as the first word of the trimmed request.
 - A bare reference uses `origin`. The core reads it only if that remote is on `github.com`.
-- Eval runs skip issue reads.
+- Eval runs skip issue reads (§7.5, named issues).
 
 The core reads the issue by these rules:
 
@@ -3239,7 +3254,7 @@ The `named-issue` question takes one of these replies:
 | `stop` | The run stops. |
 | Any other non-empty text | The core adds the text to the request and to `request.txt`, after a blank line. Then the planner is dispatched. |
 
-An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never see this question.
+An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never ask this question.
 
 The core cleans the text in this order:
 
@@ -4682,6 +4697,18 @@ Signatures:
 - A signed eval run whose records lack the key digest and the public key must be restarted.
 - A saved eval approval cannot bypass `planApproval: stop`.
 
+#### Named issues
+
+Eval runs never read a named issue. This keeps eval runs hermetic and reproducible. When the request names an issue
+(§7.2, reading a named issue), an eval `start` does this:
+
+- It does not call `gh` and does not write `issue.md`.
+- It does not ask `named-issue`, also when the request is only the reference.
+- Its `notice` says `Eval: issue <reference> was not read; the planner uses the request alone.` The reference is as the
+  request names it, without the remote lookup.
+- The planner brief starts with the same fact and tells the agent not to fetch the issue. `links.issue` in the
+  ticket template is null.
+
 #### Plan approval and pull requests
 
 - The core refuses to start an eval run whose signals give it the minimal path. That path has no plan to approve.
@@ -5712,16 +5739,39 @@ The signing check accepts these limits. The limit vectors live in
 #### `gh` read commands and `gh pr`
 
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
-and `status` have none either.
+and `status` have none either. A `gh api` read of one issue or pull request has none either.
+
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
+  them followed by `/comments`.
+  - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
+    placeholders. `N` is digits. One leading `/` is accepted.
+  - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.
+- A `gh api` read accepts only these options:
+
+  | Option | Accepted value |
+  | --- | --- |
+  | `-X`, `--method` | `GET` |
+  | `-H`, `--header` | an `Accept` header |
+  | `-q`, `--jq` | any literal filter |
+  | `--paginate` | none |
+
+  - Any other option stays unknown. This includes the field and input options `-f`, `-F`, `--field`,
+    `--raw-field` and `--input`, because `gh api` sends a `POST` when a field is given.
+  - It also includes `--hostname`, `--cache`, `--template`, `--include`, `--preview` and `--verbose`.
 
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
 - `edit` accepts only the long title and body options. Instructions always use inline text.
-- `pr` or `issue` must be the first argument.
+- `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
+  `-R`, `--repo` and the reviewer options stay unknown.
+- `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
+- `pr`, `issue` or `api` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
-  every other `gh issue` command.
+- `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
+  alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, every other
+  `gh api` form and every other `gh issue` command.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
   rule stays the same.
 - Redirects still get the normal path checks.
@@ -7699,7 +7749,7 @@ An `ignores` entry is one of two kinds:
 
 - Rule names and reasons use the existing secret scrub.
 - Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
-  cuts these ignores. They raise no signal on their own.
+  cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.
 - `advice` keeps at most two hundred entries.
 - `ignoresMore` and `adviceMore` appear only when nonzero.
@@ -8378,7 +8428,8 @@ does not read it.
 #### Pull request
 
 `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha` after the pull-request
-check passes. The log adds a `pull-request` event with the number and the URL. This file is run state. It is not a
+check passes. The log adds a `pull-request` event with the number and the URL. The core appends the log line before it
+writes the file, so a file on disk always has its log line. This file is run state. It is not a
 statement and not a merge authorization.
 
 #### Timing in the log
