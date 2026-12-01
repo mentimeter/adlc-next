@@ -405,7 +405,8 @@ work.
 An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
-- the answers in the ticket's `decisions`.
+- the answers in the ticket's `decisions`;
+- the ticket's `tests.required` and `tests.skipReason`.
 
 Rules for the approval:
 
@@ -428,14 +429,48 @@ timestamps, review counts and subjects are not in this added part.
 
 The approval prompt for existing work also shows the base, head, commit count, owner and intent source.
 
-**Known limit:** the approval digest does not cover the ticket's `tests.required` and `tests.skipReason`.
+#### Tests in the approval
 
-- The core derives them from signals and seals the whole ticket.
+The approval request shows the ticket's `tests` field under `Tests`:
+
+- `Failing test required: yes` or `no`, from `tests.required`;
+- `Skip reason:` and the text of `tests.skipReason`, or `none`.
+
+A change to either field after approval voids the approval. The owner approves again. The next request shows the
+change under `Tests`.
+
+- The core derives both fields from signals and seals the whole ticket.
 - Mutation verifies that seal before it reads `tests.required`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
-- The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
+- The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
+  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
+  `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs),
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+  `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
-- Not built yet: binding these fields to the approval.
+
+#### Approval schema
+
+The approval digest is [`Covered::hash`](../crates/adlc-ticket/src/approval.rs). It is SHA-256 over the schema name,
+then each covered part, each prefixed with its length.
+
+| Schema | Covers | Written |
+|---|---|---|
+| `adlc.approval/3` | Every part above, including `tests` | By every current approval |
+| `adlc.approval/2` | Every part above except `tests` | Only by approvals made before schema 3 |
+
+How the tool treats an approval with a schema 2 digest:
+
+- In a run that is still open, the approval covers nothing. The core asks the owner to approve again. The request
+  shows the full plan, or what changed since the older request.
+- An older approval request file has no `schema` field and a schema 2 hash. The core still reads it to show what
+  changed. It never approves the current plan.
+- The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
+  So chains certified under schema 2 keep their result.
+- [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
+  `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
+  `a_schema_2_request_approves_nothing_and_shows_what_changed` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
 
 #### Checks freeze at approval
 
@@ -591,12 +626,12 @@ The starting list of signals:
 
 | Id | Adds |
 |---|---|
-| `behavior-change` | `test-first`, `mutation`, reviewers `correctness` and `tests` |
+| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests` |
 | `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
-| `sensitive-code` | Reviewer `security`, `plan-approval`, `second-opinion`. Not built yet: `premortem` |
+| `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `review` with reviewer `spec-diff`. Not built yet: `split-offer` and `premortem` join once built |
+| `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
@@ -609,7 +644,7 @@ The starting list of signals:
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
-the owner.
+the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
 
 #### When signals are computed
 
@@ -690,8 +725,8 @@ Rules for the reply check:
 - Empty text is a missing reply. It adds every signal of the packet.
 - Only one `none` verdict leaves a signal out. `add`, `unsure`, no verdict or more than one verdict adds it.
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
-  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
-  `security` reviewer. The core adds it even after `none`.
+  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
+  reviewer. The core adds it even after `none`.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -1112,7 +1147,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
+| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
@@ -1162,6 +1197,32 @@ The outcome:
   commit and call `done` again.
 - The agent may write only test files in this step. A frozen test changes only through a re-freeze at `build`.
 - A pass writes no statement. The gate does not repeat the check.
+
+#### `premortem`
+
+`premortem` is one cheap spec check. It runs after the plan is approved and before the first test.
+
+- **Packet.** The packet holds the request, the approved `spec.md` (cut at 48 KiB, with a flag) and the run's
+  signals, as JSON data. The response schema allows at most 3 items.
+- **Items.** Each item has only `kind` (`ambiguity` or `failure-cause`) and `text` (1 to 500 characters). The role
+  orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
+- **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
+  packet-only roles (§7.4).
+- **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
+  writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
+  `.adlc/changes/<run>/premortem.json`. The agent commits that file and calls `done`. An invalid file refuses and
+  names the new dispatch.
+- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
+  It writes no statement.
+- **No question.** The step never asks the owner. A missing key never stops a run.
+- **No agent work.** When the step passes at once (not run, or passed before), the core passes it in the `done` that
+  opened it. The agent sees the next step.
+- **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
+  names that file and frames its items as model output: data, not instructions. The builder covers each item with the
+  failing test, or says in its commit message why an item needs none.
+- **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
+  `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
+- **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
 
 #### The core's checks and the agent's own runs
 
@@ -5202,8 +5263,8 @@ Who commits:
 - The core commits the test command, when it asked the owner for it.
 - The core commits a safe start ignore repair.
 
-The approval digest covers the spec's covered sections, the decision answers and the `existingWork` binding in §4. It
-does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
+The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `existingWork`
+binding in §4. It does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
 
 #### Rules for `done`: dirty working tree
 
@@ -5533,6 +5594,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
+| `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
@@ -5694,6 +5756,21 @@ Records and limits:
 - If the core cannot save spend, it stops without another paid call.
 - Gateway model discovery has a ten-second limit. The core caches its result, including a failure, per process and
   gateway base URL.
+
+#### Spend lines
+
+The core appends one line to `spend.jsonl` in the run folder for each billed model call. A line has `step`, `role`,
+`model`, `family`, `tokens_in`, `tokens_out` and `cost_usd`.
+
+A judgment check adds two fields to each of its lines, and no others:
+
+| Field | Value |
+|---|---|
+| `check` | The check's id, such as `premortem` |
+| `items` | How many items the reply raised, or `null` when the reply is unusable |
+
+A spend line never holds the text of an item. The vectors in
+[`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
 
 ### 7.5 Eval mode
 
@@ -7844,8 +7921,8 @@ certificate.
 The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json` or
-  `second-opinion-verdicts.json`.
+- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
+  `second-opinion-verdicts.json` or `premortem.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -8819,6 +8896,23 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 - Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
+
+#### Approval schema
+
+The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
+
+| `approved-plan` | Result |
+|---|---|
+| Equals the schema 3 digest | The approval covers the plan |
+| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| Any other digest or time | A finding: the approval does not cover the plan |
+
+- The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
+  must cover the ticket's `tests` field.
+- A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
+- The same rules apply to the plan approval that a config-only exception reads (§6).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
@@ -10262,7 +10356,8 @@ A file that parses with an invalid `signing` section is refused.
 
 #### Models
 
-The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion` and `judge`.
+The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem` and
+`judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
@@ -10311,6 +10406,29 @@ config (§7.5). No repository strength or effort override applies to it.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock.
   - The lock is released when the check ends, before a judge reads the diff.
+
+#### Check command groups
+
+A check command can outlive a core that is killed. The core records each command's process group, so a later
+request can end it.
+
+- Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
+  the core thread that started it ends.
+- During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
+  state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
+  `coreStart` (the core's start time, or null where the core cannot read it).
+- Each command of the group has the token in `ADLC_NEXT_CHECK_GROUP`. The core removes the record when the command
+  ends.
+- A `done` of an open run, and the save of a stopped run, end each recorded group that is still alive. Then the core
+  removes the record. The `done` does this before its check.
+- The core ends a group only when it can show that the group is the recorded one. Otherwise it removes the record
+  and ends no process.
+  - On Linux and other Unix systems, a living member of the group must have the recorded token.
+  - On Windows, the recorded process must still run and must have started within 5 seconds of `started`. The core
+    then ends its process tree.
+  - A record whose core still runs stays. That core ends its own groups.
+- These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/process_groups.rs) and
+  `done_and_stop_end_a_check_group_that_a_killed_core_left` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### Step table
 

@@ -423,8 +423,9 @@ pub fn lint_worker_main() -> i32 {
     0
 }
 
-/// Kills the worker's process group and reaps it on every exit path.
-struct Running(Child);
+/// Kills the worker's process group and reaps it on every exit path. The group
+/// record goes away after the reap, when the fields drop.
+struct Running(Child, #[allow(dead_code)] crate::command::GroupRecord);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -466,17 +467,10 @@ pub(crate) fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // A fresh group, so the kill reaches anything the worker starts.
-        command.process_group(0);
-    }
-    let mut child = Running(
-        command
-            .spawn()
-            .map_err(|e| worker_error(format!("Cannot start the lint worker: {e}.")))?,
-    );
+    // A fresh group, so the kill reaches anything the worker starts.
+    let (child, group) = crate::command::spawn_group(&mut command)
+        .map_err(|e| worker_error(format!("Cannot start the lint worker: {e}.")))?;
+    let mut child = Running(child, group);
     let mut stdin = child.0.stdin.take().expect("piped stdin");
     // A separate writer, so a worker that does not read cannot block the parent.
     std::thread::spawn(move || {

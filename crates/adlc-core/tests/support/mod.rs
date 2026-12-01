@@ -184,3 +184,12 @@ pub fn file_check(path: &str) -> String {
     }
 }
 pub mod scenario;
+
+/// The gateway completion a stub sends for one `premortem` call: a valid answer with no items.
+pub fn premortem_completion() -> serde_json::Value {
+    serde_json::json!({
+        "model": "synthetic/premortem",
+        "choices": [{"message": {"content": serde_json::json!({"items": []}).to_string()}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+    })
+}

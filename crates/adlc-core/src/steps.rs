@@ -68,7 +68,10 @@ impl Dispatch {
                 (input.label, input.text.as_str(), input.file.as_path())
             });
         let path = request_file.to_string_lossy();
-        let template = fill(template, run).replace("{requestFile}", &path);
+        let premortem = request_file.with_file_name(crate::premortem_step::ITEMS_FILE);
+        let template = fill(template, run)
+            .replace("{requestFile}", &path)
+            .replace("{premortemFile}", &premortem.to_string_lossy());
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
             let brief = template
@@ -466,6 +469,7 @@ pub(crate) fn binds(id: &str) -> Option<&'static str> {
         "plan" => "ticket.json and spec.md under the plan rules",
         "questions" => "the owner's answers, each linked to a spec section or no change",
         "plan-approval" => "plan-approval statement: ticket, previous statement, approved checks",
+        "premortem" => "premortem.json: at most three typed items on the approved spec",
         "base-proof" => "base-proof statement with base-proof.json",
         "test-first" => "test-first statement: the failing test run and the frozen test files",
         "build" => "build statement: the test run and every Appendix check",
@@ -505,6 +509,7 @@ fn fixture_table_next(name: &str, run_dir: &Path) -> String {
 /// The table the binary uses. Planning precedes later build steps.
 pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
+    table.steps.push(crate::premortem_step::step());
     table.steps.push(crate::build_steps::base_proof_step());
     table.steps.extend(crate::build_steps::table().steps);
     table.steps.push(crate::removal_step::step());
@@ -889,7 +894,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 8); // Review, second-opinion and mutation each add a dispatch hook.
+        assert_eq!(briefs.len(), 9); // Premortem, review, second-opinion and mutation each add a dispatch hook.
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
             eval: None,
