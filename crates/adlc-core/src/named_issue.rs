@@ -1,6 +1,6 @@
 //! Read issue context once, before planning. Only the quoted copy goes to the planner.
 use crate::git::Repo;
-use crate::state::NamedIssue;
+use crate::state::{NamedIssue, Question};
 use serde::Deserialize;
 use std::{
     io::{self, Read},
@@ -11,6 +11,8 @@ use std::{
 
 const HOST: &str = "https://github.com/";
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
+/// The core question after a failed read of a request that is only an issue reference.
+pub(crate) const QUESTION: &str = "named-issue";
 const OUTPUT_LIMIT: usize = 512 * 1024;
 const FILE_LIMIT: usize = 64 * 1024;
 const CUT: &str = "\n(cut)\n";
@@ -179,8 +181,46 @@ pub(crate) fn first(request: &str) -> Option<Reference<'_>> {
     first_in_prose(&request[prose_start..], prose_start == 0)
 }
 
+/// True when the trimmed request is one issue reference and nothing else.
+pub(crate) fn alone(request: &str) -> bool {
+    at(request.trim()).is_some_and(|(_, tail)| tail.is_empty())
+}
+
+/// Ask the owner what to do when the issue is the whole request and the read failed.
+pub(crate) fn question(reference: &str, reason: &str) -> Question {
+    Question {
+        id: QUESTION.into(),
+        text: format!(
+            "The core could not read issue {reference}: {reason}. The request names only the issue, so the planner has nothing to plan from. Reply retry after you fix the cause, stop to end the run, or describe the change in your own words."
+        ),
+        options: vec!["retry".into(), "stop".into()],
+        recommended: None,
+        reason: None,
+    }
+}
+
+/// Refuse a blank reply. Any other text that is not an option describes the change.
+pub(crate) fn validate_answer(text: &str) -> Result<(), crate::refusal::Refusal> {
+    if text.trim().is_empty() {
+        return Err(crate::refusal::Refusal::new(
+            "not-an-answer",
+            "An empty reply does not answer named-issue.",
+            "Ask the owner again: retry, stop, or a description of the change.",
+        ));
+    }
+    Ok(())
+}
+
+/// The outcome of one issue read.
+pub(crate) struct Capture {
+    pub issue: NamedIssue,
+    pub markdown: String,
+    /// The core's own reason when the read failed. It never holds gh output.
+    pub failure: Option<String>,
+}
+
 impl Reference<'_> {
-    pub(crate) fn capture(self, repo: &Repo, before_fetch: impl FnOnce()) -> (NamedIssue, String) {
+    pub(crate) fn capture(self, repo: &Repo, before_fetch: impl FnOnce()) -> Capture {
         let current = if self.repo.is_none() {
             origin(&repo.top).filter(|remote| slug(remote).is_some_and(|(_, tail)| tail.is_empty()))
         } else {
@@ -202,19 +242,26 @@ impl Reference<'_> {
                 before_fetch();
                 fetch(repo, slug, self.number, TIMEOUT)
             }
-            None => Err("origin is not a github.com repository"),
+            None => Err("origin is not a github.com repository".to_string()),
         };
-        match result {
+        let failure = match result {
             Ok(fetched) => {
                 issue.read = true;
                 issue.url = write_context(&mut markdown, fetched).or(issue.url);
+                None
             }
             Err(reason) => {
-                // Reasons are fixed strings. Never copy stderr, parser errors or shell errors.
+                // Reasons come from the core. Never copy stderr, parser errors or shell errors.
+                let reason = reason.trim_end_matches('.').to_string();
                 markdown.push_str(&format!("The issue could not be read: {reason}.\n"));
+                Some(reason)
             }
+        };
+        Capture {
+            issue,
+            markdown,
+            failure,
         }
-        (issue, markdown)
     }
 }
 
@@ -255,13 +302,11 @@ struct Author {
     login: String,
 }
 
-fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue, &'static str> {
+fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue, String> {
     let deadline = Instant::now() + limit;
     let explicit = crate::github_token::explicit_gh()?;
     let mut child = adlc_evidence::gh_read_command(&repo.top, explicit.as_deref())
-        .map_err(|_| {
-            "no trusted gh was found on PATH; install gh outside the repository in a folder only you or root can write, or set ADLC_NEXT_GH to its absolute path, then retry"
-        })?
+        .map_err(lookup_reason)?
         .args([
             "issue",
             "view",
@@ -279,7 +324,7 @@ fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue,
         .spawn()
         .map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
-                "gh is not installed"
+                "the selected gh executable was not found when it started; check ADLC_NEXT_GH or PATH, then retry"
             } else {
                 "gh could not start"
             }
@@ -328,12 +373,21 @@ fn fetch(repo: &Repo, slug: &str, number: u64, limit: Duration) -> Result<Issue,
             }
         }
     };
-    let result = wait();
+    let result = wait().map_err(str::to_string);
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
     result
+}
+
+/// Keep the core's lookup message and next action. They name the skipped folder.
+fn lookup_reason(error: adlc_evidence::Error) -> String {
+    format!(
+        "{} {} Or set ADLC_NEXT_GH to the absolute path of gh, then retry",
+        error.message.trim_end(),
+        error.next.trim_end().trim_end_matches('.'),
+    )
 }
 
 fn quote(label: &str, text: &str) -> String {
@@ -422,7 +476,21 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::first;
+    use super::{alone, first};
+
+    #[test]
+    fn alone_is_true_only_for_a_request_that_is_one_reference() {
+        for text in [
+            "#7",
+            " example/widgets#7\n",
+            "https://github.com/example/widgets/issues/7/",
+        ] {
+            assert!(alone(text), "{text}");
+        }
+        for text in ["fix #7", "example/widgets#7 and more", "#7 please", ""] {
+            assert!(!alone(text), "{text}");
+        }
+    }
 
     #[test]
     fn do_only_names_an_issue_at_the_start_of_the_request() {
