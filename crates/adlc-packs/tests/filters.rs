@@ -180,3 +180,29 @@ fn smudge_only_difference_counts_as_changed() {
     assert_eq!(files.unwrap(), ["value.txt"]);
     assert_eq!(lines.unwrap().unwrap().into_iter().collect::<Vec<_>>(), [1]);
 }
+
+/// `ident` collapses `$Id: ...$` when staged, so the edit is invisible to git status.
+#[test]
+fn ident_collapsed_staged_edit_counts_as_changed() {
+    let top = support::scratch("ident-collapse");
+    std::fs::write(top.join("value.rs"), "let x = \"$Id$\";\n").unwrap();
+    std::fs::write(top.join("kept.rs"), "let y = \"$Id$\";\n").unwrap();
+    std::fs::write(top.join(".gitattributes"), "*.rs ident\n").unwrap();
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    // A fresh checkout expands the keyword; that alone is not a change.
+    std::fs::remove_file(top.join("kept.rs")).unwrap();
+    support::git(&top, &["checkout", "--", "kept.rs"]);
+    assert!(
+        std::fs::read_to_string(top.join("kept.rs"))
+            .unwrap()
+            .contains("$Id: ")
+    );
+    std::fs::write(top.join("value.rs"), "let x = \"$Id: \"; evil(); \"$\";\n").unwrap();
+    support::git(&top, &["add", "value.rs"]);
+    assert_eq!(support::git(&top, &["status", "--porcelain"]), "");
+    let files = changes::changed_files(&top, &base);
+    let lines = changes::changed_lines(&top, &base, "value.rs");
+    assert_eq!(files.unwrap(), ["value.rs"]);
+    assert_eq!(lines.unwrap().unwrap().into_iter().collect::<Vec<_>>(), [1]);
+}
