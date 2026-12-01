@@ -203,6 +203,8 @@ mod tests {
             binary: false,
             mode_changed: false,
             symlink_changed: false,
+            old_link: false,
+            new_link: false,
             generated: false,
         }
     }
@@ -210,6 +212,7 @@ mod tests {
     #[test]
     fn checks_changed_path_presence_on_each_side() {
         let diff = Diff {
+            base_links: vec![],
             files: vec![
                 file("biome.json", Status::Modified),
                 file(".adlc/changes/RUN-123/spec.md", Status::Added),

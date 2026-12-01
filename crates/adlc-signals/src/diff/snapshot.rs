@@ -192,11 +192,17 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             binary,
             mode_changed,
             symlink_changed: modes.get(path).is_some_and(|mode| mode == b"120000"),
+            old_link: false,
+            new_link: false,
             generated: false,
         });
     }
     Ok(Some(DiffSnapshot {
-        diff: Diff { files },
+        // The plain case refuses a base with links, so it has none to list.
+        diff: Diff {
+            files,
+            base_links: vec![],
+        },
         plain: Some(PlainSnapshot {
             blobs,
             contents,

@@ -743,6 +743,7 @@ pub const SPECS: &[Spec] = &[
             opt("plannerSignals", Ty::StrList),
             opt("chainSignals", Ty::StrList),
             opt("files", Ty::List),
+            opt("baseLinks", Ty::List),
             opt("judge", Ty::Obj),
             opt("jevListed", Ty::Bool),
             opt("tests", Ty::StrList),
@@ -902,12 +903,20 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
                 opt("binary", Ty::Bool),
                 opt("mode", Ty::Bool),
                 opt("generated", Ty::Bool),
+                opt("link", Ty::OneOf(&["old", "new", "both"])),
             ],
             "files[]",
         )?;
         if f["status"] == "R" && !f["from"].is_string() {
             return Err("rename needs from".into());
         }
+    }
+    for link in v["baseLinks"].as_array().into_iter().flatten() {
+        check_fields(
+            link,
+            &[req("path", Ty::NonEmptyStr), req("target", Ty::Str)],
+            "baseLinks[]",
+        )?;
     }
     if let Some(judge) = v.get("judge") {
         check_fields(

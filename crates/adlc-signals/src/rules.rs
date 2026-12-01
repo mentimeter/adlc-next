@@ -2,6 +2,7 @@ use crate::*;
 use adlc_paths::glob::matches;
 
 mod dependency;
+mod links;
 mod lint_ignore;
 mod outside;
 mod wide;
@@ -27,12 +28,16 @@ const TRUST: &[&str] = &[
     "**/install*.sh",
     "**/install*.ps1",
     "**/agents.md",
+    "**/agent.md",
     "**/claude.md",
     "**/gemini.md",
     ".claude/**",
     ".cursor/**",
     ".cursorrules",
     ".windsurfrules",
+    ".windsurf/rules/**",
+    ".clinerules/**",
+    ".codex/**",
     ".opencode/**",
     "opencode.json",
     "opencode.jsonc",
@@ -40,6 +45,8 @@ const TRUST: &[&str] = &[
     ".gemini/**",
     ".github/copilot-instructions.md",
     ".github/instructions/**",
+    ".github/agents/**",
+    ".github/prompts/**",
     ".husky/**",
     ".githooks/**",
     ".pre-commit-config.yaml",
@@ -68,13 +75,35 @@ pub fn ignored(path: &str) -> bool {
 fn matched(patterns: &[String], path: &str) -> bool {
     patterns.iter().any(|p| matches(p, path))
 }
+/// Built-in roots match at any depth, by folded case and by the Windows name without
+/// trailing dots and spaces. A root listed for the repository root also matches in a
+/// subfolder, as tools read nested copies too.
 fn built_in(path: &str, mode_changed: bool) -> bool {
     let path = fold_case(path);
-    TRUST.iter().any(|p| {
-        matches(p, &path)
-            || p.strip_suffix("/**") == Some(path.as_str())
-            || (mode_changed && root_parent(p, &path))
+    let windows = fold_windows_names(&path);
+    [path.as_str(), windows.as_str()].into_iter().any(|path| {
+        suffixes(path).any(|path| {
+            TRUST.iter().any(|p| {
+                matches(p, path)
+                    || p.strip_suffix("/**") == Some(path)
+                    || (mode_changed && root_parent(p, path))
+            })
+        })
     })
+}
+/// The path and each tail of it that starts at a folder boundary.
+fn suffixes(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(path).chain(path.match_indices('/').map(|(i, _)| &path[i + 1..]))
+}
+/// Windows drops trailing dots and spaces from each name. A name of only dots stays.
+fn fold_windows_names(path: &str) -> String {
+    path.split('/')
+        .map(|part| match part.trim_end_matches(['.', ' ']) {
+            "" => part,
+            folded => folded,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 fn root_parent(pattern: &str, path: &str) -> bool {
     if let Some(tail) = pattern.strip_prefix("**/") {
@@ -677,6 +706,7 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
             Behavior::Judge => pending.push(f.path.clone()),
         }
     }
+    set.merge(links::signals(diff, repo));
     let undecided = if !set.contains(SignalId::BehaviorChange) && !pending.is_empty() {
         vec![Undecided {
             id: SignalId::BehaviorChange,

@@ -26,6 +26,8 @@ fn file_change(file: &Value) -> FileChange {
         binary: file["binary"].as_bool().unwrap_or(false),
         mode_changed: file["mode"].as_bool().unwrap_or(false),
         symlink_changed: file["symlink"].as_bool().unwrap_or(false),
+        old_link: false,
+        new_link: false,
         generated: file["generated"].as_bool().unwrap_or(false),
     }
 }
@@ -42,6 +44,7 @@ fn config_only_vectors_pass() {
         schema::check_vector(FILE, &case.value)
             .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
         let diff = Diff {
+            base_links: vec![],
             files: case
                 .get("files")
                 .as_array()

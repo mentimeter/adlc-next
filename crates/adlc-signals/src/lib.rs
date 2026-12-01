@@ -277,12 +277,18 @@ pub struct FileChange {
     pub binary: bool,
     pub mode_changed: bool,
     pub symlink_changed: bool,
+    /// The old side is a symbolic link, so `old` holds its target.
+    pub old_link: bool,
+    /// The new side is a symbolic link, so `new` holds its target.
+    pub new_link: bool,
     /// The run's base marks the path `linguist-generated`. A `.gitattributes` file never is.
     pub generated: bool,
 }
 #[derive(Debug, Clone, Default)]
 pub struct Diff {
     pub files: Vec<FileChange>,
+    /// The symbolic links in the base tree, as (link path, target) pairs.
+    pub base_links: Vec<(String, String)>,
 }
 #[derive(Debug, Clone)]
 pub struct Undecided {

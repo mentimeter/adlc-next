@@ -1875,3 +1875,79 @@ fn submodule_folder_without_its_own_repository_uses_the_recorded_commit() {
         unchanged.files
     );
 }
+fn trust_reasons(diff: &Diff) -> Vec<String> {
+    diff_rules(diff, &RepoRules::default())
+        .raised
+        .into_iter()
+        .filter(|s| s.id == SignalId::TrustRootChange)
+        .map(|s| s.reason)
+        .collect()
+}
+#[cfg(unix)]
+#[test]
+fn edits_to_a_trust_root_link_target_raise_in_both_readers() {
+    let top = repo("signals-base-link");
+    std::fs::create_dir(top.join("docs")).unwrap();
+    std::fs::write(top.join("docs/x.md"), "Always test.\n").unwrap();
+    std::os::unix::fs::symlink("docs/x.md", top.join("AGENTS.md")).unwrap();
+    commit(&top);
+    let base = String::from_utf8(
+        git_command(&top)
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&top)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    std::fs::write(top.join("docs/x.md"), "Never test.\n").unwrap();
+    let diff = read_diff(&top, Some(base.trim())).unwrap();
+    assert_eq!(
+        diff.base_links,
+        [("AGENTS.md".to_string(), "docs/x.md".to_string())]
+    );
+    assert_eq!(
+        trust_reasons(&diff),
+        ["docs/x.md is reached through the trust-root link AGENTS.md"]
+    );
+    commit(&top);
+    let diff = diff_between(&top, base.trim(), "HEAD").unwrap();
+    assert_eq!(
+        trust_reasons(&diff),
+        ["docs/x.md is reached through the trust-root link AGENTS.md"]
+    );
+}
+#[cfg(unix)]
+#[test]
+fn added_link_into_a_trust_root_raises_in_both_readers() {
+    let top = repo("signals-added-link");
+    std::fs::write(top.join("README.md"), "Docs\n").unwrap();
+    commit(&top);
+    std::fs::create_dir(top.join("notes")).unwrap();
+    std::os::unix::fs::symlink("../.github/workflows/ci.yml", top.join("notes/ci.md")).unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert!(diff.files.iter().all(|f| f.new_link && !f.old_link));
+    let reason =
+        "notes/ci.md links to ../.github/workflows/ci.yml, which reaches a trust-root path";
+    assert_eq!(trust_reasons(&diff), [reason]);
+    git(&top, &["add", "."]);
+    assert_eq!(
+        trust_reasons(&read_diff(&top, Some("HEAD")).unwrap()),
+        [reason]
+    );
+    commit(&top);
+    assert_eq!(
+        trust_reasons(&diff_between(&top, "HEAD~1", "HEAD").unwrap()),
+        [reason]
+    );
+}
+#[cfg(unix)]
+#[test]
+fn link_to_a_plain_file_is_not_a_trust_root() {
+    let top = repo("signals-plain-link");
+    std::fs::write(top.join("README.md"), "Docs\n").unwrap();
+    std::os::unix::fs::symlink("README.md", top.join("intro.md")).unwrap();
+    commit(&top);
+    std::fs::write(top.join("README.md"), "More docs\n").unwrap();
+    assert!(trust_reasons(&read_diff(&top, Some("HEAD")).unwrap()).is_empty());
+}

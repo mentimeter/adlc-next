@@ -215,6 +215,8 @@ mod tests {
             binary: false,
             mode_changed: false,
             symlink_changed: false,
+            old_link: false,
+            new_link: false,
             generated: false,
         }
     }

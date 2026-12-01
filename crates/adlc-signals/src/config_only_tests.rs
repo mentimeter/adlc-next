@@ -13,6 +13,8 @@ fn change(path: &str, status: Status) -> FileChange {
         binary: false,
         mode_changed: false,
         symlink_changed: false,
+        old_link: false,
+        new_link: false,
         generated: false,
     }
 }
@@ -22,7 +24,10 @@ fn modified(path: &str) -> FileChange {
 }
 
 fn diff(files: Vec<FileChange>) -> Diff {
-    Diff { files }
+    Diff {
+        files,
+        base_links: vec![],
+    }
 }
 
 #[test]
