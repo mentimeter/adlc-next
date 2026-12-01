@@ -933,6 +933,9 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
             .env("XDG_CONFIG_HOME", r.0.join("config"))
             .env_remove("OPENCODE_CONFIG_DIR")
             .env_remove("AI_GATEWAY_API_KEY")
+            // A token in the developer's environment would satisfy gh-auth.
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
             .output()
             .unwrap();
         assert!(output.status.success());

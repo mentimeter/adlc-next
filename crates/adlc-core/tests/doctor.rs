@@ -452,44 +452,6 @@ fn doctor_names_fallback_when_catalogue_is_unavailable() {
     assert!(stub.requests().is_empty());
 }
 
-#[cfg(unix)]
-#[test]
-fn doctor_reports_stalled_gh_auth_as_missing_without_failing() {
-    use std::time::{Duration, Instant};
-
-    let root = scratch_repo("doctor-stalled-gh");
-    let gh = root.join("gh");
-    // Use exec and an absolute path so killing gh leaves no sleeping child.
-    // Doctor runs gh from plain PATH, so a gh inside the checkout still runs.
-    support::write_executable_in_checkout(&gh, "#!/bin/sh\nexec /bin/sleep 60\n", 0o700);
-    let path = std::env::join_paths([root.as_path(), binary_dir()]).unwrap();
-    let start = Instant::now();
-    let output = doctor(&root, true, Path::new(&path));
-    let elapsed = start.elapsed();
-    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("gh-auth: missing:"), "{text}");
-    assert!(text.contains("did not answer within 5 seconds"), "{text}");
-    assert!(text.contains("Fix: gh auth login"), "{text}");
-    assert!(
-        text.contains("$XDG_CONFIG_HOME/gh") && text.contains("GH_CONFIG_DIR"),
-        "{text}"
-    );
-
-    let start = Instant::now();
-    let output = doctor(&root, false, Path::new(&path));
-    let elapsed = start.elapsed();
-    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("gh-auth: missing:"), "{text}");
-    assert!(text.contains("did not answer within 5 seconds"), "{text}");
-    assert!(text.contains("Fix: gh auth login"), "{text}");
-}
-
 #[test]
 fn doctor_names_the_signing_key_limit() {
     let root = scratch_repo("doctor-signing-limit");
@@ -784,6 +746,29 @@ fn doctor_updates_a_stale_plugin() {
     );
 }
 #[test]
+fn doctor_runs_every_check_after_a_path_failure() {
+    let root = scratch_repo("doctor-path-failure-continues");
+    let r = doctor(&root, true, &root);
+    assert_eq!(r.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&r.stdout);
+    for prefix in [
+        "curl:",
+        "gateway:",
+        "gh-auth:",
+        "model builder:",
+        "signing: note:",
+    ] {
+        assert!(text.lines().any(|line| line.starts_with(prefix)), "{text}");
+    }
+    let last = text.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("doctor: adlc-next is not on PATH."),
+        "{text}"
+    );
+    assert!(!text.lines().any(|line| line == "OK"), "{text}");
+}
+
+#[test]
 fn doctor_reports_binary_not_on_path() {
     let root = scratch_repo("doctor-no-path");
     let r = doctor(&root, true, &root);
@@ -1068,4 +1053,406 @@ fn doctor_without_origin_reports_local_publication() {
         text.contains("\npublication: ok (no origin; runs stay local)\n"),
         "{text}"
     );
+}
+
+/// A loopback GitHub API. `Some(status)` answers each request with that status;
+/// `None` reads the request and never answers.
+fn github_api(status: Option<u16>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                lines.push(line.trim_end().to_owned());
+            }
+            record.lock().unwrap().extend(lines);
+            match status {
+                Some(code) => {
+                    let body = r#"{"full_name":"acme/widget"}"#;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+                None => std::thread::sleep(std::time::Duration::from_secs(60)),
+            }
+        }
+    });
+    (url, seen)
+}
+
+/// A folder outside the checkout that links the named system programs.
+#[cfg(unix)]
+fn tools(label: &str, programs: &[&str]) -> adlc_conformance::fixture::Scratch {
+    let dir = support::tool_dir(label);
+    for program in programs {
+        let found = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(program))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| panic!("{program} is not on PATH"));
+        std::os::unix::fs::symlink(found, dir.path.join(program)).unwrap();
+    }
+    dir
+}
+
+/// Doctor in `repo`, with an isolated home and GitHub settings, plus `envs`.
+fn repo_doctor(repo: &Path, path: &std::ffi::OsStr, envs: &[(&str, &std::ffi::OsStr)]) -> Output {
+    let home = repo.with_extension("home");
+    let mut command = support::command();
+    command
+        .arg("doctor")
+        .current_dir(repo)
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("PATH", path)
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .env("ADLC_AI_GATEWAY_URL", "http://127.0.0.1:9");
+    for name in [
+        "USERPROFILE",
+        "OPENCODE_CONFIG_DIR",
+        "GH_CONFIG_DIR",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GITHUB_API_URL",
+        "GITHUB_REPOSITORY",
+        "ADLC_NEXT_GH",
+        "ADLC_NEXT_BIN",
+    ] {
+        command.env_remove(name);
+    }
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    command.output().unwrap()
+}
+
+/// A repository whose origin is a local bare repository, bound to `acme/widget`
+/// through `GITHUB_REPOSITORY`, as the core binds a local origin.
+fn bound_repo(label: &str) -> std::path::PathBuf {
+    use evidence_support::git;
+    let root = scratch_repo(label);
+    let remote = root.with_extension("origin");
+    git(
+        &root,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    root
+}
+
+fn line_with<'a>(text: &'a str, prefix: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no {prefix} line in:\n{text}"))
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_reads_the_repository_with_a_token_that_cannot_read_the_user() {
+    let root = bound_repo("doctor-github-read");
+    let tools = tools("doctor-github-read-tools", &["git", "curl"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let token = ["synthetic", "read", &std::process::id().to_string()].join("-");
+    // The stub answers every path, so /user would pass too; the request list shows
+    // that doctor reads the repository, not the signed-in user.
+    let (url, seen) = github_api(Some(200));
+    let output = repo_doctor(
+        &root,
+        &path,
+        &[
+            ("GH_TOKEN", token.as_ref()),
+            ("GITHUB_API_URL", url.as_ref()),
+            ("GITHUB_REPOSITORY", "acme/widget".as_ref()),
+        ],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(
+        line_with(&text, "gh-auth:"),
+        "gh-auth: ok (reads acme/widget)"
+    );
+    assert!(!text.contains(&token), "{text}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen.first().map(String::as_str),
+        Some("GET /repos/acme/widget HTTP/1.1")
+    );
+    assert!(
+        seen.iter()
+            .any(|line| line == &format!("Authorization: Bearer {token}")),
+        "{seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_a_token_that_github_refuses_or_that_cannot_read_the_repository() {
+    let root = bound_repo("doctor-github-refused");
+    let tools = tools("doctor-github-refused-tools", &["git", "curl"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let token = ["synthetic", "refused", &std::process::id().to_string()].join("-");
+    for (status, expected) in [
+        (
+            404,
+            "gh-auth: missing: the token cannot read acme/widget (HTTP 404). Fix: use a token with read access to acme/widget, in GH_TOKEN or through gh auth login",
+        ),
+        (
+            403,
+            "gh-auth: missing: the token cannot read acme/widget (HTTP 403). Fix: use a token with read access to acme/widget, in GH_TOKEN or through gh auth login",
+        ),
+        (
+            401,
+            "gh-auth: missing: GitHub refused the token (HTTP 401). Fix: renew the token in GH_TOKEN or GITHUB_TOKEN, or run gh auth login",
+        ),
+    ] {
+        let (url, _) = github_api(Some(status));
+        let output = repo_doctor(
+            &root,
+            &path,
+            &[
+                ("GITHUB_TOKEN", token.as_ref()),
+                ("GITHUB_API_URL", url.as_ref()),
+                ("GITHUB_REPOSITORY", "acme/widget".as_ref()),
+            ],
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        assert_eq!(line_with(&text, "gh-auth:"), expected);
+        assert!(!text.contains(&token), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_reports_a_stalled_github_read_as_missing_without_failing() {
+    use std::time::{Duration, Instant};
+    let root = bound_repo("doctor-github-stall");
+    let tools = tools("doctor-github-stall-tools", &["git", "curl"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let token = ["synthetic", "stall"].join("-");
+    let (url, _) = github_api(None);
+    let start = Instant::now();
+    let output = repo_doctor(
+        &root,
+        &path,
+        &[
+            ("GH_TOKEN", token.as_ref()),
+            ("GITHUB_API_URL", url.as_ref()),
+            ("GITHUB_REPOSITORY", "acme/widget".as_ref()),
+        ],
+    );
+    let elapsed = start.elapsed();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(elapsed >= Duration::from_secs(10), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert_eq!(
+        line_with(&text, "gh-auth:"),
+        "gh-auth: missing: GitHub did not answer within 10 seconds when doctor read acme/widget. Fix: check the network and the proxy, then run doctor again"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
+    use std::time::{Duration, Instant};
+    let root = bound_repo("doctor-gh-causes");
+    let tools = tools("doctor-gh-causes-tools", &["git"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let output = repo_doctor(
+        &root,
+        &path,
+        &[("GITHUB_REPOSITORY", "acme/widget".as_ref())],
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(
+        line_with(&text, "gh-auth:"),
+        "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh is not on PATH. Fix: install gh and run gh auth login, or set GH_TOKEN to a token that can read the repository"
+    );
+
+    // A local origin without GITHUB_API_URL names no GitHub repository, so doctor
+    // looks for a github.com token only.
+    let gh = support::tool_dir("doctor-gh-no-login");
+    support::write_executable(&gh.path.join("gh"), "#!/bin/sh\nexit 1\n", 0o700);
+    let path =
+        std::env::join_paths([binary_dir(), tools.path.as_path(), gh.path.as_path()]).unwrap();
+    let output = repo_doctor(&root, &path, &[]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = line_with(&text, "gh-auth:");
+    assert!(
+        line.starts_with(
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com ("
+        ),
+        "{line}"
+    );
+    assert!(
+        line.contains("$XDG_CONFIG_HOME/gh") && line.contains("Fix: gh auth login"),
+        "{line}"
+    );
+
+    let stalled = support::tool_dir("doctor-gh-stall");
+    // exec leaves no sleeping child after doctor stops gh.
+    support::write_executable(
+        &stalled.path.join("gh"),
+        "#!/bin/sh\nexec /bin/sleep 60\n",
+        0o700,
+    );
+    let path =
+        std::env::join_paths([binary_dir(), tools.path.as_path(), stalled.path.as_path()]).unwrap();
+    let start = Instant::now();
+    let output = repo_doctor(&root, &path, &[]);
+    let elapsed = start.elapsed();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(elapsed >= Duration::from_secs(3), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
+    assert_eq!(
+        line_with(&text, "gh-auth:"),
+        "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh auth token did not answer within 3 seconds. Fix: check gh with gh auth status, or set GH_TOKEN"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_notes_when_opencode_is_not_on_path() {
+    const NOTE: &str = "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only.";
+    let root = scratch_repo("doctor-no-opencode");
+    let output = doctor(&root, true, binary_dir());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.lines().any(|line| line == NOTE), "{text}");
+    assert!(
+        root.join("config/opencode/plugins/adlc-next/index.ts")
+            .is_file(),
+        "doctor still installs the plugin"
+    );
+    assert!(!text.lines().any(|line| line.starts_with("eval")), "{text}");
+
+    let opencode = support::tool_dir("doctor-opencode");
+    support::write_executable(
+        &opencode.path.join("opencode"),
+        "#!/bin/sh\nexit 0\n",
+        0o700,
+    );
+    let path = std::env::join_paths([binary_dir(), opencode.path.as_path()]).unwrap();
+    let output = doctor(&root, true, Path::new(&path));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("opencode: note:"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
+    let root = scratch_repo("doctor-eval");
+    // A dedicated folder outside the clone, as an eval process needs.
+    let folder = root.with_extension("eval");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let config = folder.join("config.json");
+    // git only: no ssh-keygen on this PATH.
+    let tools = tools("doctor-eval-tools", &["git"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let run = |value: serde_json::Value| {
+        std::fs::write(&config, value.to_string()).unwrap();
+        let output = repo_doctor(&root, &path, &[("ADLC_NEXT_EVAL", config.as_ref())]);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        let line = line_with(&text, "eval:").to_owned();
+        assert!(
+            text.find(&line).unwrap() < text.find("\nsigning: note:").unwrap(),
+            "{text}"
+        );
+        line
+    };
+
+    assert_eq!(
+        run(serde_json::json!({"schema":"adlc.eval/1"})),
+        format!("eval: ok ({}; no signing key)", config.display())
+    );
+
+    let line = run(serde_json::json!({"schema":"adlc.eval/2"}));
+    assert!(
+        line.starts_with("eval: missing: Use schema adlc.eval/1. Fix: Fix ADLC_NEXT_EVAL"),
+        "{line}"
+    );
+
+    let key = folder.join("eval_key");
+    let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":key}}));
+    assert!(
+        line.starts_with(
+            "eval: missing: Eval config and key must be absolute paths to regular files"
+        ),
+        "{line}"
+    );
+
+    std::fs::write(&key, "synthetic key file\n").unwrap();
+    let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":key}}));
+    assert!(line.starts_with("eval: missing:"), "{line}");
+    assert!(line.contains("ssh-keygen"), "{line}");
+
+    // Outside a repository doctor cannot bind the config to a clone.
+    let output = doctor(&root, true, binary_dir());
+    assert!(output.status.success());
+    let mut command = support::command();
+    let outside = command
+        .arg("doctor")
+        .current_dir(&folder)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("PATH", binary_dir())
+        .env("ADLC_NEXT_EVAL", &config)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&outside.stdout);
+    assert!(outside.status.success(), "{text}");
+    assert!(
+        line_with(&text, "eval:").starts_with(
+            "eval: missing: ADLC_NEXT_EVAL is set, but doctor runs outside a repository"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn doctor_outside_a_repository_checks_only_for_a_token() {
+    let root = support::tool_dir("doctor-outside-token");
+    let token = ["synthetic", "outside"].join("-");
+    let output = support::command()
+        .arg("doctor")
+        .current_dir(&root.path)
+        .env("HOME", &root.path)
+        .env("XDG_CONFIG_HOME", root.path.join("config"))
+        .env("PATH", binary_dir())
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GITHUB_API_URL")
+        .env("GH_TOKEN", &token)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(
+        line_with(&text, "gh-auth:"),
+        "gh-auth: ok (token found; outside a repository, so doctor read no repository)"
+    );
+    assert!(!text.contains(&token), "{text}");
 }

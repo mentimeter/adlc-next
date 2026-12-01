@@ -1850,28 +1850,55 @@ When git does not ignore run documents, `init` leaves the root ignore file alone
 
 #### Check the setup: `adlc-next doctor`
 
-`adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and
-`gh auth status`. It never shows the key or the authentication output. Each prerequisite prints one of two lines:
+`adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and GitHub
+access. It never shows a key, a token or the authentication output. Each prerequisite prints one of two lines:
 
 - `<name>: ok`
 - `<name>: missing: <what>. Fix: <command>`
 
-`gh auth status` gets five seconds. When it stalls, doctor prints `gh-auth: missing`.
+**GitHub access.** The `gh-auth` line checks GitHub the way the core reads it (§7.2, Owner read: repository and
+API). In a repository, doctor uses the same origin binding, `GITHUB_API_URL`, `GITHUB_REPOSITORY` and token lookup.
+It reads the repository with one REST request.
 
-When authentication fails, the line names the folder that `gh` reads:
+| Line | When |
+|---|---|
+| `gh-auth: ok (reads <owner/name>)` | The token read the repository. |
+| `gh-auth: ok (token found; <why>)` | A token exists, but there is no GitHub repository to read: no origin, an origin that names no single GitHub repository, or no repository at all. |
+| `gh-auth: missing: …, and gh is not on PATH. …` | No `GH_TOKEN` or `GITHUB_TOKEN`, and no `gh`. |
+| `gh-auth: missing: …, and gh gave no token for <host> (<reason>) …` | `gh auth token` failed. |
+| `gh-auth: missing: …, and gh auth token did not answer within 3 seconds. …` | `gh auth token` stalled. |
+| `gh-auth: missing: GitHub refused the token (HTTP 401). …` | GitHub refused the token. |
+| `gh-auth: missing: the token cannot read <owner/name> (HTTP <403 or 404>). …` | The token cannot read the repository. |
+| `gh-auth: missing: GitHub did not answer within 10 seconds when doctor read <owner/name>. …` | The read stalled. |
+| `gh-auth: missing: the read of <API> failed: …` | Any other failure of the read. |
+| `gh-auth: missing: <what>` | Doctor cannot read origin, or `GITHUB_API_URL` or the repository name is invalid. |
 
-- When `GH_CONFIG_DIR` is set, the line names that folder. It suggests pointing `GH_CONFIG_DIR` at the login or
-  running `gh auth login`.
-- Otherwise, when `XDG_CONFIG_HOME` is set, the line names `$XDG_CONFIG_HOME/gh`. It suggests setting `GH_CONFIG_DIR`
-  or signing in.
-- Doctor treats an empty variable as unset.
+- Doctor does not read `/user`. A token that can read the repository but not the user is enough.
+- Outside a repository, doctor only looks for a token: a token variable, or `gh auth token` on PATH.
+- When `gh` gave no token, the line names the folder that `gh` reads. With `GH_CONFIG_DIR` set, it names that folder.
+  Otherwise, with `XDG_CONFIG_HOME` set, it names `$XDG_CONFIG_HOME/gh`. Doctor treats an empty variable as unset.
 
 Exit codes and line order:
 
 - Missing prerequisites exit zero.
 - Plugin, config-folder and PATH failures exit one.
+- A PATH failure does not stop the other checks. Doctor prints its `doctor:` line last, and no `OK`.
 - New checks appear before the signing-key limit note.
 - `OK`, when printed, is always the last line.
+
+When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
+lines. It still installs the plugin. The line does not fail doctor.
+
+**Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
+config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
+
+| Line | When |
+|---|---|
+| `eval: ok (<config>; signing key <key>, read by ssh-keygen)` | The config and its key are valid. |
+| `eval: ok (<config>; no signing key)` | The config is valid and sets no key. |
+| `eval: missing: <what> Fix: <fix>` | The config, the key or `ssh-keygen` fails a check, or doctor runs outside a repository. |
+
+A bad eval config does not stop doctor and does not fail it.
 
 The `run-documents` line reports whether `.adlc/changes/` can be committed in the current repository. It uses git's own
 ignore sources. These include `.git/info/exclude` and `core.excludesFile`.

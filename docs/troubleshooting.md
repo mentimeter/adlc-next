@@ -27,6 +27,7 @@ every line.
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
+| `opencode: note:` | `opencode` is not on `PATH`. Doctor installed the plugin anyway. | Install OpenCode, or ignore the line when you use only the command line. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
@@ -36,11 +37,12 @@ every line.
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
-| `gh-auth:` | The GitHub CLI is signed in. | Run `gh auth login`, or follow the `GH_CONFIG_DIR` advice. |
+| `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
 | `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
 | `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |
+| `eval:` | The eval config, its key and `ssh-keygen` are usable. Doctor prints it only when `ADLC_NEXT_EVAL` is set. | On `missing`, follow the printed fix. |
 | `signing: note:` | Another program could approve with your key without asking you. | Optional: use a key that needs a touch. |
 
 ## The binary is not found

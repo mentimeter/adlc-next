@@ -154,6 +154,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         return Ok(crate::doctor::lifecycle(&verb, &mut io::stdout().lock()));
     }
+    if verb == "doctor" {
+        no_more(&rest, &verb)?;
+        // Doctor reports a bad eval config itself, so it runs before eval mode loads.
+        return Ok(crate::doctor::run(&mut io::stdout().lock()));
+    }
     let eval = crate::eval::EvalMode::from_env(&cwd)
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
@@ -504,10 +509,6 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "serve" => {
             no_more(&rest, &verb)?;
             return Ok(serve_stdio(eval));
-        }
-        "doctor" => {
-            no_more(&rest, &verb)?;
-            return Ok(crate::doctor::run(&mut io::stdout().lock()));
         }
         "init" => {
             no_more(&rest, &verb)?;
