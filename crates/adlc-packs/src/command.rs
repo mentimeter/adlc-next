@@ -189,7 +189,7 @@ fn reader(
         }
     })
 }
-fn kill(child: &mut Child) -> std::io::Result<()> {
+pub(crate) fn kill(child: &mut Child) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         let status = Command::new("taskkill")
