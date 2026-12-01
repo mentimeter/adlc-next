@@ -43,7 +43,7 @@ every line.
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
 | `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |
 | `eval:` | The eval config, its key and `ssh-keygen` are usable. Doctor prints it only when `ADLC_NEXT_EVAL` is set. | On `missing`, follow the printed fix. |
-| `signing: note:` | Another program could approve with your key without asking you. | Optional: use a key that needs a touch. |
+| `signing: note:` | Another program could approve with your key without asking you. The line names the key that git signs with. | Optional: use a key that needs a touch. See [signing keys](signing-keys.md). |
 
 ## The binary is not found
 
