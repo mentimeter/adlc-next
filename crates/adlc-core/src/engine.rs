@@ -1157,6 +1157,11 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
+        if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
+            let mut reply = denial.to_json();
+            reply["ok"] = json!(true);
+            return Ok(reply);
+        }
         match crate::settings::configured_path()
             .and_then(|path| std::path::absolute(path).ok())
             .and_then(|path| adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args))

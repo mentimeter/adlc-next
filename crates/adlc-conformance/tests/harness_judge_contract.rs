@@ -27,6 +27,10 @@ fn signals_contract_states_the_harness_judge_route() {
         "An invalid reply adds every signal of the packet.",
         "Empty text is a missing reply. It adds every signal of the packet.",
         "Only one `none` verdict leaves a signal out.",
+        "So its `none` never leaves out a signal that gates an owner or security step.",
+        "| `unclear-request` | No: it adds `questions` and `plan-approval` |",
+        "`signals.json` records `startJudge`",
+        "The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open.",
         "The diff judgment at `done` does not use the harness.",
         "`judge not configured (unavailable); add conservatively`",
         "`judge reply invalid; add conservatively`",
@@ -59,7 +63,8 @@ fn harness_judge_vectors_cover_missing_invalid_and_uncertain_replies() {
         .map(|v| v["id"].as_str().unwrap().to_string())
         .collect();
     for id in [
-        "signals.harness.none-leaves-out",
+        "signals.harness.none-leaves-out-only-ungated",
+        "signals.harness.outside-dependency-none",
         "signals.harness.no-reply",
         "signals.harness.empty-reply",
         "signals.harness.not-json",

@@ -13,6 +13,26 @@ const REASON_LIMIT: usize = 1000;
 pub const NOT_CONFIGURED: &str = "judge not configured (unavailable); add conservatively";
 pub const REPLY_INVALID: &str = "judge reply invalid; add conservatively";
 pub const REPLY_MISSING: &str = "judge reply missing; add conservatively";
+pub const GATED: &str = "a harness judge cannot leave out a signal that gates an owner or security step; add conservatively";
+/// Steps that a person answers or that guard security. A harness judge never removes them.
+pub const GATED_STEPS: &[&str] = &[
+    "questions",
+    "plan-approval",
+    "second-opinion",
+    "premortem",
+    "consent",
+];
+
+/// Whether a harness judge may leave this signal out: only when the signal adds no gated step
+/// and no `security` reviewer.
+pub fn harness_may_drop(id: SignalId) -> bool {
+    !crate::steps::added_by(id)
+        .iter()
+        .any(|step| GATED_STEPS.contains(step))
+        && !crate::reviewers::for_signal(id)
+            .iter()
+            .any(|reviewer| reviewer == "security")
+}
 const UNAVAILABLE: &str = "judge unavailable; add conservatively";
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -157,13 +177,23 @@ pub fn checked(undecided: &[Undecided], from: Source, reply: Option<&str>) -> Ve
                 undecided.iter().any(|u| u.id == d.signal) && d.reason.len() <= REASON_LIMIT
             })
         });
-    verdicts(
+    let mut signals = verdicts(
         undecided,
         from,
         parsed.as_ref(),
         REPLY_INVALID,
         "harness judge",
-    )
+    );
+    for u in undecided {
+        if !harness_may_drop(u.id) && !signals.iter().any(|s| s.id == u.id) {
+            signals.push(Signal {
+                id: u.id,
+                from,
+                reason: GATED.into(),
+            });
+        }
+    }
+    signals
 }
 
 pub fn usable(answer: &Value) -> bool {
@@ -387,16 +417,46 @@ mod tests {
                 .collect::<Vec<_>>()})
             .to_string()
         };
-        assert!(checked(&undecided, Source::Request, Some(&verdicts("clear"))).is_empty());
+        let gated = |signals: Vec<Signal>| signals.iter().all(|s| s.reason == GATED);
+        assert!(gated(checked(
+            &undecided,
+            Source::Request,
+            Some(&verdicts("clear"))
+        )));
         let long = verdicts(&"x".repeat(REASON_LIMIT + 1));
         let added = checked(&undecided, Source::Request, Some(&long));
         assert_eq!(added.len(), undecided.len());
         assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
         let padded = format!("{}{}", verdicts("clear"), " ".repeat(HARNESS_REPLY_LIMIT));
-        assert!(checked(&undecided, Source::Request, Some(&padded)).is_empty());
+        assert!(gated(checked(&undecided, Source::Request, Some(&padded))));
         let huge = format!("{}\n{}", verdicts("clear"), "x".repeat(HARNESS_REPLY_LIMIT));
         let added = checked(&undecided, Source::Request, Some(&huge));
         assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
+    }
+
+    #[test]
+    fn a_harness_judge_may_drop_only_signals_without_owner_or_security_steps() {
+        for (id, may) in [
+            (SignalId::BehaviorChange, true),
+            (SignalId::OutsideDependency, true),
+            (SignalId::UnclearRequest, false),
+            (SignalId::SensitiveCode, false),
+            (SignalId::TrustRootChange, false),
+            (SignalId::ExistingWork, false),
+            (SignalId::LintIgnore, false),
+        ] {
+            assert_eq!(harness_may_drop(id), may, "{id:?}");
+        }
+        let undecided = undecided();
+        let none = json!({"verdicts": undecided
+            .iter()
+            .map(|u| json!({"signal": u.id, "verdict": "none", "reason": "clear"}))
+            .collect::<Vec<_>>()})
+        .to_string();
+        let kept = checked(&undecided, Source::Request, Some(&none));
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].id, SignalId::UnclearRequest);
+        assert_eq!(kept[0].reason, GATED);
     }
 
     #[test]

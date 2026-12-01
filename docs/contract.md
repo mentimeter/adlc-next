@@ -587,9 +587,30 @@ Rules for the reply check:
 - A reply that breaks a rule is invalid. An invalid reply adds every signal of the packet.
 - Empty text is a missing reply. It adds every signal of the packet.
 - Only one `none` verdict leaves a signal out. `add`, `unsure`, no verdict or more than one verdict adds it.
+- A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
+  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
+  `security` reviewer. The core adds it even after `none`.
 - Replies for other packet ids are ignored. Without a reply for this packet, the core refuses `judge-dispatch` again.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
+
+Of the signals that a judgment can decide, the harness can leave out these:
+
+| Signal | Harness can leave it out |
+|---|---|
+| `behavior-change` | Yes |
+| `outside-dependency` | Yes |
+| `unclear-request` | No: it adds `questions` and `plan-approval` |
+
+Records:
+
+- `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
+  subagent did. It is absent when no judge answered or no judgment was needed.
+- `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment.
+- A signal that a harness verdict added has a reason that starts `harness judge:`.
+
+The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open. No agent
+writes a packet or a reply file. The reply reaches the core only through `start`.
 
 Other rules:
 
@@ -606,6 +627,7 @@ A signal reason names the cause when no judge answered:
 | A provider or harness reply was invalid | `judge reply invalid; add conservatively` |
 | A harness reply was empty | `judge reply missing; add conservatively` |
 | A packet was too large for the harness | `judge packet too large; add conservatively` |
+| A harness `none` for a gated signal | `a harness judge cannot leave out a signal that gates an owner or security step; add conservatively` |
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 

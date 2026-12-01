@@ -150,3 +150,44 @@ pub(crate) fn for_start(
     };
     Some(HarnessJudge::new(common_dir, replies, Box::new(dispatch)))
 }
+
+/// Deny a tool call that writes to the judge packet folder, also when no run is open. No agent
+/// writes there: replies reach the core through `start`, never through a file.
+pub(crate) fn guard_denial(
+    repo: &crate::git::Repo,
+    tool: &str,
+    args: &Value,
+) -> Option<adlc_paths::decide::Decision> {
+    use adlc_paths::decide::{Decision, StepContext, decide};
+    let common = repo
+        .common_dir
+        .canonicalize()
+        .unwrap_or_else(|_| repo.common_dir.clone());
+    let top = repo.top.canonicalize().unwrap_or_else(|_| repo.top.clone());
+    let parent = common.join("adlc-next");
+    let parent = parent
+        .strip_prefix(&top)
+        .ok()?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let folder = format!("{parent}/judge");
+    let context = StepContext {
+        harness: "opencode".into(),
+        root: repo.top.to_string_lossy().into_owned(),
+        step: "start".into(),
+        may_write: vec!["**".into()],
+        frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
+        harness_owned: vec![],
+    };
+    // The step guard names the protected path it would change. Act only on the judge folder.
+    let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
+        return None;
+    };
+    (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`"))).then(|| {
+        Decision::Deny {
+            reason: "Agents must not write the signal judge's packet folder.".into(),
+            next: "Return the judge's reply as text, and pass it to start in `judgeReplies`."
+                .into(),
+        }
+    })
+}

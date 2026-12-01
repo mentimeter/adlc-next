@@ -95,8 +95,10 @@ fn verdicts(items: &[(&str, &str)]) -> String {
 }
 
 #[test]
-fn a_clear_reply_through_the_harness_leaves_the_signals_out() {
-    if signing_fixture::isolated("a_clear_reply_through_the_harness_leaves_the_signals_out") {
+fn a_clear_reply_through_the_harness_leaves_out_only_ungated_signals() {
+    if signing_fixture::isolated(
+        "a_clear_reply_through_the_harness_leaves_out_only_ungated_signals",
+    ) {
         return;
     }
     let repo = support::scratch_repo("harness-judge-clear");
@@ -115,10 +117,21 @@ fn a_clear_reply_through_the_harness_leaves_the_signals_out() {
         json!({"judgeReplies": {id: reply}}),
     );
     assert_eq!(started["ok"], true, "{started}");
-    assert_eq!(started["step"], "minimal", "{started}");
-    let signals = signals(&repo, started["run"].as_str().unwrap());
-    assert_eq!(reason(&signals, "unclear-request"), None, "{signals}");
+    let run = started["run"].as_str().unwrap();
+    let signals = signals(&repo, run);
     assert_eq!(reason(&signals, "behavior-change"), None, "{signals}");
+    // `unclear-request` gates `questions` and `plan-approval`, so an agent's `none` cannot remove it.
+    let unclear = reason(&signals, "unclear-request").expect("unclear-request stays");
+    assert!(unclear.contains("cannot leave out"), "{unclear}");
+    assert_eq!(signals["startJudge"], "harness", "{signals}");
+    let log =
+        std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"))).unwrap();
+    assert!(
+        log.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|event| event["event"] == "judge" && event["source"] == "harness"),
+        "{log}"
+    );
     assert!(stub.requests().is_empty());
 }
 
@@ -205,7 +218,7 @@ fn a_harness_reply_never_removes_a_signal_that_the_rules_added() {
     assert_eq!(started["ok"], true, "{started}");
     let signals = signals(&repo, started["run"].as_str().unwrap());
     assert!(reason(&signals, "trust-root-change").is_some(), "{signals}");
-    assert_eq!(reason(&signals, "unclear-request"), None, "{signals}");
+    assert_eq!(reason(&signals, "behavior-change"), None, "{signals}");
 }
 
 #[test]
@@ -257,4 +270,5 @@ fn without_the_capability_the_reason_names_a_missing_judge() {
     let signals = signals(&repo, started["run"].as_str().unwrap());
     let unclear = reason(&signals, "unclear-request").unwrap();
     assert!(unclear.contains("judge not configured"), "{unclear}");
+    assert!(signals.get("startJudge").is_none(), "{signals}");
 }

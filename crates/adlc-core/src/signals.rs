@@ -29,6 +29,9 @@ pub struct RunSignals {
     pub signals: SignalSet,
     #[serde(flatten)]
     pub derived: RunSteps,
+    /// Who answered the start judgment: `model` (a provider) or `harness` (an agent the run controls).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_judge: Option<String>,
 }
 fn failure(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -1084,7 +1087,14 @@ fn judge_with(
             judged.signals
         }
         None => match harness {
-            Some(harness) => harness.judge(&outcome.undecided, from, request, diff)?,
+            Some(harness) => {
+                let judged = harness.judge(&outcome.undecided, from, request, diff)?;
+                if !outcome.undecided.is_empty() {
+                    let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment was answered by a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
+                    state::append_log(dir, &event).map_err(failure)?;
+                }
+                judged
+            }
             None => adlc_signals::judge::decide(
                 &outcome.undecided,
                 from,
@@ -1293,6 +1303,13 @@ pub(crate) fn start(
     };
     // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
     let harness = harness.filter(|_| route.is_none());
+    let start_judge = (judge_request || judge_diff)
+        .then(|| match (&route, harness) {
+            (Some(_), _) => Some("model".to_string()),
+            (None, Some(_)) => Some("harness".to_string()),
+            (None, None) => None,
+        })
+        .flatten();
     if let Some((diff, outcome)) = branch {
         signals.merge(judge_with(
             &dir,
@@ -1331,6 +1348,7 @@ pub(crate) fn start(
         start_head,
         signals,
         derived,
+        start_judge,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
