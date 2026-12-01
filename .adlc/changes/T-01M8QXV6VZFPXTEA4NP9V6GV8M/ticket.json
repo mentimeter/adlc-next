@@ -1,0 +1,55 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01M8QXV6VZFPXTEA4NP9V6GV8M",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Fix #160. Done when the issue's done-when list holds."
+  },
+  "scope": [
+    "crates/adlc-signals/src/diff.rs",
+    "crates/adlc-signals/tests/git_diff.rs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge unavailable or malformed reply; add conservatively"
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "judge unavailable or malformed reply; add conservatively"
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "judge unavailable or malformed reply; add conservatively"
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Report a gitlink replaced by a symlink as a type change"
+}
