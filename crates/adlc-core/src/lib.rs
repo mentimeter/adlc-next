@@ -35,6 +35,7 @@ mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;
 pub mod planning;
+pub mod premortem_step;
 mod publication;
 pub mod pull_request_step;
 pub mod refreeze;

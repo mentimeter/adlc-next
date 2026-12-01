@@ -564,12 +564,12 @@ The starting list of signals:
 
 | Id | Adds |
 |---|---|
-| `behavior-change` | `test-first`, `mutation`, reviewers `correctness` and `tests` |
+| `behavior-change` | `premortem`, `test-first`, `mutation`, reviewers `correctness` and `tests` |
 | `ui-change` | Not built yet. `design-loop`, `visual-check`, the accessibility rule pack |
-| `sensitive-code` | Reviewer `security`, `plan-approval`, `second-opinion`. Not built yet: `premortem` |
+| `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `review` with reviewer `spec-diff`. Not built yet: `split-offer` and `premortem` join once built |
+| `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
 | `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
@@ -661,8 +661,8 @@ Rules for the reply check:
 - Empty text is a missing reply. It adds every signal of the packet.
 - Only one `none` verdict leaves a signal out. `add`, `unsure`, no verdict or more than one verdict adds it.
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
-  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
-  `security` reviewer. The core adds it even after `none`.
+  security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
+  reviewer. The core adds it even after `none`.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -969,7 +969,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
-| `premortem` | Lists the causes of a possible failure (capped) | Each accepted cause has a failing test planned | Not built yet. By signal |
+| `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
@@ -983,6 +983,25 @@ gets a `not-run` statement with its reason, and the run asks a person.
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+
+#### `premortem`
+
+`premortem` is one cheap spec check. It runs after the plan is approved and before the first test.
+
+- **Packet.** The packet holds the request, the approved `spec.md` (cut at 48 KiB, with a flag) and the run's
+  signals, as JSON data. The response schema allows at most 3 items.
+- **Items.** Each item has only `kind` (`ambiguity` or `failure-cause`) and `text` (1 to 500 characters). The role
+  orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
+- **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
+  packet-only roles (§7.4).
+- **Without a key, or after a failed call or an unusable reply.** The core writes the packet and names a fresh-context
+  harness subagent. The subagent reads only the packet and writes `.adlc/changes/<run>/premortem.json`. The agent
+  commits that file and calls `done`. An invalid file refuses and names the new dispatch.
+- **Owner.** The step never asks the owner. A missing key never stops a run.
+- **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
+  names that file. The builder covers each item with the failing test, or says in its commit message why an item
+  needs none.
+- **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
 
 #### The core's checks and the agent's own runs
 
@@ -5070,6 +5089,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
+| `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
@@ -5231,6 +5251,21 @@ Records and limits:
 - If the core cannot save spend, it stops without another paid call.
 - Gateway model discovery has a ten-second limit. The core caches its result, including a failure, per process and
   gateway base URL.
+
+#### Spend lines
+
+The core appends one line to `spend.jsonl` in the run folder for each billed model call. A line has `step`, `role`,
+`model`, `family`, `tokens_in`, `tokens_out` and `cost_usd`.
+
+A judgment check adds two fields to each of its lines, and no others:
+
+| Field | Value |
+|---|---|
+| `check` | The check's id, such as `premortem` |
+| `items` | How many items the reply raised, or `null` when the reply is unusable |
+
+A spend line never holds the text of an item. The vectors in
+[`spend-line.jsonl`](../conformance/vectors/run-state/spend-line.jsonl) pin the fields.
 
 ### 7.5 Eval mode
 
@@ -7214,8 +7249,8 @@ certificate.
 The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json` or
-  `second-opinion-verdicts.json`.
+- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
+  `second-opinion-verdicts.json` or `premortem.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -9311,7 +9346,8 @@ A file that parses with an invalid `signing` section is refused.
 
 #### Models
 
-The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion` and `judge`.
+The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem` and
+`judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.

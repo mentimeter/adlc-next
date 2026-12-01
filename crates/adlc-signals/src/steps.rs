@@ -135,7 +135,7 @@ pub struct RunSteps {
 }
 pub fn added_by(id: SignalId) -> &'static [&'static str] {
     match id {
-        SignalId::BehaviorChange => &["test-first", "mutation", "review"],
+        SignalId::BehaviorChange => &["premortem", "test-first", "mutation", "review"],
         SignalId::SensitiveCode => &["premortem", "plan-approval", "review", "second-opinion"],
         SignalId::TrustRootChange => &["plan-approval", "second-opinion"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
@@ -144,8 +144,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::OutsideDependency => &[],
         // `advisory-check` joins once it is built (#183).
         SignalId::DependencyChange => &["build"],
-        // Adds the `spec-diff` reviewer; `split-offer` and `premortem` join once they are built.
-        SignalId::WideChange => &["review"],
+        // Adds the `spec-diff` reviewer; `split-offer` joins once it is built.
+        SignalId::WideChange => &["premortem", "review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
         SignalId::LintIgnore => &["review"],
     }

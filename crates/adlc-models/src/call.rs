@@ -240,6 +240,7 @@ pub fn call_judge_with(
             schema,
             spend,
             Some(deadline),
+            None,
         ),
         model: public_model(provider, &fallback.model),
         source: JudgeSource::Fallback,
@@ -313,6 +314,7 @@ fn call_judge_once_with(
             schema,
             spend,
             deadline,
+            None,
         ),
         model: public_model(provider, &resolution.model),
         source,
@@ -573,6 +575,36 @@ pub fn call_with_fallback(
     resolution: &Resolution,
     call: FallbackCall<'_>,
 ) -> FallbackAnswer {
+    fallback_call(provider, cfg, resolution, call, None)
+}
+
+/// A judgment check: its id and how many items a usable answer raised. Its spend lines
+/// carry both, and never the item text.
+pub struct SpendCheck<'a> {
+    pub id: &'a str,
+    /// The item count of an answer, or `None` when the answer is unusable.
+    pub items: &'a dyn Fn(&Value) -> Option<u64>,
+}
+
+/// Call a judgment check with the fallback rules of [`call_with_fallback`]. Each spend line
+/// adds the check's id and the item count of its reply.
+pub fn call_check_with_fallback(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    call: FallbackCall<'_>,
+    check: &SpendCheck<'_>,
+) -> FallbackAnswer {
+    fallback_call(provider, cfg, resolution, call, Some(check))
+}
+
+fn fallback_call(
+    provider: &dyn Provider,
+    cfg: &crate::ModelsConfig,
+    resolution: &Resolution,
+    call: FallbackCall<'_>,
+    check: Option<&SpendCheck<'_>>,
+) -> FallbackAnswer {
     let deadline = match (call.deadline, provider.deadline()) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
@@ -607,6 +639,7 @@ pub fn call_with_fallback(
         call.schema.clone(),
         call.spend,
         deadline,
+        check,
     );
     // Without a step budget, or for the judge, at most one fallback call follows.
     let walks = deadline.is_some() && !matches!(resolution.role, crate::Role::Judge);
@@ -638,6 +671,7 @@ pub fn call_with_fallback(
             call.schema.clone(),
             call.spend,
             deadline,
+            check,
         );
         selected = next;
     }
@@ -781,7 +815,9 @@ pub fn call_role(
     schema: Value,
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
-    call_role_with_deadline(provider, resolution, step, packet, schema, spend, None)
+    call_role_with_deadline(
+        provider, resolution, step, packet, schema, spend, None, None,
+    )
 }
 
 fn call_role_with_deadline(
@@ -792,6 +828,7 @@ fn call_role_with_deadline(
     schema: Value,
     spend: Option<&Path>,
     deadline: Option<std::time::Instant>,
+    check: Option<&SpendCheck<'_>>,
 ) -> Result<ModelReply, ProviderError> {
     if resolution.role.reads_repo() {
         return Err(ProviderError::HarnessRole);
@@ -827,6 +864,15 @@ fn call_role_with_deadline(
             } else {
                 resolution.model.as_str()
             },
+            check.map(|check| {
+                (
+                    check.id,
+                    result
+                        .as_ref()
+                        .ok()
+                        .and_then(|reply| (check.items)(&reply.answer)),
+                )
+            }),
         )
     {
         return Err(ProviderError::Spend {

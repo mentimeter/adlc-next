@@ -26,6 +26,8 @@ pub enum Ty {
     OneOf(&'static [&'static str]),
     /// Only `null`.
     Null,
+    /// A whole number, zero or more, or `null`.
+    CountOrNull,
 }
 
 /// One field of an object.
@@ -298,6 +300,30 @@ pub const SPECS: &[Spec] = &[
                 None if !missing => Ok(()),
                 _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
             }
+        },
+    },
+    Spec {
+        file: "run-state/spend-line.jsonl",
+        id_prefix: "spend-line.",
+        fields: &[
+            // The role that answers: `premortem` is a judgment check, `judge` is not.
+            req("role", Ty::OneOf(&["judge", "premortem"])),
+            // The model's answer.
+            req("answer", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Every key of the spend line, in any order.
+                    req("keys", Ty::StrList),
+                    opt("check", Ty::NonEmptyStr),
+                    // A count, or null for an unusable answer.
+                    opt("items", Ty::CountOrNull),
+                ],
+                "expect",
+            )
         },
     },
     Spec {
@@ -1388,6 +1414,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
         Ty::NonEmptyStr => value.as_str().is_some_and(|s| !s.is_empty()),
         Ty::Bool => value.is_boolean(),
         Ty::Count => value.as_u64().is_some(),
+        Ty::CountOrNull => value.is_null() || value.as_u64().is_some(),
         Ty::Obj => value.is_object(),
         Ty::List => value.is_array(),
         Ty::LintText => {
