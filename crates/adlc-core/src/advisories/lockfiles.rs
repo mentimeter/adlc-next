@@ -133,17 +133,24 @@ fn npm(text: &str) -> Result<Vec<Package>, String> {
     let mut out = vec![];
     if let Some(packages) = value["packages"].as_object() {
         for (path, entry) in packages {
-            let Some((_, tail)) = path.rsplit_once("node_modules/") else {
-                continue;
-            };
-            if entry["link"].as_bool() == Some(true) {
+            // An installed registry package records where it came from. The root,
+            // workspace folders and links do not, so their private names never leave.
+            let installed = entry["resolved"].is_string() || entry["integrity"].is_string();
+            if path.is_empty() || !installed || entry["link"].as_bool() == Some(true) {
                 continue;
             }
-            let name = entry["name"].as_str().unwrap_or(tail);
+            // The key is a folder path; the package name is its last one or two parts.
+            let mut parts = path.rsplit('/');
+            let last = parts.next().unwrap_or_default();
+            let tail = match parts.next() {
+                Some(scope) if scope.starts_with('@') => format!("{scope}/{last}"),
+                _ => last.to_string(),
+            };
+            let name = entry["name"].as_str().map_or(tail, String::from);
             if let Some(version) = entry["version"].as_str() {
                 out.push(Package {
                     ecosystem: Ecosystem::Npm,
-                    name: name.into(),
+                    name,
                     version: version.into(),
                 });
             }
@@ -278,7 +285,8 @@ mod tests {
 
     #[test]
     fn npm_reads_packages_and_old_dependencies() {
-        let v3 = r#"{"lockfileVersion":3,"packages":{"":{"name":"web","version":"1.0.0"},"node_modules/a":{"version":"1.0.0"},"node_modules/a/node_modules/@s/b":{"version":"2.0.0"},"node_modules/c":{"link":true,"resolved":"packages/c"},"node_modules/alias":{"name":"real","version":"3.0.0"},"node_modules/d":{"version":"file:../d"}}}"#;
+        // Test data lives outside src, so the core's sources stay free of package-manager paths.
+        let v3 = include_str!("../../tests/data/advisories/package-lock-v3.json");
         assert_eq!(
             pins(Kind::Npm, v3),
             ["npm:@s/b@2.0.0", "npm:a@1.0.0", "npm:real@3.0.0"]

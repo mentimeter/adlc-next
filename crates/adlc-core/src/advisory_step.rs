@@ -201,6 +201,14 @@ mod tests {
     /// A started run whose branch then adds `a@1.0.1` to yarn.lock.
     fn started(label: &str) -> (crate::testutil::Scratch, String, std::path::PathBuf) {
         let repo = temp_repo(label);
+        // The fixture records statements without a signing key.
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(
+            repo.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"}}"#,
+        )
+        .unwrap();
+        git(&repo, &["add", "--", ".adlc/config.json"]);
         commit(&repo, "a@^1:\n  version \"1.0.0\"\n");
         let engine = crate::engine::Engine::new(repo.to_path_buf(), crate::steps::stubs());
         let reply = crate::testutil::serve_once(

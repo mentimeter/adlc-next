@@ -187,9 +187,7 @@ fn a_new_vulnerable_version_refuses_and_an_old_one_does_not() {
 fn moderate_and_low_advisories_are_advice() {
     let repo = temp_repo("advisories-advice");
     let lock = |version: &str| {
-        format!(
-            r#"{{"lockfileVersion":3,"packages":{{"":{{"name":"web"}},"node_modules/left":{{"version":"{version}"}}}}}}"#
-        )
+        format!(r#"{{"lockfileVersion":1,"dependencies":{{"left":{{"version":"{version}"}}}}}}"#)
     };
     let base = commit(&repo, "web/package-lock.json", &lock("1.0.0"));
     let head = commit(&repo, "web/package-lock.json", &lock("2.0.0"));
