@@ -324,6 +324,144 @@ exec /bin/cat "$GH_RESPONSE"
     }
 
     #[test]
+    fn failed_lookup_names_the_skipped_file_in_issue_md_and_the_start_reply() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fx = Fixture::new(None, false);
+        let gh = fx._bin.0.join("gh");
+        // Any user can write the file, so the lookup must skip it on every platform.
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o777)).unwrap();
+        let reply = fx.ask("start", "Do example/widgets#17.");
+        assert_eq!(reply["step"], "plan", "{reply}");
+        let run = reply["run"].as_str().unwrap();
+        let text = fs::read_to_string(
+            fx.repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(run)
+                .join("issue.md"),
+        )
+        .unwrap();
+        let notice = reply["notice"].as_str().unwrap_or_default();
+        let shown = gh.display().to_string();
+        for message in [text.as_str(), notice] {
+            assert!(message.contains("Skipped untrusted gh"), "{message}");
+            assert!(message.contains(&shown), "{message}");
+            assert!(message.contains("ADLC_NEXT_GH"), "{message}");
+            assert!(!message.contains("not installed"), "{message}");
+        }
+        assert!(notice.contains("example/widgets#17"), "{notice}");
+        let brief = reply["dispatch"]["brief"].as_str().unwrap();
+        assert!(
+            brief.contains("If unread, never fetch the issue."),
+            "{brief}"
+        );
+        assert!(!fx.calls.exists());
+    }
+
+    fn answer(fx: &mut Fixture, text: &str) -> Value {
+        fx.serve
+            .ask(
+                &json!({"id":"answer","session":"named-issue","op":"answer","question":"named-issue","text":text})
+                    .to_string(),
+                Duration::from_secs(30),
+            )
+            .unwrap()
+    }
+
+    fn asks_about_the_issue(reply: &Value) -> bool {
+        reply["questions"]
+            .as_array()
+            .is_some_and(|questions| questions.iter().any(|q| q["id"] == "named-issue"))
+    }
+
+    fn planner(reply: &Value) -> bool {
+        reply["dispatch"]["role"] == "planner"
+    }
+
+    #[test]
+    fn a_bare_issue_request_asks_the_owner_after_a_failed_read_and_retries() {
+        for request in ["example/widgets#17", URL] {
+            let mut fx = Fixture::new(None, false);
+            let gh = fx._bin.0.join("gh");
+            let hidden = fx._bin.0.join("gh-hidden");
+            fs::rename(&gh, &hidden).unwrap();
+            let reply = fx.ask("start", request);
+            assert_eq!(reply["step"], "plan", "{reply}");
+            assert!(asks_about_the_issue(&reply), "{reply}");
+            assert!(!planner(&reply), "{reply}");
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Do not fetch the issue yourself"),
+                "{reply}"
+            );
+
+            // A failed retry asks again and still dispatches no planner.
+            let reply = answer(&mut fx, "retry");
+            assert!(asks_about_the_issue(&reply), "{reply}");
+            assert!(!planner(&reply), "{reply}");
+
+            fs::rename(&hidden, &gh).unwrap();
+            let reply = answer(&mut fx, "retry");
+            assert!(!asks_about_the_issue(&reply), "{reply}");
+            assert!(planner(&reply), "{reply}");
+            let run = reply["run"].as_str().unwrap();
+            let text = fs::read_to_string(
+                fx.repo
+                    .0
+                    .join(".git/adlc-next/runs")
+                    .join(run)
+                    .join("issue.md"),
+            )
+            .unwrap();
+            assert!(
+                text.contains(URL) && !text.contains("could not be read"),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_issue_request_takes_the_owners_description_or_stops() {
+        let mut fx = Fixture::new(None, true);
+        let reply = fx.ask("start", "example/widgets#17");
+        assert!(asks_about_the_issue(&reply), "{reply}");
+        assert!(!planner(&reply), "{reply}");
+        let reply = answer(&mut fx, "   ");
+        assert_eq!(reply["refusal"]["code"], "not-an-answer", "{reply}");
+        let reply = answer(&mut fx, "Limit widget names to 40 characters.");
+        assert!(!asks_about_the_issue(&reply), "{reply}");
+        assert!(planner(&reply), "{reply}");
+        let run = reply["run"].as_str().unwrap();
+        let request = fs::read_to_string(
+            fx.repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(run)
+                .join("request.txt"),
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            "example/widgets#17\n\nLimit widget names to 40 characters."
+        );
+
+        let mut fx = Fixture::new(None, true);
+        let reply = fx.ask("start", "example/widgets#17");
+        assert!(asks_about_the_issue(&reply), "{reply}");
+        let reply = answer(&mut fx, "stop");
+        assert!(!planner(&reply), "{reply}");
+        assert!(
+            reply["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("The owner stopped this run"),
+            "{reply}"
+        );
+    }
+
+    #[test]
     fn no_issue_ref_leaves_the_brief_and_gh_alone() {
         let request = "Use heading#17, #17foo, #0, and #18446744073709551616.";
         let mut no_origin = Fixture::new(None, false);
@@ -897,6 +1035,189 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
             "{label}: {instruction}"
         );
     }
+}
+
+fn page_model(label: &str, capabilities: Value, questions: Value) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":capabilities}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, questions);
+    (model, run)
+}
+
+fn page_ui(reply: &Value) -> String {
+    reply["questionPage"]["parameters"]["ui"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no questionPage: {reply}"))
+        .to_owned()
+}
+
+#[test]
+fn questions_come_as_the_core_page_when_the_adapter_has_one() {
+    let (mut model, run) = page_model(
+        "questions-page",
+        json!({"questions":true,"approvalPage":true}),
+        two_formats(),
+    );
+    let reply = model.one(Call::send("next"));
+    let page = &reply["questionPage"];
+    assert_eq!(page["action"], "render.page", "{reply}");
+    assert_eq!(page["parameters"]["title"], "Planner questions");
+    assert_eq!(page["parameters"]["awaitAnswer"], true);
+    let ui = page_ui(&reply);
+    assert!(ui.starts_with("root = Stack([q1, q2, send])\n"), "{ui}");
+    // One field per open question, in packet order, named by the question id.
+    let first = ui
+        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Keeps rows portable."}, {label: "TSV", description: "Option 2"}]"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    let second = ui
+        .find(r#"Choice("D2", [{label: "Add a header row", description: "Option 1, recommended: Names each column."}, {label: "No header row", description: "Option 2"}]"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    assert!(first < second, "{ui}");
+    assert!(
+        ui.contains(r#"Recommended: CSV\n\nWhy: Keeps rows portable."#),
+        "{ui}"
+    );
+    assert!(!ui.contains("Approve"), "{ui}");
+    // The form stays as the fallback, and chat is not offered as an equal choice.
+    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPage first."),
+        "{instruction}"
+    );
+    assert!(!instruction.contains("or ask in chat"), "{instruction}");
+    assert!(
+        instruction.contains("Ask in chat only if the owner dismisses the form or replies in chat"),
+        "{instruction}"
+    );
+    assert!(instruction.contains("page note in reply"), "{instruction}");
+    assert!(reply.get("approvalPage").is_none(), "{reply}");
+
+    // The guard allows the exact page during questions.
+    let decision = model.one(Call::send_with(
+        "tool-before",
+        json!({"tool":"openchamber_render","args":page}),
+    ));
+    assert_eq!(decision["decision"], "allow", "{decision}");
+
+    // The adapter gives every completed page to approve --chat. A question page
+    // neither signs the plan nor confirms an action.
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let data = json!({"button":"Send answers","values":{"D1":["TSV"],"D2":["Add a header row"]},"note":"TSV, because the sheet tool wants tabs"});
+    for request in [
+        json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data}),
+        json!({"session":"s-1","tool":"openchamber_render","input":page,
+            "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,
+                "answer":{"answered":true,"data":data}}}}),
+    ] {
+        let chat = adlc_core::approve::chat(&repo, &request);
+        assert_eq!(chat, json!({"ok":true,"text":null}), "{request}");
+    }
+    // The agent submits each page value with answer; the note is the owner's words.
+    let reply_words = "TSV, because the sheet tool wants tabs";
+    let result = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV","reply":reply_words}),
+    ));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][0]["reply"], reply_words);
+    assert!(
+        !state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/approvals"))
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+    );
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply.get("questionPage").is_none(), "{reply}");
+}
+
+#[test]
+fn a_free_text_question_gets_an_input_field_on_the_page() {
+    let (mut model, _) = page_model(
+        "questions-page-input",
+        json!({"approvalPage":true}),
+        json!([
+            {"id":"D1","text":"Which file name?","options":[],"recommended":"rows.csv","reason":"Matches the export."}
+        ]),
+    );
+    let reply = model.one(Call::send("next"));
+    let ui = page_ui(&reply);
+    assert!(
+        ui.contains(r#"Input("D1", "Your answer", "rows.csv", true)"#),
+        "{ui}"
+    );
+    assert!(!ui.contains("Choice("), "{ui}");
+    // Without the `questions` capability, the page is the only surface.
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPage."),
+        "{instruction}"
+    );
+}
+
+#[test]
+fn questions_have_no_page_without_the_capability_or_with_away_on() {
+    for (label, capabilities, away) in [
+        ("questions-page-none", json!({"questions":true}), None),
+        (
+            "questions-page-away",
+            json!({"questions":true,"approvalPage":true}),
+            Some("5m"),
+        ),
+    ] {
+        let (mut model, _) = form_model(label, capabilities, away);
+        let reply = model.one(Call::send("next"));
+        assert!(reply.get("questionPage").is_none(), "{label}: {reply}");
+        if away.is_none() {
+            assert_eq!(
+                reply["questionPrompt"]["tool"], "question",
+                "{label}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_that_the_guard_refuses_falls_back_to_the_form() {
+    let mut questions = two_formats();
+    questions[0]["text"] = json!("Then run adlc-next approve in a terminal?");
+    let (mut model, _) = page_model(
+        "questions-page-refused",
+        json!({"questions":true,"approvalPage":true}),
+        questions,
+    );
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert!(reply.get("questionPage").is_none(), "{reply}");
+    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPrompt."),
+        "{instruction}"
+    );
 }
 
 #[test]
@@ -1730,7 +2051,9 @@ fn plan_refuses_a_check_that_repeats_a_scoped_test_command() {
     );
     let next = reply["refusal"]["next"].as_str().unwrap();
     assert!(
-        next.contains("Check 1") && next.contains("one test by name"),
+        next.contains("Check 1")
+            && next.contains("add a word that narrows")
+            && next.contains("one test by name"),
         "{reply}"
     );
 }

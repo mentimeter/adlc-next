@@ -932,7 +932,15 @@ impl Engine {
             {
                 self.packet(&st, &repo)
             }
-            "answer" => self.answer(&mut st, &repo, obj),
+            "answer" => {
+                if obj.get("question").and_then(Value::as_str) == Some(crate::named_issue::QUESTION)
+                {
+                    announce(ReplyBudget::Work(
+                        crate::named_issue::TIMEOUT + Duration::from_secs(10),
+                    ));
+                }
+                self.answer(&mut st, &repo, obj)
+            }
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),
         };
@@ -999,23 +1007,17 @@ impl Engine {
             .filter(|notice| Some(*notice) != previous_eval_notice.as_deref())
             .map(str::to_owned);
         let mut reply = match result {
-            Ok(_) if settled => {
-                if op == "status" {
-                    self.status(&st, &repo)
-                } else {
-                    self.packet(&st, &repo)
-                        .unwrap_or_else(|refusal| refusal.to_json())
-                }
-            }
+            result if settled => crate::eval::settled_reply(
+                op,
+                result,
+                original_notice,
+                &st,
+                || self.status(&st, &repo),
+                || self.packet(&st, &repo),
+            ),
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };
-        if settled {
-            if let Some(notice) = original_notice {
-                reply["notice"] = json!(notice);
-            }
-            crate::eval::update_reply(&mut reply, &st);
-        }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
@@ -1814,10 +1816,15 @@ impl Engine {
             }
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;
+            let mut issue_notice = None;
             if !st.eval
                 && let Some(reference) = crate::named_issue::first(&st.request)
             {
-                let (issue, markdown) = reference.capture(repo, || {
+                let crate::named_issue::Capture {
+                    issue,
+                    markdown,
+                    failure,
+                } = reference.capture(repo, || {
                     issue_budget = true;
                     if phased {
                         announce(ReplyBudget::Staged(
@@ -1839,6 +1846,18 @@ impl Engine {
                 }
                 let path = dir.join("issue.md");
                 std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+                if let Some(reason) = failure {
+                    if crate::named_issue::alone(&st.request) {
+                        st.questions
+                            .push(crate::named_issue::question(&issue.reference, &reason));
+                        st.waiting_for = WaitingFor::Owner;
+                    } else {
+                        issue_notice = Some(format!(
+                            "The core could not read issue {}: {reason}. The planner uses the request alone.",
+                            issue.reference
+                        ));
+                    }
+                }
                 st.named_issue = Some(issue);
             }
             crate::signals::start(
@@ -1882,6 +1901,12 @@ impl Engine {
                 }
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            if let Some(notice) = issue_notice {
+                let combined = reply["notice"]
+                    .as_str()
+                    .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+                reply["notice"] = json!(combined);
+            }
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
@@ -3066,6 +3091,13 @@ impl Engine {
                 reply: None,
             });
         }
+        if question.id == crate::named_issue::QUESTION {
+            crate::named_issue::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.to_string(),
+                reply: None,
+            });
+        }
         crate::answer_choice::resolve(question, text)
     }
 
@@ -3142,7 +3174,16 @@ impl Engine {
                 _ => {}
             }
         }
-        if (id.starts_with("not-run-") || id == "pull-request-merged") && choice == "stop" {
+        let issue_retry = if id == crate::named_issue::QUESTION && choice != "stop" {
+            self.answer_named_issue(st, repo, text, choice == "retry")?
+        } else {
+            None
+        };
+        if (id.starts_with("not-run-")
+            || id == "pull-request-merged"
+            || id == crate::named_issue::QUESTION)
+            && choice == "stop"
+        {
             st.status = RunStatus::Stopped;
         }
         if st.status == RunStatus::Stopped {
@@ -3150,6 +3191,10 @@ impl Engine {
                 json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
             );
             st.questions.clear();
+        }
+        if let Some(question) = issue_retry {
+            st.questions.push(question);
+            st.waiting_for = WaitingFor::Owner;
         }
         if st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = WaitingFor::Agent;
@@ -3171,6 +3216,37 @@ impl Engine {
         }
         self.probe(st, repo);
         self.packet(st, repo)
+    }
+
+    /// Retry the issue read, or add the owner's description to the request.
+    /// Returns the question to ask again when a retry fails.
+    fn answer_named_issue(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        text: &str,
+        retry: bool,
+    ) -> Result<Option<Question>, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if !retry {
+            st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
+            let path = dir.join("request.txt");
+            std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            return Ok(None);
+        }
+        let Some(reference) = crate::named_issue::first(&st.request) else {
+            return Ok(None);
+        };
+        let crate::named_issue::Capture {
+            issue,
+            markdown,
+            failure,
+        } = reference.capture(repo, || {});
+        let path = dir.join("issue.md");
+        std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
+        let again = failure.map(|reason| crate::named_issue::question(&issue.reference, &reason));
+        st.named_issue = Some(issue);
+        Ok(again)
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.
@@ -3504,15 +3580,27 @@ impl Engine {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
+        let question_page = (step == "questions")
+            .then(|| question_page(st, repo))
+            .flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
-            const SURFACE: &str = "Use any available ask tool or form, or ask in chat. Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
-            instruction = if question_prompt.is_some() {
-                format!(
-                    "{SURFACE} To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat and end your turn. {REPLY}"
-                )
-            } else {
-                format!("{SURFACE} {REPLY}")
+            const SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
+            const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
+            const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
+            const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
+            const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
+            instruction = match (question_page.is_some(), question_prompt.is_some()) {
+                (true, true) => format!(
+                    "Ask the owner through questionPage first. Only if that tool is not available, use questionPrompt; only if neither is, use any available ask tool or form. {PAGE} {FORM} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (true, false) => format!(
+                    "Ask the owner through questionPage. Only if that tool is not available, use any available ask tool or form. {PAGE} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (false, true) => format!(
+                    "Ask the owner through questionPrompt. Only if that tool is not available, use any available ask tool or form. {FORM} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
         }
         let test_command_question = crate::test_command::pending(st);
@@ -3544,9 +3632,16 @@ impl Engine {
         if step == "base-proof" && existing_request {
             instruction.push_str(" If the request asks for more than the commits do, add tests for that extra work now; they must fail on the base. The selected test command must also fail at HEAD when tests changed after the run's recorded head, until build writes the extra code.");
         }
+        let issue_question = st
+            .questions
+            .iter()
+            .any(|q| q.id == crate::named_issue::QUESTION);
+        if issue_question {
+            instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
+        }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question)
+            .filter(|_| !pending_existing_read && !test_command_question && !issue_question)
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -3560,6 +3655,7 @@ impl Engine {
                 dispatch
             })
         } else if !test_command_question
+            && !issue_question
             && matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work
         {
@@ -3859,6 +3955,9 @@ impl Engine {
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
+        if let Some(page) = question_page {
+            packet["questionPage"] = page;
+        }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
         }
@@ -3883,51 +3982,62 @@ impl Engine {
     }
 }
 
-/// The harness form for open planner questions, for an adapter that reports
-/// `questions` (contract 7.2). It never holds an approval or a handover, and
-/// it never uses the approval header, so `approve --chat` ignores its answers.
-fn question_prompt(st: &RunState) -> Option<Value> {
-    if st.eval || st.questions.is_empty() || st.capabilities.get("questions") != Some(&true) {
-        return None;
+/// Whether open planner questions may go to a harness surface that the adapter
+/// reported as `capability` (contract 7.2). Approval and handover questions never
+/// do. A surface keeps the turn open, so the away wake could not fire; with away
+/// answers on, or with unreadable settings, the questions stay in chat.
+fn question_surface(st: &RunState, capability: &str) -> bool {
+    if st.eval || st.questions.is_empty() || st.capabilities.get(capability) != Some(&true) {
+        return false;
     }
     if st
         .questions
         .iter()
         .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
     {
-        return None;
+        return false;
     }
-    // A form keeps the turn open, so the away wake could not fire; chat ends the turn.
-    // Unreadable settings also fall back to chat.
-    if crate::settings::Settings::load().ok()?.owner_away != "off" {
+    crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+}
+
+/// The option labels of one planner question and their descriptions, in packet
+/// order. A free-text question offers its recommendation as the one option.
+fn question_options(q: &Question) -> Vec<Value> {
+    let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
+    if options.is_empty()
+        && let Some(recommended) = q.recommended.as_deref()
+    {
+        options.push(recommended);
+    }
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let description = if Some(*label) == q.recommended.as_deref() {
+                match q.reason.as_deref() {
+                    Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
+                    None => format!("Option {}, recommended", i + 1),
+                }
+            } else {
+                format!("Option {}", i + 1)
+            };
+            json!({"label": label, "description": description})
+        })
+        .collect()
+}
+
+/// The harness form for open planner questions, for an adapter that reports
+/// `questions` (contract 7.2). It never holds an approval or a handover, and
+/// it never uses the approval header, so `approve --chat` ignores its answers.
+fn question_prompt(st: &RunState) -> Option<Value> {
+    if !question_surface(st, "questions") {
         return None;
     }
     let questions: Vec<Value> = st
         .questions
         .iter()
         .map(|q| {
-            let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
-            if options.is_empty()
-                && let Some(recommended) = q.recommended.as_deref()
-            {
-                options.push(recommended);
-            }
-            let options: Vec<Value> = options
-                .iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let description = if Some(*label) == q.recommended.as_deref() {
-                        match q.reason.as_deref() {
-                            Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
-                            None => format!("Option {}, recommended", i + 1),
-                        }
-                    } else {
-                        format!("Option {}", i + 1)
-                    };
-                    json!({"label": label, "description": description})
-                })
-                .collect();
-            json!({"question": q.text, "header": q.id, "options": options, "multiple": false})
+            json!({"question": q.text, "header": q.id, "options": question_options(q), "multiple": false})
         })
         .collect();
     debug_assert!(
@@ -3936,6 +4046,80 @@ fn question_prompt(st: &RunState) -> Option<Value> {
             .all(|q| q["header"] != crate::approve::PROMPT_HEADER)
     );
     Some(json!({"tool": "question", "args": {"questions": questions}}))
+}
+
+/// The title of the core's page for planner questions.
+pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
+
+/// The core's own page for open planner questions, for an adapter that reports
+/// `approvalPage` (contract 7.2). One field per question, named by its id: a
+/// `Choice` for a question with options, an `Input` for a free-text one. The
+/// page never signs a plan or confirms an action. A page that the guard would
+/// refuse is left out, so the packet falls back to `questionPrompt`.
+fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
+    if !question_surface(st, "approvalPage") {
+        return None;
+    }
+    let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
+    let mut names = Vec::new();
+    let mut lines = Vec::new();
+    for (i, q) in st.questions.iter().enumerate() {
+        let name = format!("q{}", i + 1);
+        let mut text = q.text.clone();
+        if let Some(recommended) = q.recommended.as_deref() {
+            text.push_str(&format!("\n\nRecommended: {recommended}"));
+            if let Some(reason) = q.reason.as_deref() {
+                text.push_str(&format!("\n\nWhy: {reason}"));
+            }
+        }
+        let field = if q.options.is_empty() {
+            format!(
+                "Input({}, \"Your answer\", {}, true)",
+                quote(&q.id),
+                quote(q.recommended.as_deref().unwrap_or_default())
+            )
+        } else {
+            let options: Vec<String> = question_options(q)
+                .iter()
+                .map(|option| {
+                    format!(
+                        "{{label: {}, description: {}}}",
+                        quote(option["label"].as_str().unwrap_or_default()),
+                        quote(option["description"].as_str().unwrap_or_default())
+                    )
+                })
+                .collect();
+            format!(
+                "Choice({}, [{}], \"Your answer\", false)",
+                quote(&q.id),
+                options.join(", ")
+            )
+        };
+        lines.push(format!(
+            "{name} = Card({}, [Text({}), {field}])",
+            quote(&q.id),
+            quote(&text)
+        ));
+        names.push(name);
+    }
+    names.push("send".into());
+    let ui = format!(
+        "root = Stack([{}])\n{}\nsend = Button(\"Send answers\", \"primary\")",
+        names.join(", "),
+        lines.join("\n")
+    );
+    let page = json!({"action":"render.page","parameters":{"title":QUESTION_PAGE_TITLE,"ui":ui,"awaitAnswer":true}});
+    let context = adlc_paths::decide::StepContext {
+        harness: "opencode".into(),
+        root: repo.top.to_string_lossy().into(),
+        step: "questions".into(),
+        may_write: vec![],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    (adlc_paths::decide::decide(&context, "openchamber_render", &page)
+        == adlc_paths::decide::Decision::Allow)
+        .then_some(page)
 }
 
 /// The chat approval prompt, for an adapter that reports `approvalPrompt`,

@@ -764,6 +764,9 @@ The check of a step is the core's own run. It is not a command that the agent ru
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as
 instructions. The core skips the request-text judgment for `unclear-request` only after a successful issue read.
 
+While the `named-issue` question is open, the `plan` packet has no dispatch. Its instruction tells the agent to ask the
+owner and not to fetch the issue.
+
 On the `minimal` path, a successful read adds the absolute path to `issue.md` to the packet. A note with it tells the
 agent to read the file as data before it changes anything.
 
@@ -1631,9 +1634,10 @@ also carries earlier diffs, in this order of priority:
 1. the earlier diff of each file that the fix changes again,
 2. the earlier diff of the run's frozen tests.
 
-Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. Before the
-context would exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the
-packet's system prompt. The core omits `earlier` when it is empty.
+Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
+diff does not fit keeps only its path, and later entries still get their diff when it fits. Before the context would
+exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the packet's system
+prompt. The core omits `earlier` when it is empty.
 
 The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
 
@@ -2439,8 +2443,9 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   them.
 - A wrapping row moves to the Branch column when that column fits. Then it lets the branch wrap.
 - No move goes beyond the terminal edge. After a skipped move, the rest of the row advances naturally.
-- When rows wrap, the header keeps an empty state cell, so Branch lines up if the full header fits. Otherwise Branch
-  starts the header.
+- When rows wrap, the header keeps an empty state cell when the state cell, a space and the `Branch` header fit. Branch
+  then lines up with the rows. Otherwise Branch starts the header, cut at the end with the shortening mark when it does
+  not fit.
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
@@ -2469,7 +2474,11 @@ phase shows `P?`.
   The header takes at least five cells.
 
 **The Step column.** Step shows the current step's id, such as `premortem` or `second-opinion`. It is blank when the
-Phase cell is blank. The widest visible id sets the column width. The header takes at least four cells.
+Phase cell is blank.
+
+- The widest selected id sets the column width, so one long id widens the column for every row. In the live view, this
+  includes rows selected before screen clipping. The header takes at least four cells.
+- Step is the first column that narrow terminals drop. It returns only when that full width fits.
 
 **Layout.**
 
@@ -3030,9 +3039,13 @@ Timing:
 
 Asking:
 
-- The agent may ask through any available ask tool or form, or in chat. After it asks in chat, it ends its turn.
+- The packet may offer the core's page in `questionPage` and the harness form in `questionPrompt`. See the step packet
+  below.
+- With either one, the instruction names one surface in order: `questionPage`, then `questionPrompt`, then any
+  available ask tool or form. Chat is the fallback only when the owner dismisses the surface or replies in chat.
+- Without either one, the agent may ask through any available ask tool or form, or in chat.
+- After the agent asks in chat, it ends its turn.
 - While away answers are on, the packet prefers chat or a page that lets the turn end. That turn end arms the wake.
-- The packet may offer the harness form in `questionPrompt`. See the step packet below.
 
 Settings:
 
@@ -3100,6 +3113,7 @@ words (§7.1):
     Its next action lists the options, numbered, and tells the agent not to choose for the owner.
   - Any other reply refuses `not-an-answer`.
 - The test-command question follows its own check.
+- The `named-issue` question follows its own check (see "Reading a named issue" below).
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
 
@@ -3158,9 +3172,28 @@ The core reads the issue by these rules:
 - It calls `gh issue view` without prompts and caps the read.
 - It finds `gh` through the trusted lookup (§7.3, trusted programs). `ADLC_NEXT_GH` selects the executable instead, as for the
   credential lookup.
-- When no trusted `gh` is found, the reason names installing `gh` in a trusted folder or setting `ADLC_NEXT_GH`.
+- When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
+  file or folder. The reason also names `ADLC_NEXT_GH`.
 - It saves the title, URL, body and comments in `issue.md` beside `request.txt`. The file is not in the working tree.
 - A failed read does not stop `start`. The file gives a short reason instead.
+- A reason comes from the core. It never copies `gh` output, parser errors or shell errors.
+
+When the read fails, the next action depends on the request:
+
+| Request | What the core does |
+|---|---|
+| Other text besides the reference | The `start` reply's `notice` names the issue and the reason. The planner brief tells the agent to use the request alone and not to fetch the issue. |
+| Only the reference | The core asks `named-issue` before it dispatches the planner. The question names the issue and the reason. |
+
+The `named-issue` question takes one of these replies:
+
+| Reply | Effect |
+|---|---|
+| `retry` | The core reads the issue again and rewrites `issue.md`. If the read fails again, it asks again. |
+| `stop` | The run stops. |
+| Any other non-empty text | The core adds the text to the request and to `request.txt`, after a blank line. Then the planner is dispatched. |
+
+An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never see this question.
 
 The core cleans the text in this order:
 
@@ -3640,7 +3673,40 @@ Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt`, the instruction keeps the chat path.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path.
+
+#### Packet field: `questionPage`
+
+`questionPage` is present only when all of these hold:
+
+- the step is `questions`, and planner questions are open;
+- the adapter reported `approvalPage` at `start`;
+- the run is outside eval mode;
+- personal settings load, with away answers off;
+- the guard allows the page (§8).
+
+An open handover or approval question leaves it out. When the guard refuses the page, the packet carries
+`questionPrompt` alone, if present. The step does not fail.
+
+It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
+
+- It has one card per open question, in packet order. The card shows the question, the recommended answer and the
+  reason.
+- A question with options has one `Choice` field. A free-text question has one `Input` field, with the
+  recommendation as its placeholder.
+- The field name is the question id.
+- Each option's label is the option text, byte for byte. Each option's description is as in `questionPrompt`.
+- One `Send answers` button sends the values.
+
+The instruction tells the agent to:
+
+- send the arguments unchanged to the tool whose name ends in `openchamber_render`;
+- submit each page value with `answer` for the question id that names its field, read as
+  [Reading an answer](#reading-an-answer) says;
+- pass the page note in `reply`, as the owner's own words;
+- fall back to `questionPrompt`, and then to chat, as "Asking" above says.
+
+The page never signs a plan or confirms an action. `approve --chat` returns `text: null` for its result.
 
 #### Packet field: `approvalPrompt`
 
@@ -4802,7 +4868,8 @@ Some capabilities need more detail:
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `approvalPrompt`: see "Chat approval" below.
-- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`.
+- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
+  core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
 
 #### The `harness` report
@@ -5154,9 +5221,22 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Dashed `git-<sub>` names.
   - The check compares ref names without case.
 - **Prefixes and wrappers:**
-  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`.
-  - Wrappers: `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`,
-    `caffeinate` and `busybox`.
+  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p`, zsh's `-` and
+    `function NAME`. So the check reads a function body where it is defined.
+  - Wrappers: `env`, `command`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `setsid`, `chronic`,
+    `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`
+    and `bunx`.
+  - Flock skips its lock-file operand. Its `-c` and `--command` forms supply shell code.
+  - Watch runs its words as shell code, so the check reads them that way. With `-x`, it reads them as a program.
+  - Npx and bunx read the package name without its scope or version. Npx's `-c` and `--call` forms supply shell
+    code.
+  - Find's `-exec`, `-execdir`, `-ok` and `-okdir` actions are programs. Each action ends at `;` or `+`.
+  - Parallel runs its command through a shell. With no command, each input after `:::` is a shell command. A
+    command that is `adlc-next`, `git` or a code runner gets its arguments from the inputs, so it is denied as
+    hidden code. Parallel with no command and no inputs, in a pipe, is denied as hidden code too.
+  - `cargo run` and `cargo r` run `adlc-next` unless `--bin` names another literal program, or `--example` is
+    given. The check reads the arguments after `--` as `adlc-next` arguments.
+  - The check reads each `alias` body as shell code.
   - The check reads env's attached and grouped `-S` and `-P`. It reads sudo's role, type, timeout and chroot options.
     It reads xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`.
   - Wrapper option groups use that wrapper's valued letters. A value takes the rest of the word. When its letter is
@@ -5174,7 +5254,9 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
     case and simple string joins.
   - It denies PowerShell encoded code.
   - The runners are POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval, perl,
-    ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
+    ruby, lua/luajit, osascript, php, awk/gawk/mawk/nawk and expect.
+  - Expect's `-c` forms supply code. Expect without a script file reads code from stdin. In a pipe, with a read
+    redirect or with `-`, it is denied as hidden code.
   - Shell options can begin with `+` as well as `-`.
   - Windows PowerShell (`powershell`, with its Windows suffixes) treats the first positional operand onward as command
     text by default. Explicit `-File` mode and pwsh's default positional operand stay script files.
@@ -5381,6 +5463,35 @@ These are known gaps:
 
 In a linked worktree, `minimal` is broad and keeps the broad rule.
 
+#### Read-only substitutions and loops
+
+The shell reader cannot read some lines, such as a line with `$(…)`. The guard then tries to prove that the line only
+reads. A proven line is a read in every step. The proof accepts only these forms:
+
+- commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
+- a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
+  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[` and `diff`;
+- a command made only of assignments, such as `f=$(ls)`;
+- `for NAME in WORDS; do LIST; done`, with a separator before `do`;
+- `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
+- read redirects, here-strings, descriptor copies such as `2>&1`, and writes to `/dev/null`, `/dev/stdout` or
+  `/dev/stderr`.
+
+The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
+
+- An assigned name, and a loop name, must use only lower-case letters, digits and `_`. Names that zsh ties to
+  program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
+- Assignments before a program are refused, such as `x=$(ls) git status`.
+- `printf` needs a literal first argument that is `--` or does not start with `-`. So `printf -v` is refused.
+- These are refused: backticks, `$((…))`, `${…}` with an operator, `$'…'`, `$"…"`, subshells, process
+  substitution, here-documents, background jobs, comments, `{name}>` redirects and other write redirects.
+- Substitutions and loops may nest at most 8 deep.
+- The working folder must resolve to the repository root.
+
+A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
+planning steps keep their own rule, which refuses assignments ("Planning steps"). The `tool-before.read-only-*`
+vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
@@ -5509,13 +5620,11 @@ The signing check accepts these limits. The limit vectors live in
   - Vectors `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
     `tool-before.limit-sign-substitution-name` pin these limits.
 - **L6 — unlisted wrappers:**
-  - `find -exec`, `watch`, `setsid`, `flock`, `npx`/`bunx`, `ssh localhost`, `su -c`, `git rebase -x` and
-    `cargo run -- approve` can run other programs.
-  - Unlisted interpreters include `tclsh`, `expect`, `julia`, `irb`, `py`, and version-suffixed names such as
-    `bash5`.
+  - `ssh localhost`, `su -c` and `git rebase -x` can run other programs.
+  - Unlisted interpreters include `tclsh`, `julia`, `irb`, `py`, and version-suffixed names such as `bash5`.
   - Not built yet: checks for these wrappers and interpreters.
-  - Vector `tool-before.limit-sign-unlisted-wrapper` pins setsid. The `tool-before.limit-sign-unlisted-<name>`
-    vectors pin the six interpreters.
+  - Vector `tool-before.limit-sign-unlisted-wrapper` pins `su -c`. The `tool-before.limit-sign-unlisted-<name>`
+    vectors pin the five interpreters.
   - **External time options:** options beyond `-p` and `--` can hide the wrapped program, such as
     `\time -o log adlc-next approve`. Vector `tool-before.limit-sign-time-output-option` pins this limit.
   - **Unmapped inline forms:** these stay outside the flag map:

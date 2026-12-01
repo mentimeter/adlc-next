@@ -947,6 +947,129 @@ fn question_prompt_contract() {
     );
 }
 
+/// Contract 7.2: open planner questions come with the core's own page when the
+/// adapter reports `approvalPage`. The page keeps the form as its fallback and
+/// never signs a plan.
+#[test]
+fn question_page_contract() {
+    let Some(bin) = core::bin_or_skip("question_page_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let settings = repo.0.join(".git/personal-missing.json");
+    let mut serve = Serve::start_with_env(
+        &bin,
+        &repo.0,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+        ],
+    )
+    .unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows","capabilities":{"questions":true,"approvalPage":true}}),
+    );
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+    )
+    .unwrap();
+    let questions = json!([
+        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Which file name?","options":[],"recommended":"rows.csv","reason":"Matches the export."}
+    ]);
+    std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
+    fixture::git(&repo.0, &["add", "--", &folder]);
+    fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
+    let mut reply = ask(&mut serve, &mut id, "done", json!({}));
+    if reply["refusal"]["code"] == "uncommitted-changes" {
+        fixture::git(&repo.0, &["add", "--", &folder]);
+        fixture::git(
+            &repo.0,
+            &["commit", "-qm", "Synthetic run fields", "--", &folder],
+        );
+        reply = ask(&mut serve, &mut id, "done", json!({}));
+    }
+    assert_eq!(reply["step"], "questions", "{reply}");
+    let page = &reply["questionPage"];
+    assert_eq!(page["action"], "render.page", "{reply}");
+    assert_eq!(page["parameters"]["title"], "Planner questions");
+    assert_eq!(page["parameters"]["awaitAnswer"], true);
+    let ui = page["parameters"]["ui"].as_str().unwrap();
+    let choice = ui
+        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Keeps rows portable."}, {label: "TSV", description: "Option 2"}]"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    let input = ui
+        .find(r#"Input("D2", "Your answer", "rows.csv", true)"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    assert!(choice < input, "{ui}");
+    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPage first."),
+        "{instruction}"
+    );
+    // The adapter hands every completed page to approve --chat; this one signs nothing.
+    let mut child = core::isolated_command(&bin)
+        .args(["approve", "--chat"])
+        .current_dir(&repo.0)
+        .env("ADLC_NEXT_SETTINGS", &settings)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session":"owner","tool":"openchamber_render","input":page,
+        "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,
+            "answer":{"answered":true,"data":{"button":"Send answers","values":{"D1":["TSV"],"D2":"rows.tsv"}}}}}});
+    use std::io::Write as _;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let chat: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(chat, json!({"ok":true,"text":null}));
+    // The agent submits each page value with answer.
+    for (question, text) in [("D1", "TSV"), ("D2", "rows.tsv")] {
+        let reply = ask(
+            &mut serve,
+            &mut id,
+            "answer",
+            json!({"question":question,"text":text}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    assert!(
+        !repo
+            .0
+            .join(format!(".git/adlc-next/runs/{run}/approvals"))
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+    );
+}
+
 #[test]
 fn recommendation_and_away_status_contract() {
     let Some(bin) = core::bin_or_skip("recommendation_and_away_status_contract") else {

@@ -1315,6 +1315,8 @@ fn signing_prefix_len(words: &[Word]) -> usize {
             "if" | "then" | "elif" | "else" | "do" | "while" | "until" | "!" | "{" | "}"
             | "builtin" | "noglob" | "nocorrect" | "-",
         ) => 1,
+        // `function NAME` starts a definition; its body follows as commands.
+        Some("function") => words.len().min(2),
         _ => 0,
     }
 }
@@ -1558,14 +1560,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                 } else if matches!(kind, CodeRunner::Shell | CodeRunner::Cmd) {
                     reserved(&word.text, depth + 1, state, Some(facts), piped)
                 } else {
-                    // Inline code may name an executable by absolute path. Its
-                    // text markers are conservative; shell argv is parsed above.
-                    let code = word.text.replace(['/', '\\'], " ");
-                    let stop = stop_markers(&code) || dashboard_markers(&code);
-                    state.stop |= stop;
-                    let update = update_markers(&code);
-                    state.branch_update |= update;
-                    stop || update || signing_markers(&word.text)
+                    interpreter_code(word, state, facts)
                 }
             }) {
                 return true;
@@ -1731,8 +1726,243 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             {
                 true
             }
+            "alias" => args.iter().any(|word| {
+                // An alias body runs as shell code wherever the alias is used.
+                word.text.split_once('=').is_some_and(|(_, body)| {
+                    code_word(
+                        &Word {
+                            text: body.into(),
+                            ..word.clone()
+                        },
+                        depth,
+                        state,
+                        facts,
+                        piped,
+                    )
+                })
+            }),
+            "find" | "gfind" | "bfs" => {
+                let mut at = 0;
+                while at < args.len() {
+                    if matches!(
+                        args[at].text.as_str(),
+                        "-exec" | "-execdir" | "-ok" | "-okdir"
+                    ) {
+                        let start = at + 1;
+                        let end = args[start..]
+                            .iter()
+                            .position(|word| matches!(word.text.as_str(), ";" | "+"))
+                            .map_or(args.len(), |offset| start + offset);
+                        if program(&args[start..end], depth + 1, state, facts, piped, redirects) {
+                            return true;
+                        }
+                        at = end.saturating_add(1);
+                    } else {
+                        at += 1;
+                    }
+                }
+                false
+            }
+            "parallel" => {
+                let rest = wrapped_program(&name, args);
+                let split = rest
+                    .iter()
+                    .position(|word| {
+                        matches!(word.text.as_str(), ":::" | "::::" | ":::+" | "::::+")
+                    })
+                    .unwrap_or(rest.len());
+                let (template, inputs) = rest.split_at(split);
+                if template.is_empty() {
+                    // Without a command, each input is a shell command line.
+                    if inputs.is_empty() && piped {
+                        state.hidden_code = true;
+                        return true;
+                    }
+                    let mut from_file = false;
+                    return inputs.iter().any(|word| {
+                        if word.plain && word.text.starts_with(":::") {
+                            from_file = word.text.starts_with("::::");
+                            return false;
+                        }
+                        !from_file && code_word(word, depth, state, facts, piped)
+                    });
+                }
+                // Parallel runs its command through a shell and appends inputs
+                // to it. Inputs that supply the verb are unreadable here.
+                let line = template
+                    .iter()
+                    .map(|word| word.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let supplied = line.split_whitespace().next().is_some_and(|first| {
+                    program_key(&Word {
+                        text: first.into(),
+                        ..Word::new()
+                    })
+                    .is_some_and(|name| {
+                        matches!(name.as_str(), "adlc-next" | "git") || code_runner(&name).is_some()
+                    })
+                });
+                if supplied {
+                    state.hidden_code = true;
+                    return true;
+                }
+                code_word(
+                    &Word {
+                        text: line,
+                        ..template[0].clone()
+                    },
+                    depth,
+                    state,
+                    facts,
+                    piped,
+                ) || program(template, depth + 1, state, facts, piped, redirects)
+            }
+            "expect" => {
+                // Expect runs Tcl. Its `-c` code gets the text-marker check of
+                // other interpreters; code from stdin is unreadable.
+                let mut at = 0;
+                let mut script = false;
+                while let Some(word) = args.get(at) {
+                    match word.text.as_str() {
+                        "-c" => {
+                            if let Some(code) = args.get(at + 1)
+                                && interpreter_code(code, state, facts)
+                            {
+                                return true;
+                            }
+                            at += 2;
+                        }
+                        "-D" => at += 2,
+                        "-f" => {
+                            script = args.get(at + 1).is_some_and(|word| word.text != "-");
+                            break;
+                        }
+                        "--" => {
+                            script = args.get(at + 1).is_some_and(|word| word.text != "-");
+                            break;
+                        }
+                        text if text.starts_with('-') && text != "-" => at += 1,
+                        _ => {
+                            script = word.text != "-";
+                            break;
+                        }
+                    }
+                }
+                let stdin = !script
+                    && (piped
+                        || args.iter().any(|word| word.text == "-")
+                        || redirects.iter().any(|(kind, _)| *kind == Redirect::Read));
+                state.hidden_code |= stdin;
+                stdin
+            }
+            "cargo" => {
+                // `cargo run` runs this workspace's binary unless it names
+                // another one; read its program arguments as adlc-next's.
+                let Some(at) = args
+                    .iter()
+                    .position(|word| matches!(word.text.as_str(), "run" | "r"))
+                else {
+                    return false;
+                };
+                if cargo_subcommand(args) != Some(args[at].text.as_str()) {
+                    return false;
+                }
+                let run = &args[at + 1..];
+                let end = run
+                    .iter()
+                    .position(|word| word.text == "--")
+                    .unwrap_or(run.len());
+                let mut other = false;
+                for (index, word) in run[..end].iter().enumerate() {
+                    let text = word.text.as_str();
+                    let named = if let Some(value) = text.strip_prefix("--bin=") {
+                        Some(value)
+                    } else if text == "--bin" {
+                        run.get(index + 1).map(|word| word.text.as_str())
+                    } else {
+                        None
+                    };
+                    other |= text == "--example" || text.starts_with("--example=");
+                    other |= named.is_some_and(|value| {
+                        word.literal().is_ok()
+                            && program_key(&Word {
+                                text: value.into(),
+                                ..Word::new()
+                            })
+                            .is_some_and(|name| name != "adlc-next")
+                    });
+                }
+                if other {
+                    return false;
+                }
+                let mut words = vec![Word {
+                    text: "adlc-next".into(),
+                    ..Word::new()
+                }];
+                words.extend_from_slice(run.get(end + 1..).unwrap_or_default());
+                program(&words, depth + 1, state, facts, piped, redirects)
+            }
             "env" | "command" | "exec" | "sudo" | "nice" | "timeout" | "nohup" | "xargs"
-            | "script" | "stdbuf" | "arch" | "caffeinate" => {
+            | "script" | "stdbuf" | "arch" | "caffeinate" | "setsid" | "doas" | "unbuffer"
+            | "chronic" | "flock" | "watch" | "npx" | "bunx" => {
+                if matches!(name.as_str(), "flock" | "npx" | "bunx")
+                    && wrapper_options(&name, args, false)
+                        .code
+                        .iter()
+                        .any(|word| code_word(word, depth, state, facts, piped))
+                {
+                    return true;
+                }
+                if name == "flock"
+                    && let rest = wrapped_program(&name, args)
+                    && rest
+                        .first()
+                        .is_some_and(|word| matches!(word.text.as_str(), "-c" | "--command"))
+                {
+                    return rest
+                        .get(1)
+                        .is_some_and(|word| code_word(word, depth, state, facts, piped));
+                }
+                // Watch runs its words through `sh -c` unless `-x` is given.
+                if name == "watch" {
+                    let rest = wrapped_program(&name, args);
+                    if let Some(first) = rest.first() {
+                        let line = rest
+                            .iter()
+                            .map(|word| word.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        if code_word(
+                            &Word {
+                                text: line,
+                                ..first.clone()
+                            },
+                            depth,
+                            state,
+                            facts,
+                            piped,
+                        ) {
+                            return true;
+                        }
+                    }
+                }
+                if matches!(name.as_str(), "npx" | "bunx")
+                    && let Some(first) = wrapped_program(&name, args).first()
+                {
+                    // A package spec may carry a scope and a version.
+                    let package = first.text.rsplit('/').next().unwrap_or_default();
+                    let package = match package.rsplit_once('@') {
+                        Some((base, _)) if !base.is_empty() => base,
+                        _ => package,
+                    };
+                    let mut words = vec![Word {
+                        text: package.into(),
+                        ..first.clone()
+                    }];
+                    words.extend_from_slice(&wrapped_program(&name, args)[1..]);
+                    return program(&words, depth + 1, state, facts, piped, redirects);
+                }
                 if name == "sudo"
                     && wrapper_options(&name, args, false).invalid_timeout
                     && facts.markers
@@ -1769,6 +1999,46 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             }
             _ => false,
         }
+    }
+    /// Shell code held in one word, such as a wrapper's command option.
+    fn code_word(
+        word: &Word,
+        depth: usize,
+        state: &mut SigningRead,
+        facts: &SigningFacts,
+        piped: bool,
+    ) -> bool {
+        if word.text.contains(HIDDEN_WORD) {
+            state.hidden_code = true;
+            return true;
+        }
+        if word.literal().is_err() {
+            let hidden = facts.markers || facts.names.used_by(word);
+            state.hidden_code |= hidden;
+            hidden
+        } else {
+            reserved(&word.text, depth + 1, state, Some(facts), piped)
+        }
+    }
+    /// Code for an interpreter that the guard does not parse: reserved text markers.
+    /// Inline code may name an executable by absolute path, so path separators
+    /// split words. The markers are conservative.
+    fn interpreter_code(word: &Word, state: &mut SigningRead, facts: &SigningFacts) -> bool {
+        if word.text.contains(HIDDEN_WORD) {
+            state.hidden_code = true;
+            return true;
+        }
+        if word.literal().is_err() {
+            let hidden = facts.markers || facts.names.used_by(word);
+            state.hidden_code |= hidden;
+            return hidden;
+        }
+        let code = word.text.replace(['/', '\\'], " ");
+        let stop = stop_markers(&code) || dashboard_markers(&code);
+        state.stop |= stop;
+        let update = update_markers(&code);
+        state.branch_update |= update;
+        stop || update || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
     reserved(command, 0, &mut state, None, false).then(|| {
@@ -2015,10 +2285,10 @@ fn wrapped_program_reading<'a>(name: &str, args: &'a [Word], script_t_value: boo
     let mut i = wrapper_options(name, args, script_t_value).used;
     // timeout takes a duration; BSD script takes an output file before its
     // command. Neither operand is the program that will execute.
-    if matches!(name, "timeout" | "script") {
+    if matches!(name, "timeout" | "script" | "flock") {
         i += 1;
     }
-    if matches!(name, "env" | "sudo") {
+    if matches!(name, "env" | "sudo" | "doas") {
         while args.get(i).is_some_and(|w| w.text.contains('=')) {
             i += 1;
         }
@@ -2069,6 +2339,70 @@ fn wrapper_valued_options(name: &str) -> &'static [&'static str] {
         "caffeinate" => &["-t", "-w"],
         "nice" => &["-n", "--adjustment"],
         "timeout" => &["-k", "--kill-after", "-s", "--signal"],
+        "doas" => &["-u", "-C"],
+        "flock" => &[
+            "-w",
+            "--wait",
+            "--timeout",
+            "-E",
+            "--conflict-exit-code",
+            "-c",
+            "--command",
+        ],
+        "watch" => &["-n", "--interval", "-q", "--equexit"],
+        "npx" => &[
+            "-p",
+            "--package",
+            "-c",
+            "--call",
+            "-w",
+            "--workspace",
+            "--registry",
+            "--cache",
+            "--userconfig",
+        ],
+        "bunx" => &["-p", "--package"],
+        "parallel" => &[
+            "-j",
+            "--jobs",
+            "-P",
+            "--max-procs",
+            "-a",
+            "--arg-file",
+            "-d",
+            "--delimiter",
+            "-E",
+            "--eof",
+            "-I",
+            "--replace",
+            "-L",
+            "--max-lines",
+            "-n",
+            "--max-args",
+            "-N",
+            "-S",
+            "--sshlogin",
+            "--slf",
+            "--sshloginfile",
+            "--tmpdir",
+            "--results",
+            "--joblog",
+            "--timeout",
+            "--delay",
+            "--retries",
+            "-C",
+            "--colsep",
+            "--halt",
+            "--memfree",
+            "--load",
+            "--nice",
+            "--tagstring",
+            "--workdir",
+            "--wd",
+            "--env",
+            "--block",
+            "--header",
+        ],
         "xargs" => &[
             "-a",
             "--arg-file",
@@ -2164,7 +2498,9 @@ fn wrapper_options(name: &str, args: &[Word], script_t_value: bool) -> WrapperOp
             };
             let Some(value) = value else { continue };
             if name == "env" && matches!(option.as_str(), "-S" | "--split-string")
-                || name == "script" && matches!(option.as_str(), "-c" | "--command")
+                || matches!(name, "script" | "flock")
+                    && matches!(option.as_str(), "-c" | "--command")
+                || name == "npx" && matches!(option.as_str(), "-c" | "--call")
             {
                 result.code.push(value.clone());
             }
@@ -6681,7 +7017,7 @@ pub(crate) fn has_drive(text: &str) -> bool {
 }
 
 /// Programs that only read.
-const READ_ONLY: &[&str] = &[
+pub(crate) const READ_ONLY: &[&str] = &[
     "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
 ];
 

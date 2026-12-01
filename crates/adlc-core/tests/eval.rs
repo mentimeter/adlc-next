@@ -2735,3 +2735,28 @@ fn config_refusal_with_settlement_saves_the_terminal_state() {
     let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(last["reply"], reply);
 }
+
+#[test]
+fn why_keeps_its_reply_after_settlement() {
+    let repo = support::scratch_repo("eval-settled-why");
+    let (e, _) = engine(
+        &repo,
+        json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+    );
+    let started = start(&e);
+    let run = started["run"].as_str().unwrap();
+    let step = started["step"].clone();
+    inject(&repo, run, "D1", &["CSV"], Some("CSV"));
+    let reply = ask(&e, "why", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], step, "{reply}");
+    assert!(reply["why"].is_string(), "{reply}");
+    for field in ["position", "dispatch", "may_write", "mayWrite"] {
+        assert!(reply.get(field).is_none(), "{field}: {reply}");
+    }
+    assert!(
+        reply["notice"].as_str().unwrap().contains("D1: CSV"),
+        "{reply}"
+    );
+    assert!(saved(&repo, run).questions.is_empty());
+}
