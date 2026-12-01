@@ -525,7 +525,7 @@ pub fn signals_fixture() -> StepTable {
     table.named("signals-fixture")
 }
 
-fn minimal_step() -> Step {
+pub(crate) fn minimal_step() -> Step {
     Step {
         id: "minimal",
         instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",

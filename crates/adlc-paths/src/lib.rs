@@ -23,7 +23,7 @@ pub mod config;
 pub mod conformance;
 pub mod decide;
 pub mod glob;
-mod hooks;
+pub mod hooks;
 pub mod normalise;
 pub mod patch;
 mod read_only;

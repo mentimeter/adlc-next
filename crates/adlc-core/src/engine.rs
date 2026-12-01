@@ -1327,6 +1327,20 @@ impl Engine {
             decide_for_session(&runs, session, tool, args).to_json()
         };
         reply["ok"] = Value::Bool(true);
+        // An owner-confirmed commit with hooks is single use: the allow spends it.
+        if reply["decision"] == "allow"
+            && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+            && let Some(command) = args["command"].as_str()
+        {
+            for run in runs.governing_runs() {
+                if crate::commit_hooks::command(repo, &run.run, session).as_deref() == Some(command)
+                    && !crate::commit_hooks::consume(repo, &run.run, session, command)
+                {
+                    reply = json!({"ok":true,"decision":"deny","reason":"Cannot use the owner's confirmation to commit with hooks.","next":"Call confirm with kind commit-with-hooks again."});
+                    break;
+                }
+            }
+        }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);

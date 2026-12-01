@@ -206,6 +206,10 @@ impl RunLookup for StoreLookup<'_> {
             .collect()
     }
 
+    fn confirmed_hook_command(&self, run: &str, session: &str) -> Option<String> {
+        crate::commit_hooks::command(self.repo, run, session)
+    }
+
     fn pull_request_number(&self, run: &str) -> Option<u64> {
         let dir = state::run_dir(&self.repo.common_dir, run);
         crate::team_review::stored(&dir)?.pull_request_number()

@@ -137,6 +137,8 @@ const KEEP_FROZEN: &str = "Keep the frozen tests";
 const ACCEPT_REVIEW: &str = "Yes, accept this outcome";
 const RESTART_REVIEW: &str = "Yes, restart at round 1";
 const KEEP_WAITING: &str = "Keep waiting";
+const COMMIT_HOOKS: &str = "Yes, run this commit with its hooks";
+const KEEP_HOOKS_OFF: &str = "Do not run the hooks";
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next)
@@ -1008,12 +1010,23 @@ pub(crate) fn request(
                 KEEP_ARCHIVE,
             )
         }
-        "commit-with-hooks" => {
-            return Err(refused(
-                "confirmation-kind",
-                "Commit confirmation with hooks is not available.",
-                "Ask the owner to commit in a terminal, or follow the hook-free commit guidance.",
-            ));
+        crate::commit_hooks::KIND => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session cannot request a commit with hooks for the run.",
+                    "Ask in the session that holds the open run.",
+                ));
+            }
+            let (detail, digest) = crate::commit_hooks::request(repo, &st, &params, reason)?;
+            plan_digest = Some(digest);
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (detail, COMMIT_HOOKS, KEEP_HOOKS_OFF)
         }
         _ => {
             return Err(refused(
@@ -1574,6 +1587,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             review_handover(repo, &pending, answerer)?
         }
         Some("archive") => archive(repo, &pending, answerer, words)?,
+        Some(crate::commit_hooks::KIND) => commit_with_hooks(repo, &pending, answerer)?,
         _ => return Err(io_error("unknown confirmation kind")),
     };
     let mut reply = result;
@@ -1801,6 +1815,35 @@ fn refreeze_tests(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value,
         &reply,
         None,
     )?;
+    Ok(reply)
+}
+
+fn commit_with_hooks(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let st = state::load(&repo.common_dir, run)?;
+    away_off()?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    if st.status != RunStatus::Open
+        || !allowed_session(repo, pending, answerer)
+        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
+    {
+        return Err(refused(
+            "confirmation-stale",
+            "The run changed after the confirmation was shown.",
+            RETRY,
+        ));
+    }
+    check_generation(repo, pending)?;
+    let reply = crate::commit_hooks::confirmed(repo, &st, pending)?;
+    state::append_log(
+        &dir,
+        &json!({"ts":crate::engine::now_millis(),"op":"confirm","kind":crate::commit_hooks::KIND,"session":answerer,"source":"chat","hooks":reply["commitWithHooks"]["hooks"]}),
+    )
+    .map_err(io_error)?;
     Ok(reply)
 }
 
