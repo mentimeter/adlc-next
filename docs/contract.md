@@ -389,12 +389,14 @@ The approval prompt for existing work also shows the base, head, commit count, o
 
 #### Checks freeze at approval
 
-- Each approval saves the Appendix checks in `approved-checks.json` in the run's state folder (§13). A new approval
-  replaces the file.
-- `build` compares the current checks with the saved checks before it runs any command.
+- Each approval records `planCommit` in its run-log event: the repository HEAD that holds the approved plan (§13).
+  The owner, away answers, express approval and eval approval all record it.
+- `build` reads `spec.md` at the last `planCommit` and compares its Appendix checks with the current checks. It does
+  this before it runs any command.
 - A check that changed, was added or was removed since approval stops `build`. No check runs. The next action names
   the approved check to restore.
-- When the run folder has no `approved-checks.json`, `build` compares nothing.
+- A run log without `planCommit` compares nothing. When `spec.md` at that commit cannot be read, `build` refuses.
+- `build` enforces the freeze. The pull request gate does not verify it yet.
 - The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) and
   `build_refuses_a_check_changed_after_approval_contract` in
@@ -6679,7 +6681,8 @@ committer email is in the organisation's email domain. The project stores no key
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
 - When the same owner already approved the same plan, the existing statement and its first source stay.
-- The run log also gets a `plan-approved` event with `source`, `commit` and `digest`.
+- The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
+  the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
 - Approval binds the ticket, the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed
   covered text voids the approval.
@@ -8055,7 +8058,7 @@ The log records these answer events:
 |---|---|
 | `away-answer` | `ts`, `question`, `answer` and `setting` |
 | `away-answer-replaced` | The time, the question and the replacement answer |
-| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` |
+| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit` |
 | `eval-stop` | `ts` and the terminal `stopped` record (§7.5) |
 | `eval-question-denied` | `ts`. It does not record the prompt text (§7.5) |
 
@@ -8333,9 +8336,6 @@ the last core-owned `runFields`.
 - Before the boundary, an authorized planning step may initialize a seal.
 - Before the boundary, a non-planning step with an unsealed ticket must first finish planning and approval.
 - After the boundary, no core write and no planner write may re-seal the ticket.
-
-`approved-checks.json` (`adlc.approved-checks/1`) holds the Appendix checks that the last approval saw: `digest` and
-`checks`, a list of `{number, command}`. `build` compares the spec's checks with it (§4).
 
 `current-approval.json` records the approval request and its phase.
 

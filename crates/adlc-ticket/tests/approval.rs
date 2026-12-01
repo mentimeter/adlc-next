@@ -240,29 +240,21 @@ fn wrapped_done_when_keeps_its_digest_text() {
     );
 }
 
-fn frozen_checks_dir(name: &str) -> std::path::PathBuf {
-    let state = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&state);
-    std::fs::create_dir_all(&state).unwrap();
-    state
-}
-
 #[test]
 fn approval_freezes_the_appendix_checks() {
-    let state = frozen_checks_dir("approved-checks");
     let approved = spec::parse(SPEC).unwrap();
-    let covered = approval::covered(&approved, &[]);
-    approval::record_checks(&state, &covered, &approved).unwrap();
-    assert!(approval::changed_checks(&state, &approved).is_empty());
+    assert!(approval::changed_checks(&approved, &approved).is_empty());
 
     let edited = SPEC.replace(
         "Check 2: `cargo test`",
         "Check 2: `grep -q \"text writer\" README.md`",
     );
     let edited = spec::parse(&edited).unwrap();
-    assert_eq!(approval::covered(&edited, &[]).hash(), covered.hash());
-    let problems = approval::changed_checks(&state, &edited);
+    assert_eq!(
+        approval::covered(&edited, &[]).hash(),
+        approval::covered(&approved, &[]).hash()
+    );
+    let problems = approval::changed_checks(&approved, &edited);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].line, Some(edited.checks()[1].line));
     assert_eq!(
@@ -275,32 +267,16 @@ fn approval_freezes_the_appendix_checks() {
     );
 
     let removed = spec::parse(&SPEC.replace("Check 2: `cargo test`\n", "")).unwrap();
-    let problems = approval::changed_checks(&state, &removed);
+    let problems = approval::changed_checks(&approved, &removed);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(
         problems[0].message,
         "Check 2 was removed after the owner approved the plan."
     );
-
-    // A new approval replaces the frozen checks.
-    approval::record_checks(&state, &covered, &edited).unwrap();
-    assert!(approval::changed_checks(&state, &edited).is_empty());
-    assert_eq!(approval::changed_checks(&state, &approved).len(), 1);
-}
-
-#[test]
-fn frozen_checks_compare_nothing_without_an_approval_and_refuse_a_bad_file() {
-    let state = frozen_checks_dir("approved-checks-missing");
-    let spec = spec::parse(SPEC).unwrap();
-    assert!(approval::changed_checks(&state, &spec).is_empty());
-    std::fs::write(state.join(approval::APPROVED_CHECKS), "{}").unwrap();
-    let problems = approval::changed_checks(&state, &spec);
+    let problems = approval::changed_checks(&removed, &approved);
     assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].file, approval::APPROVED_CHECKS);
-    assert!(
-        problems[0]
-            .message
-            .starts_with("Cannot read the checks frozen at approval"),
-        "{problems:?}"
+    assert_eq!(
+        problems[0].next,
+        "Remove Check 2 from ### Checks in the Appendix, then call done."
     );
 }

@@ -361,22 +361,28 @@ fn owner_approval_freezes_the_appendix_checks_contract() {
     let discovered = git::discover(&repo).unwrap();
     approve(&discovered, &run, &mut Yes).unwrap();
     let dir = state::run_dir(&discovered.common_dir, &run);
-    let frozen: Value = serde_json::from_slice(
-        &std::fs::read(dir.join(adlc_ticket::approval::APPROVED_CHECKS)).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(frozen["schema"], "adlc.approved-checks/1", "{frozen}");
-    assert_eq!(
-        frozen["digest"],
-        planning::covered_plan(&repo, &run).unwrap().hash()
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let event: Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .rfind(|entry| entry["event"] == "plan-approved")
+        .unwrap();
+    let head = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(event["planCommit"], head.trim(), "{event}");
+    let spec = git_cmd(
+        &repo,
+        &[
+            "show",
+            &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
+        ],
     );
-    assert_eq!(
-        frozen["checks"],
-        json!([
-            {"number": 1, "command": "cargo test"},
-            {"number": 2, "command": "cargo test"}
-        ])
-    );
+    let checks: Vec<_> = adlc_ticket::spec::parse(&spec)
+        .unwrap()
+        .checks()
+        .into_iter()
+        .map(|check| check.command)
+        .collect();
+    assert_eq!(checks, ["cargo test", "cargo test"]);
 }
 
 #[test]

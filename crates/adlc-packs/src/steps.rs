@@ -962,6 +962,45 @@ pub fn record_minimal(ctx: &Ctx) -> Verdict {
         changes::save_built(ctx.run_dir, &snapshot)
     })())
 }
+/// The spec at the last approval's plan commit: `planCommit` in the run log.
+/// A run log without one gives none.
+fn approved_spec(ctx: &Ctx) -> Result<Option<spec::Spec>, PackError> {
+    let restart = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
+    let log = match std::fs::read_to_string(ctx.run_dir.join("log.jsonl")) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(PackError::new(
+                format!("Cannot read the run log: {error}."),
+                restart,
+            ));
+        }
+    };
+    let Some(commit) = log.lines().rev().find_map(|line| {
+        let entry: serde_json::Value = serde_json::from_str(line).ok()?;
+        entry["planCommit"].as_str().map(str::to_string)
+    }) else {
+        return Ok(None);
+    };
+    let unreadable = |reason: &str| {
+        PackError::new(
+            format!("Cannot read spec.md at the approved plan commit {commit}: {reason}."),
+            restart,
+        )
+    };
+    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(unreadable("the run log names no commit"));
+    }
+    let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.run);
+    let output = changes::git(ctx.top, &["cat-file", "blob", &object])?;
+    if !output.status.success() {
+        return Err(unreadable("git cannot find it"));
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| unreadable("it is not UTF-8"))?;
+    spec::parse(&text)
+        .map(Some)
+        .map_err(|_| unreadable("it does not parse"))
+}
 fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
     let (built, _) = build_checked(ctx, full)?;
     changes::save_built(ctx.run_dir, &built)
@@ -997,9 +1036,11 @@ fn build_checked<'a>(
     })?;
     let spec = spec::parse(&text).map_err(|issues| problems(issues).with_cause("spec-invalid"))?;
     // The owner approved these checks. Run none when one changed since.
-    let unapproved = adlc_ticket::approval::changed_checks(ctx.run_dir, &spec);
-    if !unapproved.is_empty() {
-        return Err(problems(unapproved).with_cause("spec-invalid"));
+    if let Some(approved) = approved_spec(ctx)? {
+        let unapproved = adlc_ticket::approval::changed_checks(&approved, &spec);
+        if !unapproved.is_empty() {
+            return Err(problems(unapproved).with_cause("spec-invalid"));
+        }
     }
     let issues = spec.check(&Lookup::from_env(ctx.top));
     if !issues.is_empty() {

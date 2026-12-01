@@ -513,7 +513,8 @@ fn approve_person(
     check_plan_and_answers(repo, &st)?;
     check_team_review(repo, &st, &covered, skip)?;
     let signer = signing::load_for_approval(&repo.top)?.signer;
-    planning::record_approved_checks(&repo.top, run, &dir, &covered)?;
+    // `build` reads the Appendix checks at this commit (contract §4).
+    let plan_commit = crate::statements::head(repo)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     confirm.before_sign(&st, &id)?;
     let commit =
@@ -539,7 +540,7 @@ fn approve_person(
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let mut event = json!({"ts": ts, "event": "plan-approved", "source": source.signed().as_str(), "commit": commit, "digest": digest});
+    let mut event = json!({"ts": ts, "event": "plan-approved", "source": source.signed().as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
     match source {
         Source::ChatTyped { words, judge } => {
             event["source"] = json!("chat-typed");
@@ -1396,7 +1397,8 @@ pub(crate) fn approve_eval(
         return Err(eval_refusal());
     }
     check_plan_and_answers(repo, st)?;
-    planning::record_approved_checks(&repo.top, run, &dir, &covered)?;
+    // `build` reads the Appendix checks at this commit (contract §4).
+    let plan_commit = crate::statements::head(repo)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, Some(mode))?.signer;
     let commit = adlc_evidence::append_local(&repo.top, run, statement, &signer)
@@ -1418,7 +1420,7 @@ pub(crate) fn approve_eval(
             "Make the run folder writable and retry next.",
         )
     })?;
-    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"eval-answer","moment":"plan-approval","policy":"approve","question":id,"answer":"approve","commit":commit,"interventions":st.interventions}))
+    state::append_log(&dir, &json!({"ts":crate::engine::now_millis(),"event":"eval-answer","moment":"plan-approval","policy":"approve","question":id,"answer":"approve","commit":commit,"planCommit":plan_commit,"interventions":st.interventions}))
         .map_err(|_| Refusal::new("state-io", "Cannot log eval approval.", "Make the run folder writable and retry next."))?;
     Ok(commit)
 }
@@ -1506,7 +1508,8 @@ pub(crate) fn approve_express(
     if question.id != id {
         return Ok(false);
     }
-    planning::record_approved_checks(&repo.top, run, &dir, &covered)?;
+    // `build` reads the Appendix checks at this commit (contract §4).
+    let plan_commit = crate::statements::head(repo)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
     let commit = adlc_evidence::append_express(&repo.top, run, statement, &signer)
@@ -1530,7 +1533,7 @@ pub(crate) fn approve_express(
     })?;
     state::append_log(
         &dir,
-        &json!({"ts":at,"event":"plan-approved","source":"express","commit":commit,"digest":digest}),
+        &json!({"ts":at,"event":"plan-approved","source":"express","commit":commit,"planCommit":plan_commit,"digest":digest}),
     ).map_err(|_| Refusal::new("state-io", "Cannot log express approval.", "Make the run folder writable and retry done."))?;
     Ok(true)
 }

@@ -93,49 +93,15 @@ pub fn record_person_approval(state_dir: &Path, now: &Covered) -> io::Result<()>
     current(state_dir, &id(now), "approved")
 }
 
-/// The run-folder file that holds the Appendix checks as the owner approved them.
-pub const APPROVED_CHECKS: &str = "approved-checks.json";
-
-/// Freezes the spec's Appendix checks for the approval of `now`. Each new
-/// approval replaces the file.
-pub fn record_checks(state_dir: &Path, now: &Covered, spec: &Spec) -> io::Result<()> {
-    let checks: Vec<_> = spec
+/// Each Appendix check in `current` that differs from the checks in the
+/// `approved` spec, which is the spec at the approval's plan commit.
+pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {
+    let frozen: std::collections::BTreeMap<_, _> = approved
         .checks()
         .into_iter()
-        .map(|check| json!({"number": check.number, "command": check.command}))
+        .map(|check| (check.number, check.command))
         .collect();
-    ticket::write_json(
-        &state_dir.join(APPROVED_CHECKS),
-        &json!({"schema": "adlc.approved-checks/1", "digest": now.hash(), "checks": checks}),
-    )
-}
-
-/// Each Appendix check that differs from the checks frozen at approval. A run
-/// folder without frozen checks compares nothing.
-pub fn changed_checks(state_dir: &Path, spec: &Spec) -> Vec<crate::Problem> {
-    let path = state_dir.join(APPROVED_CHECKS);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(error) => return vec![unreadable_checks(&error.to_string())],
-    };
-    let frozen = serde_json::from_slice::<Value>(&bytes)
-        .ok()
-        .filter(|value| value["schema"] == "adlc.approved-checks/1")
-        .and_then(|value| {
-            value["checks"]
-                .as_array()?
-                .iter()
-                .map(|check| {
-                    let number = usize::try_from(check["number"].as_u64()?).ok()?;
-                    Some((number, check["command"].as_str()?.to_string()))
-                })
-                .collect::<Option<std::collections::BTreeMap<_, _>>>()
-        });
-    let Some(frozen) = frozen else {
-        return vec![unreadable_checks("the file is not adlc.approved-checks/1")];
-    };
-    let current = spec.checks();
+    let current = current.checks();
     let mut problems = Vec::new();
     for check in &current {
         match frozen.get(&check.number) {
@@ -176,15 +142,6 @@ pub fn changed_checks(state_dir: &Path, spec: &Spec) -> Vec<crate::Problem> {
         }
     }
     problems
-}
-
-fn unreadable_checks(reason: &str) -> crate::Problem {
-    crate::Problem {
-        file: APPROVED_CHECKS,
-        line: None,
-        message: format!("Cannot read the checks frozen at approval: {reason}."),
-        next: "Ask the owner to restart the run with /adlc-next.".into(),
-    }
 }
 
 pub(crate) fn canonical(text: &str) -> String {

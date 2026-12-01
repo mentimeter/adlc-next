@@ -250,10 +250,40 @@ fn build_refuses_a_check_changed_after_approval_contract() {
         0o755,
     );
     s.spec("./record", "git --version");
-    let spec_path = s.top.join(format!(".adlc/changes/{}/spec.md", s.run));
-    let approved = adlc_ticket::spec::parse(&std::fs::read_to_string(&spec_path).unwrap()).unwrap();
-    let covered = adlc_ticket::approval::covered(&approved, &[]);
-    adlc_ticket::approval::record_checks(&s.state(), &covered, &approved).unwrap();
+    // The approval names the plan commit that holds the approved checks.
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&s.top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
+    let plan_commit = git(&["rev-parse", "HEAD"]);
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(s.state().join("log.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(
+        &mut log,
+        format!(
+            "{}\n",
+            json!({"event":"plan-approved","planCommit":plan_commit})
+        )
+        .as_bytes(),
+    )
+    .unwrap();
     s.spec("./record", "git --help");
     assert_eq!(s.done()["step"], "build");
     let reply = s.done();
