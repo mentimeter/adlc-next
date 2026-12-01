@@ -1181,7 +1181,7 @@ fn serve_names_a_missing_ssh_keygen_without_usage_text() {
     )
     .unwrap();
     // A PATH folder that holds git and nothing else.
-    let bin = Scratch::under(&std::env::temp_dir(), "only-git");
+    let bin = Scratch::temp("only-git");
     let git = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout)
         .unwrap()
         .trim()
