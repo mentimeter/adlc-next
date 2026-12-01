@@ -5767,7 +5767,8 @@ The config and the key must:
 - sit in dedicated eval folders outside the repository and its git folders, and not in their ancestors.
 
 The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally,
-also after a literal folder change (§8).
+also after a literal folder change or quote removal (§8). It also refuses a recursive read whose root folder holds
+either folder.
 File contents are data, not path operands. This includes a `write` tool's content. The check is not a filesystem
 access boundary.
 
@@ -6666,6 +6667,29 @@ The guard refuses command text that names `ADLC_NEXT_EVAL` literally. This holds
 The eval-folder check is lexical. The guard refuses tool paths and command text that name either dedicated eval
 folder (§7.5) literally. This holds for reads as well as writes.
 
+The check also compares the shell parser's quote-removed words. Quotes or escapes around a path segment, such as
+`/outside/'eval'/key`, do not hide a folder. Shell code inside a word, such as `sh -c '…'`, is read the same way.
+
+A recursive read names an eval folder when its root folder holds it. The root holds the folder when it is the folder
+or an ancestor of it, `/` included.
+
+| Reader | Recursive when | Root folders |
+| --- | --- | --- |
+| `rg`, `ag`, `ack`, `pt`, `ugrep`, `fd`, `find`, `bfs`, `tree`, `du`, `ncdu`, `dust`, `tar`, `zip`, `7z`, `rsync`, `mv` | always | each operand and the working folder |
+| `grep`, `egrep`, `fgrep`, `zgrep` | `-r`, `-R`, `--recursive`, `--dereference-recursive` or `-d recurse` | each operand and the working folder |
+| `ls`, `lsd`, `eza`, `exa` | `-R`, `--recursive`, or a tree option | each operand and the working folder |
+| `cp`, `scp` | `-r`, `-R`, `-a`, `--recursive` or `--archive` | each operand and the working folder |
+| `diff`, `rm`, `chmod`, `chown`, `chgrp`, `getfacl`, `setfacl` | their recursive option | each operand and the working folder |
+| grep and list tools | always | `path`, or the working folder |
+| glob tool | always | `path` joined with the pattern's folder before its first glob character |
+
+- A reader counts at any word of a command, so wrappers such as `sudo` or `xargs` do not hide it.
+- Every word that is not an option counts as an operand. A pattern word can make a false refusal; it fails closed.
+- A glob operand counts from its folder before the first glob character. `/out*` counts as `/`.
+- A root with a `$` expansion, a leading `~` or a backquote fails closed.
+- A relative root read from a folder that the check cannot name fails closed.
+- Plain reads that are not recursive keep the rules above. `cat /outside/notes` and `ls /outside` stay allowed.
+
 The check joins each operand with every folder that the call may run from. It folds `.` and `..` before it compares.
 
 - The folders are the tool's `workdir` or `cwd`, and each literal `cd`, `pushd` or `chdir` target.
@@ -6677,8 +6701,7 @@ The check joins each operand with every folder that the call may run from. It fo
 
 The check does not evaluate:
 
-- folder names split with quotes;
-- shell globs or `~`;
+- shell globs or `~` in a read that is not recursive;
 - a `cd` to a folder that the check cannot name, followed by a relative read with no `..` part and no eval folder name;
 - inline-language indirection or script files.
 
