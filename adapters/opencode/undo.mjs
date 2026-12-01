@@ -204,7 +204,11 @@ export function undoReports(ctx, ask, titles) {
         if (typeof run !== "string") return;
         known.set(sessionID, run);
       }
-      const session = await ctx.session.get({ sessionID });
+      // A stalled lookup must not hold the tool call; it keeps the normal guard instead.
+      const session = await new Promise((ok, no) => {
+        AbortSignal.timeout(5000).onabort = () => no(new Error("The session lookup timed out."));
+        ctx.session.get({ sessionID }).then(ok, no);
+      });
       await report(sessionID, session.revert?.messageID);
     } catch { /* Keep the normal guard when reconciliation is unavailable. */ }
   };
