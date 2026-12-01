@@ -14,7 +14,7 @@ every setting, with its exact rules.
 
 ## Repository settings
 
-`adlc-next init` creates `.adlc/config.json` with the `test`, `signing` and `models` sections.
+`adlc-next init` creates `.adlc/config.json` with the `test`, `signing`, `models` and `packs` sections.
 Commit the file before you start a run.
 
 > `.adlc/config.json` is a **trust root**. A change to it during a run adds checks and needs plan approval.
@@ -70,6 +70,20 @@ Each language pack has default type-check and lint commands. You can replace one
 
 In a TypeScript monorepo, a root `package.json` script named `typecheck:affected` is used automatically,
 when its text matches the run's base commit. An explicit `staticChecks` entry wins.
+
+### Rule packs
+
+A rule pack is a set of checks or review prose that the repository turns on. `init` writes the recommended set,
+which holds every built-in rule pack:
+
+```json
+{ "packs": { "use": ["accessibility", "rust-lint", "typescript-lint"] } }
+```
+
+- A repository without `packs` gets the same set.
+- A run reads `packs` from the base branch. A change to the list applies only to later runs.
+- The certificate names each active pack and the digest of its data.
+- Turning off a pack or one rule is not built yet. [Contract §11.2](contract.md#112-rule-pack) has the exact rules.
 
 ### Signals
 

@@ -350,8 +350,9 @@ fn outside_states_changes_only_the_digest_of_specs_that_have_it() {
     let text = fixture("good");
     let digest =
         |text: &str| adlc_ticket::approval::covered(&spec::parse(text).unwrap(), &[]).hash();
+    // A spec without the section keeps its schema 2 digest.
     assert_eq!(
-        digest(&text),
+        adlc_ticket::approval::covered(&spec::parse(&text).unwrap(), &[]).hash_v2(),
         "sha256:74500476a1efea33edc3d2d67378d2354b9fc382fe7723d0988220fc800b99da"
     );
     let with = text.replace(

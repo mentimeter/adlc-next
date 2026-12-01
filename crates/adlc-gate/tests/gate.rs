@@ -670,7 +670,7 @@ impl Fixture {
             }
         }
     }
-    fn run(&self, mode: Mode, host: &Host, secret: &Secret) -> Report {
+    fn run(&self, mode: Mode, host: &dyn HostVerifier, secret: &Secret) -> Report {
         verify(
             Input {
                 base: &self.base,
@@ -1037,7 +1037,7 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
         &f.repo.0,
         &["update-ref", "-d", &format!("refs/adlc/cert/{ID}")],
     );
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     f.chain_steps(&steps, false, |_, st| {
         if st.predicate.step == "plan-approval" {
             st.predicate.evidence = vec![EvidenceRef {
@@ -1594,7 +1594,7 @@ fn plan_approval_on_base_passes() {
     let mut f = Fixture::standard();
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
     f.chain_steps(&steps, true, |_, st| {
@@ -1621,12 +1621,24 @@ fn approved_checks_report(
     time: &str,
     evidence: impl Fn(String, String) -> Vec<EvidenceRef>,
 ) -> Report {
+    approved_plan_report(approved_spec, head_spec, time, |c| c.hash(), evidence)
+}
+
+/// The plan approval covers the plan that `plan` digests. It reads the head
+/// spec and ticket.
+fn approved_plan_report(
+    approved_spec: &str,
+    head_spec: &str,
+    time: &str,
+    plan: impl FnOnce(adlc_ticket::approval::Covered) -> String,
+    evidence: impl Fn(String, String) -> Vec<EvidenceRef>,
+) -> Report {
     let mut f = Fixture::standard();
     f.head = f
         .repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), head_spec);
     let parse = |text| adlc_ticket::spec::parse(text).unwrap();
-    let plan = adlc_ticket::approval::covered(&parse(head_spec), &[]).hash();
+    let plan = plan(head_covered(&f.repo.0, head_spec));
     let checks = adlc_ticket::approval::checks_hash(&parse(approved_spec));
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
@@ -1638,6 +1650,15 @@ fn approved_checks_report(
         }
     });
     f.report(Mode::Enforce)
+}
+
+/// The covered plan of `spec` with the ticket in the fixture's work tree.
+fn head_covered(repo: &std::path::Path, spec: &str) -> adlc_ticket::approval::Covered {
+    let ticket: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".adlc/changes/{ID}/ticket.json"))).unwrap(),
+    )
+    .unwrap();
+    adlc_ticket::approval::covered_ticket(&adlc_ticket::spec::parse(spec).unwrap(), &ticket)
 }
 
 fn entry(name: &str, digest: String) -> EvidenceRef {
@@ -1676,7 +1697,7 @@ fn late_signal_report(
     std::fs::create_dir_all(f.repo.0.join(path).parent().unwrap()).unwrap();
     f.head = f.repo.commit(path, "name: synthetic\n");
     let parse = |text| adlc_ticket::spec::parse(text).unwrap();
-    let plan = adlc_ticket::approval::covered(&parse(CHECKS_SPEC), &[]).hash();
+    let plan = head_covered(&f.repo.0, CHECKS_SPEC).hash();
     let checks = adlc_ticket::approval::checks_hash(&parse(CHECKS_SPEC));
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
@@ -1813,6 +1834,76 @@ fn an_older_approval_without_approved_checks_passes_with_a_note_contract() {
     assert!(r.text.contains(CHECKS_NOTE), "{}", r.text);
 }
 
+const BEFORE_V3: &str = "2026-12-07T23:59:59Z";
+const AFTER_V3: &str = "2026-12-08T00:00:00Z";
+const PLAN_NOT_COVERED: &str = "Plan approval does not cover the current spec and decisions";
+
+#[test]
+fn a_schema_2_plan_digest_passes_only_before_the_cutoff_contract() {
+    let r = approved_plan_report(
+        CHECKS_SPEC,
+        CHECKS_SPEC,
+        BEFORE_V3,
+        |c| c.hash_v2(),
+        plan_and_checks,
+    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    // Any time that is not before the cutoff needs the schema 3 digest.
+    for time in [AFTER_V3, "2027-01-01T00:00:00Z", "", "t", "2026-11-12"] {
+        let r = approved_plan_report(
+            CHECKS_SPEC,
+            CHECKS_SPEC,
+            time,
+            |c| c.hash_v2(),
+            plan_and_checks,
+        );
+        assert_eq!(r.verdict, Verdict::Fail, "{time}: {}", r.text);
+        assert!(r.text.contains(PLAN_NOT_COVERED), "{time}: {}", r.text);
+        let r = approved_plan_report(
+            CHECKS_SPEC,
+            CHECKS_SPEC,
+            time,
+            |c| c.hash(),
+            plan_and_checks,
+        );
+        assert_eq!(r.verdict, Verdict::Pass, "{time}: {}", r.text);
+    }
+}
+
+#[test]
+fn a_tests_change_after_approval_fails_the_gate_contract() {
+    // The owner approved other tests fields than the head ticket holds.
+    let approved = [
+        (false, Some("Copy change only.")),
+        (false, None),
+        (true, Some("Copy change only.")),
+    ];
+    for (required, skip_reason) in approved {
+        for time in [BEFORE_V3, AFTER_V3] {
+            let r = approved_plan_report(
+                CHECKS_SPEC,
+                CHECKS_SPEC,
+                time,
+                |mut c| {
+                    c.tests = Some(adlc_ticket::approval::Tests {
+                        required,
+                        skip_reason: skip_reason.map(String::from),
+                    });
+                    c.hash()
+                },
+                plan_and_checks,
+            );
+            assert_eq!(
+                r.verdict,
+                Verdict::Fail,
+                "{required} {skip_reason:?}: {}",
+                r.text
+            );
+            assert!(r.text.contains(PLAN_NOT_COVERED), "{}", r.text);
+        }
+    }
+}
+
 #[test]
 fn approval_evidence_of_another_shape_fails_contract() {
     let shapes: [fn(String, String) -> Vec<EvidenceRef>; 5] = [
@@ -1867,7 +1958,7 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
     }
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
     reuse_object_reads(|| {
@@ -3668,7 +3759,7 @@ fn an_eval_waiver_passes_only_an_eval_gate() {
     );
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let mut steps = vec!["plan-approval"];
     steps.extend(not_run_review_steps(&[WAIVER_STEP]));
     let eval = Signer::Eval { key: None };
@@ -3755,7 +3846,7 @@ fn policy_report(
     let mut f = Fixture::new(config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let record = record.map(|record| {
         let mut entry = put_evidence(
             &f.repo.0,
@@ -3867,7 +3958,7 @@ fn no_policy_decision_passes_with_gate_policy_change() {
             .commit(".adlc/config.json", &format!("{}\n", POLICY_SIGNED));
         let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
         f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-        let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+        let covered = head_covered(&f.repo.0, spec);
         let mut steps = vec!["plan-approval"];
         steps.extend_from_slice(STEPS);
         reuse_object_reads(|| {
@@ -3956,6 +4047,194 @@ fn a_paths_cap_names_the_changed_path_and_the_gate() {
             "- The human gate policy decided `questions` for `D1`, but humanGates.paths caps it at person for the changed path `src.rs`; a person must decide in a new run.\n",
         ] {
             assert!(report.text.contains(line), "{line}: {}", report.text);
+        }
+    }
+}
+
+/// A host that checks for the synthetic repository `acme/app`.
+struct RepoHost;
+impl HostVerifier for RepoHost {
+    fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+        Host("author@example.org").verify(sha)
+    }
+    fn repository(&self) -> Option<String> {
+        Some("acme/app".into())
+    }
+}
+
+/// A grant key made at run time in a fresh folder, and its public key line. `None`
+/// without ssh-keygen outside CI.
+fn grant_key() -> Option<(Repo, std::path::PathBuf, String)> {
+    let folder = Repo::empty();
+    let key = folder.0.join("grant_key");
+    match std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+        .arg(&key)
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        _ if std::env::var_os("CI").is_none() => return None,
+        other => panic!("Install ssh-keygen to run the grant tests: {other:?}"),
+    }
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    Some((folder, key, public.trim().to_string()))
+}
+
+/// The `run-grant` evidence of `grant`, signed with `key`.
+fn run_grant(key: &std::path::Path, grant: &serde_json::Value) -> serde_json::Value {
+    let path = key.with_file_name("grant.json");
+    let text = grant.to_string();
+    std::fs::write(&path, &text).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("grant.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", GRANT_NAMESPACE, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let signature = std::fs::read_to_string(key.with_file_name("grant.json.sig")).unwrap();
+    json!({"schema":"adlc.run-grant/1","id":adlc_signals::grants::id(text.as_bytes()),"grant":text,"signature":signature})
+}
+
+fn grant_file(scope: &[&str]) -> serde_json::Value {
+    json!({"schema":"adlc.grant/1","repository":"acme/app","scope":scope,"expires":"2999-01-01T00:00:00Z"})
+}
+
+/// Like [`policy_report`], with `planApproval.unclear-request` at `grant` in the base
+/// policy and `grant` as the certificate's `run-grant`.
+fn grant_report(
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    mode: Mode,
+    host: &dyn HostVerifier,
+) -> Report {
+    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"planApproval.unclear-request":"grant"},"grantKeys":[public]}}).to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = head_covered(&f.repo.0, spec);
+    let entry = |name: &str, value: &serde_json::Value| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            value.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = name.into();
+        entry
+    };
+    let mut evidence = vec![entry("gate-record", &record)];
+    if let Some(run_grant) = run_grant {
+        evidence.push(entry("run-grant", run_grant));
+    }
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, "policy", |_, st| {
+            st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.evidence = vec![EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                }];
+            }
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.extend(evidence.clone());
+            }
+        })
+    });
+    f.run(mode, host, &Secret::new(String::new()))
+}
+
+fn granted_record(grant: Option<&str>) -> serde_json::Value {
+    let mut decision = approval_decision();
+    if let Some(grant) = grant {
+        decision["grant"] = json!(grant);
+    }
+    json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,"grant":1},"decisions":[decision]})
+}
+
+#[test]
+fn a_valid_grant_certifies_its_decisions_and_shows_them() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["planApproval.unclear-request"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = grant_report(
+        &public,
+        Some(&grant),
+        granted_record(Some(&id)),
+        Mode::Enforce,
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    for line in [
+        format!("Human gates: 1 decided by a person, 0 by the policy, 1 under grant `{id}`.\n"),
+        format!(
+            "Decided by the human gate policy (`rules`, grant `{id}`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`\n"
+        ),
+    ] {
+        assert!(report.text.contains(&line), "{line}: {}", report.text);
+    }
+}
+
+#[test]
+fn a_grant_gate_without_a_valid_grant_fails_in_every_mode() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, other_key, _)) = grant_key() else {
+        return;
+    };
+    let valid = run_grant(&key, &grant_file(&["planApproval.unclear-request"]));
+    let unlisted = run_grant(&other_key, &grant_file(&["planApproval.unclear-request"]));
+    let mut expired_file = grant_file(&["planApproval.unclear-request"]);
+    expired_file["expires"] = json!("2026-01-01T00:00:00Z");
+    let expired = run_grant(&key, &expired_file);
+    let out_of_scope = run_grant(&key, &grant_file(&["planApproval.sensitive-code"]));
+    let id = |grant: &serde_json::Value| grant["id"].as_str().unwrap().to_string();
+    for mode in [Mode::Warn, Mode::Enforce] {
+        // Each case: the run-grant, the host, and a line the report must hold.
+        let cases: Vec<(Option<&serde_json::Value>, &dyn HostVerifier, String)> = vec![
+            (
+                None,
+                &RepoHost,
+                "the base policy needs a person for `planApproval.unclear-request`".into(),
+            ),
+            (Some(&unlisted), &RepoHost, "humanGates.grantKeys".into()),
+            (
+                Some(&expired),
+                &RepoHost,
+                "expired at 2026-01-01T00:00:00Z".into(),
+            ),
+            (
+                Some(&valid),
+                &Host("author@example.org"),
+                "The repository of this change is unknown".into(),
+            ),
+            (
+                Some(&out_of_scope),
+                &RepoHost,
+                format!("under grant `{}`", id(&out_of_scope)),
+            ),
+        ];
+        for (grant, host, needle) in cases {
+            let named = grant.map(id);
+            let report = grant_report(&public, grant, granted_record(named.as_deref()), mode, host);
+            assert_eq!(report.verdict, Verdict::Fail, "{needle}: {}", report.text);
+            assert!(report.text.contains(&needle), "{needle}: {}", report.text);
+            assert!(
+                report.text.contains("a person must"),
+                "{needle}: {}",
+                report.text
+            );
         }
     }
 }

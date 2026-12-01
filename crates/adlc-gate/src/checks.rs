@@ -51,15 +51,33 @@ pub(crate) struct Checked {
     pub violations: Vec<String>,
     /// The checked `gate-record` of the closing statement.
     pub gate_record: Option<adlc_signals::gates::Record>,
+    /// The id of the run's valid grant, when the closing statement carries one.
+    pub grant: Option<String>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
 /// writes the entry from this time on; an approval without it is older.
 pub(crate) const APPROVED_CHECKS_SINCE: &str = "2026-12-02T00:00:00Z";
 
+/// Plan approvals from this time on must carry an approval schema 3 digest,
+/// which covers the ticket's `tests` field. An approval before it may carry a
+/// schema 2 digest instead.
+pub(crate) const APPROVAL_V3_SINCE: &str = "2026-12-08T00:00:00Z";
+
 /// Whether an approval without `approved-checks` is from before the entry
 /// existed. A time in any other format is not, so the entry stays required.
 fn approved_before_checks(statement: &Statement) -> bool {
+    approved_before(statement, APPROVED_CHECKS_SINCE)
+}
+
+/// Whether the approved plan digest covers `covered`: the schema 3 digest, or
+/// the schema 2 digest for an approval made before [`APPROVAL_V3_SINCE`].
+fn approves_plan(plan: &str, legacy: bool, covered: &adlc_ticket::approval::Covered) -> bool {
+    plan == covered.hash() || legacy && plan == covered.hash_v2()
+}
+
+/// Whether the statement `time` is a well-formed time before `since`.
+fn approved_before(statement: &Statement, since: &str) -> bool {
     let time = statement.predicate.time.as_bytes();
     let shape = b"0000-00-00T00:00:00Z";
     time.len() == shape.len()
@@ -67,7 +85,7 @@ fn approved_before_checks(statement: &Statement) -> bool {
             b'0' => t.is_ascii_digit(),
             _ => t == s,
         })
-        && statement.predicate.time.as_str() < APPROVED_CHECKS_SINCE
+        && statement.predicate.time.as_str() < since
 }
 
 /// The signals that the gate computes from the diff alone, without a model call.
@@ -231,11 +249,25 @@ pub(crate) fn check(
     let changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
     let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
     let approval_gates = adlc_signals::gates::approval_gates(&ids);
+    let mut violations = vec![];
+    // A grant opens its `grant` gates only when it holds (contract §10, "Run grants").
+    let grant = run_grant(
+        reader,
+        top,
+        id,
+        &statements,
+        ticket,
+        policy,
+        host,
+        &report_name,
+        &mut violations,
+    );
+    let scope = grant.as_ref().map(|(_, grant)| grant.scope.as_slice());
     let allow_policy = !eval
         && policy
             .human_gates
             .as_ref()
-            .is_some_and(|table| table.allows_approval(&approval_gates, &changed));
+            .is_some_and(|table| table.allows_approval_with(&approval_gates, &changed, scope));
     let report = adlc_evidence::check_chain_entries_with_approvals(
         top,
         id,
@@ -264,7 +296,6 @@ pub(crate) fn check(
     if express_signed && signals.contains(SignalId::GatePolicyChange) {
         findings.push("The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.".into());
     }
-    let mut violations = vec![];
     let policy_approved = statements
         .iter()
         .zip(&entries)
@@ -319,6 +350,7 @@ pub(crate) fn check(
         policy,
         &changed,
         policy_approved,
+        grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
         &report_name,
         &mut violations,
     );
@@ -527,7 +559,8 @@ pub(crate) fn check(
             let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
             let approval = adlc_evidence::approval_evidence(&statement.predicate.evidence);
             let checks = adlc_ticket::approval::checks_hash(&spec);
-            if approval.is_none_or(|approval| approval.plan != covered.hash()) {
+            let legacy = approved_before(statement, APPROVAL_V3_SINCE);
+            if approval.is_none_or(|approval| !approves_plan(approval.plan, legacy, &covered)) {
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
@@ -636,6 +669,7 @@ pub(crate) fn check(
         express_approved,
         violations,
         gate_record,
+        grant: grant.map(|(id, _)| id),
         config_only_no_test,
         refrozen,
         checks_not_frozen,
@@ -643,8 +677,80 @@ pub(crate) fn check(
     })
 }
 
+/// Checks the `run-grant` of the closing statement: its signature by a base grant key,
+/// its repository, its request and its expiry at the closing statement's time. Returns
+/// the grant's id and the grant when it holds. A grant that does not hold is a violation.
+#[allow(clippy::too_many_arguments)]
+fn run_grant(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    ticket: &Value,
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Option<(String, adlc_signals::grants::Grant)> {
+    use adlc_signals::grants::{Binding, RUN_GRANT_SCHEMA, RunGrant};
+    let closing = statements
+        .iter()
+        .rfind(|st| adlc_evidence::closing(&st.predicate.step))?;
+    if !closing
+        .predicate
+        .evidence
+        .iter()
+        .any(|e| e.name == "run-grant")
+    {
+        return None;
+    }
+    let record = evidence_blob(reader, top, run, closing, "run-grant")
+        .and_then(|bytes| serde_json::from_slice::<RunGrant>(&bytes).ok())
+        .filter(|record| record.schema == RUN_GRANT_SCHEMA);
+    let Some(record) = record else {
+        violations.push("Cannot read the run-grant evidence of the closing statement; publish the run's evidence ref, or restart the run.".into());
+        return None;
+    };
+    let fail = |reason: &str| {
+        format!(
+            "The run's grant {} does not hold: {reason} A person must decide in a new run.",
+            report_name(&record.id)
+        )
+    };
+    if adlc_signals::grants::id(record.grant.as_bytes()) != record.id {
+        violations.push(fail("its id does not match the grant file."));
+        return None;
+    }
+    let Some(table) = policy.human_gates.as_ref() else {
+        violations.push(fail(
+            "the trusted base has no humanGates section, so no grant key is listed.",
+        ));
+        return None;
+    };
+    let repository = host.repository();
+    let checked = adlc_signals::grants::check(
+        top,
+        table,
+        record.grant.as_bytes(),
+        record.signature.as_bytes(),
+        &Binding {
+            repository: repository.as_deref(),
+            request: ticket["request"]["text"].as_str().unwrap_or_default(),
+            at: &closing.predicate.time,
+        },
+    );
+    match checked {
+        Ok(grant) => Some((record.id, grant)),
+        Err(reason) => {
+            violations.push(fail(&reason));
+            None
+        }
+    }
+}
+
 /// Checks the `gate-record` of the closing statement against the base policy. Every
-/// policy decision must be one that the base policy lets the rules settle.
+/// policy decision must be one that the base policy lets the rules settle, or a `grant`
+/// gate that the run's valid grant names.
 #[allow(clippy::too_many_arguments)]
 fn human_gate_record(
     reader: &dyn git::GitRead,
@@ -655,6 +761,7 @@ fn human_gate_record(
     policy: &BasePolicy,
     changed: &[String],
     policy_approved: bool,
+    grant: Option<(&str, &adlc_signals::grants::Grant)>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
 ) -> Option<adlc_signals::gates::Record> {
@@ -709,12 +816,30 @@ fn human_gate_record(
     {
         violations.push("The human gate policy approved the plan, but the gate-record does not list the approval; a person must approve the plan in a new run.".into());
     }
+    let scope = grant.map(|(_, grant)| grant.scope.as_slice());
     for decision in &record.decisions {
+        let settles = policy
+            .human_gates
+            .as_ref()
+            .and_then(|table| table.settles(&decision.gate, changed, scope));
         let allowed = decision.approver == "rules"
-            && policy
-                .human_gates
-                .as_ref()
-                .is_some_and(|table| table.by_policy(&decision.gate, changed));
+            && match settles {
+                Some(adlc_signals::gates::Settles::Rules) => true,
+                // A `grant` gate needs the decision to name the run's valid grant.
+                Some(adlc_signals::gates::Settles::Grant) => {
+                    decision.grant.as_deref() == grant.map(|(id, _)| id)
+                }
+                None => false,
+            };
+        if !allowed && let Some(named) = &decision.grant {
+            violations.push(format!(
+                "The human gate policy decided {} for {} under grant {}, but the base policy and the run's valid grant do not let a run settle it; a person must decide in a new run.",
+                report_name(&decision.gate),
+                report_name(&decision.question),
+                report_name(named)
+            ));
+            continue;
+        }
         if !allowed {
             let capped = policy
                 .human_gates
@@ -963,7 +1088,7 @@ fn matching_subject_with_plan(
     digest: &adlc_evidence::Digest,
     allow_base: bool,
     frozen_ticket: Option<&str>,
-    approved_plan: Option<adlc_evidence::ApprovalEvidence<'_>>,
+    approved_plan: Option<(adlc_evidence::ApprovalEvidence<'_>, bool)>,
 ) -> Result<Option<String>, Error> {
     let base = change.base;
     // Resolve before invoking merge-base so a subject can never become an option.
@@ -1038,7 +1163,7 @@ fn config_plan_at(
     top: &Path,
     run: &str,
     commit: &str,
-    approval: adlc_evidence::ApprovalEvidence<'_>,
+    (approval, legacy): (adlc_evidence::ApprovalEvidence<'_>, bool),
 ) -> Result<bool, Error> {
     let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/spec.md"))? else {
         return Ok(false);
@@ -1058,17 +1183,21 @@ fn config_plan_at(
     let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, run) else {
         return Ok(false);
     };
-    Ok(
-        adlc_ticket::approval::covered_ticket(&spec, &ticket).hash() == approval.plan
-            && approval
-                .checks
-                .is_none_or(|checks| adlc_ticket::approval::checks_hash(&spec) == checks),
-    )
+    Ok(approves_plan(
+        approval.plan,
+        legacy,
+        &adlc_ticket::approval::covered_ticket(&spec, &ticket),
+    ) && approval
+        .checks
+        .is_none_or(|checks| adlc_ticket::approval::checks_hash(&spec) == checks))
 }
 
 /// The evidence of the last plan approval before the last `base-proof`. An
 /// approval without `approved-checks` counts only when it predates the entry.
-fn preceding_approval(statements: &[Statement]) -> Option<adlc_evidence::ApprovalEvidence<'_>> {
+/// The flag says whether a schema 2 plan digest counts.
+fn preceding_approval(
+    statements: &[Statement],
+) -> Option<(adlc_evidence::ApprovalEvidence<'_>, bool)> {
     let proof = statements
         .iter()
         .rposition(|s| s.predicate.step == "base-proof")?;
@@ -1079,7 +1208,8 @@ fn preceding_approval(statements: &[Statement]) -> Option<adlc_evidence::Approva
         return None;
     }
     let evidence = adlc_evidence::approval_evidence(&approval.predicate.evidence)?;
-    (evidence.checks.is_some() || approved_before_checks(approval)).then_some(evidence)
+    (evidence.checks.is_some() || approved_before_checks(approval))
+        .then_some((evidence, approved_before(approval, APPROVAL_V3_SINCE)))
 }
 
 #[derive(serde::Deserialize)]
@@ -1249,15 +1379,18 @@ fn approved_config_at_proof(
     let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, change.run) else {
         return Ok(false);
     };
-    let digest = adlc_ticket::approval::covered_ticket(&spec, &ticket).hash();
+    let covered = adlc_ticket::approval::covered_ticket(&spec, &ticket);
     let Some(evidence) = adlc_evidence::approval_evidence(&approval.predicate.evidence) else {
         return Ok(false);
     };
-    Ok(evidence.plan == digest
-        && match evidence.checks {
-            Some(checks) => adlc_ticket::approval::checks_hash(&spec) == checks,
-            None => approved_before_checks(approval),
-        })
+    Ok(approves_plan(
+        evidence.plan,
+        approved_before(approval, APPROVAL_V3_SINCE),
+        &covered,
+    ) && match evidence.checks {
+        Some(checks) => adlc_ticket::approval::checks_hash(&spec) == checks,
+        None => approved_before_checks(approval),
+    })
 }
 
 // Evaluate only committed objects, not the pack's base-proof evidence or the

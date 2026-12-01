@@ -15,13 +15,8 @@ pub const REPLY_INVALID: &str = "judge reply invalid; add conservatively";
 pub const REPLY_MISSING: &str = "judge reply missing; add conservatively";
 pub const GATED: &str = "a harness judge cannot leave out a signal that gates an owner or security step; add conservatively";
 /// Steps that a person answers or that guard security. A harness judge never removes them.
-pub const GATED_STEPS: &[&str] = &[
-    "questions",
-    "plan-approval",
-    "second-opinion",
-    "premortem",
-    "consent",
-];
+/// `premortem` is not one: it asks no person, and `sensitive-code` keeps its gated steps.
+pub const GATED_STEPS: &[&str] = &["questions", "plan-approval", "second-opinion", "consent"];
 
 /// Whether a harness judge may leave this signal out: only when the signal adds no gated step
 /// and no `security` reviewer.

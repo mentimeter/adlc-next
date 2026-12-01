@@ -26,6 +26,8 @@ pub enum Ty {
     OneOf(&'static [&'static str]),
     /// Only `null`.
     Null,
+    /// A whole number, zero or more, or `null`.
+    CountOrNull,
 }
 
 /// One field of an object.
@@ -327,6 +329,30 @@ pub const SPECS: &[Spec] = &[
                 None if !missing => Ok(()),
                 _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
             }
+        },
+    },
+    Spec {
+        file: "run-state/spend-line.jsonl",
+        id_prefix: "spend-line.",
+        fields: &[
+            // The role that answers: `premortem` is a judgment check, `judge` is not.
+            req("role", Ty::OneOf(&["judge", "premortem"])),
+            // The model's answer.
+            req("answer", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Every key of the spend line, in any order.
+                    req("keys", Ty::StrList),
+                    opt("check", Ty::NonEmptyStr),
+                    // A count, or null for an unusable answer.
+                    opt("items", Ty::CountOrNull),
+                ],
+                "expect",
+            )
         },
     },
     Spec {
@@ -917,6 +943,31 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/approval-digest.jsonl",
+        id_prefix: "signing.approval-digest.",
+        fields: &[
+            req("schema", Ty::OneOf(&["adlc.approval/2", "adlc.approval/3"])),
+            opt("tests", Ty::Obj),
+            req("expect", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            let tests = &v["tests"];
+            if !tests.is_null()
+                && (!tests["required"].is_boolean()
+                    || !(tests["skipReason"].is_null() || tests["skipReason"].is_string()))
+            {
+                return Err("tests needs a bool required and a null or string skipReason".into());
+            }
+            if !v["expect"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("sha256:"))
+            {
+                return Err("expect must be a sha256: digest".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[
@@ -1050,6 +1101,72 @@ pub const SPECS: &[Spec] = &[
                 return Err("expect either error or values".into());
             }
             Ok(())
+        },
+    },
+    Spec {
+        file: "signals/grants.jsonl",
+        id_prefix: "grants.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("grant", Ty::Obj),
+            opt("gate", Ty::Str),
+            opt("changed", Ty::StrList),
+            opt("binding", Ty::Obj),
+            opt("signature", Ty::Str),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "config-invalid",
+                            "grant-invalid",
+                            "grant-request",
+                            "grant-expired",
+                            "grant-unknown-repository",
+                            "grant-repository",
+                            "grant-key",
+                        ]),
+                    ),
+                ],
+                "expect",
+            )?;
+            let answers = ["error", "settles", "bound"]
+                .iter()
+                .filter(|key| v["expect"].get(**key).is_some())
+                .count();
+            if answers != 1 {
+                return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
+                return Err("a settles vector needs gate".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "packs/rule-packs.jsonl",
+        id_prefix: "rule-packs.",
+        fields: &[
+            opt("config", Ty::Obj),
+            opt("configText", Ty::Str),
+            opt("shape", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v.get("config").is_some() && v.get("configText").is_some() {
+                return Err("set at most one of config and configText".into());
+            }
+            check_rule_pack_result(&v["expect"], "expect")?;
+            match v.get("shape") {
+                Some(shape) => check_rule_pack_result(shape, "shape"),
+                None => Ok(()),
+            }
         },
     },
     Spec {
@@ -1381,6 +1498,31 @@ const SIGNAL_IDS: &[&str] = &[
     "gate-policy-change",
 ];
 
+/// A rule pack choice: either the active packs or a refusal.
+fn check_rule_pack_result(value: &Value, what: &str) -> Result<(), String> {
+    check_fields(
+        value,
+        &[
+            opt("source", Ty::OneOf(&["recommended", "config"])),
+            opt("packs", Ty::StrList),
+            opt("off", Ty::StrList),
+            opt("evidence", Ty::StrList),
+            opt("refused", Ty::NonEmptyStr),
+        ],
+        what,
+    )?;
+    let refused = value.get("refused").is_some();
+    let chosen = ["source", "packs", "off"]
+        .iter()
+        .all(|key| value.get(*key).is_some());
+    if refused == chosen || (refused && value.get("evidence").is_some()) {
+        return Err(format!(
+            "{what} needs either refused or source, packs and off"
+        ));
+    }
+    Ok(())
+}
+
 fn check_signal_ids(value: &Value) -> Result<(), String> {
     let ids = value.as_array().ok_or("signal ids must be a list")?;
     if ids
@@ -1504,6 +1646,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
         Ty::NonEmptyStr => value.as_str().is_some_and(|s| !s.is_empty()),
         Ty::Bool => value.is_boolean(),
         Ty::Count => value.as_u64().is_some(),
+        Ty::CountOrNull => value.is_null() || value.as_u64().is_some(),
         Ty::Obj => value.is_object(),
         Ty::List => value.is_array(),
         Ty::LintText => {

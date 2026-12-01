@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
@@ -122,6 +122,35 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
+    if verb == "runs" {
+        if explicit_session || run_id.is_some() || !rest.is_empty() {
+            return Err(usage(
+                "Use adlc-next runs without arguments, --session or --run.",
+            ));
+        }
+        // The run list only reads: no eval setup, no engine and no run lock.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis() as u64);
+        let reply = match crate::runs::list(&cwd, now) {
+            Ok(runs) => serde_json::to_value(&runs).unwrap_or_else(|error| {
+                crate::refusal::Refusal::new(
+                    "runs-unreadable",
+                    format!("Cannot encode the run list: {error}."),
+                    "Retry adlc-next runs, then report this error.",
+                )
+                .to_json()
+            }),
+            Err(refusal) => refusal.to_json(),
+        };
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!(
+            "{}",
+            crate::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
+        );
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
             return Err(usage(
@@ -185,7 +214,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
-    let eval = crate::eval::EvalMode::from_env(&cwd)
+    let eval = match crate::eval::EvalMode::from_env(&cwd) {
+        Ok(eval) => eval,
+        // A missing program is not a usage error: say what to do and skip the help text.
+        Err(e) if e.code == crate::eval::MISSING_TOOL => {
+            eprintln!("adlc-next: {} {}", e.message, e.next);
+            return Ok(1);
+        }
+        Err(e) => return Err(usage(&format!("{} {}", e.message, e.next))),
+    };
+    // Like eval mode, a launch grant is read once, before the verb (contract §12).
+    let grant = crate::grant::LaunchGrant::from_env()
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
@@ -365,7 +404,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-stop-required",
                         "Only a person can stop a run.",
-                        "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal.",
+                        if eval.is_some() {
+                            crate::approve::EVAL_STOP_NEXT
+                        } else {
+                            "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal."
+                        },
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
@@ -545,7 +588,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         },
         "serve" => {
             no_more(&rest, &verb)?;
-            return Ok(serve_stdio(eval));
+            return Ok(serve_stdio(eval, grant));
         }
         "init" => {
             no_more(&rest, &verb)?;
@@ -564,7 +607,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
         }
     }
-    let engine = engine()?.with_eval(eval);
+    let engine = engine()?.with_eval(eval).with_grant(grant);
     let reply: Value = engine.handle(&request);
     print_reply(&verb, &reply, force_json);
     Ok(if reply["ok"] == Value::Bool(true) {
@@ -937,9 +980,12 @@ fn hook_stdio(
     output.code
 }
 
-fn serve_stdio(eval: Option<crate::eval::EvalMode>) -> i32 {
+fn serve_stdio(
+    eval: Option<crate::eval::EvalMode>,
+    grant: Option<crate::grant::LaunchGrant>,
+) -> i32 {
     let engine = match engine() {
-        Ok(engine) => engine.with_eval(eval),
+        Ok(engine) => engine.with_eval(eval).with_grant(grant),
         Err(Usage(message)) => {
             eprintln!("adlc-next: {message}");
             return 2;

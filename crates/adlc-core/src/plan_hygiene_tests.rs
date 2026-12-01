@@ -25,6 +25,7 @@ fn allows_only_real_run_artifact_names_and_regular_files() {
         "mutation.json",
         "review-verdicts.json",
         "second-opinion-verdicts.json",
+        "premortem.json",
         "review-r1-accessibility.json",
         "review-r255-second-opinion.json",
         "review-r2-contract.json",
