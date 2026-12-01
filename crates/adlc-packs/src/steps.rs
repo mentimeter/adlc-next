@@ -1135,6 +1135,32 @@ pub fn may_write_mutation() -> &'static [&'static str] {
         globs
     })
 }
+/// The mutation globs of the packs that own a file this run changed.
+///
+/// Without such a pack, or when the changed files cannot be read, this is
+/// [`may_write_mutation`].
+pub fn may_write_mutation_in_use(top: &Path, run_dir: &Path) -> Vec<String> {
+    let all = || may_write_mutation().iter().map(|g| g.to_string()).collect();
+    let Ok(packs) = manifest::builtin() else {
+        return all();
+    };
+    let Ok(files) = changes::base(run_dir).and_then(|base| changes::changed_files(top, &base))
+    else {
+        return all();
+    };
+    let mut globs: Vec<String> = packs
+        .iter()
+        .filter(|pack| files.iter().any(|file| pack.owns(file)))
+        .flat_map(|pack| pack.test_files.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if globs.is_empty() {
+        return all();
+    }
+    globs.push(".adlc/changes/{run}/mutation.json".into());
+    globs
+}
 struct StaticCheckPlan {
     checks: Vec<CheckCommand>,
     replaced: Vec<serde_json::Value>,

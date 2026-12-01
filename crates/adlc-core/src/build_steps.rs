@@ -72,15 +72,23 @@ pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str = concat!(
     " Read .adlc/changes/{run}/spec.md and write the code for the Done-when lines the commits do not do yet, until the test command and every Check N pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done."
 );
 macro_rules! mutation_brief {
-    () => {
-        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " Survivors or request:\n{request}")
+    ($label:literal) => {
+        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
     };
 }
-const MUTATION_BRIEF: &str = mutation_brief!();
-const CONTINUE_MUTATION_BRIEF: &str = concat!(
-    "Continue as the builder in this session; do not dispatch. If a refusal says to dispatch the builder, do that work yourself. ",
-    mutation_brief!()
-);
+macro_rules! continue_mutation_brief {
+    ($label:literal) => {
+        concat!(
+            "Continue as the builder in this session; do not dispatch. If a refusal says to dispatch the builder, do that work yourself. ",
+            mutation_brief!($label)
+        )
+    };
+}
+// The survivors exist only once mutation ran; until then the brief carries the request.
+const MUTATION_BRIEF: &str = mutation_brief!("Request");
+const SURVIVORS_MUTATION_BRIEF: &str = mutation_brief!("Survivors");
+const CONTINUE_MUTATION_BRIEF: &str = continue_mutation_brief!("Request");
+const CONTINUE_SURVIVORS_MUTATION_BRIEF: &str = continue_mutation_brief!("Survivors");
 
 pub(crate) fn joined(dir: &std::path::Path, table: &StepTable) -> bool {
     table.signal_driven()
@@ -112,7 +120,11 @@ pub(crate) fn builder_packet(
             let mut dispatch = mutation_builder(ctx).expect("mutation has a builder");
             // Include the prefix in the template so the survivor excerpt's cut
             // still leaves the whole instruction within the packet word limit.
-            dispatch.brief = CONTINUE_MUTATION_BRIEF;
+            dispatch.brief = if dispatch.input.is_some() {
+                CONTINUE_SURVIVORS_MUTATION_BRIEF
+            } else {
+                CONTINUE_MUTATION_BRIEF
+            };
             return dispatch.brief_for(ctx.run, request, &ctx.state_dir.join("request.txt"));
         }
         _ => return HAND_BACK.into(),
@@ -369,8 +381,7 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
     )
 }
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
-    let mut dispatch = dispatch(MUTATION_BRIEF)?;
-    dispatch.input =
+    let input =
         adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.state_dir).map(|(text, file)| {
             DispatchInput {
                 label: "survivors",
@@ -378,6 +389,12 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
                 file,
             }
         });
+    let mut dispatch = dispatch(if input.is_some() {
+        SURVIVORS_MUTATION_BRIEF
+    } else {
+        MUTATION_BRIEF
+    })?;
+    dispatch.input = input;
     Some(dispatch)
 }
 fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outcome {
@@ -947,6 +964,8 @@ mod tests {
             STATIC_FIX_BRIEF,
             MUTATION_BRIEF,
             CONTINUE_MUTATION_BRIEF,
+            SURVIVORS_MUTATION_BRIEF,
+            CONTINUE_SURVIVORS_MUTATION_BRIEF,
         ]
         .into_iter()
         .chain(instructions);
@@ -1008,6 +1027,7 @@ mod tests {
             BUILD_BRIEF,
             STATIC_FIX_BRIEF,
             CONTINUE_MUTATION_BRIEF,
+            CONTINUE_SURVIVORS_MUTATION_BRIEF,
         ] {
             assert!(brief.contains("refusal says to dispatch the builder"));
             assert!(brief.contains("do that work yourself"));
@@ -1157,6 +1177,53 @@ mod tests {
             assert!(text.contains(required), "missing {required}: {text}");
         }
         assert!(crate::steps::word_count(&text) <= 300, "{text}");
+    }
+
+    #[test]
+    fn mutation_brief_names_survivors_only_after_mutants_ran() {
+        let top = crate::testutil::temp_repo("mutation-brief-label");
+        let state = top.join("state");
+        std::fs::create_dir_all(state.join("mutation")).unwrap();
+        let ctx = CheckCtx {
+            top: &top,
+            run: "T-00000000000000000000000000",
+            state_dir: &state,
+            answers: &[],
+            on_done: false,
+            eval: None,
+        };
+        let briefs = |ctx: &CheckCtx| {
+            let dispatch = mutation_builder(ctx).unwrap();
+            let request_file = ctx.state_dir.join("request.txt");
+            let packet = builder_packet(
+                ctx,
+                "mutation",
+                true,
+                Some("mutation"),
+                false,
+                false,
+                "Synthetic request",
+            );
+            [
+                dispatch.brief_for(ctx.run, "Synthetic request", &request_file),
+                packet,
+            ]
+        };
+        for brief in briefs(&ctx) {
+            assert!(brief.ends_with("Request:\nSynthetic request"), "{brief}");
+            assert!(!brief.contains("Survivors"), "{brief}");
+        }
+        std::fs::write(
+            state.join("mutation/result.json"),
+            json!({"mutants":[{"id":"m1","file":"src/lib.rs","line":3,"outcome":"survived","original":"+","replacement":"-"}]})
+                .to_string(),
+        )
+        .unwrap();
+        for brief in briefs(&ctx) {
+            assert!(brief.contains("Survivors:\nm1 src/lib.rs:3"), "{brief}");
+            assert!(!brief.contains("Request:"), "{brief}");
+            assert!(!brief.contains("Synthetic request"), "{brief}");
+        }
     }
 
     #[test]

@@ -421,7 +421,7 @@ impl StoreLookup<'_> {
         let unlocked = crate::refreeze::unlocked(run, step.id);
         frozen.retain(|path| !unlocked.contains(path));
         if crate::second_opinion_step::review_like(step.id) {
-            frozen.extend(crate::review_step::frozen_paths(&run.run));
+            crate::review_step::extend_frozen(&mut frozen, &run.run);
             frozen.extend(
                 adlc_review::step::frozen_kind(
                     &state::run_dir(&self.repo.common_dir, &run.run),

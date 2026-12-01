@@ -3705,6 +3705,13 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
+        if step == "mutation" {
+            // List only the test globs of the packs this run's changes use.
+            may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
+                .iter()
+                .map(|glob| crate::steps::fill(glob, &st.run))
+                .collect();
+        }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
         {

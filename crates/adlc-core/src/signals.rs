@@ -1211,19 +1211,35 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
         ticket["links"]["issue"] = json!(issue.url);
     }
-    // Keep schema first so the inline shape is easy to find. Escape string
-    // whitespace so signal reasons keep their values without spending brief words.
+    // Keep schema first so the inline shape is easy to find.
     let compact = ticket.to_string();
-    Ok(format!(r#"{{"schema":"adlc.ticket/1",{}"#, &compact[1..])
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() {
-                format!(r"\u{:04x}", c as u32)
-            } else {
-                c.to_string()
-            }
-        })
-        .collect())
+    Ok(readable_shape(&format!(
+        r#"{{"schema":"adlc.ticket/1",{}"#,
+        &compact[1..]
+    )))
+}
+
+/// The shape's own placeholder text, which keeps plain spaces.
+const SHAPE_TEXT: &[&str] = &["<request text>", "No behavior-change signal"];
+
+/// Escape whitespace in the shape's values, so run data such as signal
+/// reasons and commit subjects costs one brief word and does not read as
+/// instructions. The shape's own placeholder text keeps plain spaces.
+fn readable_shape(json: &str) -> String {
+    let escape = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_whitespace() {
+                    format!(r"\u{:04x}", c as u32)
+                } else {
+                    c.to_string()
+                }
+            })
+            .collect()
+    };
+    SHAPE_TEXT.iter().fold(escape(json), |shape, text| {
+        shape.replace(&format!("\"{}\"", escape(text)), &format!("\"{text}\""))
+    })
 }
 
 pub(crate) fn start(
@@ -3032,6 +3048,39 @@ mod planted_tests {
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(test)]
+mod ticket_shape_tests {
+    use super::readable_shape;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn placeholders_keep_plain_spaces_and_data_stays_escaped() {
+        let json = json!({
+            "request":{"text":"<request text>"},
+            "tests":{"skipReason":"No behavior-change signal"},
+            "signals":[{"reason":"a judge reason\twith\u{2003}words"}],
+            "commits":[{"subject":"Also <request text> here"}]
+        })
+        .to_string();
+        let shape = readable_shape(&json);
+        let escaped = |c: char| format!("\\u{:04x}", c as u32);
+        assert!(shape.contains(r#""<request text>""#), "{shape}");
+        assert!(shape.contains(r#""No behavior-change signal""#), "{shape}");
+        assert!(
+            shape.contains(&format!("a{}judge", escaped(' '))),
+            "{shape}"
+        );
+        assert!(shape.contains(&escaped('\u{2003}')), "{shape}");
+        assert!(!shape.contains("Also <request text>"), "{shape}");
+        assert_eq!(shape.lines().count(), 1, "{shape}");
+        assert_eq!(crate::steps::word_count(&shape), 4, "{shape}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&shape).unwrap(),
+            serde_json::from_str::<Value>(&json).unwrap()
         );
     }
 }

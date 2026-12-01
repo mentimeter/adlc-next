@@ -48,7 +48,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         let mut frozen =
             adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
-        frozen.extend(frozen_paths(ctx.run));
+        extend_frozen(&mut frozen, ctx.run);
         let may_write = vec!["**".into()];
         let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
         crate::second_opinion_step::apply_grant(ctx, "review")?;
@@ -310,6 +310,15 @@ pub(crate) fn why(
     )
 }
 
+/// Add the review's frozen paths that the list does not hold yet.
+pub(crate) fn extend_frozen(frozen: &mut Vec<String>, run: &str) {
+    for path in frozen_paths(run) {
+        if !frozen.contains(&path) {
+            frozen.push(path);
+        }
+    }
+}
+
 pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
     vec![
         ".adlc/config.json".into(),
@@ -321,6 +330,26 @@ pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use adlc_review::run::{ReviewResult, Status};
+
+    #[test]
+    fn review_frozen_paths_are_listed_once() {
+        let run = "T-00000000000000000000000000";
+        let mut frozen = vec![
+            "tests/synthetic.rs".to_string(),
+            ".adlc/config.json".into(),
+            format!(".adlc/changes/{run}/ticket.json"),
+        ];
+        super::extend_frozen(&mut frozen, run);
+        assert_eq!(
+            frozen,
+            [
+                "tests/synthetic.rs".to_string(),
+                ".adlc/config.json".into(),
+                format!(".adlc/changes/{run}/ticket.json"),
+                format!(".adlc/changes/{run}/spec.md"),
+            ]
+        );
+    }
 
     fn result(id: &str, status: Status, error: Option<&str>) -> ReviewResult {
         ReviewResult {
