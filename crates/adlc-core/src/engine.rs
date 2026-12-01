@@ -3104,6 +3104,16 @@ impl Engine {
                 "Call adlc_next with action approve, the id of the plan the owner approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again.",
             ));
         }
+        if let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
+            && crate::second_opinion_step::review_like(step)
+            && adlc_review::step::OwnerDecision::parse(text).is_some()
+        {
+            return Err(Refusal::new(
+                "person-answer-required",
+                format!("An agent answer cannot accept or restart {step}."),
+                crate::second_opinion_step::owner_only_next(step),
+            ));
+        }
         if st
             .answers
             .iter()

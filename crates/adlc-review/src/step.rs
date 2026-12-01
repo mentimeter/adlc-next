@@ -325,59 +325,16 @@ pub fn advance_with_tests_and_plan(
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
-        Some(state) => state,
-        None => {
-            let tree = crate::snapshot::tree(ctx.top)?;
-            let chosen = if ctx.kind == Kind::Review {
-                let mut choices =
-                    crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
-                if let Some(plan) = ctx.approved_plan {
-                    let paths = crate::snapshot::paths(ctx.top, ctx.base, &tree)?;
-                    crate::choose::include_approved_tests(
-                        ctx.top,
-                        ctx.base,
-                        &tree,
-                        &mut choices,
-                        &paths,
-                        plan,
-                    )?;
-                }
-                choices
-            } else {
-                vec![]
-            };
-            State {
-                schema: "adlc.review/1".into(),
-                round: 1,
-                limit: crate::config::rounds(ctx.top)?,
-                phase: Phase::Reviewing,
-                from: ctx.base.into(),
-                to: tree.clone(),
-                documents_from: tree,
-                snapshot_commit: None,
-                reviewers: if ctx.kind == Kind::SecondOpinion {
-                    vec!["second-opinion".into()]
-                } else {
-                    chosen.iter().map(|c| c.reviewer.clone()).collect()
-                },
-                chosen,
-                may_write: ctx.may_write.clone(),
-                frozen: ctx.frozen.clone(),
-                approved_missing_tests: vec![],
-                results: vec![],
-                history: vec![],
-                verdicts: vec![],
-                follow_ups: vec![],
-                confirmed: vec![],
-                evidence: vec![],
-                statement_written: false,
-                owner_reason: None,
-                not_run_reason: None,
-                resolution_note: None,
-                rounds_limit_from: None,
-                granted_rounds: 0,
-            }
+        // An owner restart starts again at round 1 on the current tree. Applied
+        // grants stay counted, so a stored `another round` answer grants nothing.
+        Some(old) if old.restart => {
+            let mut state = fresh(ctx)?;
+            state.granted_rounds = old.granted_rounds;
+            state.snapshot_commit = old.snapshot_commit;
+            state
         }
+        Some(state) => state,
+        None => fresh(ctx)?,
     };
     // New mandatory freezes can strengthen a saved run, never widen its writes.
     for path in &ctx.frozen {
@@ -387,6 +344,14 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     }
     let action = match state.phase {
         Phase::Passed => passed(ctx, &mut state)?,
+        // An accepted handover passes on the reviewed tree. A later change
+        // reopens review like a passed step, and the acceptance ends.
+        Phase::Owner if state.accepted => {
+            state.accepted = false;
+            let action = passed(ctx, &mut state)?;
+            state.accepted = matches!(action, Action::Pass);
+            action
+        }
         Phase::NotRun => Action::NotRun,
         Phase::Owner => Action::Owner(
             state
@@ -406,6 +371,61 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     // Reviewer threads never write state: one update after all joins and checks.
     state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
+}
+/// A new review state at round 1 on the current tree.
+fn fresh(ctx: &StepContext) -> Result<State> {
+    let tree = crate::snapshot::tree(ctx.top)?;
+    let chosen = if ctx.kind == Kind::Review {
+        let mut choices =
+            crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
+        if let Some(plan) = ctx.approved_plan {
+            let paths = crate::snapshot::paths(ctx.top, ctx.base, &tree)?;
+            crate::choose::include_approved_tests(
+                ctx.top,
+                ctx.base,
+                &tree,
+                &mut choices,
+                &paths,
+                plan,
+            )?;
+        }
+        choices
+    } else {
+        vec![]
+    };
+    Ok(State {
+        schema: "adlc.review/1".into(),
+        round: 1,
+        limit: crate::config::rounds(ctx.top)?,
+        phase: Phase::Reviewing,
+        from: ctx.base.into(),
+        to: tree.clone(),
+        documents_from: tree,
+        snapshot_commit: None,
+        reviewers: if ctx.kind == Kind::SecondOpinion {
+            vec!["second-opinion".into()]
+        } else {
+            chosen.iter().map(|c| c.reviewer.clone()).collect()
+        },
+        chosen,
+        may_write: ctx.may_write.clone(),
+        frozen: ctx.frozen.clone(),
+        approved_missing_tests: vec![],
+        results: vec![],
+        history: vec![],
+        verdicts: vec![],
+        follow_ups: vec![],
+        confirmed: vec![],
+        evidence: vec![],
+        statement_written: false,
+        owner_reason: None,
+        not_run_reason: None,
+        resolution_note: None,
+        rounds_limit_from: None,
+        granted_rounds: 0,
+        accepted: false,
+        restart: false,
+    })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let tree = crate::snapshot::tree(ctx.top)?;
@@ -1117,6 +1137,50 @@ pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> 
     }
     state::save_kind(dir, &state, kind)?;
     Ok(true)
+}
+/// An owner's answer to an owner handover, other than `another round` or `stop`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerDecision {
+    /// Pass the step on the reviewed tree. The statement keeps `needs-attention`.
+    Accept,
+    /// Start the review again at round 1 on the current tree.
+    Restart,
+}
+impl OwnerDecision {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "accept" => Some(Self::Accept),
+            "restart" => Some(Self::Restart),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::Restart => "restart",
+        }
+    }
+}
+/// Record the owner's decision on a waiting handover. The caller must prove
+/// that a person decided. The next `advance` applies it.
+pub fn decide_kind(dir: &Path, kind: Kind, decision: OwnerDecision) -> Result<()> {
+    let mut state = state::load_kind(dir, kind)?
+        .filter(State::waiting_owner)
+        .ok_or_else(|| {
+            format!(
+                "{} is not waiting for an owner decision. Call next to see the current step.",
+                kind.title()
+            )
+        })?;
+    match decision {
+        OwnerDecision::Accept => {
+            state.accepted = true;
+            // The owner accepted the last tree; no granted round reviews it.
+            state.rounds_limit_from = None;
+        }
+        OwnerDecision::Restart => state.restart = true,
+    }
+    state::save_kind(dir, &state, kind)
 }
 fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;

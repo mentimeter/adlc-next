@@ -23,7 +23,17 @@ pub fn may_write(ctx: &CheckCtx, id: &str) -> Vec<String> {
 /// The owner's answer that grants one more round after the rounds limit.
 pub const ANOTHER_ROUND: &str = "another round";
 
-fn handover_id(id: &str) -> String {
+/// The `confirm` kind through which the owner accepts or restarts a review wait.
+pub const CONFIRM_KIND: &str = "review-handover";
+
+/// The next action when an agent tries to accept or restart a review wait.
+pub(crate) fn owner_only_next(step: &str) -> String {
+    format!(
+        "Only the owner can accept or restart {step}. Call confirm with kind `{CONFIRM_KIND}` and params `{{\"answer\":\"accept\"}}` or `{{\"answer\":\"restart\"}}`, then show confirmPage unchanged. Otherwise relay the open question's options to the owner."
+    )
+}
+
+pub(crate) fn handover_id(id: &str) -> String {
     format!("handover-{id}")
 }
 
@@ -44,8 +54,7 @@ pub(crate) fn waiting_owner(
     id: &str,
 ) -> adlc_review::Result<Option<adlc_review::state::State>> {
     Ok(load(ctx.state_dir, id)?.filter(|state| {
-        state.phase == adlc_review::state::Phase::Owner
-            && !state.round_grant_pending(granted_rounds(ctx, id))
+        state.waiting_owner() && !state.round_grant_pending(granted_rounds(ctx, id))
     }))
 }
 
@@ -71,6 +80,9 @@ pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
     } else {
         (text, vec!["stop".into()])
     };
+    let text = format!(
+        "{text} The owner can also accept this outcome, which passes {id} with a needs-attention statement, or restart {id} at round 1 on the current tree. Only the owner can choose these: they confirm the `{CONFIRM_KIND}` page."
+    );
     Outcome::Ask {
         questions: vec![Question {
             id: handover_id(id),

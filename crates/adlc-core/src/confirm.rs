@@ -134,6 +134,9 @@ const KEEP_TEAM: &str = "Wait for the team review";
 const UNLOCK_TESTS: &str = "Yes, allow changing these frozen tests";
 const REFREEZE: &str = "Yes, freeze the changed tests";
 const KEEP_FROZEN: &str = "Keep the frozen tests";
+const ACCEPT_REVIEW: &str = "Yes, accept this outcome";
+const RESTART_REVIEW: &str = "Yes, restart at round 1";
+const KEEP_WAITING: &str = "Keep waiting";
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next)
@@ -761,6 +764,54 @@ pub(crate) fn request(
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
             (detail, yes, KEEP_FROZEN)
+        }
+        crate::second_opinion_step::CONFIRM_KIND => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session cannot request a review decision for the run.",
+                    "Ask in the session that holds the open run.",
+                ));
+            }
+            let decision = params["answer"]
+                .as_str()
+                .and_then(adlc_review::step::OwnerDecision::parse)
+                .ok_or_else(|| {
+                    refused(
+                        "bad-request",
+                        "A review decision needs params.answer `accept` or `restart`.",
+                        "Pass params.answer as accept or restart.",
+                    )
+                })?;
+            params["answer"] = json!(decision.as_str());
+            let (step, waiting) = review_waiting(repo, &st)?;
+            params["step"] = json!(step);
+            let meaning = match decision {
+                adlc_review::step::OwnerDecision::Accept => format!(
+                    "Accept: {step} passes on the reviewed tree. Its statement says needs-attention, and the run goes on."
+                ),
+                adlc_review::step::OwnerDecision::Restart => {
+                    format!("Restart: {step} starts again at round 1 on the current tree.")
+                }
+            };
+            let detail = format!(
+                "Run: {}\nBranch: {}\nStep: {step}\nWaiting because: {}\n{meaning}\nReason: {reason}",
+                st.run,
+                st.branch.as_deref().unwrap_or("detached"),
+                waiting.notice().unwrap_or_default(),
+            );
+            review_digest = Some(review_state_digest(repo, &st.run, &step)?);
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            let yes = match decision {
+                adlc_review::step::OwnerDecision::Accept => ACCEPT_REVIEW,
+                adlc_review::step::OwnerDecision::Restart => RESTART_REVIEW,
+            };
+            (detail, yes, KEEP_WAITING)
         }
         "stop" => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -1519,6 +1570,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer, words)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
         Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer)?,
+        Some(crate::second_opinion_step::CONFIRM_KIND) => {
+            review_handover(repo, &pending, answerer)?
+        }
         Some("archive") => archive(repo, &pending, answerer, words)?,
         _ => return Err(io_error("unknown confirmation kind")),
     };
@@ -1621,6 +1675,101 @@ fn skip_team_review(
         }
         return Err(error);
     }
+    Ok(reply)
+}
+
+/// The open review-like step that waits for an owner decision, and its state.
+fn review_waiting(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<(String, adlc_review::state::State), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let not_waiting = || {
+        refused(
+            "confirmation-step",
+            "No review step waits for an owner decision.",
+            "Call next to see the current step.",
+        )
+    };
+    let step = state::step_id(&dir, st.open)
+        .filter(|step| crate::second_opinion_step::review_like(step))
+        .ok_or_else(not_waiting)?;
+    let question = crate::second_opinion_step::handover_id(&step);
+    if !st.questions.iter().any(|q| q.id == question) {
+        return Err(not_waiting());
+    }
+    let waiting = crate::second_opinion_step::load(&dir, &step)
+        .map_err(|message| refused("state-unreadable", message, "Call next, then retry."))?
+        .filter(adlc_review::state::State::waiting_owner)
+        .ok_or_else(not_waiting)?;
+    Ok((step, waiting))
+}
+
+fn review_state_digest(repo: &Repo, run: &str, step: &str) -> Result<String, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, run);
+    let name = adlc_review::step::Kind::for_step(step).file(".json");
+    std::fs::read(dir.join(name))
+        .map(|bytes| adlc_evidence::sha256(&bytes))
+        .map_err(io_error)
+}
+
+fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
+    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    away_off()?;
+    if st.eval {
+        return Err(crate::approve::eval_refusal());
+    }
+    let decision = pending["params"]["answer"]
+        .as_str()
+        .and_then(adlc_review::step::OwnerDecision::parse)
+        .ok_or_else(|| io_error("missing review decision"))?;
+    let stale = || {
+        refused(
+            "confirmation-stale",
+            "The run or its review changed after the confirmation was shown.",
+            RETRY,
+        )
+    };
+    if st.status != RunStatus::Open
+        || !allowed_session(repo, pending, answerer)
+        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
+    {
+        return Err(stale());
+    }
+    let (step, _) = review_waiting(repo, &st).map_err(|_| stale())?;
+    if pending["params"]["step"].as_str() != Some(step.as_str())
+        || pending["reviewDigest"].as_str() != Some(review_state_digest(repo, run, &step)?.as_str())
+    {
+        return Err(stale());
+    }
+    check_generation(repo, pending)?;
+    let question = crate::second_opinion_step::handover_id(&step);
+    st.questions.retain(|q| q.id != question);
+    st.answers.push(crate::state::Answer {
+        question,
+        text: decision.as_str().into(),
+        reply: None,
+        by: crate::state::AnswerBy::Owner,
+        at: crate::engine::now_millis(),
+    });
+    st.counted_refusal = None;
+    if st.questions.is_empty() {
+        st.waiting_for = crate::state::WaitingFor::Agent;
+    }
+    let reply = json!({"ok":true,"run":run,"step":step,"answer":decision.as_str()});
+    crate::engine::persist(
+        &dir,
+        &st,
+        &json!({"op":"confirm","kind":crate::second_opinion_step::CONFIRM_KIND,"step":step,"answer":decision.as_str(),"session":answerer,"source":"chat"}),
+        &reply,
+        None,
+    )?;
+    // Saved after the run state: if this write fails, the next check asks again.
+    adlc_review::step::decide_kind(&dir, adlc_review::step::Kind::for_step(&step), decision)
+        .map_err(|message| refused("state-unreadable", message, "Call next, then retry."))?;
     Ok(reply)
 }
 
