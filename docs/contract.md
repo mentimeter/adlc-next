@@ -5436,11 +5436,19 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Dashed `git-<sub>` names.
   - The check compares ref names without case.
 - **Prefixes and wrappers:**
-  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p`, zsh's `-` and
+  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time`, zsh's `-` and
     `function NAME`. So the check reads a function body where it is defined.
+  - Every word after `time` that starts with `-` is a `time` option. `-o`, `--output`, `-f` and `--format` take a
+    value.
   - Wrappers: `env`, `command`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `setsid`, `chronic`,
     `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`
     and `bunx`.
+  - Ssh runs its command words through a shell on a host that may be this machine. The check reads ssh options
+    before and after the host, and reads the remaining words as one line of shell code.
+    - It reads every `-o` value as shell code. This covers `RemoteCommand`, `LocalCommand` and `ProxyCommand`.
+    - Ssh with no command, in a pipe or with a read redirect, is denied as hidden code.
+  - Su's `-c`, `--command` and `--session-command` values are shell code anywhere on the line.
+  - Git rebase's `-x` and `--exec` values are shell code, also in an option group such as `-ix`.
   - Flock skips its lock-file operand. Its `-c` and `--command` forms supply shell code.
   - Watch runs its words as shell code, so the check reads them that way. With `-x`, it reads them as a program.
   - Npx and bunx read the package name without its scope or version. Npx's `-c` and `--call` forms supply shell
@@ -5468,8 +5476,15 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - It parses shells and cmd. For other interpreters, it looks for reserved text markers. This includes changes of
     case and simple string joins.
   - It denies PowerShell encoded code.
-  - The runners are POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval, perl,
-    ruby, lua/luajit, osascript, php, awk/gawk/mawk/nawk and expect.
+  - The runners are POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy and the `py` launcher,
+    node/nodejs/bun, deno eval, perl, ruby, irb, julia, lua/luajit, osascript, php, awk/gawk/mawk/nawk, the Tcl shells
+    tclsh, wish and jimsh, and expect.
+  - A runner name with a version suffix is that runner. Examples are `bash5`, `ruby3.2` and `zsh-5.9`.
+  - A POSIX shell's `-c` is a flag. Its code is the first operand after all options, as in `bash -c -e CODE` and
+    `bash -co pipefail CODE`. The check also reads the word right after `-c`, which csh and tcsh run.
+  - Fish's `-c`, `-C`, `--command` and `--init-command` each take shell code as a value.
+  - The check reads every operand after `deno eval` as code, so options may come between them.
+  - Julia's `-e`, `-E`, `--eval` and `--print` supply code.
   - Expect's `-c` forms supply code. Expect without a script file reads code from stdin. In a pipe, with a read
     redirect or with `-`, it is denied as hidden code.
   - Shell options can begin with `+` as well as `-`.
@@ -5605,8 +5620,11 @@ These verbs are not on the read-only list:
   The denial does not claim that the check found reserved text.
 - The check reads inline flags only in the runner's own options, before its first operand. Flags in script arguments
   or inside a substitution do not count.
-- A heredoc is denied when the code runner itself receives it. It is not denied when a different command supplies
-  data to a script.
+- A heredoc is denied when the code runner itself receives it as code. It is data, and is not denied, in two cases:
+  - A different command supplies the data to a script.
+  - The runner has a literal script operand, has no inline code and does not read code from stdin. An example is
+    `python3 tools/gen.py <<EOF`. An interactive option such as `-i`, cmd, a `-` operand and a shell's `-s` keep the
+    heredoc as code.
 - Commands beyond the nesting cap of 8 are denied. The next action asks to flatten them.
 - A bare inherited `eval "$SCRIPT"` stays allowed in a broad step.
 
@@ -5834,8 +5852,6 @@ The signing check accepts these limits. The limit vectors live in
   - Passing a ref or marker to a script stays allowed. So does writing an unrelated file on the line.
   - The check does not resolve globs, equal absolute and relative names, changed working directories, or copies
     through cp/mv/dd. These same-line forms stay limits of the signing check. Other path checks still apply.
-  - **Known over-denial:** a heredoc straight into a runner with a script operand is denied, even when the heredoc is
-    only data. An example is `python3 tools/gen.py <<EOF`. Feed the data through a file or a separate producer.
 - **L4 — earlier state:**
   - Aliases, functions, exported variables and rc files may persist if the harness reuses a shell.
   - The [OpenCode adapter](../adapters/opencode/index.ts) forwards tool calls. It does not launch their shells. It
@@ -5851,20 +5867,9 @@ The signing check accepts these limits. The limit vectors live in
   - Vectors `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
     `tool-before.limit-sign-substitution-name` pin these limits.
 - **L6 — unlisted wrappers:**
-  - `ssh localhost`, `su -c` and `git rebase -x` can run other programs.
-  - Unlisted interpreters include `tclsh`, `julia`, `irb`, `py`, and version-suffixed names such as `bash5`.
-  - Not built yet: checks for these wrappers and interpreters.
-  - Vector `tool-before.limit-sign-unlisted-wrapper` pins `su -c`. The `tool-before.limit-sign-unlisted-<name>`
-    vectors pin the five interpreters.
-  - **External time options:** options beyond `-p` and `--` can hide the wrapped program, such as
-    `\time -o log adlc-next approve`. Vector `tool-before.limit-sign-time-output-option` pins this limit.
-  - **Unmapped inline forms:** these stay outside the flag map:
-    - fish `-C`/`--init-command`;
-    - shell options between `-c` and its code (`bash -c -e …` or `bash -co pipefail …`);
-    - flags between `deno eval` and its code.
-  - Vectors `tool-before.limit-sign-fish-init-short`, `tool-before.limit-sign-fish-init-long`,
-    `tool-before.limit-sign-shell-options-after-c`, `tool-before.limit-sign-shell-c-valued-option` and
-    `tool-before.limit-sign-deno-eval-options` pin these limits.
+  - The wrapper and runner lists are closed. A program outside them can still run another program, such as
+    `runuser -u nobody -- adlc-next approve`.
+  - Vector `tool-before.limit-sign-unlisted-wrapper` pins this limit.
 - **L7 — direct key use:**
   - `ssh-keygen -Y sign` or `gpg --detach-sign` can use the key and supply a signature for a commit object.
   - Ref-writer checks do not stop the key use itself.
