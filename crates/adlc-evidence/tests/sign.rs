@@ -35,9 +35,18 @@ fn person_approval_rejects_x509_before_updating_or_pushing_ref() {
             0o700,
         );
         git(&repo.0, &["config", "gpg.format", "x509"]);
+        // Signed writes refuse a clone-local signing program path, so the person's global
+        // config names the fake signer.
+        let global = std::env::var_os("GIT_CONFIG_GLOBAL").expect("isolated global config");
         git(
             &repo.0,
-            &["config", "gpg.x509.program", program.to_str().unwrap()],
+            &[
+                "config",
+                "--file",
+                global.to_str().unwrap(),
+                "gpg.x509.program",
+                program.to_str().unwrap(),
+            ],
         );
         git(&repo.0, &["config", "user.signingkey", "synthetic"]);
         let result = append_person(
