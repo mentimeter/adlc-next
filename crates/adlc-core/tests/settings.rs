@@ -1225,6 +1225,7 @@ fn explicit_personal_choices_are_written_even_when_effective_values_match() {
         ("session.titleRule", "{label}"),
         ("questions.level", "default"),
         ("notify.waiting", "false"),
+        ("humanGates.level", "off"),
     ] {
         let (code, reply) = command(&repo, &["settings", "set", key, value]);
         assert_eq!(code, 0, "{reply}");
