@@ -45,13 +45,14 @@ fn feedback_vectors_pass() {
         for (key, field) in [
             ("counts", "counts"),
             ("incomplete", "incomplete"),
+            ("omitted", "omitted"),
             ("headMoved", "headMoved"),
             ("state", "state"),
             ("merged", "merged"),
         ] {
             if let Some(expected) = expect.get(key) {
                 let actual = match key {
-                    "counts" | "incomplete" => &reply[field],
+                    "counts" | "incomplete" | "omitted" => &reply[field],
                     _ => &reply["pullRequest"][field],
                 };
                 assert_eq!(actual, expected, "{id}: {key}");
@@ -74,6 +75,33 @@ fn feedback_vectors_pass() {
             }
         }
     }
+}
+
+#[test]
+fn item_text_and_drafts_go_through_the_evidence_scrubber() {
+    // Built at run time: no credential-shaped string in committed files.
+    let secret = format!("ghp_{}", "Ab1".repeat(12));
+    let host = json!({
+        "repository": "example/project",
+        "pullRequest": {"number":7,"state":"open","user":{"login":"writer"},"head":{"sha":"a".repeat(40)}},
+        "reviewComments": [],
+        "comments": [{"id":1,"user":{"login":"reader","type":"User"},"body":format!("Token {secret} leaked.")}],
+        "reviews": [],
+        "checkRuns": [{"id":2,"name":"scan","status":"completed","conclusion":"failure","output":{"title":format!("Found {secret}"),"summary":null}}],
+        "statuses": [],
+        "incomplete": [],
+    });
+    let reply = feedback::collect(&host, &"a".repeat(40)).unwrap();
+    let text = reply.to_string();
+    assert!(!text.contains(&secret), "{text}");
+    assert!(text.contains("[redacted]"), "{text}");
+    assert!(
+        reply["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["untrusted"] == true)
+    );
 }
 
 #[test]

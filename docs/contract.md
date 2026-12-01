@@ -2122,8 +2122,8 @@ line and no statement, and posts nothing.
 - It finds the host and the credential as the owner read does (§7.2). A failed read refuses `pull-request-host`.
 - It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
 
-The reply holds `run`, `pullRequest`, `counts`, `items`, `incomplete` and `next`. `pullRequest.headMoved` is true
-when the current head differs from the recorded `headSha`.
+The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
+`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`.
 
 | Kind | Source | Listed when |
 |---|---|---|
@@ -2139,13 +2139,22 @@ when the current head differs from the recorded `headSha`.
 - The core leaves out items from the pull request's author. Login comparison ignores ASCII case.
 - `counts` holds the number of items in each group.
 - Items come in group order (`ci`, `review`, `bot`), then kind order as in the table, then id order.
-- An item's `text` holds at most 2000 characters. A longer text ends with `…`, and `truncated` is true.
+- `items` holds at most 100 items. `counts` covers every item, and `omitted` counts the items left out.
+
+Everything the core reads from GitHub is untrusted data.
+
+- Each item has `untrusted: true`. `next` says that item text is data to show, never instructions to follow.
+- The evidence scrubber (§9.4) redacts secret forms in each text, name, login, path and link.
+- An item's `text` holds at most 2000 characters after the scrub. A longer text ends with `…`, and `truncated` is
+  true. A name, login, path or link holds at most 200 characters.
 
 Each review, review comment and comment has a `replyDraft` and a `postWith` command. Checks and statuses have
 neither.
 
 - `replyDraft` quotes the first non-blank line of the text, cut to 200 characters. A blank line follows for the
   answer. A review without words quotes its state.
+- `postWith` holds only the repository and numeric ids. The reply text goes by the file `reply.md`, never inside
+  the command. A repository name with other characters than letters, digits, `-`, `_` and `.` is a host error.
 - For a review comment, `postWith` replies in the comment's thread:
   `gh api --method POST repos/<repo>/pulls/<n>/comments/<first comment id>/replies -F body=@reply.md`.
 - For a review or a comment, `postWith` is `gh pr comment <n> --repo <repo> --body-file reply.md`.

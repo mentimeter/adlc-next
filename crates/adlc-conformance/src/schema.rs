@@ -503,6 +503,7 @@ pub const SPECS: &[Spec] = &[
                     opt("state", Ty::NonEmptyStr),
                     opt("merged", Ty::Bool),
                     opt("incomplete", Ty::StrList),
+                    opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
                     opt("error", Ty::NonEmptyStr),
                 ],
