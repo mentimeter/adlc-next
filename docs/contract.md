@@ -10233,6 +10233,9 @@ config (§7.5). No repository strength or effort override applies to it.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
   `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
+    the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
+    another user owns.
   - A `done` tries the lock once before the step's check starts. A free lock is held for the whole check.
   - With a busy lock, the check runs with command starts closed. A check that starts no command answers without a
     wait.
@@ -10244,7 +10247,7 @@ config (§7.5). No repository strength or effort override applies to it.
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
-    check without the lock.
+    check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
   - The lock is released when the check ends, before a judge reads the diff.
 
 #### Step table
