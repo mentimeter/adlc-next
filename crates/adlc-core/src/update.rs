@@ -967,6 +967,7 @@ struct TempFolder(PathBuf);
 
 impl TempFolder {
     fn new() -> Result<Self, Failure> {
+        // scratch: allow: production code; TempFolder removes its folder on drop.
         let base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

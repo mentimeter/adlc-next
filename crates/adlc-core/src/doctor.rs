@@ -1376,7 +1376,8 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn fake_gh(script: &str) -> PathBuf {
+    /// A fake `gh` script and the scratch folder that holds it.
+    fn fake_gh(script: &str) -> (crate::testutil::Scratch, PathBuf) {
         let root = crate::testutil::temp_dir("doctor-gh");
         let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
         let contents = if cfg!(unix) {
@@ -1385,12 +1386,12 @@ mod tests {
             format!("{script}\n")
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
-        path
+        (root, path)
     }
 
     #[test]
     fn gh_token_stall_is_reported_within_the_limit() {
-        let gh = fake_gh(if cfg!(windows) {
+        let (_root, gh) = fake_gh(if cfg!(windows) {
             "@ping -n 30 127.0.0.1 >nul"
         } else {
             "exec sleep 30"
@@ -1409,13 +1410,14 @@ mod tests {
     #[test]
     fn gh_token_exit_and_missing_gh_are_reported() {
         for (code, expected) in [(0, true), (1, false)] {
-            let gh = fake_gh(&format!("exit {code}"));
+            let (_root, gh) = fake_gh(&format!("exit {code}"));
             assert_eq!(
                 status_within(&gh, &["auth", "token"], std::time::Duration::from_secs(2)),
                 Status::Exited(expected)
             );
         }
-        let missing = crate::testutil::temp_dir("doctor-no-gh").join("gh");
+        let no_gh = crate::testutil::temp_dir("doctor-no-gh");
+        let missing = no_gh.join("gh");
         assert_eq!(
             status_within(
                 &missing,
@@ -1548,13 +1550,14 @@ mod tests {
         let running = std::env::current_exe().unwrap();
         let dir = crate::testutil::temp_dir("doctor-binary");
         let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(&running, &binary).unwrap();
+        // The test only reads the copy, so a hard link is enough and saves disk.
+        adlc_conformance::fixture::link_or_copy(&running, &binary).unwrap();
         assert_eq!(
-            check_binary(Some(dir.clone().into_os_string()), &binary),
+            check_binary(Some(dir.to_path_buf().into_os_string()), &binary),
             BinaryCheck::Found(binary.clone())
         );
         assert_eq!(
-            check_binary(Some(dir.into_os_string()), &running),
+            check_binary(Some(dir.to_path_buf().into_os_string()), &running),
             BinaryCheck::Different(binary)
         );
         assert_eq!(check_binary(None, &running), BinaryCheck::Missing);
@@ -1566,7 +1569,7 @@ mod tests {
         assert_eq!(
             opencode_config_dir(|key| match key {
                 "XDG_CONFIG_HOME" => Some("relative-config".into()),
-                "HOME" => Some(home.clone().into_os_string()),
+                "HOME" => Some(home.to_path_buf().into_os_string()),
                 _ => None,
             }),
             Some(home.join(".config/opencode"))
@@ -1593,7 +1596,7 @@ mod tests {
             assert_eq!(
                 opencode_config_dir(|key| match key {
                     "HOME" if empty_home => Some(OsString::new()),
-                    "USERPROFILE" => Some(home.clone().into_os_string()),
+                    "USERPROFILE" => Some(home.to_path_buf().into_os_string()),
                     _ => None,
                 }),
                 Some(home.join(".config/opencode"))

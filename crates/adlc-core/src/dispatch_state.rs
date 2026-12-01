@@ -427,7 +427,6 @@ mod tests {
         );
         assert!(!dir.join("state.json").exists());
         assert!(!dir.join("state.lock").exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -462,7 +461,6 @@ mod tests {
         assert!(in_flight(&dir, 2, expires + 2).is_none());
         record_start_at(&dir, "holder", None, "subagent", expires + 3).unwrap();
         assert!(in_flight(&dir, 2, expires + 3).is_some());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -491,7 +489,6 @@ mod tests {
             assert!(!(live && expired), "now {now}");
         }
         assert_eq!(record.phase(3, 10), None, "another open step");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -513,7 +510,6 @@ mod tests {
         assert_eq!(record.wake_after_ms(expires + day), Some(1_000));
         // A clock that moved back: the record looks as if it is from the future.
         assert_eq!(record.wake_after_ms(0), Some(TIMEOUT_MS + 1_000));
-        fs::remove_dir_all(dir).unwrap();
 
         for (label, seen) in [("30 days", 30 * day), ("u64 maximum", u64::MAX)] {
             let dir = crate::testutil::temp_dir("dispatch-wake-future");
@@ -529,7 +525,6 @@ mod tests {
                 );
                 assert_eq!(record.phase(2, now), Some(Phase::Live), "{label} {now}");
             }
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 
@@ -553,7 +548,6 @@ mod tests {
         record_start(&dir, "other-child", Some("holder"), "read").unwrap();
         record_turn_end_with_id(&dir, "other-child", Some("event-a")).unwrap();
         assert!(!dir.join(FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -569,7 +563,6 @@ mod tests {
         assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
         record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
         assert!(!dir.join(FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -583,7 +576,6 @@ mod tests {
         fs::remove_dir(dir.join(format!("{ENDED_TURNS_FILE}.tmp"))).unwrap();
         record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
         assert!(!dir.join(FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -595,7 +587,6 @@ mod tests {
         record_start(&dir, "child", Some("holder"), "read").unwrap();
         record_turn_end_with_id(&dir, "stranger", Some("event-a")).unwrap();
         assert!(!dir.join(ENDED_TURNS_FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -637,7 +628,6 @@ mod tests {
         assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
         record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
         assert!(!dir.join(FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -655,7 +645,6 @@ mod tests {
         drop(held);
         record_start_at(&dir, "holder", None, "task", 10).unwrap();
         assert!(in_flight(&dir, 1, 10).is_some());
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -682,6 +671,5 @@ mod tests {
         record_offer_at(&dir, "build", 3, "builder", "holder", 150).unwrap();
         clear_for_open(&dir, 4).unwrap();
         assert!(!dir.join(FILE).exists());
-        fs::remove_dir_all(dir).unwrap();
     }
 }

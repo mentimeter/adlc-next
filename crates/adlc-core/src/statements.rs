@@ -1733,8 +1733,8 @@ mod tests {
         assert!(!marker.exists(), "config-defined reader hook ran");
     }
 
-    fn submodule_repo() -> crate::git::Repo {
-        let repo = flagged_repo("clean-submodule");
+    fn submodule_repo() -> Flagged {
+        let mut repo = flagged_repo("clean-submodule");
         let source = flagged_repo("submodule-source");
         let output = std::process::Command::new("git")
             .current_dir(&repo.top)
@@ -1772,6 +1772,8 @@ mod tests {
         ] {
             super::git(&repo.top.join("sub"), &["config", key, value]).unwrap();
         }
+        // Keep the submodule's source until the test ends, as before.
+        repo._scratch.extend(source._scratch);
         repo
     }
 
@@ -2280,7 +2282,20 @@ mod tests {
         );
     }
 
-    fn flagged_repo(label: &str) -> crate::git::Repo {
+    /// A test repository and the scratch folders that hold it, removed on drop.
+    struct Flagged {
+        repo: crate::git::Repo,
+        _scratch: Vec<crate::testutil::Scratch>,
+    }
+
+    impl std::ops::Deref for Flagged {
+        type Target = crate::git::Repo;
+        fn deref(&self) -> &crate::git::Repo {
+            &self.repo
+        }
+    }
+
+    fn flagged_repo(label: &str) -> Flagged {
         let top = crate::testutil::temp_repo(label);
         std::fs::write(top.join("base.txt"), "base\n").unwrap();
         super::git(&top, &["add", "base.txt"]).unwrap();
@@ -2289,7 +2304,10 @@ mod tests {
             &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
         )
         .unwrap();
-        crate::git::discover(&top).unwrap()
+        Flagged {
+            repo: crate::git::discover(&top).unwrap(),
+            _scratch: vec![top],
+        }
     }
 
     #[test]

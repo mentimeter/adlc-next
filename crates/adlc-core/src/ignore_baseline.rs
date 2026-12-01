@@ -694,20 +694,11 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Deletes the scratch repository when a test ends.
-    struct Scratch(std::path::PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A committed root ignore file, plus OpenCode's own untracked one with the
     /// files it hides.
-    fn repo() -> (Scratch, Repo) {
-        let top = crate::testutil::temp_repo("ignore-baseline");
-        let tmp = Scratch(top.clone());
+    fn repo() -> (crate::testutil::Scratch, Repo) {
+        let tmp = crate::testutil::temp_repo("ignore-baseline");
+        let top = tmp.to_path_buf();
         write(&top, ".gitignore", "*.log\n");
         git_in(&top, &["add", ".gitignore"]);
         git_in(&top, &["commit", "--quiet", "-m", "base"]);

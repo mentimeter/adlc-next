@@ -1178,7 +1178,6 @@ mod tests {
         let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
         assert!(meta.file_type().is_file());
         assert!(!dir.join("value.json.tmp").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

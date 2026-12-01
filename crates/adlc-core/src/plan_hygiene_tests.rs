@@ -2,7 +2,7 @@ use super::plan_hygiene::check;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn fixture(label: &str) -> (PathBuf, PathBuf) {
+fn fixture(label: &str) -> (crate::testutil::Scratch, PathBuf) {
     let top = crate::testutil::temp_dir(label);
     let run = top.join(".adlc/changes/T-test");
     fs::create_dir_all(&run).unwrap();

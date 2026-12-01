@@ -1586,9 +1586,11 @@ mod express_tests {
     const SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
     const TICKET: &str = include_str!("../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
-    fn fixture(edit: impl FnOnce(&mut Value, &mut String)) -> (Repo, state::RunState, Settings) {
+    fn fixture(
+        edit: impl FnOnce(&mut Value, &mut String),
+    ) -> (crate::testutil::Scratch, Repo, state::RunState, Settings) {
         let top = crate::testutil::temp_repo("express-eligibility");
-        let engine = Engine::new(top.clone(), steps::stubs());
+        let engine = Engine::new(top.to_path_buf(), steps::stubs());
         let packet =
             engine.handle(&json!({"op":"start","session":"owner","request":"Export rows"}));
         let run = packet["run"].as_str().unwrap_or_else(|| panic!("{packet}"));
@@ -1607,12 +1609,12 @@ mod express_tests {
             approval_express: true,
             ..Settings::default()
         };
-        (repo, st, settings)
+        (top, repo, st, settings)
     }
 
     #[test]
     fn wrapped_question_refuses_an_older_plan_with_the_same_rendering() {
-        let (repo, st, _) = fixture(|_, _| {});
+        let (_scratch, repo, st, _) = fixture(|_, _| {});
         let mut old = planning::covered_plan(&repo.top, &st.run).unwrap();
         old.intent = format!("{} {}", "a".repeat(119), "b".repeat(20));
         let mut current = old.clone();
@@ -1638,7 +1640,7 @@ mod express_tests {
 
     #[test]
     fn native_page_quotes_markdown_as_one_ui_string() {
-        let (repo, st, _) = fixture(|_, _| {});
+        let (_scratch, repo, st, _) = fixture(|_, _| {});
         let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
         covered.intent = "A quote: \" and a slash: \\\n\n```text\nkeep  spaces\n```".into();
         let raw = required_prompt_body(&covered, &repo, &st).unwrap();
@@ -1650,7 +1652,7 @@ mod express_tests {
 
     #[test]
     fn native_page_keeps_the_existing_render_content_guard() {
-        let (repo, st, _) = fixture(|_, _| {});
+        let (_scratch, repo, st, _) = fixture(|_, _| {});
         let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
         for text in [
             "Describe refs/adlc in the guide.",
@@ -1684,7 +1686,7 @@ mod express_tests {
 
     #[test]
     fn question_notices_wrap_and_still_bind_the_shown_body() {
-        let (repo, mut st, _) = fixture(|_, _| {});
+        let (_scratch, repo, mut st, _) = fixture(|_, _| {});
         let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
         let note = "Detailed answer ".repeat(20);
         st.answers.push(state::Answer {
@@ -1718,7 +1720,7 @@ mod express_tests {
 
     #[test]
     fn allows_a_standard_checked_plan_without_risk() {
-        let (repo, st, settings) = fixture(|_, _| {});
+        let (_scratch, repo, st, settings) = fixture(|_, _| {});
         assert!(
             express_eligible(&repo, &st, &settings, &["behavior-change".into()])
                 .unwrap()
@@ -1728,7 +1730,7 @@ mod express_tests {
 
     #[test]
     fn requires_personal_opt_in() {
-        let (repo, st, mut settings) = fixture(|_, _| {});
+        let (_scratch, repo, st, mut settings) = fixture(|_, _| {});
         settings.approval_express = false;
         assert!(
             express_eligible(&repo, &st, &settings, &[])
@@ -1739,7 +1741,7 @@ mod express_tests {
 
     #[test]
     fn eval_is_ineligible() {
-        let (repo, mut st, settings) = fixture(|_, _| {});
+        let (_scratch, repo, mut st, settings) = fixture(|_, _| {});
         st.eval = true;
         assert!(
             express_eligible(&repo, &st, &settings, &[])
@@ -1750,7 +1752,7 @@ mod express_tests {
 
     #[test]
     fn team_review_takes_precedence() {
-        let (repo, st, mut settings) = fixture(|_, _| {});
+        let (_scratch, repo, st, mut settings) = fixture(|_, _| {});
         settings.plan_review_team = true;
         assert!(
             express_eligible(&repo, &st, &settings, &[])
@@ -1762,7 +1764,7 @@ mod express_tests {
     #[test]
     fn size_must_be_standard() {
         for size in ["small", "deep"] {
-            let (repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
+            let (_scratch, repo, st, settings) = fixture(|ticket, _| ticket["size"] = json!(size));
             assert!(check_plan_and_answers(&repo, &st).is_ok());
             assert!(
                 express_eligible(&repo, &st, &settings, &[])
@@ -1776,7 +1778,7 @@ mod express_tests {
         ($name:ident, $id:literal) => {
             #[test]
             fn $name() {
-                let (repo, st, settings) = fixture(|_, _| {});
+                let (_scratch, repo, st, settings) = fixture(|_, _| {});
                 assert!(
                     express_eligible(&repo, &st, &settings, &[$id.into()])
                         .unwrap()
@@ -1793,7 +1795,7 @@ mod express_tests {
 
     #[test]
     fn a_covered_changed_tests_section_is_ineligible() {
-        let (repo, st, settings) = fixture(|_, spec| {
+        let (_scratch, repo, st, settings) = fixture(|_, spec| {
             *spec = spec.replace(
                 "\n---\n",
                 "\n## Changed tests\n- `tests/rows.rs`: Rows now have a header.\n\n---\n",
@@ -1809,7 +1811,7 @@ mod express_tests {
 
     #[test]
     fn a_plan_that_fails_the_person_check_is_ineligible() {
-        let (repo, st, settings) = fixture(|_, spec| spec.clear());
+        let (_scratch, repo, st, settings) = fixture(|_, spec| spec.clear());
         assert!(
             express_eligible(&repo, &st, &settings, &[])
                 .unwrap()
@@ -1819,7 +1821,7 @@ mod express_tests {
 
     #[test]
     fn a_decision_that_fails_the_person_check_is_ineligible() {
-        let (repo, st, settings) = fixture(|ticket, _| {
+        let (_scratch, repo, st, settings) = fixture(|ticket, _| {
             ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"owner","specSection":null,"noChange":true}]);
         });
         assert!(plan::check_plan(&repo.top, &st.run, &Lookup::from_env(&repo.top)).is_ok());

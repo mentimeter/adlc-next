@@ -2079,7 +2079,7 @@ mod serialization_tests {
         let top = testutil::temp_repo("confirmation-serialization");
         let settings_path = top.join("personal-settings.json");
         let _settings = crate::settings::test_settings(&settings_path);
-        let engine = Engine::new(top.clone(), steps::stubs());
+        let engine = Engine::new(top.to_path_buf(), steps::stubs());
         let started =
             engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
         let run = started["run"]

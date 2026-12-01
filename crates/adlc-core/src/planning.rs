@@ -1314,7 +1314,7 @@ pub(crate) mod tests {
         )
     }
 
-    fn sealed_plan(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    fn sealed_plan(label: &str) -> (crate::testutil::Scratch, std::path::PathBuf) {
         let top = crate::testutil::temp_dir(label);
         let change = top.join(format!(".adlc/changes/{RUN}"));
         let state = top.join("run-state");
