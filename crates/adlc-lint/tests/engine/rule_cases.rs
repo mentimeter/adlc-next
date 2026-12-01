@@ -1,4 +1,4 @@
-use adlc_lint::{Doc, Input, Limits, Linter};
+use adlc_lint::{Doc, ENGINE_IDS, Input, Limits, Linter, path_ignores};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -117,6 +117,12 @@ struct Case {
     text: Text,
     changed: Option<BTreeSet<usize>>,
     expect: BTreeSet<Expected>,
+    /// `.adlc/config.json` for its `lint.ignore` setting.
+    #[serde(default)]
+    config: Option<serde_json::Value>,
+    /// The config is refused before any check runs.
+    #[serde(default)]
+    refused: bool,
 }
 
 pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
@@ -148,6 +154,11 @@ pub fn check(doc: Doc, source: &str, ids: &[&str], advice: &[&str]) {
         assert_eq!(case.section, "11.3");
         assert_eq!(case.issue, 182);
         assert!(seen.insert(case.id.clone()), "duplicate {}", case.id);
+        assert!(
+            case.config.is_none() && !case.refused,
+            "{}: rule vectors run without config; put config cases in ignores.jsonl",
+            case.id
+        );
         assert!(ids.contains(&case.rule), "unknown rule {}", case.rule);
         let count = counts.entry(case.rule.clone()).or_default();
         if case.expect.iter().any(|e| e.rule == case.rule) {
@@ -200,7 +211,28 @@ fn ignore_vectors_match_engine_behavior() {
         let case: Case = serde_json::from_str(line).unwrap();
         assert_eq!(case.section, "11.3");
         assert_eq!(case.issue, 182);
-        let report = linter.lint(
+        let known: BTreeSet<String> = linter
+            .ids()
+            .into_iter()
+            .chain(ENGINE_IDS.iter().map(|id| (*id).into()))
+            .chain(["inactive".into()])
+            .collect();
+        let config = case.config.as_ref().map(ToString::to_string);
+        let checked = path_ignores(config.as_deref(), &known);
+        if case.refused {
+            let error = checked.expect_err(&case.id);
+            assert!(
+                error.message.starts_with(".adlc/config.json: lint")
+                    && error.next.contains("lint.ignore"),
+                "{}: {error}",
+                case.id
+            );
+            assert!(case.expect.is_empty(), "{}", case.id);
+            continue;
+        }
+        let checked = checked.unwrap_or_else(|e| panic!("{}: {e}", case.id));
+        assert_eq!(checked.is_empty(), case.config.is_none(), "{}", case.id);
+        let report = linter.lint_with(
             &[Input {
                 renamed_from: None,
                 path: case.file,
@@ -210,6 +242,7 @@ fn ignore_vectors_match_engine_behavior() {
             }],
             &BTreeSet::from(["inactive".into()]),
             &Limits::default(),
+            &checked,
         );
         let actual: BTreeSet<_> = report
             .findings

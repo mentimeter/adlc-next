@@ -26,8 +26,9 @@
       "required": ["path", "line", "target", "scope", "rules", "reason", "used"],
       "properties": {
         "path": {"type": "string"}, "line": {"type": "integer"}, "target": {"type": "integer"},
-        "scope": {"enum": ["line", "file"]}, "rules": {"type": "array", "items": {"type": "string"}},
-        "reason": {"type": "string"}, "used": {"type": "boolean"}
+        "scope": {"enum": ["line", "file", "config"]}, "rules": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"}, "used": {"type": "boolean"},
+        "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1}
       }
     },
     "listed": {

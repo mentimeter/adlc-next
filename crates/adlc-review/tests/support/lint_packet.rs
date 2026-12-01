@@ -233,3 +233,48 @@ fn run_data_ignores_survive_padding_with_scrubbed_reasons_and_multiple_rules() {
         assert_eq!(packet.render().unwrap(), rebuilt.render().unwrap());
     }
 }
+
+fn synthetic_value() -> String {
+    let alphabet: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+    (0..24)
+        .map(|i| alphabet[(i * 17 + 5) % alphabet.len()])
+        .collect()
+}
+
+#[test]
+fn config_lint_ignore_is_listed_with_its_globs_and_reason() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &serde_json::json!({"signing":{"mode":"unsigned"},"lint":{"ignore":[{"rules":["secret-assigned-value"],"paths":["fixtures/*.json"],"reason":"Fixture keys here are synthetic test data"}]}}).to_string(),
+    );
+    repo.write(
+        "fixtures/keys.json",
+        &format!("{{\"api_key\":\"{}\"}}\n", synthetic_value()),
+    );
+    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
+    let value = serde_json::to_value(packet).unwrap();
+    let ignores = value["lint"]["ignores"].as_array().unwrap();
+    assert!(
+        ignores.contains(&serde_json::json!({
+            "kind":"config",
+            "path":"fixtures/keys.json",
+            "paths":["fixtures/*.json"],
+            "rules":["secret-assigned-value"],
+            "reason":"Fixture keys here are synthetic test data"
+        })),
+        "{ignores:?}"
+    );
+}
+
+#[test]
+fn config_lint_ignore_without_a_reason_refuses_the_packet() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &serde_json::json!({"signing":{"mode":"unsigned"},"lint":{"ignore":[{"rules":["secret-assigned-value"],"paths":["fixtures/*.json"],"reason":"fine"}]}}).to_string(),
+    );
+    repo.write("fixtures/keys.json", "{}\n");
+    let error = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap_err();
+    assert!(error.contains("lint.ignore[0].reason"), "{error}");
+}

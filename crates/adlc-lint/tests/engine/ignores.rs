@@ -267,3 +267,88 @@ fn listing_needs_no_grammar() {
     assert_eq!(entries[0].kind, "adlc-lint");
     assert_eq!(entries[0].target, Some(2));
 }
+
+#[test]
+fn config_ignores_are_listed_for_covered_changed_files() {
+    let mut linter = Linter::load(vec![doc(vec![rule(json!({"pattern":"hit"}))], false)]).unwrap();
+    let known = linter.ids();
+    let config = json!({"lint":{"ignore":[
+        {"rules":["sample"],"paths":["src/*.rs"],"reason":REASON},
+        {"rules":["sample"],"paths":["docs/**"],"reason":REASON}
+    ]}})
+    .to_string();
+    let entries = adlc_lint::path_ignores(Some(&config), &known).unwrap();
+    assert_eq!(entries.len(), 2);
+    let report = linter.lint_with(&[input("hit")], &known, &Limits::default(), &entries);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert_eq!(report.ignores.len(), 1, "{:?}", report.ignores);
+    let listed = &report.ignores[0];
+    assert_eq!(
+        (
+            listed.path.as_str(),
+            listed.scope.as_str(),
+            listed.line,
+            listed.used
+        ),
+        ("src/sample.rs", "config", 0, true)
+    );
+    assert_eq!(listed.paths, ["src/*.rs"]);
+    assert_eq!(listed.reason, REASON);
+    let schema = adlc_ticket::schema::Schema::parse(include_str!(
+        "../../schema/adlc.lint-report-1.schema.json"
+    ))
+    .unwrap();
+    assert!(schema.validate(&report.to_json()).is_empty());
+
+    let mut clean = input("miss");
+    let report = linter.lint_with(
+        std::slice::from_ref(&clean),
+        &known,
+        &Limits::default(),
+        &entries,
+    );
+    assert!(!report.ignores[0].used);
+    clean.changed = Some(Default::default());
+    let report = linter.lint_with(&[clean], &known, &Limits::default(), &entries);
+    assert!(report.ignores.is_empty(), "{:?}", report.ignores);
+}
+
+#[test]
+fn config_ignores_without_config_or_setting_are_empty() {
+    let known = std::collections::BTreeSet::from(["sample".to_string()]);
+    assert!(adlc_lint::path_ignores(None, &known).unwrap().is_empty());
+    assert!(
+        adlc_lint::path_ignores(Some("{}"), &known)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        adlc_lint::path_ignores(Some(r#"{"lint":{}}"#), &known)
+            .unwrap()
+            .is_empty()
+    );
+    for bad in [
+        "{",
+        r#"{"lint":[]}"#,
+        r#"{"lint":{"ignore":{}}}"#,
+        r#"{"lint":{"other":[]}}"#,
+    ] {
+        let error = adlc_lint::path_ignores(Some(bad), &known).unwrap_err();
+        assert!(error.next.contains("lint.ignore"), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn too_broad_globs_have_no_literal_path_part() {
+    for glob in ["**", "*", "**/*", "*.json", "**/*.json", "*/**"] {
+        assert!(adlc_lint::too_broad(glob), "{glob}");
+    }
+    for glob in [
+        "fixtures/**",
+        "package.json",
+        "**/package-lock.json",
+        "a/*.json",
+    ] {
+        assert!(!adlc_lint::too_broad(glob), "{glob}");
+    }
+}

@@ -4,7 +4,7 @@ use crate::{
     changes::ChangeSnapshot,
     manifest::{self, Pack},
 };
-use adlc_lint::{COMMON_RULES, Doc, ENGINE_IDS, Grammar, Input, Limits, Linter};
+use adlc_lint::{COMMON_RULES, Doc, ENGINE_IDS, Grammar, Input, Limits, Linter, PathIgnore};
 pub use adlc_lint::{Report, Severity};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, io::Read, path::Path, process::Stdio, time::Instant};
@@ -105,6 +105,31 @@ fn load(
     let linter = Linter::load_for(docs, inputs).map_err(|e| PackError::new(e.message, e.next))?;
     known.extend(linter.ids());
     Ok(Some((linter, known)))
+}
+
+/// Check `lint.ignore` in config bytes against every known rule id.
+fn config_ignores(
+    config: Option<&[u8]>,
+    known: &BTreeSet<String>,
+) -> Result<Vec<PathIgnore>, PackError> {
+    let text = config.map(std::str::from_utf8).transpose().map_err(|_| {
+        PackError::new(
+            ".adlc/config.json: The file is not UTF-8.",
+            "Save .adlc/config.json as UTF-8 JSON, then repeat the request.",
+        )
+    })?;
+    adlc_lint::path_ignores(text, known).map_err(|e| PackError::new(e.message, e.next))
+}
+
+fn working_config(top: &Path) -> Result<Option<Vec<u8>>, PackError> {
+    match std::fs::read(top.join(".adlc/config.json")) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(PackError::new(
+            format!(".adlc/config.json: Cannot read the file: {e}."),
+            "Make .adlc/config.json readable, then repeat the request.",
+        )),
+    }
 }
 
 fn input(path: String, bytes: Vec<u8>, changed: Option<BTreeSet<usize>>, packs: &[Pack]) -> Input {
@@ -347,13 +372,15 @@ fn run_files_inner(
                     .unwrap_or(deadline)
             })
         });
-        return Ok(prepared.linter.lint(
+        let path_ignores = config_ignores(working_config(top)?.as_deref(), &prepared.known)?;
+        return Ok(prepared.linter.lint_with(
             &inputs,
             &prepared.known,
             &Limits {
                 deadline,
                 ..Limits::default()
             },
+            &path_ignores,
         ));
     }
     let Some((mut linter, known)) = load(docs, &inputs, deadline)? else {
@@ -365,13 +392,15 @@ fn run_files_inner(
             ..Report::default()
         });
     };
-    Ok(linter.lint(
+    let path_ignores = config_ignores(working_config(top)?.as_deref(), &known)?;
+    Ok(linter.lint_with(
         &inputs,
         &known,
         &Limits {
             deadline,
             ..Limits::default()
         },
+        &path_ignores,
     ))
 }
 
@@ -428,7 +457,23 @@ pub fn for_review(
         }
     }
     let (mut linter, known) = load(docs, &inputs, None)?.expect("no lint deadline");
-    Ok(linter.lint(&inputs, &known, &Limits::default()))
+    // The reviewed tree's config, never the working file.
+    let config_entry = read(&[
+        "--literal-pathspecs",
+        "ls-tree",
+        "-z",
+        tree,
+        "--",
+        ".adlc/config.json",
+    ])?;
+    let config =
+        if config_entry.starts_with(b"100644 blob ") || config_entry.starts_with(b"100755 blob ") {
+            Some(read(&["show", &format!("{tree}:.adlc/config.json")])?)
+        } else {
+            None
+        };
+    let path_ignores = config_ignores(config.as_deref(), &known)?;
+    Ok(linter.lint_with(&inputs, &known, &Limits::default(), &path_ignores))
 }
 
 pub(crate) fn failure(report: &Report) -> Option<String> {

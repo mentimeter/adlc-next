@@ -410,6 +410,8 @@ pub const SPECS: &[Spec] = &[
             req("text", Ty::LintText),
             req("changed", Ty::Lines),
             req("expect", Ty::List),
+            opt("config", Ty::Obj),
+            opt("refused", Ty::Bool),
         ],
         check: check_lint,
     },
@@ -1056,6 +1058,9 @@ fn check_lint(v: &Value) -> Result<(), String> {
     if v["section"] != "11.3" || v["issue"] != 182 {
         return Err("lint vectors name section 11.3 and issue 182".into());
     }
+    if v["refused"] == true && (v.get("config").is_none() || v["expect"] != serde_json::json!([])) {
+        return Err("a refused lint vector has a config and expects no findings".into());
+    }
     for expected in v["expect"].as_array().unwrap() {
         check_fields(
             expected,
@@ -1482,6 +1487,23 @@ mod tests {
             value[field] = bad;
             assert!(super::check_vector(file, &value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn refused_lint_vectors_need_a_config_and_no_findings() {
+        let file = "lint/synthetic.jsonl";
+        let config = serde_json::json!({"lint":{"ignore":[]}});
+        let base = serde_json::json!({"id":"lint.refused","section":"11.3","issue":182,"for":"sample-call","file":"src/x.txt","text":"BAD","changed":null,"config":config,"refused":true,"expect":[]});
+        super::check_vector(file, &base).unwrap();
+        let mut finding = base.clone();
+        finding["expect"] = serde_json::json!([{"rule":"sample-call","line":1}]);
+        assert!(super::check_vector(file, &finding).is_err());
+        let mut no_config = base.clone();
+        no_config.as_object_mut().unwrap().remove("config");
+        assert!(super::check_vector(file, &no_config).is_err());
+        let mut bad_config = base;
+        bad_config["config"] = serde_json::json!("not an object");
+        assert!(super::check_vector(file, &bad_config).is_err());
     }
 
     #[test]

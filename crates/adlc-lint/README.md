@@ -217,6 +217,8 @@ Report details:
 
 - The [`adlc.lint-report/1`](schema/adlc.lint-report-1.schema.json) lists sort by path and location, then rule.
 - An ignore entry holds its rules, reason, target and scope, and whether it was used.
+- A path ignore from `lint.ignore` has scope `config`, line and target 0, and its `paths` globs. See
+  [Path ignores](../../docs/contract.md#path-ignores).
 - Findings of `listed` rules also appear in `listed`. This holds even when a valid own ignore suppresses them.
 
 `listing()` uses the `listed` [common rules](rules/common.json):
