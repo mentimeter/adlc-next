@@ -864,7 +864,7 @@ pub(crate) fn approval_coverage(
         let actor = actor(top, &commit).map_err(crate::signing::evidence_error)?;
         if !matches!(
             (eval, actor.as_str()),
-            (true, "eval") | (false, "person" | "express")
+            (true, "eval") | (false, "person" | "express" | "policy")
         ) {
             continue;
         }

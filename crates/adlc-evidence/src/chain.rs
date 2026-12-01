@@ -351,6 +351,37 @@ pub fn append_express(
     append_actor(repo, ticket, st, signer, "express", None, false)
 }
 
+/// Stages a real plan approval that the human gate policy decided (contract §9.3).
+/// It carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never `person`.
+pub fn append_policy(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    approver: sign::Approver,
+) -> Result<String, Error> {
+    if st.predicate.step != "plan-approval"
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Policy statements are only passing real plan approvals.",
+            "Use append_local for other engine statements.",
+        ));
+    }
+    append_actor_by(
+        repo,
+        ticket,
+        st,
+        signer,
+        "policy",
+        None,
+        Some(approver),
+        false,
+    )
+}
+
 /// Appends a person's waiver of a not-run step from the terminal. Eval runs
 /// write their waiver with `append_local` and the eval signer.
 pub fn append_waiver(
@@ -443,10 +474,24 @@ fn same_person(repo: &Path, commit: &str) -> Result<bool, Error> {
 fn append_actor(
     repo: &Path,
     ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    publish: bool,
+) -> Result<String, Error> {
+    append_actor_by(repo, ticket, st, signer, actor, source, None, publish)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_actor_by(
+    repo: &Path,
+    ticket: &str,
     mut st: Statement,
     signer: &Signer,
     actor: &str,
     source: Option<ApprovalSource>,
+    approver: Option<sign::Approver>,
     publish: bool,
 ) -> Result<String, Error> {
     st.predicate.eval = matches!(signer, Signer::Eval { .. });
@@ -498,15 +543,16 @@ fn append_actor(
         signer,
         actor,
         source,
+        approver,
     )?;
-    if matches!(actor, "person" | "express")
+    if matches!(actor, "person" | "express" | "policy")
         && matches!(signer, Signer::Git)
         && !sign::signature_shaped(repo, &commit)?
     {
-        let (who, retry) = if actor == "person" {
-            ("person", "approve again")
-        } else {
-            ("express", "done again")
+        let (who, retry) = match actor {
+            "person" => ("person", "approve again"),
+            "policy" => ("policy", "done again"),
+            _ => ("express", "done again"),
         };
         return Err(Error::new(
             format!("The {who} approval does not carry one OpenPGP or SSH signature header."),

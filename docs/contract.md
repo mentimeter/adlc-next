@@ -76,9 +76,10 @@ published JSON Schema.
     `"noChange": true`. Planning cannot finish while an answer has neither.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away` or `eval`.
+  - `by` is `owner`, `away`, `eval` or `policy`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `eval` records a process-owned simulated answer (§7.5).
+  - `policy` records a recommendation that the human gate policy took (§12).
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
   generated files.
 - The ticket holds no approvals, results or timings. They are statements (§9).
@@ -1152,8 +1153,8 @@ On an existing-work run, a commit may touch the config before approval only when
 
 #### Who settles `plan-approval`
 
-Two settings change who settles `plan-approval`: team review and the express lane. Both are off by default. Eval runs
-ignore both (§7.5).
+Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
+off by default. Eval runs ignore all three (§7.5).
 
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
 these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/plan_review.rs) pins
@@ -1226,6 +1227,25 @@ fire in a real run yet. It applies when a later rule schedules approval for a ru
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: express` (§9.3).
 The answer, the `plan-approved` event (`source: "express"`) and `status` record `by: express`. So nobody reads it as a
 person's approval.
+
+#### `plan-approval`: human gate policy
+
+With a `humanGates` section at the run's base (§12), the rules can approve the plan. The core does so after the
+request that opens the approval. The reply then says that the policy approved the plan, and the agent calls `done`.
+
+The rules approve the plan only when all of these hold:
+
+- The run has at least one signal that adds `plan-approval`.
+- For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table.
+  `gate-policy-change` maps to `policyChange`, which is always `person`.
+- The run has no existing work, and team review is off and not open.
+- The plan and decision checks that a person's approval runs all pass.
+
+At level `standard`, only `unclear-request` meets these rules. Otherwise the request opens for a person as usual.
+
+The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
+`Adlc-Approver: rules` (§9.3). The answer, the `plan-approved` event (`source: "policy"`, with its `gates`) and `status`
+record `by: policy`. So nobody reads it as a person's approval.
 
 #### Changes to existing tests
 
@@ -2526,8 +2546,8 @@ host, the selected model and the gateway fallback.
 **Human gates.** In a repository whose `.adlc/config.json` or policy file holds `humanGates` (§12), doctor prints the
 effective human gate table after the static-check lines. Without the section, doctor prints no line for it.
 
-- The first line is `human-gates: level <level> (<source>), max <level> (<source>); a person settles every human gate
-  in this version`.
+- The first line is `human-gates: level <level> (<source>), max <level> (<source>); the rules settle policy gates and
+  a person settles the others`.
 - Each human gate prints `human-gate <gate>: <value>; decider <decider>; source <source>`.
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
@@ -3884,6 +3904,34 @@ Settings:
 - A broken settings file never blocks the owner's own answer.
 - `status` exposes the current `awayAnswers`, with the time of each answer.
 
+#### Policy answers
+
+With a `humanGates` section at the run's base (§12), the human gate policy settles some owner questions by rules. It
+uses the same settlement loop as eval mode (§7.5), with `by: policy`.
+
+| Question | Human gate | What the policy does when the gate is `policy` |
+|---|---|---|
+| A planner question (`D<n>`) | `questions` | Takes the recommendation. Only questions that qualify for away answers qualify |
+| A handover (`handover-<step>`) | `handover` | Answers `retry`, or `another round` at a review rounds limit. Once for each handover id |
+| Plan approval | `planApproval.<signal>` | Approves the plan (§6, "`plan-approval`: human gate policy") |
+
+- Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
+  a step.
+- A gate whose value is `grant` needs a person in this version.
+- The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
+  A section only in the working tree decides nothing.
+- A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
+  from its base to HEAD.
+- A failed policy decision restores the question for a person and logs `policy-skipped`.
+- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`.
+- The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
+  <answer>; …`.
+- `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
+  decision, in order. Without a decision, `status` has no `automated` field.
+- The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
+  `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
+  they count as a person's, but the owner did not give them in that moment.
+
 A failed take keeps the answers it already saved.
 
 - An unscheduled `turn-ended` reports the saved answers and the failure as a nudge. The nudge counts toward the
@@ -3965,7 +4013,7 @@ the core recorded them. A replaced away answer keeps both entries. Each entry ha
 |---|---|
 | `id` | The question id |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, else `core` |
-| `source` | `owner`, `away` or `express`: who gave the answer (`by` in run state) |
+| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state) |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
 | `answer` | The recorded answer text |
@@ -5627,6 +5675,9 @@ Eval runs never read a named issue. This keeps eval runs hermetic and reproducib
 - Both `pullRequest` policies override the personal `pullRequest.hold` setting.
 
 #### Settling owner questions
+
+Eval mode and the human gate policy (§7.2, "Policy answers") share one settlement loop,
+[`settle.rs`](../crates/adlc-core/src/settle.rs). Eval answers are `by: eval`; policy answers are `by: policy`.
 
 Before it replies, the core settles each open owner question. Deferred owner-model calls are the exception (see
 "Owner-model answers" below). An answer can expose another question. The loop stops at 128 answers per request, and
@@ -8036,6 +8087,14 @@ for plan approval.
 - A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
 - An express or run waiver does not exist. The express lane never waives a step.
 
+A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules`, before `Adlc-Signer`. It has no
+approval source. The run's signer signs it.
+
+- `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
+- The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
+- A policy approval is evidence only (`approval-by-policy`). Not built yet: the gate's check of each policy decision
+  against the base policy (§10).
+
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
 - It is evidence only (`approval-by-express`), unless the verifier allows express approvals. Then the verifier judges
@@ -9473,8 +9532,9 @@ optional.
 #### Repository `humanGates`
 
 `humanGates` says which run decisions need a person. A **human gate** is one such decision (see the
-[glossary](glossary.md)). It is not the pull request gate of §10. In this version the core reads and shows the section,
-and raises `gate-policy-change` (§5). A person still settles every human gate.
+[glossary](glossary.md)). It is not the pull request gate of §10. The core reads and shows the section, and raises
+`gate-policy-change` (§5). The rules settle a human gate whose value is `policy` (§7.2, "Policy answers"). A person
+settles the others.
 
 `.adlc/config.json` and the organisation policy file may each hold:
 
@@ -9499,7 +9559,7 @@ Values, from the most to the least supervised:
 |---|---|
 | `person` | A person settles the human gate. |
 | `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
-| `policy` | The rules settle it. Not built yet. |
+| `policy` | The rules settle it. Answers and approvals are `by: policy`, never `person`. |
 
 The human gates, in the order of the table, with the value of each level preset:
 
@@ -9546,13 +9606,15 @@ The effective table merges both files:
 - A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
 - The lower `max` of the two files caps the level and every value, by the table above.
 - Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
-- The decider is `person` for every human gate in this version.
+- The decider is `rules` for a `policy` value. It is `person` for `person` and for `grant`, because no run holds a
+  grant in this version.
 - `paths` and `floorPaths` are the lists of both files.
 
 Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
-`signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Not built yet: the
-organisation policy's own `floorPaths` and `max` in runs and in the gate. `doctor` and `settings` show the table
-(§7.1).
+`signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Policy decisions read the
+effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
+decisions. Not built yet: the organisation policy's own `floorPaths` in runs and in the gate. `doctor` and
+`settings` show the table (§7.1).
 
 #### Reading the config of the run base
 
@@ -9983,7 +10045,7 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval` or `express`. Older state without `by` defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express` or `policy`. Older state without `by` defaults to `owner`.
   - `at` is in Unix milliseconds.
 - An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
   picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays

@@ -63,6 +63,8 @@ pub mod update;
 pub mod verbs;
 pub mod waive;
 
+mod human_gates;
+mod settle;
 mod statements;
 
 #[cfg(test)]
