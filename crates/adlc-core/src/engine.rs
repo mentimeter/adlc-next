@@ -4214,11 +4214,7 @@ impl Engine {
             packet["status"] = json!("stopped");
             packet["stopped"] = stop.clone();
             if stop["by"] == "eval" {
-                packet["instruction"] = json!(format!(
-                    "The eval policy stopped this run at `{}`: `{}`.",
-                    stop["moment"].as_str().unwrap_or("unknown"),
-                    stop["reason"].as_str().unwrap_or("stop")
-                ));
+                packet["instruction"] = json!(crate::eval::stopped_instruction(stop));
             }
         }
         let review = (step == "plan-approval" && !st.eval)
