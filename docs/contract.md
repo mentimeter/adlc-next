@@ -412,8 +412,10 @@ The approval prompt for existing work also shows the base, head, commit count, o
 - A run approved before `planCommit` existed has none in its log. `build` then compares nothing.
 - When `planCommit` names a missing commit, or a commit without the run's `spec.md`, `build` refuses. It never skips the
   comparison then.
-- `build` enforces the freeze. The pull request gate does not verify it yet.
-- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
+- Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
+  compares it with the checks in the head `spec.md` (§10).
+- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` and
+  `owner_approval_records_the_approved_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
   `build_refuses_a_check_changed_after_approval_contract`,
   `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
@@ -6857,12 +6859,19 @@ committer email is in the organisation's email domain. The project stores no key
 - An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
-- When the same owner already approved the same plan, the existing statement and its first source stay.
+- When the same owner already approved the same plan with the same checks, the existing statement and its first source
+  stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
-- Approval binds the ticket, the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed
+- Approval binds the ticket, the preceding statement, and two evidence entries, in this order:
+  `{name: "approved-plan", digest: Covered::hash()}` and `{name: "approved-checks", digest: <checks digest>}`. Changed
   covered text voids the approval.
+- The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
+  over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
+  is prefixed with its length.
+- An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
+  plan approval of the current text.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
@@ -7155,6 +7164,7 @@ steps:
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof`.
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -7223,6 +7233,40 @@ Plan approved by the express lane; no person approved the plan.
 ```
 
 A chain with an owner approval gets neither message.
+
+#### Approved checks
+
+Plan approval freezes the Appendix checks (§4). The gate reads the latest passing `plan-approval` statement and its
+`approved-checks` digest (§9.3).
+
+| Approval | Result |
+|---|---|
+| `approved-checks` equals the digest of the head `spec.md` checks | Pass |
+| `approved-checks` differs | A finding. The checks changed, were added or were removed since approval. |
+| No `approved-checks`, statement `time` before `2026-12-02T00:00:00Z` | Pass, with a note |
+| No `approved-checks`, any other `time` | A finding |
+
+- The cutoff is `APPROVED_CHECKS_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). The tool writes
+  `approved-checks` in every approval from that time on.
+- A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
+- The same rules apply to the plan approval that a config-only exception reads (§6).
+
+The finding for changed checks is:
+
+```text
+The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.
+```
+
+The note for an older approval is:
+
+```text
+Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.
+```
+
+The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
+`a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
+`an_older_approval_without_approved_checks_passes_with_a_note_contract` and
+`approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Re-frozen tests
 

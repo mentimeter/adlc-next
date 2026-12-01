@@ -766,7 +766,8 @@ pub(crate) fn approval_coverage(
             Some(digest) => digest,
             None => current_digest.insert(covered_plan(top, run)?.hash()),
         };
-        if adlc_evidence::approval_evidence(&st.predicate.evidence).is_none_or(|e| e.plan != expected)
+        if adlc_evidence::approval_evidence(&st.predicate.evidence)
+            .is_none_or(|e| e.plan != expected)
         {
             coverage = ApprovalCoverage::OtherText;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })

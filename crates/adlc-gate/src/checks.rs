@@ -386,9 +386,9 @@ pub(crate) fn check(
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
-            } else if approval.is_some_and(|approval| {
-                approval.checks.is_some_and(|approved| approved != checks)
-            }) {
+            } else if approval
+                .is_some_and(|approval| approval.checks.is_some_and(|approved| approved != checks))
+            {
                 findings.push(
                     "The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.".into(),
                 );

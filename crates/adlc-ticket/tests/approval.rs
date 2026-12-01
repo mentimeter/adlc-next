@@ -280,3 +280,27 @@ fn approval_freezes_the_appendix_checks() {
         "Remove Check 2 from ### Checks in the Appendix, then call done."
     );
 }
+
+#[test]
+fn checks_hash_binds_each_number_and_command_in_number_order() {
+    let spec = |checks: &str| {
+        adlc_ticket::spec::parse(&format!(
+            "# T\n\n## Intent\nI.\n\n## Done when\n- D.\n\n## Out of scope\n- O.\n\n---\n\n## Appendix\n### Checks\n{checks}"
+        ))
+        .unwrap()
+    };
+    let hash = |checks: &str| adlc_ticket::approval::checks_hash(&spec(checks));
+    let one = hash("Check 1: `a`\nCheck 2: `b`\n");
+    assert!(one.starts_with("sha256:"), "{one}");
+    assert_eq!(one, hash("Check 2: `b`\nCheck 1: `a`\n"));
+    for other in [
+        "Check 1: `a`\nCheck 2: `c`\n",
+        "Check 1: `a`\nCheck 3: `b`\n",
+        "Check 1: `a`\n",
+        "Check 1: `a`\nCheck 2: `b`\nCheck 3: `b`\n",
+        "Check 1: `ab`\nCheck 2: ` `\n",
+        "",
+    ] {
+        assert_ne!(one, hash(other), "{other}");
+    }
+}
