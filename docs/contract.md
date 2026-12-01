@@ -733,26 +733,32 @@ The run-data exemption:
 - Rules ignore only `.adlc/changes/<one segment>/<file>`, where `<file>` ends in `.json` or `.md`, with no deeper
   nesting.
 - Other files there follow the normal rules.
-- Files whose names match `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run data. The
-  match uses the case-insensitive matching below.
+- Files whose names match `AGENTS.md`, `AGENT.md`, `CLAUDE.md` or `GEMINI.md` are agent instructions, not exempt run
+  data. The match uses the case-insensitive matching below.
+- The exemption matches only the exact spelling `.adlc/changes/`. It does not fold case or Windows names. Other
+  spellings, such as `.ADLC/changes/x/spec.md`, fall under the built-in root `.adlc/**`.
 - This exemption is broader than the exact patch-id list in §9.2.
 
 Built-in trust roots are `.github/workflows/**`, `.github/actions/**`, `.gitlab-ci.yml`, `.circleci/**`,
 `.buildkite/**`, `azure-pipelines.yml`, `Jenkinsfile`, `.adlc/**`, `CODEOWNERS`, `.github/CODEOWNERS`,
 `docs/CODEOWNERS`, `.gitlab/CODEOWNERS`, `**/action.yml`, `**/action.yaml`, `**/Jenkinsfile`, `.gitlab/ci/**`,
-`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `.claude/**`, `.cursor/**`,
-`.cursorrules`, `.windsurfrules`, `.opencode/**`, `opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`,
-`.github/copilot-instructions.md`, `.github/instructions/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`,
+`**/install*.sh`, `**/install*.ps1`, `**/AGENTS.md`, `**/AGENT.md`, `**/CLAUDE.md`, `**/GEMINI.md`, `.claude/**`,
+`.cursor/**`, `.cursorrules`, `.windsurfrules`, `.windsurf/rules/**`, `.clinerules/**`, `.codex/**`, `.opencode/**`,
+`opencode.json`, `opencode.jsonc`, `.mcp.json`, `.gemini/**`, `.github/copilot-instructions.md`,
+`.github/instructions/**`, `.github/agents/**`, `.github/prompts/**`, `.husky/**`, `.githooks/**`, `.pre-commit-config.yaml`,
 `lefthook.yml`, `lefthook.yaml`, `.lefthook.yml`, `.lefthook.yaml`, `**/.gitattributes`, `.gitmodules`,
 `**/.cargo/config`, `**/.cargo/config.toml`, `.github/dependabot.yml`, `.github/dependabot.yaml`, `**/setup*.sh` and
 `**/setup*.ps1`.
 
 Matching rules for trust roots:
 
-- A root listed without `**/` matches only at the repository root. Examples: `.claude/**`, `.husky/**`,
-  `opencode.json`, `.gitmodules`.
-- A root that ends in `/**` also matches the bare directory itself.
+- A root listed without `**/` also matches under any subfolder. Examples: `apps/web/.claude/settings.json`,
+  `packages/a/.husky/pre-commit` and `lib/.gitmodules`.
+- A root that ends in `/**` also matches the bare directory itself. `.clinerules/**` thus covers both the
+  `.clinerules` file and the `.clinerules/` folder.
 - Every built-in root uses case-insensitive matching by Unicode full case mapping: uppercase, then lowercase.
+- Every built-in root also matches the Windows spelling of a path: trailing dots and spaces are dropped from each
+  name. `AGENTS.md.` and `.github./workflows/ci.yml` match. A name of only dots stays as it is.
 - Repository-configured paths stay case-sensitive.
 - A mode change also counts when the path is a literal directory prefix of a built-in root.
 - For `**/` roots, only paths whose last component is the leading literal directory count as parents. For example,
@@ -760,6 +766,19 @@ Matching rules for trust roots:
 - The run-data exemption applies first.
 - Deleted and renamed-away roots still raise the signal.
 - Repository settings cannot remove a built-in root.
+
+A symbolic link (a link) is an alias of its target. The core reads a link's target from the link's folder, with `\`
+as a separator too. The link rules apply to every changed path, run data included:
+
+- An added, changed or removed link raises `trust-root-change` when its old or new target reaches a trust root. A
+  target reaches a root when it is a root, a folder that holds a root, or the repository root.
+- A target that is absolute or that leaves the repository cannot be checked, so it counts as a root.
+- A link in the base tree whose own path is a trust root makes its target a root too. An edit to that target, or to a
+  path under it, raises `trust-root-change`. Example: when `AGENTS.md` links to `docs/x.md`, an edit to `docs/x.md`
+  raises the signal.
+- A base link that such a target reaches counts the same way, so a chain of links is followed.
+- An absolute or leaving target of a base link reaches each changed path that ends it. This match, and every match
+  against a link target, folds case and Windows names as above.
 
 Request rules also test each piece of a word:
 

@@ -44,7 +44,20 @@ pub fn rules_reply(v: &Value) -> Value {
                 binary: f["binary"] == true,
                 mode_changed: f["mode"] == true,
                 symlink_changed: false,
+                old_link: ["old", "both"].contains(&f["link"].as_str().unwrap_or("")),
+                new_link: ["new", "both"].contains(&f["link"].as_str().unwrap_or("")),
                 generated: f["generated"] == true,
+            })
+            .collect(),
+        base_links: v["baseLinks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| {
+                (
+                    l["path"].as_str().unwrap_or("").into(),
+                    l["target"].as_str().unwrap_or("").into(),
+                )
             })
             .collect(),
     };

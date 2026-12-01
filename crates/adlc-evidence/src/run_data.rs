@@ -81,7 +81,7 @@ pub fn data_name(file: &str) -> bool {
         .collect();
     !file.contains('/')
         && (file.ends_with(".json") || file.ends_with(".md"))
-        && !["agents.md", "claude.md", "gemini.md"].contains(&folded.as_str())
+        && !["agents.md", "agent.md", "claude.md", "gemini.md"].contains(&folded.as_str())
 }
 
 fn safe_ticket(run: &str) -> bool {
@@ -418,6 +418,8 @@ mod tests {
             "agent\u{017f}.md",
             "CLAUDE.md",
             "GeMiNi.md",
+            "AGENT.md",
+            "agent.md",
         ] {
             assert!(!data_name(name), "{name}");
         }

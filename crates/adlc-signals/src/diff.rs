@@ -130,10 +130,43 @@ pub fn diff_between_matching(
             binary,
             mode_changed,
             symlink_changed: symlink_changed(before, after),
+            old_link: before == "120000",
+            new_link: after == "120000",
             generated: false,
         });
     }
-    Ok(Diff { files })
+    Ok(Diff {
+        files,
+        base_links: base_links(read, base.trim())?,
+    })
+}
+
+/// The symbolic links in the tree `base`, with their targets. A target that is not UTF-8
+/// is kept in lossy form, so the rules still see that the link exists.
+fn base_links(
+    read: impl Fn(&[&str]) -> io::Result<Vec<u8>>,
+    base: &str,
+) -> io::Result<Vec<(String, String)>> {
+    let tree = read(&["ls-tree", "-r", "-z", base])?;
+    let mut links = vec![];
+    for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let Some(tab) = entry.iter().position(|b| *b == b'\t') else {
+            return Err(io::Error::other(
+                "Invalid base tree entry; repair the clone and retry the diff.",
+            ));
+        };
+        let fields: Vec<_> = entry[..tab].split(|b| *b == b' ').collect();
+        if fields.first() != Some(&&b"120000"[..]) || fields.len() != 3 {
+            continue;
+        }
+        let oid = std::str::from_utf8(fields[2]).map_err(io::Error::other)?;
+        let target = read(&["cat-file", "blob", oid])?;
+        links.push((
+            String::from_utf8_lossy(&entry[tab + 1..]).into_owned(),
+            String::from_utf8_lossy(&target).into_owned(),
+        ));
+    }
+    Ok(links)
 }
 
 /// Sets [`FileChange::generated`] from the base's `linguist-generated` marks. Only the
@@ -187,6 +220,7 @@ pub fn generated_paths(
     paths: &[String],
 ) -> std::collections::BTreeSet<String> {
     let mut diff = Diff {
+        base_links: vec![],
         files: paths
             .iter()
             .map(|path| FileChange {
@@ -197,6 +231,8 @@ pub fn generated_paths(
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             })
             .collect(),
@@ -906,10 +942,11 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             }
             // A symlink at the gitlink's own path is a type change, as in git.
             // Report its target and never open what it points to.
+            let new_link = status != Status::Deleted && !absent && is_symlink(&directory)?;
             let new =
                 if status == Status::Deleted {
                     None
-                } else if !absent && is_symlink(&directory)? {
+                } else if new_link {
                     String::from_utf8(read_working(top, &path)?).ok()
                 } else {
                     Some(submodule_heads.get(&path).cloned().unwrap_or_else(|| {
@@ -927,6 +964,8 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 binary: true,
                 mode_changed,
                 symlink_changed: symlink_changed(old_mode, new_mode),
+                old_link: false,
+                new_link,
                 generated: false,
             });
             continue;
@@ -976,6 +1015,11 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             .iter()
             .chain(new_bytes.iter())
             .any(|b| b.contains(&0) || std::str::from_utf8(b).is_err());
+        // The working file decides: a link on disk is read as its target.
+        let new_link = new_mode == "120000"
+            || (new_bytes.is_some()
+                && !sparse_absent.contains(path.as_bytes())
+                && is_symlink(&checked_join(top, path.as_bytes())?)?);
         files.push(FileChange {
             path,
             status,
@@ -984,6 +1028,8 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             binary,
             mode_changed,
             symlink_changed: symlink_changed(old_mode, new_mode),
+            old_link: old_mode == "120000",
+            new_link,
             generated: false,
         });
     }
@@ -1031,12 +1077,15 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 binary: true,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             });
             continue;
         }
         let data = read_working(top, &path)?;
         let mode_changed = executable(&checked_join(top, path.as_bytes())?)?;
+        let new_link = is_symlink(&checked_join(top, path.as_bytes())?)?;
         let binary = data.contains(&0) || std::str::from_utf8(&data).is_err();
         files.push(FileChange {
             path,
@@ -1046,10 +1095,15 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             binary,
             mode_changed,
             symlink_changed: false,
+            old_link: false,
+            new_link,
             generated: false,
         });
     }
-    Ok(Diff { files })
+    Ok(Diff {
+        files,
+        base_links: base_links(git, base)?,
+    })
 }
 
 fn gitlink_head(directory: &Path) -> Option<String> {

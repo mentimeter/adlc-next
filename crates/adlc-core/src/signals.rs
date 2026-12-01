@@ -2152,6 +2152,7 @@ mod existing_test_change_tests {
     fn appended_test(path: &str, appended: &str) -> Diff {
         let old = "it('original', checkOriginal);\n\n";
         Diff {
+            base_links: vec![],
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,
@@ -2160,6 +2161,8 @@ mod existing_test_change_tests {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             }],
         }

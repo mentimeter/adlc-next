@@ -3,6 +3,7 @@ use adlc_signals::{Diff, FileChange, RepoRules, SignalId, Status, diff_rules};
 fn deterministic_behavior(path: &str, old: &str, new: &str) {
     let outcome = diff_rules(
         &Diff {
+            base_links: vec![],
             files: vec![FileChange {
                 path: path.into(),
                 status: Status::Modified,
@@ -11,6 +12,8 @@ fn deterministic_behavior(path: &str, old: &str, new: &str) {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             }],
         },

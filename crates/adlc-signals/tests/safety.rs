@@ -88,6 +88,7 @@ fn packet_escapes_instructions_and_uses_closed_enums() {
 #[test]
 fn rule_signal_is_never_asked_or_dropped() {
     let diff = Diff {
+        base_links: vec![],
         files: vec![
             FileChange {
                 path: "x.rs".into(),
@@ -97,6 +98,8 @@ fn rule_signal_is_never_asked_or_dropped() {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             },
             FileChange {
@@ -107,6 +110,8 @@ fn rule_signal_is_never_asked_or_dropped() {
                 binary: false,
                 mode_changed: false,
                 symlink_changed: false,
+                old_link: false,
+                new_link: false,
                 generated: false,
             },
         ],
