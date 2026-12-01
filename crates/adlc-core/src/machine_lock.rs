@@ -1,0 +1,229 @@
+//! The machine-wide lock for heavy steps: builds, test suites and mutation.
+//!
+//! The lock is best effort. When the lock file cannot be opened or locked, the
+//! step runs without it and the core prints a warning. A run that waits does so
+//! before its step budget starts, for at most [`WAIT_CAP`].
+use crate::refusal::Refusal;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// The longest a run waits for the lock. It exceeds one full step budget, so a
+/// single holder can finish its step before a waiter gives up.
+pub(crate) const WAIT_CAP: Duration = Duration::from_secs(30 * 60);
+const POLL: Duration = Duration::from_millis(100);
+const LOCK_FILE: &str = "adlc-next-heavy-step.lock";
+const HOLDER_FILE: &str = "adlc-next-heavy-step.holder";
+const HOLDER_LIMIT: usize = 120;
+
+/// The steps whose core check runs builds, test suites or mutation.
+pub(crate) fn heavy(step: &str) -> bool {
+    matches!(step, "test-first" | "base-proof" | "build" | "mutation")
+}
+
+/// Holds the lock until it drops. The drop clears the holder note first, while
+/// the lock is still held, so a new holder's note is never cleared.
+pub(crate) struct Guard {
+    _file: File,
+    holder: PathBuf,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.holder, "");
+    }
+}
+
+/// Takes the lock in `dir`. `holder` names this run and step for waiters.
+/// When another run holds the lock, `waiting` gets the text of what this run
+/// waits for, once, before the wait starts. After `cap` the wait refuses.
+pub(crate) fn acquire(
+    dir: &Path,
+    holder: &str,
+    cap: Duration,
+    waiting: &mut dyn FnMut(&str),
+) -> Result<Option<Guard>, Refusal> {
+    let warning = |error: &dyn std::fmt::Display| {
+        eprintln!("Warning: continuing without the machine build lock: {error}.");
+        Ok(None)
+    };
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(dir.join(LOCK_FILE)) {
+        Ok(file) => file,
+        Err(error) => return warning(&error),
+    };
+    let holder_path = dir.join(HOLDER_FILE);
+    let mut waited: Option<(Instant, String)> = None;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = std::fs::write(&holder_path, holder);
+                return Ok(Some(Guard {
+                    _file: file,
+                    holder: holder_path,
+                }));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => return warning(&error),
+        }
+        let (started, owner) = waited.get_or_insert_with(|| {
+            let owner = read_holder(&holder_path);
+            waiting(&format!(
+                "The machine-wide lock for builds, test suites and mutation. {owner} holds it."
+            ));
+            (Instant::now(), owner)
+        });
+        let elapsed = started.elapsed();
+        if elapsed >= cap {
+            return Err(Refusal::new(
+                "machine-busy",
+                format!(
+                    "The run waited {} s for the machine-wide lock for builds, test suites and mutation. {owner} still holds it.",
+                    elapsed.as_secs()
+                ),
+                "Let the other run's step finish, then call done again.",
+            ));
+        }
+        std::thread::sleep(POLL.min(cap - elapsed));
+    }
+}
+
+/// The holder note is free text from another process: keep one short line.
+fn read_holder(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let line: String = text
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(HOLDER_LIMIT)
+        .collect();
+    let line = line.trim();
+    if line.is_empty() {
+        "Another run".into()
+    } else {
+        format!("Run {line}")
+    }
+}
+
+/// The holder note for a run's step.
+pub(crate) fn holder(run: &str, step: &str) -> String {
+    format!("{run} at {step}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("adlc-machine-lock-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn take(dir: &Path, run: &str) -> Guard {
+        acquire(dir, &holder(run, "build"), Duration::ZERO, &mut |_| {
+            panic!("the lock was free")
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn heavy_steps_are_builds_tests_and_mutation() {
+        for step in ["test-first", "base-proof", "build", "mutation"] {
+            assert!(heavy(step), "{step}");
+        }
+        for step in ["plan", "static-checks", "review", "pull-request"] {
+            assert!(!heavy(step), "{step}");
+        }
+    }
+
+    #[test]
+    fn a_free_lock_is_taken_without_a_wait() {
+        let dir = dir("free");
+        let guard = take(&dir, "T-1");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(),
+            "T-1 at build"
+        );
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap(), "");
+        drop(take(&dir, "T-2"));
+    }
+
+    #[test]
+    fn a_second_run_waits_for_the_holder_and_then_runs() {
+        let dir = dir("contend");
+        let first = take(&dir, "T-1");
+        let (started, waiting) = mpsc::channel();
+        let waiter = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                let guard = acquire(&dir, &holder("T-2", "mutation"), WAIT_CAP, &mut |text| {
+                    started.send(text.to_string()).unwrap()
+                })
+                .unwrap()
+                .unwrap();
+                let note = std::fs::read_to_string(dir.join(HOLDER_FILE)).unwrap();
+                drop(guard);
+                note
+            })
+        };
+        // The start marker: the waiter has found the lock busy and said why.
+        let text = waiting.recv().unwrap();
+        assert!(text.contains("Run T-1 at build holds it"), "{text}");
+        // The release marker: the first run's step ends.
+        drop(first);
+        assert_eq!(waiter.join().unwrap(), "T-2 at mutation");
+    }
+
+    #[test]
+    fn the_wait_refuses_at_the_cap_and_names_the_holder() {
+        let dir = dir("cap");
+        let _first = take(&dir, "T-1");
+        let mut frames = Vec::new();
+        let refusal = match acquire(
+            &dir,
+            &holder("T-2", "test-first"),
+            Duration::ZERO,
+            &mut |t| frames.push(t.to_string()),
+        ) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("the busy lock was taken"),
+        };
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(refusal.code, "machine-busy");
+        assert!(
+            refusal.message.contains("Run T-1 at build"),
+            "{}",
+            refusal.message
+        );
+        assert!(refusal.next.contains("call done"), "{}", refusal.next);
+    }
+
+    #[test]
+    fn a_missing_or_odd_holder_note_reads_as_another_run() {
+        let dir = dir("holder");
+        let path = dir.join(HOLDER_FILE);
+        assert_eq!(read_holder(&path), "Another run");
+        std::fs::write(
+            &path,
+            format!("T-9\u{1b}[2J at build\nsecond line{}", "x".repeat(500)),
+        )
+        .unwrap();
+        assert_eq!(read_holder(&path), "Run T-9[2J at build");
+        std::fs::write(&path, "y".repeat(500)).unwrap();
+        assert_eq!(read_holder(&path).len(), "Run ".len() + HOLDER_LIMIT);
+    }
+}

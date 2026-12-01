@@ -4771,6 +4771,9 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
+- A `done` that waits for the machine-wide lock of §13 sends its one work frame before the wait. The frame adds
+  `waitsFor`, a text that says what the run waits for. Its `replyTimeoutMs` adds the 30-minute wait limit to the
+  step's limit.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
@@ -8947,8 +8950,16 @@ config (§7.5). No repository strength or effort override applies to it.
     started before away answers kept their questions.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
-- Heavy steps take a machine-wide lock. Heavy steps are builds, test suites and mutation. A waiting run says what it
-  waits for.
+- Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
+  `mutation`: builds, test suites and mutation. The lock is a file in the system temporary folder.
+  - A `done` takes the lock before the step's check starts. The wait does not count against the step budget.
+  - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
+    holder recorded them.
+  - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
+    Its next action is to let the other run's step finish and call `done` again.
+  - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
+    check without the lock.
+  - The lock is released when the check ends, before a judge reads the diff.
 
 #### Step table
 
