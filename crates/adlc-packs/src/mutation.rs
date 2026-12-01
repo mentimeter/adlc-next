@@ -811,6 +811,50 @@ fn report(result: &Value, run: usize) -> Value {
 
 const LINT_HANDOFF_RESERVE: Duration = Duration::from_secs(60);
 
+/// The time the work after the mutator loop needs: `frozen.verify`, the change
+/// snapshot, the summary and the freeze. That work cannot be interrupted, so it
+/// starts only when this much of the hard deadline is left.
+const POST_MUTANT_RESERVE: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+thread_local! {
+    static STALL_AFTER_MUTANTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Tests stall the call after the mutator loop, as slow mutants would.
+#[cfg(test)]
+pub(crate) fn set_stall_after_mutants(stall: Option<Duration>) {
+    STALL_AFTER_MUTANTS.with(|hook| hook.set(stall));
+}
+
+fn stall_after_mutants() {
+    #[cfg(test)]
+    if let Some(stall) = STALL_AFTER_MUTANTS.with(std::cell::Cell::get) {
+        std::thread::sleep(stall);
+    }
+}
+
+fn post_mutant_reserve_spent(ctx: &Ctx) -> bool {
+    ctx.deadline.saturating_duration_since(Instant::now()) < POST_MUTANT_RESERVE
+}
+
+fn post_mutant_cut(ran_mutants: bool) -> PackError {
+    let message = format!(
+        "Every mutant has an outcome, but less than {} s of the step budget is left for the checks and the freeze after them; nothing was frozen.",
+        POST_MUTANT_RESERVE.as_secs()
+    );
+    if ran_mutants {
+        let mut error = PackError::new(message, "Call done to finish the saved mutation run.");
+        error.kind = crate::ErrorKind::Progressed;
+        return error;
+    }
+    PackError::new(
+        message,
+        "The work before the mutants used most of the step budget. Make the test command, the static checks or the new-test lint finish sooner, then call done again.",
+    )
+    .with_cause("budget-exhausted")
+}
+
 #[cfg(test)]
 thread_local! {
     static LINT_CLOCK_AFTER_CLEAN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1447,6 +1491,12 @@ fn check_inner(
     );
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     ran?;
+    stall_after_mutants();
+    if post_mutant_reserve_spent(ctx) {
+        // A pending mutant keeps its own progress or no-progress reply.
+        pending_result(&result, reuse, completed_before)?;
+        return Err(post_mutant_cut(attempted > 0));
+    }
     frozen.verify(ctx.top, ctx.run_dir)?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != before {
         return Err(error(
