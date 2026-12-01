@@ -278,6 +278,15 @@ pub(crate) fn check(
                 | "certificate"
                 | "minimal"
         ) && (digest.patch_id.is_none() || digest.patch_id != expected.patch_id)
+            && !mutation_covers(
+                reader,
+                top,
+                id,
+                &statements,
+                statement,
+                expected.patch_id.as_deref(),
+                &is_test,
+            )
         {
             findings.push(format!(
                 "Missing or different patch id for {}; review and certify the current pull request change.",
@@ -451,6 +460,134 @@ pub(crate) fn check(
         express_approved,
         config_only_no_test,
         refrozen,
+    })
+}
+
+/// Whether mutation already checked the final change that a stale `build` or
+/// `static-checks` statement does not name.
+///
+/// This holds only when all of these are true. Any doubt keeps the stale
+/// patch-id finding.
+/// - The stale statement is a passing `build` or `static-checks` statement.
+/// - The latest `mutation` statement passes, comes after it and has the
+///   expected patch id.
+/// - The latest `static-checks` statement passes, comes before that mutation
+///   statement, and the mutation evidence names its tree as the base of the
+///   static checks that mutation ran.
+/// - From the stale tree to the mutation tree, every change other than run
+///   data adds or edits a regular test file.
+fn mutation_covers(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    stale: &Statement,
+    expected: Option<&str>,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    let check = || -> Option<()> {
+        if !matches!(stale.predicate.step.as_str(), "build" | "static-checks")
+            || stale.predicate.result != StepResult::Pass
+        {
+            return None;
+        }
+        let last = |step: &str| statements.iter().rposition(|s| s.predicate.step == step);
+        let mutation_at = last("mutation")?;
+        let checks_at = last("static-checks")?;
+        let stale_at = statements.iter().rposition(|s| std::ptr::eq(s, stale))?;
+        let mutation = &statements[mutation_at];
+        let checks = &statements[checks_at];
+        if stale_at >= mutation_at
+            || checks_at >= mutation_at
+            || mutation.predicate.result != StepResult::Pass
+            || checks.predicate.result != StepResult::Pass
+        {
+            return None;
+        }
+        let tree = |statement: &Statement| match statement.subject.as_slice() {
+            [change] if change.name == "change" => Some(change.digest.clone()),
+            _ => None,
+        };
+        let mutated = tree(mutation)?;
+        if expected.is_none() || mutated.patch_id.as_deref() != expected {
+            return None;
+        }
+        let bytes = evidence_blob(reader, top, run, mutation, "mutation")?;
+        let evidence: Value = serde_json::from_slice(&bytes).ok()?;
+        if evidence["staticCheckBase"].as_str() != Some(tree(checks)?.git_tree.as_str()) {
+            return None;
+        }
+        only_test_files(top, run, &tree(stale)?.git_tree, &mutated.git_tree, is_test).then_some(())
+    };
+    check().is_some()
+}
+
+/// Whether every change between two trees, other than run data, adds or edits
+/// a regular file that a pack names as a test.
+fn only_test_files(
+    top: &Path,
+    run: &str,
+    before: &str,
+    after: &str,
+    is_test: &dyn Fn(&str) -> bool,
+) -> bool {
+    let object =
+        |id: &str| [40, 64].contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
+    if !object(before) || !object(after) {
+        return false;
+    }
+    if !adlc_evidence::run_data::allows_run_data_exemption(top, after).unwrap_or(false) {
+        return false;
+    }
+    let Ok(bytes) = git::run(
+        top,
+        &[
+            "diff",
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            before,
+            after,
+            "--",
+        ],
+        &[],
+    ) else {
+        return false;
+    };
+    let mut entries = Vec::new();
+    let mut fields = bytes.split(|b| *b == 0);
+    while let Some(header) = fields.next() {
+        if header.is_empty() {
+            continue;
+        }
+        let Some(path) = fields.next().filter(|path| !path.is_empty()) else {
+            return false;
+        };
+        let parts: Vec<_> = header.split(|b| *b == b' ').collect();
+        let [old, new, _, _, status] = parts.as_slice() else {
+            return false;
+        };
+        let Some(old) = old.strip_prefix(b":") else {
+            return false;
+        };
+        entries.push((path.to_vec(), old.to_vec(), new.to_vec(), status.to_vec()));
+    }
+    let paths: Vec<_> = entries.iter().map(|(path, ..)| path.clone()).collect();
+    let regular = |mode: &[u8]| mode == b"100644" || mode == b"100755";
+    entries.iter().all(|(path, old, new, status)| {
+        if adlc_evidence::run_data::exempt(run, path, old, new, &paths) {
+            return true;
+        }
+        let changed = match status.as_slice() {
+            b"A" => old.as_slice() == b"000000",
+            b"M" => regular(old),
+            _ => false,
+        };
+        changed && regular(new) && std::str::from_utf8(path).is_ok_and(is_test)
     })
 }
 
