@@ -17,12 +17,18 @@ pub(crate) fn publish(repo: &Repo, st: &mut RunState) -> Result<(), Refusal> {
 /// Refuses `start` before planning when origin refuses pushes to `refs/adlc/*`.
 /// An origin that git cannot read does not block `start`; the first push that
 /// needs it reports the error. `start` never runs SSH for the probe.
-pub(crate) fn probe(repo: &Repo) -> Result<(), Refusal> {
-    match adlc_evidence::probe_publication(&repo.top, false).map_err(failure)? {
-        adlc_evidence::PublicationProbe::Refused(error) => {
+///
+/// The probe's `ls-remote` also reads `branch`, a full ref name on origin. The
+/// result holds the object IDs that origin reports for it, or `None` when the
+/// probe did not read origin.
+pub(crate) fn probe(repo: &Repo, branch: Option<&str>) -> Result<Option<Vec<String>>, Refusal> {
+    use adlc_evidence::PublicationProbe;
+    match adlc_evidence::probe_publication_reading(&repo.top, false, branch).map_err(failure)? {
+        (PublicationProbe::Refused(error), _) => {
             Err(Refusal::new("publication-refused", error.message, error.next).for_owner())
         }
-        _ => Ok(()),
+        (PublicationProbe::Accepted | PublicationProbe::Left(_), tips) => Ok(Some(tips)),
+        _ => Ok(None),
     }
 }
 

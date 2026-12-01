@@ -1883,7 +1883,7 @@ impl Engine {
                 }
                 st.named_issue = Some(issue);
             }
-            crate::signals::start(
+            let base_notice = crate::signals::start(
                 repo,
                 &mut st,
                 &self.table,
@@ -1927,7 +1927,7 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            if let Some(notice) = issue_notice {
+            for notice in [base_notice, issue_notice].into_iter().flatten() {
                 let combined = reply["notice"]
                     .as_str()
                     .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
