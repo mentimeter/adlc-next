@@ -38,6 +38,8 @@ fn row(n: usize, state: State) -> Row {
         questions: vec![],
         away_answers: vec![],
         plan_review: None,
+        machine_wait: None,
+        mutant_leftover: None,
         handover: None,
         session: Session {
             holder: format!("session-{n}"),
