@@ -95,6 +95,23 @@ pub(crate) fn eval_record_evidence(
     )?])
 }
 
+/// The `gate-record` of a closing statement, when the run has one (contract §9.2).
+pub(crate) fn gate_record_evidence(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<Vec<adlc_evidence::EvidenceRef>, Refusal> {
+    let Some(record) = crate::human_gates::record(repo, st) else {
+        return Ok(vec![]);
+    };
+    let bytes = serde_json::to_vec(&record).expect("gate record");
+    Ok(vec![structured_evidence(
+        &repo.top,
+        &st.run,
+        "gate-record",
+        &bytes,
+    )?])
+}
+
 fn scrub_usage(value: &mut Value, known: &[&str]) -> Result<(), &'static str> {
     match value {
         Value::String(text) => *text = adlc_evidence::scrub(text, known),

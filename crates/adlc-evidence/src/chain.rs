@@ -104,6 +104,19 @@ pub fn check_chain_entries_with_express(
     entries: &[(String, Vec<u8>)],
     allow_express: bool,
 ) -> Result<ChainReport, Error> {
+    check_chain_entries_with_approvals(repo, ticket, verify, entries, allow_express, false)
+}
+
+/// Checks like [`check_chain_entries_with_express`]. `allow_policy` accepts a plan
+/// approval by the human gate policy that the base policy allows.
+pub fn check_chain_entries_with_approvals(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allow_express: bool,
+    allow_policy: bool,
+) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
     for (commit, bytes) in entries {
@@ -114,9 +127,12 @@ pub fn check_chain_entries_with_express(
         }
         let outcome = if st.predicate.eval {
             crate::Outcome::Eval
-        } else if let Some(refusal) =
-            crate::identity::approval_refusal(&st.predicate.step, &actor, allow_express)
-        {
+        } else if let Some(refusal) = crate::identity::approval_refusal(
+            &st.predicate.step,
+            &actor,
+            allow_express,
+            allow_policy,
+        ) {
             refusal
         } else if !sign::has_signature(repo, commit)? {
             crate::Outcome::Unsigned
@@ -125,7 +141,14 @@ pub fn check_chain_entries_with_express(
             if answer.sha != *commit {
                 return Err(invalid(commit, "host verification SHA does not match"));
             }
-            crate::judge_with_express(&answer, domain, &st.predicate.step, &actor, allow_express)
+            crate::judge_with_approvals(
+                &answer,
+                domain,
+                &st.predicate.step,
+                &actor,
+                allow_express,
+                allow_policy,
+            )
         } else {
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-checked".into(),

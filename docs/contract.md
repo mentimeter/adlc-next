@@ -3835,9 +3835,15 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
   decision, in order. Without a decision, `status` has no `automated` field.
+<<<<<<< HEAD
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
+=======
+- The finished reply tells the agent to list each decision under the heading "Decided without you".
+- The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description
+  that lists each decision.
+>>>>>>> 71febd1 (feat(gate): check human gate policy decisions against the base policy)
 
 A failed take keeps the answers it already saved.
 
@@ -7748,6 +7754,19 @@ has these fields:
 
 It contains no brief, model reply or key path.
 
+A real run's closing statement carries one `gate-record` evidence entry when the run's base holds a `humanGates`
+section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
+
+- `schema: "adlc.gate-record/1"`.
+- `counts`: `{person, policy}`. `person` counts the answers by the owner and away answers. `policy` counts the
+  answers by the policy.
+- `decisions`: one `{gate, question, answer, approver}` for each policy decision, in order. A plan approval gives
+  one entry for each of its plan-approval gates.
+
+A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
+The [`Record`](../crates/adlc-signals/src/gates.rs) type pins the shape, and the `statements.gate-record` vector pins
+the reference.
+
 Each new closing statement also carries one `usage` evidence entry. Its scrubbed JSON has `schema: "adlc.usage/1"` and
 the run usage summary.
 
@@ -7996,8 +8015,9 @@ approval source. The run's signer signs it.
 
 - `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
-- A policy approval is evidence only (`approval-by-policy`). Not built yet: the gate's check of each policy decision
-  against the base policy (§10).
+- A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
+  when the base policy lets the rules settle every plan-approval gate of the change (§10, "Human gate decisions").
+  `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
@@ -8429,6 +8449,36 @@ The express lane approved a plan that changes adlc-next configuration or policy 
 
 The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
 not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
+#### Human gate decisions
+
+The gate checks each decision of the human gate policy (§12) against the effective table of the trusted base: its
+`.adlc/config.json` and the policy file that it names. The paths of the pull request's diff apply the `paths` caps.
+
+- A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
+  gate's signals has the value `policy`. `gate-policy-change` maps to `policyChange`, which is always `person`.
+- The approval must name the approver `rules` (`Adlc-Approver`).
+- The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
+  `by: policy`. The record must list the approval and each such decision.
+- Each decision in the record must have the approver `rules` and a gate whose value is `policy`.
+
+A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
+decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
+gate, the finding also names the cap and the first changed path under it. For example:
+
+```text
+The human gate policy approved the plan, but the base policy needs a person for `planApproval.sensitive-code`; a person must approve the plan in a new run.
+```
+
+With a valid `gate-record`, the chain stays `certified`. The status comment shows the counts, then one line for each
+policy decision:
+
+```text
+Human gates: 1 decided by a person, 2 by the policy.
+Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
+```
+
+The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 
 #### Waived steps
 

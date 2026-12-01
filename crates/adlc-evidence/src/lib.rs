@@ -30,9 +30,9 @@ pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waive
 
 pub use chain::{
     append, append_express, append_local, append_person, append_person_from, append_policy,
-    append_waiver, chain_signals, check_chain, check_chain_entries_with_express,
-    check_chain_with_express, check_statements, checked_chain, closing, entry_signals, eval_tip,
-    read_chain,
+    append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
+    check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
+    closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
 pub use evidence::{

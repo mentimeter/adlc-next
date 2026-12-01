@@ -2855,6 +2855,7 @@ impl Engine {
                         st,
                         self.eval.as_ref(),
                     )?);
+                    evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let usage = crate::statements::usage_evidence(repo, st);
@@ -3746,6 +3747,11 @@ impl Engine {
                 instruction,
                 settings.pull_request_draft,
             );
+            if let Some(items) = crate::human_gates::without_you(repo, st) {
+                instruction.push_str(&format!(
+                    " In the pull request description, add a section \"Decided without you\" that lists each decision of the human gate policy and each away answer: {items}."
+                ));
+            }
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
         let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");

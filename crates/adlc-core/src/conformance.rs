@@ -159,12 +159,13 @@ fn signing_reply(input: &Value) -> Value {
         let v: adlc_evidence::HostVerification =
             serde_json::from_value(input["verification"].clone())
                 .map_err(|_| "invalid-verification")?;
-        Ok::<_, &str>(adlc_evidence::judge_with_express(
+        Ok::<_, &str>(adlc_evidence::judge_with_approvals(
             &v,
             &domain,
             input["step"].as_str().unwrap_or_default(),
             input["actor"].as_str().unwrap_or_default(),
             input["allowExpress"].as_bool().unwrap_or(false),
+            input["allowPolicy"].as_bool().unwrap_or(false),
         ))
     })();
     let mut reply = match result {
