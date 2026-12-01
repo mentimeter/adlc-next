@@ -2884,3 +2884,59 @@ fn why_keeps_its_reply_after_settlement() {
     );
     assert!(saved(&repo, run).questions.is_empty());
 }
+
+#[test]
+fn eval_start_skips_a_named_issue_and_says_so() {
+    for (name, request, label) in [
+        ("eval-issue-alone", "#160", "#160"),
+        (
+            "eval-issue-in-text",
+            "Fix example/widgets#160 in the parser",
+            "example/widgets#160",
+        ),
+    ] {
+        let mut model = support::model::Model::builtin(name);
+        let (_, path) = config(
+            &model.repo,
+            json!({"schema":"adlc.eval/1","questions":{"policy":"recommended"}}),
+        );
+        model = model.with_env(vec![("ADLC_NEXT_EVAL", path.to_str().unwrap().into())]);
+        let started = model.one(support::model::Call::send_with(
+            "start",
+            json!({"request":request}),
+        ));
+        assert_eq!(started["ok"], true, "{started}");
+        // The skip is intentional, so a bare reference opens no named-issue question.
+        assert_eq!(started["step"], "plan", "{started}");
+        assert_eq!(started["waitingFor"], "agent", "{started}");
+        assert!(started["stopped"].is_null(), "{started}");
+        assert_eq!(
+            started["notice"],
+            format!(
+                "Eval mode: no simulated answers yet. Eval: issue {label} was not read; the planner uses the request alone."
+            ),
+            "{started}"
+        );
+        let run = started["run"].as_str().unwrap();
+        let run_dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        assert!(!run_dir.join("issue.md").exists());
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(run_dir.join("state.json")).unwrap())
+                .unwrap();
+        assert!(
+            saved["questions"]
+                .as_array()
+                .is_none_or(|q| q.iter().all(|q| q["id"] != "named-issue")),
+            "{saved}"
+        );
+        // The brief does not point at an issue file that cannot exist.
+        let brief = started["dispatch"]["brief"].as_str().unwrap();
+        assert!(
+            brief.contains(&format!(
+                "Eval: issue {label} was not read. Plan from the request alone; never fetch the issue."
+            )),
+            "{brief}"
+        );
+        assert!(!brief.contains("issue.md"), "{brief}");
+    }
+}

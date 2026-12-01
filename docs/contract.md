@@ -3226,7 +3226,7 @@ The core finds the reference by these rules:
   `issue`, `implement`.
 - `do` counts only as the first word of the trimmed request.
 - A bare reference uses `origin`. The core reads it only if that remote is on `github.com`.
-- Eval runs skip issue reads.
+- Eval runs skip issue reads (§7.5, named issues).
 
 The core reads the issue by these rules:
 
@@ -3254,7 +3254,7 @@ The `named-issue` question takes one of these replies:
 | `stop` | The run stops. |
 | Any other non-empty text | The core adds the text to the request and to `request.txt`, after a blank line. Then the planner is dispatched. |
 
-An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never see this question.
+An empty reply refuses `not-an-answer`. Eval runs skip issue reads, so they never ask this question.
 
 The core cleans the text in this order:
 
@@ -4696,6 +4696,18 @@ Signatures:
 - When a key is configured, the core refuses unsigned commits.
 - A signed eval run whose records lack the key digest and the public key must be restarted.
 - A saved eval approval cannot bypass `planApproval: stop`.
+
+#### Named issues
+
+Eval runs never read a named issue. This keeps eval runs hermetic and reproducible. When the request names an issue
+(§7.2, reading a named issue), an eval `start` does this:
+
+- It does not call `gh` and does not write `issue.md`.
+- It does not ask `named-issue`, also when the request is only the reference.
+- Its `notice` says `Eval: issue <reference> was not read; the planner uses the request alone.` The reference is as the
+  request names it, without the remote lookup.
+- The planner brief starts with the same fact and tells the agent not to fetch the issue. `links.issue` in the
+  ticket template is null.
 
 #### Plan approval and pull requests
 
