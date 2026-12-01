@@ -6487,6 +6487,24 @@ The personal-settings scan runs even without an open run. It treats these as pos
 
 These checks may deny a command that would not touch the settings file.
 
+The scan accepts a `git -C` writer in a separate repository outside the worktree, such as a scratch clone. It accepts
+the writer only when it can prove from the disk, without running git, that git writes below the `-C` folder alone:
+
+- The line holds only plain `git` commands, with no environment assignments. The usual rules for earlier and
+  concurrent `-C` writers still apply.
+- Each `-C` folder exists. It is not inside the worktree, and the worktree is not inside it.
+- The folder holds a real `.git` folder with a valid `HEAD`, `objects` and `refs`. So git does not search the parent
+  folders. A `.git` file, a symbolic link and a linked worktree are not accepted.
+- The repository config sets only these keys: `core.repositoryFormatVersion`, `core.fileMode`, `core.bare`,
+  `core.logAllRefUpdates`, `core.ignoreCase`, `core.precomposeUnicode`, `core.symlinks`, `core.autocrlf`,
+  `core.eol`, `core.safecrlf`, `remote.<name>.url`, `pushurl`, `fetch` and `tagOpt`, `branch.<name>.remote`, `merge`
+  and `rebase`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`, `extensions.objectFormat` and
+  `init.defaultBranch`. Any other key, an include and a continued value stay unproven.
+- The hooks folder holds only `*.sample` files.
+
+The scan then checks the folder as the writer's worktree. A repository whose worktree holds the settings file is a
+named write. Global and system config cannot move a repository's worktree. They belong to the person.
+
 #### `git restore` and `git checkout`
 
 `git restore` and `git checkout` may bring back a committed link at each path they name, or below it. The core finds

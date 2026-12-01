@@ -510,6 +510,42 @@ fn an_unproven_command_is_refused_without_claiming_a_settings_write() {
 }
 
 #[test]
+fn a_git_writer_in_a_plain_scratch_repository_passes_the_settings_guard() {
+    let (mut model, settings) = model_with_settings_outside("tool-before-settings-separate");
+    let work = support::scratch_repo("tool-before-settings-separate-work");
+    for command in [
+        "git -C . checkout --quiet -b topic".to_string(),
+        format!("git -C '{}' rm --cached unrelated.txt", work.display()),
+    ] {
+        let reply = shell_before(&mut model, &command, &work);
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    // The settings file is in the worktree of this repository, so a checkout there is a direct write.
+    let home = settings
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let command = format!("git -C '{}' checkout master", home.display());
+    let reply = shell_before(&mut model, &command, &work);
+    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+    assert_eq!(
+        reply["reason"], SETTINGS_DIRECT_REASON,
+        "{command}: {reply}"
+    );
+    // A filter in the repository config could run a program, so the guard cannot prove the checkout.
+    let config = work.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("[filter \"x\"]\n\tsmudge = some-program\n");
+    std::fs::write(&config, text).unwrap();
+    let reply = shell_before(&mut model, "git -C . checkout --quiet -b other", &work);
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(reply["reason"], SETTINGS_UNPROVEN_REASON, "{reply}");
+}
+
+#[test]
 fn a_direct_settings_write_keeps_its_refusal() {
     let (mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
     let work = support::scratch_repo("tool-before-settings-direct-work");
