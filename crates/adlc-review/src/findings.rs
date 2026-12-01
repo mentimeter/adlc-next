@@ -34,6 +34,61 @@ pub struct Finding {
     pub path: String,
     pub line: u32,
     pub text: String,
+    /// The other reviewers' findings that make the same claim. Their ids and
+    /// reviewers stay here, so each source stays traceable after the merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merged: Vec<Source>,
+}
+/// One reviewer finding that was merged into another finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub id: String,
+    pub reviewer: String,
+}
+impl Finding {
+    /// Each reviewer that raised this claim: its own reviewer first, then the merged sources.
+    pub fn reviewers(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.reviewer.as_str())
+            .chain(self.merged.iter().map(|s| s.reviewer.as_str()))
+    }
+}
+/// Finding text compared without letter case and with each run of white space as one space.
+fn normalized(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+/// Merge findings with the same path, line and normalized text into the first of them.
+/// The merged finding keeps the highest severity and lists every other source in `merged`.
+/// Order and all other findings stay as given.
+pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::with_capacity(findings.len());
+    let mut keys: Vec<(String, u32, String)> = Vec::with_capacity(findings.len());
+    for finding in findings {
+        let key = (
+            finding.path.clone(),
+            finding.line,
+            normalized(&finding.text),
+        );
+        match keys.iter().position(|k| k == &key) {
+            Some(at) => {
+                let first = &mut out[at];
+                first.severity = first.severity.max(finding.severity);
+                first.merged.push(Source {
+                    id: finding.id,
+                    reviewer: finding.reviewer,
+                });
+                first.merged.extend(finding.merged);
+            }
+            None => {
+                keys.push(key);
+                out.push(finding);
+            }
+        }
+    }
+    out
 }
 /// Check the original JSON too: a Value discards duplicate fields and can hide
 /// text that would otherwise be refused in a committed harness answer.
@@ -53,7 +108,7 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
         if f.text.trim().is_empty() || !packet.files.iter().any(|file| file.path == f.path && file.changed_lines.contains(&f.line)) {
             return Err("A finding does not cite a changed line or deletion anchor. Retry this reviewer with changed paths and their listed lines only.".into());
         }
-        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)) })
+        Ok(Finding { id: format!("R{}-{reviewer}-{}", packet.round, i+1), reviewer: reviewer.into(), severity: f.severity, path: f.path, line: f.line, text: crate::scrub::evidence_text(&scrub(&f.text)), merged: vec![] })
     }).collect()
 }
 pub fn schema() -> Value {

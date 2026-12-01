@@ -3742,9 +3742,8 @@ fn mutation_run_data_only_does_not_reopen_build() {
 fn review_verdict(run: &Run, verdict: &str) {
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     let verdicts: Vec<_> = state
-        .results
+        .verifier_findings()
         .iter()
-        .flat_map(|result| &result.findings)
         .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}}))
         .collect();
     run.repo.commit(

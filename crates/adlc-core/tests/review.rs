@@ -48,14 +48,11 @@ fn start(repo: &Repo, engine: &Engine) -> String {
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
-    let verdicts = state["results"]
-        .as_array()
-        .unwrap()
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let verdicts = state
+        .verifier_findings()
         .iter()
-        .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
+        .map(|f| json!({"id":f.id,"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     let changes = repo.top.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&changes).unwrap();
