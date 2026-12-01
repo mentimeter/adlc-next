@@ -3626,6 +3626,27 @@ impl Engine {
                 (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
         }
+        // `unclear-request` can schedule `questions` with nothing to ask or link.
+        let nothing_to_relay = step == "questions"
+            && st.questions.is_empty()
+            && !st
+                .answers
+                .iter()
+                .any(|a| crate::answer_choice::is_planner_question(&a.question));
+        if nothing_to_relay {
+            instruction = NO_OPEN_QUESTIONS.into();
+        }
+        // The eval policy settles plan approval on entry; no owner takes part.
+        let eval_approved = step == "plan-approval"
+            && st.eval
+            && st.questions.is_empty()
+            && st
+                .answers
+                .iter()
+                .any(|a| a.by == AnswerBy::Eval && a.question.starts_with("approval-"));
+        if eval_approved {
+            instruction = EVAL_APPROVED.into();
+        }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {
             instruction = "Ask the owner which command runs the tests. Show any suggestions and recommendation, and allow a different command. Submit the owner's reply word for word with answer test-command, then call done plan.".into();
@@ -3686,6 +3707,7 @@ impl Engine {
         } else {
             dispatch
         };
+        let dispatch = dispatch.filter(|_| !nothing_to_relay && !eval_approved);
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
                 crate::build_steps::builder_packet(
@@ -4021,6 +4043,13 @@ impl Engine {
         Ok(packet)
     }
 }
+
+/// The `questions` instruction when no planner question is open and no answer
+/// waits for a link.
+const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: the core passes this step, or it returns a new question to relay.";
+
+/// The `plan-approval` instruction after the eval policy approved the plan.
+const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never

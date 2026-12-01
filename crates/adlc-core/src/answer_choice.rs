@@ -179,7 +179,7 @@ fn numbered(options: &[String]) -> String {
 
 /// Planner questions are `D<n>`. Core questions such as handovers keep their
 /// typed words, so a number never stops a run.
-fn is_planner_question(id: &str) -> bool {
+pub(crate) fn is_planner_question(id: &str) -> bool {
     id.strip_prefix('D')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
