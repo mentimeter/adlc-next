@@ -2314,27 +2314,30 @@ impl Engine {
         } else {
             limit
         };
-        // Heavy steps wait for the machine-wide lock before the step budget
-        // starts. A busy lock sends the one work frame early, with the wait cap.
-        let mut announced = false;
-        let machine_lock = if crate::machine_lock::heavy(open.id) {
-            crate::machine_lock::acquire(
+        // Heavy steps share a machine-wide lock. A busy lock sends the one work
+        // frame with the wait cap and says what the run may wait for.
+        let mut machine_lock = crate::machine_lock::heavy(open.id).then(|| {
+            crate::machine_lock::Slot::try_take(
                 &self.machine_lock_dir,
                 &crate::machine_lock::holder(&run, open.id),
-                crate::machine_lock::WAIT_CAP,
-                &mut |waits_for| {
-                    let limit = limit.unwrap_or(DONE_REPLY_MARGIN) + crate::machine_lock::WAIT_CAP;
-                    announce(ReplyBudget::Waiting(limit, waits_for.into()));
-                    announced = true;
-                },
-            )?
-        } else {
-            None
-        };
-        if let Some(limit) = limit.filter(|_| !announced) {
-            announce(ReplyBudget::Work(limit));
+            )
+        });
+        match (
+            machine_lock.as_ref().and_then(|slot| slot.waits_for()),
+            limit,
+        ) {
+            (Some(waits_for), limit) => announce(ReplyBudget::Waiting(
+                limit.unwrap_or(DONE_REPLY_MARGIN) + crate::machine_lock::WAIT_CAP,
+                waits_for.into(),
+            )),
+            (None, Some(limit)) => announce(ReplyBudget::Work(limit)),
+            (None, None) => {}
         }
         if open.id == "build" && st.refreeze.is_some() && self.table.signal_driven() {
+            // The re-freeze runs the tests, so it waits for the lock first.
+            if let Some(slot) = machine_lock.as_mut() {
+                slot.hold(crate::machine_lock::WAIT_CAP)?;
+            }
             match crate::refreeze::apply(repo, st, &self.table, &ctx, self.eval.as_ref()) {
                 Ok(None) => {}
                 // The re-freeze used this call's budget; the build checks get the next one.
@@ -2377,8 +2380,12 @@ impl Engine {
         };
         let outcome = match verified {
             Ok(()) => timing::phase("check", || {
-                adlc_evidence::check_boundary(|| (open.check)(&ctx))
-            }),
+                let check = || adlc_evidence::check_boundary(|| (open.check)(&ctx));
+                match machine_lock.as_mut() {
+                    Some(slot) => slot.run(crate::machine_lock::WAIT_CAP, check),
+                    None => Ok(check()),
+                }
+            })?,
             Err(error) => {
                 if let Some(cause) = error.cause {
                     adlc_packs::trace::cause(cause);
@@ -4788,6 +4795,53 @@ mod tests {
         )
     }
 
+    fn runs_a_command(ctx: &CheckCtx) -> Outcome {
+        match adlc_packs::command::run(ctx.top, "git --version", &Default::default()) {
+            Ok(_) => Outcome::Pass,
+            Err(error) => Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            },
+        }
+    }
+
+    #[test]
+    fn a_heavy_done_without_a_command_does_not_wait_for_a_busy_machine_lock() {
+        let repo = temp_repo("machine-lock-no-command");
+        let locks = repo.join(".git/machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let engine = Engine::new(
+            repo.clone(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: passes,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(locks.clone());
+        ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let _holder =
+            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {
+                panic!("the lock was free")
+            })
+            .unwrap()
+            .unwrap();
+        let mut frames = Vec::new();
+        let req = json!({"session":"s-1","op":"done","replyBudget":true});
+        // The holder never releases: this done must answer anyway.
+        let reply = adlc_models::stub::without_provider_env(|| {
+            engine.handle_with_budget(&req, &mut |budget| {
+                frames.push(matches!(budget, ReplyBudget::Waiting(..)))
+            })
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(frames, [true]);
+    }
+
     #[test]
     fn a_heavy_done_waits_for_the_machine_lock_outside_the_step_budget() {
         let repo = temp_repo("machine-lock-wait");
@@ -4800,7 +4854,7 @@ mod tests {
                 instruction: "Call done.",
                 may_write: &[],
                 why: "Test hooks",
-                check: passes,
+                check: runs_a_command,
                 dispatch: None,
             }])
             .unwrap(),

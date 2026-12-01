@@ -103,8 +103,14 @@ mod tests {
 
     #[test]
     fn a_done_that_waits_for_the_machine_lock_sends_one_frame_that_says_why() {
-        fn passes(_: &CheckCtx) -> Outcome {
-            Outcome::Pass
+        fn runs_a_command(ctx: &CheckCtx) -> Outcome {
+            match adlc_packs::command::run(ctx.top, "git --version", &Default::default()) {
+                Ok(_) => Outcome::Pass,
+                Err(error) => Outcome::NotReady {
+                    message: error.message,
+                    next: error.next,
+                },
+            }
         }
         let repo = crate::testutil::temp_repo("serve-machine-lock");
         let locks = repo.join(".git/machine-lock");
@@ -116,7 +122,7 @@ mod tests {
                 instruction: "Call done.",
                 may_write: &[],
                 why: "Test hooks",
-                check: passes,
+                check: runs_a_command,
                 dispatch: None,
             }])
             .unwrap(),

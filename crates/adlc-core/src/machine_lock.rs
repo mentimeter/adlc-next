@@ -94,6 +94,65 @@ pub(crate) fn acquire(
     }
 }
 
+/// The lock for one heavy check. A free lock is held for the whole check. A
+/// busy lock is waited for only when the check tries to start a command.
+pub(crate) struct Slot {
+    dir: PathBuf,
+    holder: String,
+    guard: Option<Guard>,
+    busy: Option<String>,
+}
+
+impl Slot {
+    /// Tries the lock once, without a wait.
+    pub(crate) fn try_take(dir: &Path, holder: &str) -> Slot {
+        let mut busy = None;
+        let guard = acquire(dir, holder, Duration::ZERO, &mut |text| {
+            busy = Some(text.to_string())
+        })
+        .unwrap_or_default();
+        Slot {
+            dir: dir.into(),
+            holder: holder.into(),
+            guard,
+            busy,
+        }
+    }
+
+    /// What the check may wait for, when another run holds the lock.
+    pub(crate) fn waits_for(&self) -> Option<&str> {
+        self.busy.as_deref()
+    }
+
+    /// Waits for a busy lock, up to `cap`, before work that always runs commands.
+    pub(crate) fn hold(&mut self, cap: Duration) -> Result<(), Refusal> {
+        if self.busy.take().is_some() {
+            self.guard = acquire(&self.dir, &self.holder, cap, &mut |_| {})?;
+        }
+        Ok(())
+    }
+
+    /// Runs `check`. When another run holds the lock, commands are closed on
+    /// the first try. If the check tried to start one, the slot waits for the
+    /// lock, up to `cap`, and runs `check` again from the start. The second try
+    /// starts after the wait, so the wait is outside its step budget.
+    pub(crate) fn run<T>(
+        &mut self,
+        cap: Duration,
+        mut check: impl FnMut() -> T,
+    ) -> Result<T, Refusal> {
+        if self.busy.is_none() {
+            return Ok(check());
+        }
+        let (out, tripped) = adlc_packs::command::with_commands_closed(&mut check);
+        if !tripped {
+            return Ok(out);
+        }
+        self.hold(cap)?;
+        Ok(check())
+    }
+}
+
 /// The holder note is free text from another process: keep one short line.
 fn read_holder(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
