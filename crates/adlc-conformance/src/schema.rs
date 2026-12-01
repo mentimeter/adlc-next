@@ -611,6 +611,7 @@ pub const SPECS: &[Spec] = &[
                     "wrong-subject",
                     "bad-result",
                     "mixed-eval-chain",
+                    "bad-waiver",
                 ]),
             ),
         ],

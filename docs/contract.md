@@ -2283,6 +2283,23 @@ Then it asks for the same approval. The shell guard denies it to agents, as it d
 The owner can instead confirm `skip-team-review` in chat. Either choice holds for the current covered plan. It holds
 even when the owner then cancels approval. It is not part of the statement.
 
+#### Waive a step that did not run
+
+`adlc-next approve [--run ID] --waive <step>`, typed in a terminal, waives a step that did not run. Only a person can
+waive a step. The shell guard denies the command to agents, as it denies `approve`.
+
+- It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`.
+- It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
+- The run log gets a `not-run-waived` event with `by`, `source`, `step`, `waived` and `commit`.
+- `<step>` is one of `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
+- The run must be open. The certificate closes the chain, so a waiver comes before it.
+- A step with no `not-run` statement, or whose latest statement is not `not-run`, has nothing to waive.
+- A second waiver of the same statement returns the first one.
+- An eval run refuses the command. Its `notRun` policy writes its waiver instead (§7.5).
+
+The answer `continue` to a `not-run-<step>` question lets the run go on. It writes no statement, because the agent
+sends every answer. Without a waiver, the gate reports the step as not run (§10).
+
 #### Plan approval in the chat
 
 The step packet carries one approval form (§7.2). When the adapter reports `approvalPage` (§8), it carries the native
@@ -4865,7 +4882,7 @@ reaching that limit stops the run terminally.
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
 | `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
-| `not-run` (`not-run-<step>`) | `continue` takes the offered continuation. `stop` ends the run. |
+| `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
 
 Not built yet: the `design-loop` step. The core only parses its config and maps its question.
@@ -6600,6 +6617,14 @@ The chain has one statement for each checked step that the gate needs:
 
 A change with no signal gets one statement of step `minimal`.
 
+A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
+
+- Its result is `pass`. It never makes the waived step pass.
+- Its only evidence entry is `{name: "waived:<step>", digest: <SHA-256 of the waived statement's stored bytes>}`.
+- The waived statement comes earlier in the chain, has step `<step>` and has result `not-run`.
+- `<step>` is a checked step other than `plan-approval`.
+- The chain check refuses any other shape as `bad-waiver`. The `statements.*waiver*` vectors pin it.
+
 #### Eval statements
 
 An eval statement carries `"eval": true` immediately after `step` in its predicate. This includes the closing
@@ -7024,6 +7049,13 @@ committer email is in the organisation's email domain. The project stores no key
 - An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
   plan approval of the current text.
 
+A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
+for plan approval.
+
+- The core refuses to write a waiver with any other actor, except `eval` in an eval run.
+- A waiver without exactly one `person` actor is evidence only (`waiver-not-by-person`).
+- An express or run waiver does not exist. The express lane never waives a step.
+
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
 - It is evidence only (`approval-by-express`), unless the verifier allows express approvals. Then the verifier judges
@@ -7358,7 +7390,8 @@ steps:
 2. Finds the ticket in the pull request's files, or finds none.
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks the chain:
-   - It has a passing statement for every step the signals require.
+   - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
+     "Waived steps" below).
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof`.
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
@@ -7431,6 +7464,27 @@ Plan approved by the express lane; no person approved the plan.
 ```
 
 A chain with an owner approval gets neither message.
+
+#### Waived steps
+
+A required step whose latest statement is `not-run` counts only with a valid waiver. A waiver is valid when all of these
+hold:
+
+- It binds the stored bytes of that latest `not-run` statement.
+- Its signature outcome is `certified` and its actor is `person`. In an eval chain that the gate accepts, its outcome is
+  `eval`.
+- The waiver and the waived statement name a commit in the pull request's history. The base counts, as for plan
+  approval.
+
+Any doubt leaves the step unwaived. Without a valid waiver, the step is a finding: `enforce` fails it and `warn` reports
+it. The finding names `adlc-next approve --waive <step>`. A waived step adds a line to the status comment:
+
+```text
+Step `review` did not run; a person waived it. Reason: `…`
+```
+
+A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
+[gate tests](../crates/adlc-gate/tests/gate.rs) cover each case.
 
 #### Approved checks
 
@@ -8632,7 +8686,8 @@ The log records these answer events:
 |---|---|
 | `away-answer` | `ts`, `question`, `answer` and `setting` |
 | `away-answer-replaced` | The time, the question and the replacement answer |
-| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit` |
+| `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit`. An eval waiver adds `waiver`, its commit |
+| `not-run-waived` | `ts`, `by` (`person`), `source` (`terminal`), `step`, `waived` (the digest of the waived statement) and `commit` |
 | `eval-stop` | `ts` and the terminal `stopped` record (§7.5) |
 | `eval-question-denied` | `ts`. It does not record the prompt text (§7.5) |
 
