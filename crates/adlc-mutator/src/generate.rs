@@ -1,12 +1,11 @@
 use crate::{Generated, Input, Mutant, Mutator, MutatorError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use tree_sitter::{QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
-/// The 1-based lines that hold a token outside every grammar extra, such as a comment.
-fn code_lines(tree: &Tree, lines: Option<&BTreeSet<usize>>) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
-    let mut cursor = tree.walk();
+/// Add the 1-based lines of every token in `node` that is outside a grammar extra.
+fn token_lines(node: Node, out: &mut BTreeSet<usize>) {
+    let mut cursor = node.walk();
     'walk: loop {
         let node = cursor.node();
         let skip = node.is_extra();
@@ -16,9 +15,40 @@ fn code_lines(tree: &Tree, lines: Option<&BTreeSet<usize>>) -> BTreeSet<usize> {
         if !skip && cursor.goto_first_child() {
             continue;
         }
-        while !cursor.goto_next_sibling() {
+        loop {
+            if cursor.node() == node {
+                break 'walk;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
             if !cursor.goto_parent() {
                 break 'walk;
+            }
+        }
+    }
+}
+
+/// The 1-based selected lines that hold executable code (see [`crate::Generated::code_lines`]).
+fn code_lines(
+    tree: &Tree,
+    source: &[u8],
+    code: Option<&Query>,
+    lines: Option<&BTreeSet<usize>>,
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    match code {
+        None => token_lines(tree.root_node(), &mut out),
+        Some(query) => {
+            let capture = query
+                .capture_index_for_name("code")
+                .expect("validated capture");
+            let mut cursor = QueryCursor::new();
+            let mut matches = cursor.matches(query, tree.root_node(), source);
+            while let Some(found) = matches.next() {
+                for capture in found.captures().iter().filter(|c| c.index == capture) {
+                    token_lines(capture.node, &mut out);
+                }
             }
         }
     }
@@ -57,8 +87,15 @@ impl Mutator {
                 );
                 continue;
             }
-            out.code_lines
-                .insert(input.file.clone(), code_lines(&tree, input.lines.as_ref()));
+            out.code_lines.insert(
+                input.file.clone(),
+                code_lines(
+                    &tree,
+                    &input.bytes,
+                    self.code[index].as_ref(),
+                    input.lines.as_ref(),
+                ),
+            );
             let mut edits = Vec::new();
             let mut seen = BTreeSet::new();
             for (rule_index, rule) in self.rules.iter().enumerate() {

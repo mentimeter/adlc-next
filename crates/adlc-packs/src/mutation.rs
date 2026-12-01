@@ -1641,8 +1641,11 @@ fn check_inner(
     Ok(totals)
 }
 
-/// The not-run reason when changed code lines produced no mutant at all.
-/// Comment-only and blank changes hold no code, so they give no reason.
+/// The most changed lines that a not-run reason names one by one.
+const NO_MUTANT_LINES_SHOWN: usize = 20;
+
+/// The not-run reason when changed executable code produced no mutant at all.
+/// Comment, blank, attribute, import and declaration-only changes hold no code, so they give no reason.
 fn no_mutants_reason(generated: &Generated) -> Option<String> {
     if !generated.mutants.is_empty() {
         return None;
@@ -1650,20 +1653,25 @@ fn no_mutants_reason(generated: &Generated) -> Option<String> {
     let lines = generated
         .code_lines
         .iter()
-        .flat_map(|(file, lines)| lines.iter().map(move |line| (file, *line)))
+        .flat_map(|(file, lines)| lines.iter().map(move |line| format!("{file}:{line}")))
         .collect::<Vec<_>>();
-    let (file, line) = lines.first()?;
-    let files = generated
-        .code_lines
-        .values()
-        .filter(|lines| !lines.is_empty())
-        .count();
-    let plural =
-        |count: usize, word: &str| format!("{count} {word}{}", if count == 1 { "" } else { "s" });
+    if lines.is_empty() {
+        return None;
+    }
+    let mut named = lines
+        .iter()
+        .take(NO_MUTANT_LINES_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if lines.len() > NO_MUTANT_LINES_SHOWN {
+        named.push_str(&format!(
+            " and {} more",
+            lines.len() - NO_MUTANT_LINES_SHOWN
+        ));
+    }
     Some(format!(
-        "No mutants on changed lines: no mutation rule matches {} of changed code in {}, from {file}:{line}. Mutation cannot show that tests check them.",
-        plural(lines.len(), "line"),
-        plural(files, "file")
+        "No mutants on changed lines: no mutation rule matches the changed code at {named}. Mutation cannot show that tests check these lines."
     ))
 }
 

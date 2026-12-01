@@ -1,5 +1,6 @@
 {
   "schema": "adlc.rules/1",
+  "code": "[ (block (let_declaration) @code) (block (expression_statement) @code) (block (_expression) @code .) ]",
   "rules": [
     {"name":"lt-to-lte","query":"(binary_expression operator: \"<\" @target)","replacement":"<="},
     {"name":"lt-to-gt","query":"(binary_expression operator: \"<\" @target)","replacement":">"},

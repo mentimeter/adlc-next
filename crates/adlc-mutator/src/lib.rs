@@ -93,13 +93,16 @@ pub struct Generated {
     pub mutants: Vec<Mutant>,
     pub skipped: Vec<serde_json::Value>,
     pub unmatched: Vec<String>,
-    /// For each parsed file, the selected lines that hold code: a token that is not a comment or other
-    /// grammar extra. A caller compares these with the mutants to find changed code that no rule mutates.
+    /// For each parsed file, the selected lines that hold executable code. With a `code` query in the
+    /// rules, these are the tokens inside its `@code` captures. Without one, they
+    /// are all tokens. Tokens inside a grammar extra, such as a comment, never count. A caller compares
+    /// these with the mutants to find changed code that no rule mutates.
     pub code_lines: std::collections::BTreeMap<String, BTreeSet<usize>>,
 }
 pub struct Mutator {
     grammars: Vec<grammar::Loaded>,
     rules: Vec<rules::LoadedRule>,
+    code: Vec<Option<tree_sitter::Query>>,
 }
 impl Mutator {
     pub fn load(grammars: Vec<Grammar>, text: &str) -> Result<Self, MutatorError> {
@@ -107,8 +110,12 @@ impl Mutator {
             .into_iter()
             .map(grammar::Loaded::load)
             .collect::<Result<Vec<_>, _>>()?;
-        let rules = rules::load(text, &grammars)?;
-        Ok(Self { grammars, rules })
+        let loaded = rules::load(text, &grammars)?;
+        Ok(Self {
+            grammars,
+            rules: loaded.rules,
+            code: loaded.code,
+        })
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

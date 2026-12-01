@@ -4604,7 +4604,7 @@ fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
         panic!("expected one not-run mutation statement: {recorded:?}");
     };
     assert!(
-        reason.starts_with("No mutants on changed lines:") && reason.contains("from src/lib.rs:1."),
+        reason.starts_with("No mutants on changed lines:") && reason.contains("at src/lib.rs:2."),
         "{reason}"
     );
     let answered = run.call(&["answer", "not-run-mutation", "continue"]);

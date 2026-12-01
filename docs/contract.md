@@ -1901,21 +1901,27 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 
 #### Mutation: changed code without mutants
 
-A changed line holds code when it holds a token outside every comment and other grammar extra. When changed code lines
-in mutated files give no mutant at all, mutation does not pass. It finishes its other work and reports `not-run`:
+A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
+and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
+function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
 
-- `result.json` saves the reason under `noMutants`. The reason names the count of such lines, the count of files and
-  the first file and line.
+When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
+reports `not-run`:
+
+- `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
+  the count of the rest.
 - The summary starts with `Mutation not run: no mutants on changed lines.`
 - In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
   asks the owner `not-run-mutation`, with options `continue` and `stop`.
 - `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
   with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-- A change only to comments or blank lines, or to files that no grammar matches, gives no reason.
+- Test files, generated files and files that no grammar matches give no reason (see
+  [files that are not mutated](#mutation-files-that-are-not-mutated)).
 
 The pinning tests are:
 
-- `code_lines_name_changed_code_but_not_comments_or_blank_lines` in
+- `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
+  `code_lines_leave_out_attributes_declarations_and_signatures` in
   [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
 - `mutation_with_changed_code_but_no_mutant_reports_not_run` and
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
@@ -8861,6 +8867,9 @@ The core refuses the result with a next action when:
   - `substitute`: `pattern`, `replacement` and `all`. The replacement may add or subtract a fixed number from a
     captured number.
 - A rule cannot run code.
+- The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
+  expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
+  a grammar extra is code.
 
 #### Test repository and tiers
 
