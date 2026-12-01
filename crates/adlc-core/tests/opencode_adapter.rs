@@ -1604,6 +1604,172 @@ fn opencode_waits_for_a_late_approval_instead_of_asking_for_a_retry() {
     assert!(r[2].as_array().unwrap().contains(&json!(60000)), "{r:?}");
 }
 
+fn assert_unknown_outcome(reply: &Value, op: &str) {
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    for needle in [
+        op,
+        "may still take effect",
+        "Do not repeat",
+        "action status",
+    ] {
+        assert!(message.contains(needle), "{needle:?} missing: {message}");
+    }
+    assert!(
+        !message.contains("Retry"),
+        "an unknown outcome must not invite a retry: {message}"
+    );
+}
+
+fn late_start(mode: &str) -> Option<Vec<Value>> {
+    fake_scaled_with(
+        mode,
+        0.01,
+        json!({}),
+        &[
+            json!({"kind":"command","text":"First request"}),
+            json!({"args":{"action":"start"}}),
+            // Queued behind the late start, so its reply has arrived when this returns.
+            json!({"tool":"read","args":{}}),
+            json!({"args":{"action":"start"}}),
+            json!({"kind":"core"}),
+            json!({"kind":"serve-spawns"}),
+        ],
+    )
+}
+
+fn assert_late_start(r: &[Value], second_request: Value) {
+    assert_unknown_outcome(&r[1], "start");
+    assert_eq!(r[2]["decision"], "allow", "{r:?}");
+    assert_eq!(r[3]["result"]["request"], second_request, "{r:?}");
+    let starts: Vec<_> = r[4]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|call| call["op"] == "start")
+        .collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "the adapter must not retry on its own: {r:?}"
+    );
+    assert_eq!(r[5], 1, "a late start must not stop the core: {r:?}");
+}
+
+#[test]
+fn opencode_late_start_success_uses_up_its_request() {
+    let Some(r) = late_start("late-start-ok") else {
+        return;
+    };
+    assert_late_start(&r, Value::Null);
+}
+
+#[test]
+fn opencode_late_start_run_open_uses_up_its_request() {
+    let Some(r) = late_start("late-start-run-open") else {
+        return;
+    };
+    assert_late_start(&r, Value::Null);
+}
+
+#[test]
+fn opencode_late_start_refusal_keeps_its_request() {
+    let Some(r) = late_start("late-start-refused") else {
+        return;
+    };
+    assert_late_start(&r, json!("First request"));
+}
+
+#[test]
+fn opencode_start_reply_does_not_use_up_a_newer_request() {
+    let Some(r) = fake(
+        "overlap-start",
+        &[
+            json!({"kind":"command","text":"First request"}),
+            json!({"kind":"start-before-command","text":"Second request"}),
+            json!({"args":{"action":"start"}}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[1]["result"]["request"], "First request", "{r:?}");
+    assert_eq!(r[2]["result"]["request"], "Second request", "{r:?}");
+}
+
+#[test]
+fn opencode_late_answer_reports_an_unknown_outcome() {
+    let Some(r) = fake_scaled_with(
+        "late-answer",
+        0.01,
+        json!({}),
+        &[
+            json!({"args":{"action":"answer","question":"D2","text":"CSV"}}),
+            json!({"args":{"action":"status"}}),
+            json!({"kind":"core"}),
+            json!({"kind":"serve-spawns"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_unknown_outcome(&r[0], "answer");
+    assert_eq!(r[1]["result"]["ok"], true, "{r:?}");
+    let answers = r[2]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|call| call["op"] == "answer")
+        .count();
+    assert_eq!(answers, 1, "{r:?}");
+    assert_eq!(r[3], 1, "{r:?}");
+}
+
+fn assert_lookup_timeout(reply: &Value) {
+    assert_eq!(reply["decision"], "deny", "{reply}");
+    let message = reply["message"].as_str().unwrap();
+    assert!(
+        message.contains("did not return the session within 5 s") && message.contains("Retry"),
+        "{message}"
+    );
+}
+
+#[test]
+fn opencode_stalled_session_lookup_denies_a_tool_call_without_the_core() {
+    let Some(r) = fake_scaled_with(
+        "valid",
+        1.0,
+        json!({"stallLookups":true}),
+        &[
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":8000}),
+            json!({"kind":"core"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_lookup_timeout(&r[0]);
+    assert_eq!(r[1], json!([]), "nothing reaches the core: {r:?}");
+}
+
+#[test]
+fn opencode_stalled_session_lookup_rejects_start_before_sending_it() {
+    let Some(r) = fake_scaled_with(
+        "valid",
+        1.0,
+        json!({}),
+        &[
+            json!({"tool":"read","args":{}}),
+            json!({"kind":"stall-lookups"}),
+            json!({"args":{"action":"start"},"deadline":8000}),
+            json!({"kind":"core"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    assert_lookup_timeout(&r[2]);
+    let ops: Vec<_> = r[3].as_array().unwrap().iter().map(|c| &c["op"]).collect();
+    assert!(!ops.contains(&&json!("start")), "{r:?}");
+}
+
 #[test]
 fn opencode_honors_a_valid_budget_announced_after_timeout() {
     let Some(r) = fake_scaled_with(
