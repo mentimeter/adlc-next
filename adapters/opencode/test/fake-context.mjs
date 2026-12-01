@@ -1,5 +1,7 @@
 // The Promise plugin API: hooks use input, events use data.sessionID.
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 const nativeTimeout = setTimeout;
 const delay = ms => new Promise(resolve => nativeTimeout(resolve, ms));
 export function fakeContext(directory, options = {}) {
@@ -211,6 +213,19 @@ export function fakeContext(directory, options = {}) {
       } finally { release(); await slow; gates.delete("slow"); }
     }
     if (action.kind === "nested") return call({ tool: "execute", nested: { args: { action: "done" } } });
-    return call(action);
+    return action.judge ? judged(action, await call(action)) : call(action);
   } };
+  // Act as the judge subagent: answer each `judge-dispatch` with `action.judge` for every signal in
+  // its packet, then repeat the call with `judgeReplies`, as the refusal's next asks.
+  async function judged(action, value) {
+    const replies = { ...action.args?.judgeReplies };
+    for (let round = 0; round < 3 && value?.result?.refusal?.code === "judge-dispatch"; round++) {
+      const path = value.result.refusal.dispatch.brief.match(/Read the file (.+?) and follow it\./)[1];
+      const data = JSON.parse(readFileSync(path, "utf8").trimEnd().split("\n").at(-1));
+      const verdicts = data.undecided.map(u => ({ signal: u.signal, verdict: action.judge, reason: "synthetic" }));
+      replies[basename(path, ".txt")] = JSON.stringify({ verdicts });
+      value = await call({ ...action, args: { ...action.args, judgeReplies: replies } });
+    }
+    return value;
+  }
 }

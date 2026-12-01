@@ -222,35 +222,221 @@ fn a_harness_reply_never_removes_a_signal_that_the_rules_added() {
 }
 
 #[test]
-fn a_reply_for_another_packet_asks_again() {
-    if signing_fixture::isolated("a_reply_for_another_packet_asks_again") {
+fn a_reply_for_another_packet_spends_the_one_try() {
+    if signing_fixture::isolated("a_reply_for_another_packet_spends_the_one_try") {
         return;
     }
     let repo = support::scratch_repo("harness-judge-stale");
     let stub = Stub::start(vec![]);
     let mut serve = serve(&repo, &stub);
-    let (_, id) = packet(&start(&mut serve, "Edit README.md", json!({})));
+    let bad = start(
+        &mut serve,
+        "Edit README.md",
+        json!({"judgeReplies": {"0123456789abcdef": 1}}),
+    );
+    assert_eq!(bad["refusal"]["code"], "bad-request", "{bad}");
     let reply = verdicts(&[("behavior-change", "none"), ("unclear-request", "none")]);
+    let stale = start(
+        &mut serve,
+        "Edit README.md",
+        json!({"judgeReplies": {"0000000000000000": reply}}),
+    );
+    let (path, _) = packet(&stale);
+    assert!(
+        stale["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("for other packets"),
+        "{stale}"
+    );
+    // The dispatch went out once. A repeat with only the stale reply does not ask again.
     let again = start(
         &mut serve,
         "Edit README.md",
         json!({"judgeReplies": {"0000000000000000": reply}}),
     );
-    let (_, second) = packet(&again);
-    assert_eq!(second, id);
+    assert_eq!(again["ok"], true, "{again}");
+    assert!(!path.exists(), "the spent packet file must go");
+    let signals = signals(&repo, again["run"].as_str().unwrap());
+    for id in ["behavior-change", "unclear-request"] {
+        let reason = reason(&signals, id).unwrap_or_else(|| panic!("{id} stays: {signals}"));
+        assert!(reason.contains("judge reply missing"), "{reason}");
+    }
+}
+
+#[test]
+fn the_judge_gets_one_try_per_packet() {
+    if signing_fixture::isolated("the_judge_gets_one_try_per_packet") {
+        return;
+    }
+    let repo = support::scratch_repo("harness-judge-one-try");
+    let stub = Stub::start(vec![]);
+    let mut serve = serve(&repo, &stub);
+    let (path, _) = packet(&start(&mut serve, "Edit README.md", json!({})));
+    assert!(path.is_file());
+    let refused = start(&mut serve, "Edit README.md", json!({}));
+    assert_eq!(refused["ok"], true, "{refused}");
+    assert!(!path.exists(), "the spent packet file must go");
+    let signals = signals(&repo, refused["run"].as_str().unwrap());
+    let behavior = reason(&signals, "behavior-change").expect("behavior-change stays");
+    assert!(behavior.contains("judge reply missing"), "{behavior}");
+    assert_eq!(signals["startJudge"], "harness", "{signals}");
+}
+
+/// A run that started with a provider judge, then a `serve` without a provider key for `done`.
+fn minimal_run(label: &str) -> (std::path::PathBuf, Serve, Stub) {
+    let repo = support::scratch_repo(label);
+    let answer = json!({"verdicts": [
+        {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
+        {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
+    ]});
+    let judge = Stub::start(vec![adlc_models::stub::Response::json(
+        200,
+        json!({
+            "model": "synthetic/judge",
+            "choices": [{"message": {"content": answer.to_string()}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+        }),
+    )]);
+    // `serve` prepares the repository; this test needs its own processes.
+    drop(serve(&repo, &judge));
+    let key = ["test", "key"].join("-");
+    let mut keyed = Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "signals-fixture"),
+            ("ADLC_AI_GATEWAY_URL", &judge.url()),
+            ("AI_GATEWAY_API_KEY", &key),
+        ],
+    )
+    .unwrap();
+    let started = start(&mut keyed, "Edit README.md", json!({}));
+    assert_eq!(started["step"], "minimal", "{started}");
+    drop(keyed);
+    std::fs::write(repo.join("Guide.mdx"), "# A guide\n").unwrap();
+    for args in [
+        &["add", "Guide.mdx"][..],
+        &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Guide"],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let stub = Stub::start(vec![]);
+    let keyless = Serve::start_with_env(
+        Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "signals-fixture"),
+            ("ADLC_AI_GATEWAY_URL", &stub.url()),
+            ("AI_GATEWAY_API_KEY", ""),
+        ],
+    )
+    .unwrap();
+    (repo, keyless, stub)
+}
+
+fn done(serve: &mut Serve, extra: Value) -> Value {
+    let mut fields = json!({"id": "done", "op": "done", "session": "harness-judge"});
+    for (key, value) in extra.as_object().unwrap() {
+        fields[key] = value.clone();
+    }
+    serve
+        .ask(&fields.to_string(), Duration::from_secs(60))
+        .unwrap()
+}
+
+fn status(serve: &mut Serve) -> Value {
+    serve
+        .ask(
+            &json!({"id": "status", "op": "status", "session": "harness-judge"}).to_string(),
+            Duration::from_secs(30),
+        )
+        .unwrap()
+}
+
+#[test]
+fn the_diff_judgment_at_done_goes_through_the_harness() {
+    if signing_fixture::isolated("the_diff_judgment_at_done_goes_through_the_harness") {
+        return;
+    }
+    let (repo, mut serve, stub) = minimal_run("harness-judge-done");
+    let refused = done(&mut serve, json!({}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    let refusal = &refused["refusal"];
+    assert_eq!(refusal["code"], "judge-dispatch", "{refused}");
+    assert_eq!(refusal["dispatch"]["role"], "judge", "{refused}");
+    assert_eq!(refusal["dispatch"]["title"], "minimal · judge", "{refused}");
     assert!(
-        again["refusal"]["message"]
+        refusal["next"]
             .as_str()
             .unwrap()
-            .contains("for other packets"),
-        "{again}"
+            .contains("call done again"),
+        "{refused}"
     );
-    let bad = start(
-        &mut serve,
-        "Edit README.md",
-        json!({"judgeReplies": {id: 1}}),
+    let brief = refusal["dispatch"]["brief"].as_str().unwrap();
+    let path = brief
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+        .expect("the brief names the packet file");
+    let id = path.file_stem().unwrap().to_str().unwrap().to_string();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("Guide.mdx"), "{text}");
+    // The refusal changes no run state: the step stays open.
+    assert_eq!(status(&mut serve)["step"], "minimal");
+    let reply = verdicts(&[("behavior-change", "none")]);
+    let passed = done(&mut serve, json!({"judgeReplies": {id: reply}}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert!(passed["step"].is_null(), "{passed}");
+    assert!(!path.exists());
+    let run = std::fs::read_dir(repo.join(".git/adlc-next/runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let log = std::fs::read_to_string(run.join("log.jsonl")).unwrap();
+    assert!(
+        log.lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|event| event["event"] == "judge"
+                && event["source"] == "harness"
+                && event["note"].as_str().unwrap().contains("diff")),
+        "{log}"
     );
-    assert_eq!(bad["refusal"]["code"], "bad-request", "{bad}");
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn a_done_without_the_judge_reply_adds_the_signal_after_one_try() {
+    if signing_fixture::isolated("a_done_without_the_judge_reply_adds_the_signal_after_one_try") {
+        return;
+    }
+    let (repo, mut serve, stub) = minimal_run("harness-judge-done-missing");
+    let refused = done(&mut serve, json!({}));
+    assert_eq!(refused["refusal"]["code"], "judge-dispatch", "{refused}");
+    let again = done(&mut serve, json!({}));
+    assert_eq!(again["ok"], true, "{again}");
+    assert!(
+        !again["step"].is_null(),
+        "behavior-change adds steps: {again}"
+    );
+    let run = std::fs::read_dir(repo.join(".git/adlc-next/runs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(run.join("signals.json")).unwrap()).unwrap();
+    let behavior = reason(&saved, "behavior-change").expect("behavior-change is added");
+    assert!(behavior.contains("judge reply missing"), "{behavior}");
+    assert!(stub.requests().is_empty());
 }
 
 #[test]

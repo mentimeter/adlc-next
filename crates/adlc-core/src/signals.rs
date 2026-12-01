@@ -1028,6 +1028,7 @@ impl Judge {
     }
 }
 
+#[cfg(test)]
 fn judge(
     dir: &Path,
     judge: Option<&Judge>,
@@ -1090,7 +1091,7 @@ fn judge_with(
             Some(harness) => {
                 let judged = harness.judge(&outcome.undecided, from, request, diff)?;
                 if !outcome.undecided.is_empty() {
-                    let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment was answered by a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
+                    let event = json!({"event":"judge","model":null,"source":"harness","note":format!("The {} judgment went to a harness subagent.", if from == Source::Request { "request" } else { "diff" })});
                     state::append_log(dir, &event).map_err(failure)?;
                 }
                 judged
@@ -1509,7 +1510,7 @@ pub fn after(
     last: bool,
 ) -> Result<(), Refusal> {
     let added = if judges_after(step, last) {
-        after_judgment(repo, st, table, Judge::for_repo(&repo.top))?
+        after_judgment(repo, st, table, Judge::for_repo(&repo.top), None)?
     } else {
         vec![]
     };
@@ -1526,6 +1527,7 @@ pub(crate) fn after_judgment(
     st: &RunState,
     table: &StepTable,
     route: Option<Judge>,
+    harness: Option<&harness_judge::HarnessJudge>,
 ) -> Result<Vec<Signal>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(mut run) = load_for_table(&dir, table)? else {
@@ -1560,9 +1562,10 @@ pub(crate) fn after_judgment(
         let budget = judge.budget();
         judge.with_budget(budget, false)
     });
-    added.extend(judge(
+    added.extend(judge_with(
         &dir,
         route.as_ref(),
+        harness.filter(|_| route.is_none()),
         &st.request,
         &diff,
         outcome,

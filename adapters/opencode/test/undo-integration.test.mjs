@@ -13,7 +13,7 @@ test("undoing the initiating message stops the run and restores the session titl
   ];
   const cleanup = await (await loadPlugin()).setup(fake.ctx);
   try {
-    const start = await fake.drive({ args: { action: "start", request: "Synthetic change" } });
+    const start = await fake.drive({ judge: "add", args: { action: "start", request: "Synthetic change" } });
     assert.equal(start.result.ok, true, JSON.stringify(start));
     await new Promise(setImmediate);
     assert.match(await fake.drive({ kind: "current-title" }), /plan/);
@@ -43,7 +43,7 @@ test("a revert during start waits for the run before reaching the guard", { time
   fake.ctx.provider = { get: async () => { ready(); await blocked; return {}; } };
   const cleanup = await (await loadPlugin()).setup(fake.ctx);
   try {
-    const starting = fake.drive({ args: { action: "start", request: "Another synthetic change" } });
+    const starting = fake.drive({ judge: "add", args: { action: "start", request: "Another synthetic change" } });
     await entered;
     await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1000,
       data: { sessionID: "s-1", revert: { messageID: "second-start" } } } });
