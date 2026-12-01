@@ -240,6 +240,8 @@ text, which the rule still selects. The rule's blind spots are in [contract 9.2]
 ### Statements
 
 - `usageFixture` checks usage against a local evidence ref.
+- `chainTip` is `closed` when the last statement is `certificate` or `minimal`, and `incomplete` otherwise
+  ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). The `statements` reply always carries it.
 - The vector for a `replaced:` entry checks the stored shape only. It does not run a replacement.
 - [`run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) checks a real replacement in a statement.
 - [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) checks replacement records with the portable

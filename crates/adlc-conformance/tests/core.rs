@@ -314,9 +314,15 @@ fn statements_vectors() {
         &bin,
         "statements",
         "evidence/statements.jsonl",
-        &["expect"],
+        &["expect", "chainTip"],
         |case, reply| {
-            (reply["outcome"] != case.value["expect"]).then(|| "statement outcome differs".into())
+            if reply["outcome"] != case.value["expect"] {
+                return Some("statement outcome differs".into());
+            }
+            case.value
+                .get("chainTip")
+                .is_some_and(|tip| reply["chainTip"] != *tip)
+                .then(|| "chain tip differs".into())
         },
     );
 }

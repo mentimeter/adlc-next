@@ -1245,12 +1245,21 @@ fn eval_plan_approval_is_signed_as_eval() {
             command.arg("--allow-eval");
         }
         let output = command.output().unwrap();
+        // The chain ends at the plan approval, so it is incomplete (§7.3). With
+        // --allow-eval the report still prints, so the eval approval passed.
         assert_eq!(
             output.status.code(),
-            Some(if allow { 0 } else { 1 }),
+            Some(1),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        if allow {
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["summary"], "incomplete", "{report}");
+            assert_eq!(report["commits"][0]["outcome"], "eval", "{report}");
+        } else {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("--allow-eval"));
+        }
     }
 }
 
@@ -2261,11 +2270,23 @@ fn owner_model_chain_verifies_without_the_model_credential() {
             None => command.env_remove(adlc_models::ApiKey::ENV),
         };
         let output = command.output().unwrap();
+        // The chain ends at the plan approval, so enforce fails as incomplete
+        // (§7.3). The report still prints, so no model credential was needed.
         assert_eq!(
             output.status.code(),
-            Some(0),
+            Some(1),
             "{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["summary"], "incomplete", "{report}");
+        assert!(
+            report["commits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|commit| commit["outcome"] == "eval"),
+            "{report}"
         );
     }
 }

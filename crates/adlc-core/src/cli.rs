@@ -813,10 +813,30 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                     return Ok(1);
                 }
             }
+            let unreferenced = match adlc_evidence::unreferenced_usage(&top, chain, &entries) {
+                Ok(unreferenced) => unreferenced,
+                Err(error) => {
+                    eprintln!("adlc-next: {error}");
+                    return Ok(1);
+                }
+            };
+            for digest in &unreferenced {
+                eprintln!(
+                    "usage: unreferenced blob {digest}. No statement names it, so the chain may have lost statements. Restore the original certificate ref from the remote with git fetch, or start a new run."
+                );
+            }
+            let incomplete = report.signatures.summary == crate::signing::INCOMPLETE;
+            if incomplete {
+                eprintln!(
+                    "chain: incomplete. The last statement is not `certificate` or `minimal`. Finish the run with `done`, or restore the original certificate ref from the remote with git fetch."
+                );
+            }
             Ok(
                 if mode == "enforce"
-                    && report.signatures.summary != "certified"
-                    && !(allow_eval && report.eval)
+                    && (incomplete
+                        || !unreferenced.is_empty()
+                        || (report.signatures.summary != "certified"
+                            && !(allow_eval && report.eval)))
                 {
                     1
                 } else {
