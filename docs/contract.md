@@ -600,6 +600,7 @@ The starting list of signals:
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
+| `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner.
@@ -625,7 +626,8 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
-- A plan approval covers `trust-root-change` and `sensitive-code` only when its statement records them (§9.3).
+- A plan approval covers `trust-root-change`, `sensitive-code` and `gate-policy-change` only when its statement
+  records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
 - The reopened approval request names each such signal and the changed paths that raised it, under
@@ -826,6 +828,31 @@ Other rules:
 - Code in the same diff still raises `behavior-change`.
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
   versions.
+
+#### `gate-policy-change`
+
+`gate-policy-change` marks a change to adlc-next's own configuration or policy. Only path rules raise it. A planner
+hint or a judgment never adds it.
+
+The signal applies only when `.adlc/config.json` holds a `humanGates` section (§12), at the run's base or in the working
+tree. Without the section, no rule raises it, and runs, packets and statements stay as they were. The built-in
+trust root `.adlc/**` still covers adlc-next's configuration then: a change to it raises `trust-root-change`.
+`no_section_keeps_packets_and_statements` in
+[`signals.rs`](../crates/adlc-core/tests/signals.rs) pins this byte for byte.
+
+With the section, a changed path raises the signal when it is one of these:
+
+- `.adlc/**` at the repository root, except `.adlc/changes/`. The root folds case and Windows names, as the built-in
+  trust roots do (§5, "Exact rules for the initial signals"). The exemption matches only the exact spelling.
+- The file that `policy` names in `.adlc/config.json`. This file is the organisation policy. It is also a trust root,
+  wherever it lives.
+- A path that matches a `humanGates.floorPaths` glob.
+
+Deleted and renamed-away paths count too. The core reads `policy` and `floorPaths` from the config at the run's base
+and from the working tree. It uses the union of both.
+
+The fixed human gate `policyChange` covers this signal: a person always approves the plan. The express lane never approves
+it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
 
 #### `wide-change`
 
@@ -1123,8 +1150,8 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `standard`.
-- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work` and
-  `existing-test-change`.
+- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work`,
+  `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -2376,6 +2403,15 @@ host, the selected model and the gateway fallback.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 
+**Human gates.** In a repository whose `.adlc/config.json` or policy file holds `humanGates` (§12), doctor prints the
+effective human gate table after the static-check lines. Without the section, doctor prints no line for it.
+
+- The first line is `human-gates: level <level> (<source>), max <level> (<source>); a person settles every human gate
+  in this version`.
+- Each human gate prints `human-gate <gate>: <value>; decider <decider>; source <source>`.
+- Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
+- An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -2637,6 +2673,10 @@ Each option supplies two fields:
 
 `settings` refuses with `settings-invalid` and tells the owner to restart the harness when the running core's path
 ends with ` (deleted)`. Linux reports that path after the running binary was replaced or removed.
+
+**Human gates.** The JSON also holds `humanGates`: the effective table of §12 ("Repository `humanGates`"). It reads
+the working tree's `.adlc/config.json` and its policy file. Without a section, the table shows level `strict` with
+source `default`, and `person` for every human gate. An invalid section refuses `config` and names the key to fix.
 
 **Text settings.** `pullRequest.titleRule`, `branch.nameRule` and `session.titleRule` have no options.
 
@@ -8217,8 +8257,8 @@ steps:
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
-   - The latest plan approval records each `trust-root-change` and `sensitive-code` signal of the chain (see
-     "Signals after approval" below).
+   - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
+     the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -8288,6 +8328,16 @@ Plan approved by the express lane; no person approved the plan.
 
 A chain with an owner approval gets neither message.
 
+An express approval never covers `gate-policy-change` (§12). When the gate's signals hold it, an allowed express
+approval gives this finding, and the chain is not certified:
+
+```text
+The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.
+```
+
+The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
+not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
 #### Waived steps
 
 A required step whose latest statement is `not-run` counts only with a valid waiver. A waiver is valid when all of these
@@ -8349,8 +8399,8 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 #### Signals after approval
 
 The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
-statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change` and
-`sensitive-code` signal among them in its `signals` field (§9.3).
+statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change`,
+`sensitive-code` and `gate-policy-change` signal among them in its `signals` field (§9.3).
 
 - For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
 - The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
@@ -9269,6 +9319,90 @@ working tree. Other keys under `pullRequest` refuse `config` with the key and it
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+#### Repository `humanGates`
+
+`humanGates` says which run decisions need a person. A **human gate** is one such decision (see the
+[glossary](glossary.md)). It is not the pull request gate of §10. In this version the core reads and shows the section,
+and raises `gate-policy-change` (§5). A person still settles every human gate.
+
+`.adlc/config.json` and the organisation policy file may each hold:
+
+```json
+{"humanGates": {"level": "strict", "max": "autonomous", "gates": {"trustRoot": "person"},
+  "paths": [{"paths": ["payments/**"], "gate": "person"}], "floorPaths": [".github/workflows/gate.yml"],
+  "grantKeys": []}}
+```
+
+| Key | Value | Built-in |
+|---|---|---|
+| `level` | `strict`, `standard` or `autonomous` | `strict` |
+| `max` | A level. Caps every human gate value | `autonomous` |
+| `gates` | An object that maps a human gate to `person`, `grant` or `policy` | None |
+| `paths` | At most 50 objects, each with only `paths` (a nonempty list of globs) and `gate` (a value) | None |
+| `floorPaths` | A list of repository-relative globs | None |
+| `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters | None |
+
+Values, from the most to the least supervised:
+
+| Value | Meaning |
+|---|---|
+| `person` | A person settles the human gate. |
+| `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
+| `policy` | The rules settle it. Not built yet. |
+
+The human gates, in the order of the table, with the value of each level preset:
+
+| Human gate | The decision | `strict` | `standard` | `autonomous` |
+|---|---|---|---|---|
+| `questions` | Planning questions | `person` | `policy` | `policy` |
+| `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
+| `handover` | A handover to a person | `person` | `policy` | `policy` |
+| `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
+| `planApproval.existing-work` | Plan approval for `existing-work` | `person` | `person` | `grant` |
+| `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
+| `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
+| `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `trustRoot` | A trust-root change | `person` | `person` | `person` |
+| `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
+| `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
+| `refreeze` | A re-freeze at build | `person` | `person` | `person` |
+| `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
+
+The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+
+- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` is one of them. It is `person`
+  by default, and a team can name it in `gates`.
+- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
+
+- A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
+- `max` caps the value that each human gate can reach:
+
+  | `max` | Low-risk | Risky | Floor, except `policyChange` | `policyChange` |
+  |---|---|---|---|---|
+  | `strict` | `person` | `person` | `person` | `person` |
+  | `standard` | `policy` | `person` | `person` | `person` |
+  | `autonomous` | `policy` | `grant` | `grant` | `person` |
+
+- A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
+- `policyChange` is fixed. It accepts only `person`.
+- `level` above `max` in the same section refuses.
+- Unknown keys, unknown human gate names and invalid values refuse `config`. The refusal names the key and its fix.
+
+The vectors in `conformance/vectors/signals/gates.jsonl` pin the presets and the caps.
+
+The effective table merges both files:
+
+- A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
+- The lower `max` of the two files caps the level and every value, by the table above.
+- Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
+- The decider is `person` for every human gate in this version.
+- `paths` and `floorPaths` are the lists of both files.
+
+Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
+`signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Not built yet: the
+organisation policy's own `floorPaths` and `max` in runs and in the gate. `doctor` and `settings` show the table
+(§7.1).
 
 #### Reading the config of the run base
 
