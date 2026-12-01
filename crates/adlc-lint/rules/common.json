@@ -53,7 +53,7 @@
       "message": "This file name commonly holds private credentials.",
       "fix": "Keep private credential files out of the change; commit a public example instead.",
       "fileName": true,
-      "files": ["**/.env*.bak", "**/.env*.backup", "**/.env*.old", "**/.env*.orig", "**/.env*.save", "**/.env*.swp", "**/.env*.tmp", "**/.env*.local", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore"]
+      "files": ["**/.env*.bak", "**/.env*.backup", "**/.env*.old", "**/.env*.orig", "**/.env*.save", "**/.env*.swp", "**/.env*.tmp", "**/.env*.local", "**/id_rsa", "**/id_dsa", "**/id_ecdsa", "**/id_ed25519", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore"]
     },
     {
       "id": "action-not-pinned",

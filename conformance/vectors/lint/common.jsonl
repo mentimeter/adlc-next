@@ -259,3 +259,8 @@
 {"section":"11.3","issue":182,"id":"common.token.public-browser-key","for":"secret-token-format","file":"web/.env.production","text":["NEXT_PUBLIC_MAPS_KEY=AIza",{"gen":35}],"changed":null,"expect":[{"rule":"secret-token-format","line":1}]}
 {"section":"11.3","issue":182,"id":"common.file.secret-name-later-line","for":"secret-named-file","file":"keys/deploy.p12","text":"one\ntwo\nthree","changed":[3],"expect":[{"rule":"secret-named-file","line":1}]}
 {"section":"11.3","issue":182,"id":"common.file.secret-name-no-changed-line","for":"secret-named-file","file":".env.local","text":"public\npublic","changed":[],"expect":[]}
+{"section":"11.3","issue":182,"id":"common.file.env-stage-local","for":"secret-named-file","file":"web/.env.production.local","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.rsa-key","for":"secret-named-file","file":"keys/id_rsa","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.pfx-store","for":"secret-named-file","file":"keys/client.pfx","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.private-key","for":"secret-named-file","file":"tls/server.key","text":"","changed":null,"expect":[{"rule":"secret-named-file","line":1}]}
+{"section":"11.3","issue":182,"id":"common.file.key-suffix-only","for":"secret-named-file","file":"docs/keyboard.keymap","text":"","changed":null,"expect":[]}
