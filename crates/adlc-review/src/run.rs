@@ -83,9 +83,7 @@ pub(crate) fn system_bytes(
     config: &ModelsConfig,
     ids: &[String],
     answer: &dyn Fn(&str) -> String,
-    new_tests: bool,
-    changed_tests: bool,
-    move_candidates: bool,
+    tests_data: reviewers::TestsData,
     lint_ignores: bool,
 ) -> Result<usize> {
     let mut largest = 0;
@@ -101,13 +99,7 @@ pub(crate) fn system_bytes(
                 })?;
             (
                 Role::Reviewer(id.clone()),
-                reviewers::instructions_for(
-                    spec,
-                    new_tests,
-                    changed_tests,
-                    move_candidates,
-                    lint_ignores,
-                ),
+                reviewers::instructions_for(spec, tests_data, lint_ignores),
             )
         };
         let resolution = adlc_models::resolve(config, &role);
@@ -156,13 +148,7 @@ pub fn harness_packet(
 }
 
 fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> String {
-    reviewers::instructions_for(
-        spec,
-        packet.has_new_tests(),
-        packet.has_changed_tests(),
-        packet.has_test_move_candidates(),
-        packet.has_lint_ignores(),
-    )
+    reviewers::instructions_for(spec, packet.tests_data(), packet.has_lint_ignores())
 }
 impl Provider for PromptProvider<'_> {
     fn deadline(&self) -> Option<std::time::Instant> {

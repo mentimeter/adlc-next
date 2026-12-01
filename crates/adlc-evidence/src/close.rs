@@ -4,6 +4,9 @@ use crate::{
     subject, time,
 };
 
+/// The name prefix of rule pack evidence in a closing statement (§9.2).
+pub const RULE_PACK_PREFIX: &str = "pack:";
+
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
@@ -18,6 +21,19 @@ pub fn close_run_with_evidence(req: &CloseRun<'_>, evidence: &[crate::EvidenceRe
 pub fn close_run_with_usage(
     req: &CloseRun<'_>,
     evidence: &[crate::EvidenceRef],
+    usage: Option<&[u8]>,
+) -> CloseReport {
+    close_run_with_packs(req, evidence, &[], usage)
+}
+
+/// Close a run with rule pack records, each a `pack:<id>` name and its JSON bytes.
+///
+/// The records, like usage, are stored only when a new statement is written. Every closing
+/// statement keeps them, so the certificate names each active pack (§9.2).
+pub fn close_run_with_packs(
+    req: &CloseRun<'_>,
+    evidence: &[crate::EvidenceRef],
+    packs: &[(String, Vec<u8>)],
     usage: Option<&[u8]>,
 ) -> CloseReport {
     let reference = req.branch.map_or_else(
@@ -37,7 +53,7 @@ pub fn close_run_with_usage(
         }
         Err(e) => return failed(e),
     };
-    let commit = match close(req, &head, evidence, usage) {
+    let commit = match close(req, &head, evidence, packs, usage) {
         Ok(commit) => commit,
         Err(e) => return failed(e),
     };
@@ -123,6 +139,7 @@ fn close(
     req: &CloseRun<'_>,
     head: &str,
     evidence: &[crate::EvidenceRef],
+    packs: &[(String, Vec<u8>)],
     usage: Option<&[u8]>,
 ) -> Result<String, Error> {
     let entries = checked_chain(req.repo, req.ticket)?;
@@ -157,7 +174,7 @@ fn close(
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
         .iter()
-        .filter(|entry| entry.name != "usage" && keep_other)
+        .filter(|entry| entry.name != "usage" && (keep_other || entry.name == "gate-record"))
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
         .collect();
@@ -197,6 +214,18 @@ fn close(
             time: time::now(),
         },
     };
+    for (name, bytes) in packs {
+        if !name.starts_with(RULE_PACK_PREFIX) {
+            return Err(Error::new(
+                format!("Rule pack evidence `{name}` does not start with `{RULE_PACK_PREFIX}`."),
+                "Reinstall the core, then retry done.",
+            ));
+        }
+        let mut entry =
+            evidence::put_evidence(req.repo, req.ticket, crate::EvidenceKind::TestOutput, bytes)?;
+        entry.name = name.clone();
+        st.predicate.evidence.push(entry);
+    }
     let known = crate::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     if let Some(bytes) = usage
@@ -238,6 +267,43 @@ mod tests {
     use crate::git::fixtures::{Repo, git};
 
     #[test]
+    fn closing_statement_keeps_rule_pack_records_and_refuses_other_names() {
+        let repo = Repo::new();
+        let ticket = "T-00000000000000000000000002";
+        let req = CloseRun {
+            repo: &repo.0,
+            ticket,
+            branch: None,
+            signals: &[],
+            signer: &crate::Signer::Unsigned,
+        };
+        let head = git(&repo.0, &["rev-parse", "HEAD"]);
+        let bad = [("usage".to_owned(), b"{}".to_vec())];
+        let error = close(&req, &head, &[], &bad, None).unwrap_err();
+        assert!(
+            error.message.contains("does not start with `pack:`"),
+            "{error:?}"
+        );
+        let packs = [(
+            "pack:synthetic".to_owned(),
+            br#"{"pack":"synthetic"}"#.to_vec(),
+        )];
+        let commit = close(&req, &head, &[], &packs, None).unwrap();
+        let st = statement::decode(
+            &commit,
+            git(&repo.0, &["show", &format!("{commit}:statement.json")]).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(st.predicate.step, "minimal");
+        assert_eq!(st.predicate.evidence.len(), 1);
+        assert_eq!(st.predicate.evidence[0].name, "pack:synthetic");
+        assert_eq!(
+            st.predicate.evidence[0].digest,
+            crate::sha::digest(br#"{"pack":"synthetic"}"#)
+        );
+    }
+
+    #[test]
     fn close_reads_one_chain_snapshot() {
         let repo = Repo::new();
         let ticket = "T-00000000000000000000000001";
@@ -251,7 +317,7 @@ mod tests {
         assert_eq!(close_run(&req).event, "certificate");
         let head = git(&repo.0, &["rev-parse", "HEAD"]);
         crate::chain::CHAIN_READS.set(0);
-        close(&req, &head, &[], None).unwrap();
+        close(&req, &head, &[], &[], None).unwrap();
         assert_eq!(
             crate::chain::CHAIN_READS.get(),
             1,

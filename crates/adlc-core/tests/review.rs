@@ -48,14 +48,11 @@ fn start(repo: &Repo, engine: &Engine) -> String {
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
-    let verdicts = state["results"]
-        .as_array()
-        .unwrap()
+    let state = adlc_review::state::load(&dir).unwrap().unwrap();
+    let verdicts = state
+        .verifier_findings()
         .iter()
-        .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
+        .map(|f| json!({"id":f.id,"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     let changes = repo.top.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&changes).unwrap();
@@ -2347,4 +2344,40 @@ fn owner_accept_at_the_rounds_limit_passes_without_another_round() {
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!((state.round, state.granted_rounds), (1, 0));
     assert!(state.accepted && !state.at_rounds_limit());
+}
+
+#[test]
+fn fix_at_the_rounds_limit_skips_the_quick_rerun_also_after_another_round() {
+    let repo = Repo::default();
+    repo.write(
+        ".adlc/config.json",
+        &json!({
+            "signing":{"mode":"unsigned"},
+            "review":{"rounds":1},
+            "test":{"command":FULL_TESTS,"scopes":[{"paths":["src/**"],"command":FAILING_TESTS}]}
+        })
+        .to_string(),
+    );
+    commit(&repo);
+    let engine = engine(&repo);
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(&repo);
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
+    repo.write("src/a.rs", "fixed\n");
+    commit(&repo);
+    // The failing scope would refuse the fix if the core ran it.
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert_eq!(review_handover(&reply)["id"], "handover-review");
+    let granted = answer_review(&engine, "another round");
+    assert_eq!(granted["ok"], true, "{granted}");
+    assert!(rerun_commands(&repo).is_empty(), "no rerun ran");
+    let brief = ask(&engine, "next")["dispatch"]["brief"].to_string();
+    assert!(
+        !brief.contains("test rerun after the last fix failed"),
+        "{brief}"
+    );
 }

@@ -10,6 +10,7 @@ mod git_deadline;
 #[cfg(test)]
 mod git_deadline_tests;
 mod github;
+mod grant;
 mod identity;
 mod memo;
 mod not_run;
@@ -29,11 +30,15 @@ pub use not_run::{NotRun, not_run};
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
-    append, append_express, append_local, append_person, append_person_from, append_waiver,
-    chain_signals, check_chain, check_chain_entries_with_express, check_chain_with_express,
-    check_statements, checked_chain, closing, entry_signals, eval_tip, read_chain,
+    append, append_express, append_local, append_person, append_person_from, append_policy,
+    append_waiver, chain_signals, check_chain, check_chain_entries_with_approvals,
+    check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
+    closing, entry_signals, eval_tip, read_chain,
 };
-pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
+pub use close::{
+    RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
+    close_run_with_usage,
+};
 pub use evidence::{
     PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
     check_usage_entries, local_refs, probe_publication, probe_publication_reading, publish,
@@ -47,6 +52,7 @@ pub use git_deadline::{
     with_git_deadline,
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
+pub use grant::{GRANT_NAMESPACE, verify_grant_signature};
 pub use identity::*;
 #[cfg(feature = "test-trace")]
 #[doc(hidden)]
@@ -67,8 +73,8 @@ pub use sha::digest as sha256;
 pub use sha::lower_hex;
 pub use sha::shard;
 pub use sign::{
-    ApprovalSource, actor, approval_source, eval_public_key, has_signature, signature_header,
-    signature_shaped, validate_eval_key, windows_path,
+    ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
+    signature_header, signature_shaped, validate_eval_key, windows_path,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

@@ -571,6 +571,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_whole_tree_checkout_reports_the_frozen_reason_before_the_judge_folder() {
+        let (_scratch, engine, _repo, [_, second]) = shared_root_runs("judge-reason-order");
+        let reply = engine.handle(&json!({"session":"h2", "op":"tool-before", "tool":"bash", "args":{"command":"git checkout HEAD~3 -- ."}}));
+        assert_eq!(reply["decision"], "deny", "{second}: {reply}");
+        let reason = reply["reason"].as_str().unwrap();
+        assert!(!reason.contains("packet folder"), "{reason}");
+        assert!(reason.contains("frozen"), "{reason}");
+    }
+
     fn shared_root_runs(label: &str) -> (Scratch, Engine, crate::git::Repo, [String; 2]) {
         let top = temp_repo(label);
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());

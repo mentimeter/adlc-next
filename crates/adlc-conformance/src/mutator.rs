@@ -201,6 +201,12 @@ fn check_mutation(case: &Case, reply: &Value) -> Option<String> {
             "{unviable} unviable mutants; at least {min} expected"
         ));
     }
+    let killed = mutants.iter().filter(|m| outcome(m) == "killed").count();
+    if let Some(min) = count("killedMin")
+        && killed < min
+    {
+        return Some(format!("{killed} killed mutants; at least {min} expected"));
+    }
     if let Some(min) = count("mutantsMin")
         && total < min
     {

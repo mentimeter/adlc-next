@@ -161,6 +161,7 @@ fn runner_risk(program: &str, words: &[String], cwd: Option<&str>, root: &str) -
         glob_words: words.to_vec(),
         program_word: 0,
         ansi_escape: false,
+        cargo_may_edit: false,
         folders: vec![],
     };
     runner_risk_with_budget(&runner, cwd, root, &mut disk_work)

@@ -185,7 +185,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
-    let eval = crate::eval::EvalMode::from_env(&cwd)
+    let eval = match crate::eval::EvalMode::from_env(&cwd) {
+        Ok(eval) => eval,
+        // A missing program is not a usage error: say what to do and skip the help text.
+        Err(e) if e.code == crate::eval::MISSING_TOOL => {
+            eprintln!("adlc-next: {} {}", e.message, e.next);
+            return Ok(1);
+        }
+        Err(e) => return Err(usage(&format!("{} {}", e.message, e.next))),
+    };
+    // Like eval mode, a launch grant is read once, before the verb (contract §12).
+    let grant = crate::grant::LaunchGrant::from_env()
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
@@ -545,7 +555,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         },
         "serve" => {
             no_more(&rest, &verb)?;
-            return Ok(serve_stdio(eval));
+            return Ok(serve_stdio(eval, grant));
         }
         "init" => {
             no_more(&rest, &verb)?;
@@ -564,7 +574,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
         }
     }
-    let engine = engine()?.with_eval(eval);
+    let engine = engine()?.with_eval(eval).with_grant(grant);
     let reply: Value = engine.handle(&request);
     print_reply(&verb, &reply, force_json);
     Ok(if reply["ok"] == Value::Bool(true) {
@@ -937,9 +947,12 @@ fn hook_stdio(
     output.code
 }
 
-fn serve_stdio(eval: Option<crate::eval::EvalMode>) -> i32 {
+fn serve_stdio(
+    eval: Option<crate::eval::EvalMode>,
+    grant: Option<crate::grant::LaunchGrant>,
+) -> i32 {
     let engine = match engine() {
-        Ok(engine) => engine.with_eval(eval),
+        Ok(engine) => engine.with_eval(eval).with_grant(grant),
         Err(Usage(message)) => {
             eprintln!("adlc-next: {message}");
             return 2;

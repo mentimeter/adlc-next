@@ -568,17 +568,19 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let review = state::load(ctx.run_dir)?;
         if state.round == 1 {
             packet.review_findings = review.as_ref().map_or_else(Vec::new, |s| {
-                s.history
-                    .iter()
-                    .chain(&s.results)
-                    .flat_map(|r| &r.findings)
-                    .filter(|f| {
-                        s.verdicts
-                            .iter()
-                            .any(|v| v.id == f.id && v.verdict == Verdict::Confirmed)
-                    })
-                    .cloned()
-                    .collect()
+                crate::findings::merge_duplicates(
+                    s.history
+                        .iter()
+                        .chain(&s.results)
+                        .flat_map(|r| &r.findings)
+                        .filter(|f| {
+                            s.verdicts
+                                .iter()
+                                .any(|v| v.id == f.id && v.verdict == Verdict::Confirmed)
+                        })
+                        .cloned()
+                        .collect(),
+                )
             });
             for finding in &mut packet.review_findings {
                 finding.text = crate::scrub::evidence_text(&crate::scrub::scrub(&finding.text));
@@ -637,6 +639,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let mut tests_packet = if tests_id.is_some() {
         let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
+        variant.add_mutation_tests(ctx.top, ctx.run);
         (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
     } else {
         None
@@ -653,9 +656,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.config,
                 &ids,
                 &|id| answer_path(ctx.run, round, id),
-                false,
-                false,
-                false,
+                crate::reviewers::TestsData::default(),
                 packet.has_lint_ignores(),
             )?,
         )?;
@@ -669,9 +670,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                     ctx.config,
                     std::slice::from_ref(id),
                     &|id| answer_path(ctx.run, round, id),
-                    variant.has_new_tests(),
-                    variant.has_changed_tests(),
-                    variant.has_test_move_candidates(),
+                    variant.tests_data(),
                     variant.has_lint_ignores(),
                 )?,
             )?;
@@ -1043,12 +1042,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         return Ok(Action::Failed);
     }
-    let findings = state
-        .results
-        .iter()
-        .flat_map(|r| &r.findings)
-        .cloned()
-        .collect::<Vec<_>>();
+    let findings = state.round_findings();
     for finding in findings.iter().filter(|f| f.severity == Severity::Low) {
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding.clone());
@@ -1102,13 +1096,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
         format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
     })?;
-    let findings: Vec<Finding> = state
-        .results
-        .iter()
-        .flat_map(|r| &r.findings)
-        .filter(|f| f.severity >= Severity::Medium)
-        .cloned()
-        .collect();
+    let findings: Vec<Finding> = state.verifier_findings();
     let mut decisions = verify::parse_verdicts(&value, &findings)
         .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
@@ -1135,7 +1123,21 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 .iter()
                 .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
     });
+    // Record the verdict for each merged source too, so each reviewer's own
+    // finding id keeps its verdict.
+    let copies = decisions
+        .iter()
+        .flat_map(|d| {
+            let finding = findings.iter().find(|f| f.id == d.id).expect("checked id");
+            finding.merged.iter().map(|source| verify::Decision {
+                id: source.id.clone(),
+                merged_into: Some(d.id.clone()),
+                ..d.clone()
+            })
+        })
+        .collect::<Vec<_>>();
     state.verdicts.extend(decisions);
+    state.verdicts.extend(copies);
     add_evidence(
         state,
         adlc_evidence::put_evidence(
@@ -1244,7 +1246,8 @@ fn next_round(state: &mut State, fixed: String) {
     let reviewers = state
         .confirmed
         .iter()
-        .map(|f| f.reviewer.clone())
+        .flat_map(Finding::reviewers)
+        .map(String::from)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -1411,7 +1414,11 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                                 .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
                     })
                     .count() as u32,
-                follow_ups: state.follow_ups.iter().filter(|f| f.reviewer == id).count() as u32,
+                follow_ups: state
+                    .follow_ups
+                    .iter()
+                    .filter(|f| f.reviewers().any(|r| r == id))
+                    .count() as u32,
                 id,
             }
         })

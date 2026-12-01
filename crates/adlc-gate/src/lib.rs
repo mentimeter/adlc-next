@@ -124,16 +124,22 @@ fn verify_scoped(
         refrozen,
         checks_not_frozen,
         waived,
+        violations,
+        gate_record,
+        grant,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
     });
     // Never render the recorded claim as a success summary alongside findings.
-    let existing_work = (findings.is_empty() && !eval_seen)
+    let existing_work = (findings.is_empty() && violations.is_empty() && !eval_seen)
         .then_some(summary)
         .flatten();
     let verdict = if refused_eval {
         Verdict::Refused
+    } else if !violations.is_empty() {
+        // A human gate policy or floor violation fails in warn and enforce (contract §10).
+        Verdict::Fail
     } else if findings.is_empty() {
         if eval_seen {
             Verdict::Eval
@@ -166,8 +172,32 @@ fn verify_scoped(
                 .join(", ")
         ));
     }
-    for finding in findings {
+    for finding in violations.iter().chain(&findings) {
         text.push_str(&format!("- {finding}\n"));
+    }
+    if let Some(record) = &gate_record {
+        let granted = match (&grant, record.counts.grant) {
+            (_, 0) => String::new(),
+            (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
+            (None, count) => format!(", {count} under a grant"),
+        };
+        text.push_str(&format!(
+            "Human gates: {} decided by a person, {} by the policy{granted}.\n",
+            record.counts.person, record.counts.policy
+        ));
+        for decision in &record.decisions {
+            let under = decision
+                .grant
+                .as_deref()
+                .map_or_else(String::new, |id| format!(", grant {}", report::name(id)));
+            text.push_str(&format!(
+                "Decided by the human gate policy ({}{under}): {} for {}: {}\n",
+                report::name(&decision.approver),
+                report::name(&decision.gate),
+                report::name(&decision.question),
+                report::quoted(&input.secret.scrub(&decision.answer), 80)
+            ));
+        }
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");

@@ -97,7 +97,7 @@ pub(crate) struct AwayTakeError {
 }
 
 impl Engine {
-    fn eligible_away_questions(
+    pub(crate) fn eligible_away_questions(
         &self,
         st: &RunState,
         repo: &Repo,

@@ -53,9 +53,10 @@ const DISPATCH_DESCRIPTION: &str = " Pass dispatch.title as the subagent tool's 
 
 pub struct Engine {
     cwd: PathBuf,
-    table: StepTable,
+    pub(crate) table: StepTable,
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
+    grant: Option<crate::grant::LaunchGrant>,
     title_certificates: session_titles::CertificateMemo,
     machine_lock_dir: PathBuf,
 }
@@ -293,6 +294,7 @@ fn done_reply_budget(
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
             adlc_packs::steps::STEP_BUDGET
         }
+        "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
     // A passing step may then judge the diff. The eval owner deadline starts at
@@ -310,6 +312,7 @@ impl Engine {
             table,
             repo_list: None,
             eval: None,
+            grant: None,
             title_certificates: Default::default(),
             // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
@@ -329,6 +332,12 @@ impl Engine {
         self.repo_list = path;
         self
     }
+    /// The launch grant that the process read at start (contract §12, "Run grants").
+    pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
+        self.grant = grant;
+        self
+    }
+
     pub fn with_eval(mut self, mode: Option<crate::eval::EvalMode>) -> Self {
         self.eval = mode;
         self
@@ -986,6 +995,11 @@ impl Engine {
             Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, eval_deadline),
             None => (false, None),
         };
+        // The human gate policy settles its gates in a real run (contract §12).
+        let policy_settled = self.eval.is_none()
+            && !(judge_timeout || hygiene_refusal)
+            && result.is_ok()
+            && self.settle_policy(&repo, &mut st);
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
         let result = match (result, settle_error) {
@@ -1000,6 +1014,7 @@ impl Engine {
             && crate::test_command::answered(&st)
             && !crate::test_command::pending(&st);
         if !settled
+            && !policy_settled
             && !committed_test_answer
             && result.as_ref().is_err_and(|refusal| {
                 matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
@@ -1042,6 +1057,13 @@ impl Engine {
                 result,
                 original_notice,
                 &st,
+                || self.status(&st, &repo),
+                || self.packet(&st, &repo),
+            ),
+            result if policy_settled => crate::human_gates::settled_reply(
+                op,
+                result,
+                crate::human_gates::notice(&repo, &st),
                 || self.status(&st, &repo),
                 || self.packet(&st, &repo),
             ),
@@ -1184,6 +1206,11 @@ impl Engine {
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
             let mut reply = denial.to_json();
+            // The step-scope or frozen reason comes first; the decision is deny either way.
+            let step = decide_for_session(&runs, session, tool, args).to_json();
+            if step["decision"] == "deny" {
+                reply = step;
+            }
             reply["ok"] = json!(true);
             return Ok(reply);
         }
@@ -1979,6 +2006,10 @@ impl Engine {
             check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
             check_start_git_deadline(phased)?;
+            // A launch grant binds only to a real run; eval mode settles by its own config.
+            if let Some(grant) = self.grant.as_ref().filter(|_| !st.eval) {
+                crate::grant::bind(repo, &st, grant)?;
+            }
             if let Some(mode) = &self.eval {
                 if phased {
                     // Eval settlement can sign or write refs; do not kill its children.
@@ -1988,8 +2019,13 @@ impl Engine {
                 } else {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
+            } else {
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st));
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            if let Some(notice) = crate::human_gates::notice(repo, &st) {
+                reply["notice"] = json!(notice);
+            }
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
@@ -2149,6 +2185,9 @@ impl Engine {
         }
         st.counted_refusal = None;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A crash during mutation can leave a mutant in a source file. Restore it before any
+        // check reads the working tree, so the clean-tree check never names the mutant.
+        crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
         let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
@@ -2507,6 +2546,35 @@ impl Engine {
             crate::statements::Recorded::default()
         };
         let review_notice = review_record.notice;
+        // Changed code with no mutant: record the not-run statement first, so the
+        // owner's waiver or the eval policy's waiver can bind it, then ask.
+        let outcome = match outcome {
+            Outcome::MutationPassed { totals }
+                if open.id == "mutation"
+                    && !crate::build_steps::mutation_not_run_continued(&st.answers) =>
+            {
+                match totals["notRun"].as_str().map(str::to_owned) {
+                    Some(reason) => {
+                        if self.table.signal_driven() {
+                            timing::phase("statement", || {
+                                crate::statements::record(
+                                    repo,
+                                    st,
+                                    open.id,
+                                    &self.table,
+                                    clean.as_ref(),
+                                    self.eval.as_ref(),
+                                    Some(&totals),
+                                )
+                            })?;
+                        }
+                        crate::build_steps::mutation_not_run_question(&reason)
+                    }
+                    None => Outcome::MutationPassed { totals },
+                }
+            }
+            other => other,
+        };
         if matches!(
             outcome,
             Outcome::Waiting { .. } | Outcome::WaitingRefusal { .. }
@@ -2837,14 +2905,17 @@ impl Engine {
                         st,
                         self.eval.as_ref(),
                     )?);
+                    evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
+                    evidence.extend(crate::grant::evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    let packs = crate::statements::rule_pack_records(repo, st)?;
                     let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
                     let held = self.table.index_of("pull-request").is_some()
                         && !remaining.iter().any(|step| step == "pull-request");
                     let mut report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_usage(
+                        adlc_evidence::close_run_with_packs(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
                                 ticket: &st.run,
@@ -2853,6 +2924,7 @@ impl Engine {
                                 signer: &signing.signer,
                             },
                             &evidence,
+                            &packs,
                             usage.as_deref(),
                         )
                     });
@@ -3263,6 +3335,7 @@ impl Engine {
             ));
         };
         let chosen = Self::check_answer_options(&st.questions[index], text)?;
+        crate::advisory_step::check_answer(id, &chosen.text, owner_words)?;
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
         self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
     }
@@ -3368,6 +3441,7 @@ impl Engine {
             None
         };
         if (id.starts_with("not-run-")
+            || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
             || id == crate::named_issue::QUESTION)
             && choice == "stop"
@@ -3394,7 +3468,7 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
-        if matches!(by, AnswerBy::Away | AnswerBy::Eval)
+        if matches!(by, AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy)
             && question.recommended.is_some()
             && self
                 .open_step(st, repo)
@@ -3587,6 +3661,13 @@ impl Engine {
         if let Some(approval) = crate::approve::express_status(repo, st) {
             reply["planApproval"] = approval;
         }
+        let automated = crate::human_gates::decisions(repo, st);
+        if !automated.is_empty() {
+            reply["automated"] = json!(automated);
+        }
+        if let Some(grant) = crate::grant::status(repo, st) {
+            reply["grant"] = grant;
+        }
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
@@ -3648,7 +3729,7 @@ impl Engine {
     }
 
     /// The finished reply names why the run is not certified and what a held pull request needs next.
-    fn finished_instruction(&self, st: &RunState) -> String {
+    fn finished_instruction(&self, st: &RunState, repo: &Repo) -> String {
         let mut text = if st.eval {
             let mut text = "Tell the owner the run is finished and not certified. Reason: it is an eval run, and eval runs are never certified.".to_string();
             if self.eval.as_ref().is_some_and(|mode| !mode.signs()) {
@@ -3660,6 +3741,11 @@ impl Engine {
         } else {
             "Tell the owner the run is finished.".to_string()
         };
+        if let Some(items) = crate::human_gates::without_you(repo, st) {
+            text.push_str(&format!(
+                " Under the heading \"Decided without you\", list each decision that the human gate policy made and each away answer: {items}."
+            ));
+        }
         if st.status == RunStatus::Finished && st.pull_request_held {
             let policy = if st.eval {
                 "The eval `pullRequest` policy is `hold`"
@@ -3701,7 +3787,7 @@ impl Engine {
                     .to_string(),
                 Vec::new(),
             ),
-            None => (Value::Null, self.finished_instruction(st), Vec::new()),
+            None => (Value::Null, self.finished_instruction(st, repo), Vec::new()),
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let finished = st.status == RunStatus::Finished;
@@ -3719,6 +3805,11 @@ impl Engine {
                 instruction,
                 settings.pull_request_draft,
             );
+            if let Some(items) = crate::human_gates::without_you(repo, st) {
+                instruction.push_str(&format!(
+                    " In the pull request description, add a section \"Decided without you\" that lists each decision of the human gate policy and each away answer: {items}."
+                ));
+            }
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
         let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
@@ -3890,6 +3981,27 @@ impl Engine {
                 .any(|a| a.by == AnswerBy::Eval && a.question.starts_with("approval-"));
         if eval_approved {
             instruction = EVAL_APPROVED.into();
+        }
+        // The human gate policy answers planner questions and approves plans by rules.
+        let policy_answered = step == "questions"
+            && !st.eval
+            && st.questions.is_empty()
+            && st.answers.iter().any(|a| {
+                a.by == AnswerBy::Policy && crate::answer_choice::is_planner_question(&a.question)
+            });
+        if policy_answered {
+            instruction =
+                instruction.replacen(crate::planning::QUESTIONS_INSTRUCTION, POLICY_ANSWERED, 1);
+        }
+        let policy_approved = step == "plan-approval"
+            && !st.eval
+            && st.questions.is_empty()
+            && st
+                .answers
+                .iter()
+                .any(|a| a.by == AnswerBy::Policy && a.question.starts_with("approval-"));
+        if policy_approved {
+            instruction = POLICY_APPROVED.into();
         }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {
@@ -4291,6 +4403,13 @@ impl Engine {
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
         }
+        if st.status == RunStatus::Open
+            && let Some((leftover, text)) = crate::mutant_leftover::packet(repo, st, &state_dir)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{text} {instruction}"));
+            packet["mutantLeftover"] = leftover;
+        }
         let relay = st.questions.iter().any(can_relay);
         // Existing-work build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.
@@ -4322,6 +4441,13 @@ const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do 
 
 /// The `plan-approval` instruction after the eval policy approved the plan.
 const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";
+
+/// The `questions` instruction after the human gate policy answered the planner
+/// questions.
+const POLICY_ANSWERED: &str = "The human gate policy answered the planner questions with their recommendations. Do not ask a person about them. Dispatch the planner to link each answer to a changed specSection or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+
+/// The `plan-approval` instruction after the human gate policy approved the plan.
+const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never

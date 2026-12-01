@@ -1,6 +1,8 @@
 //! The core of `adlc-next`. It holds all logic; harness adapters only forward.
 
 mod adoption;
+mod advisories;
+mod advisory_step;
 mod answer_choice;
 pub mod approve;
 pub mod away;
@@ -24,6 +26,7 @@ mod follow_ups;
 mod forward;
 pub mod git;
 mod github_token;
+pub mod grant;
 pub mod human_output;
 pub mod ids;
 mod ignore_baseline;
@@ -61,6 +64,8 @@ pub mod update;
 pub mod verbs;
 pub mod waive;
 
+mod human_gates;
+mod settle;
 mod statements;
 
 #[cfg(test)]

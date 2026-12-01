@@ -586,7 +586,7 @@ pub(crate) fn decide_guarded(
                         );
                     }
                     Ok(line) => {
-                        if let Some(denial) = check_runners(
+                        if let Some(denial) = check_step_runners(
                             ctx,
                             line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()),
                         ) {
@@ -827,6 +827,7 @@ fn git_environment_denial() -> Decision {
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
+        shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
@@ -1170,6 +1171,37 @@ fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], wor
         })
 }
 
+/// Whether the step may write only answer files in the `.adlc/` folder, or nothing.
+fn answer_only(ctx: &StepContext) -> bool {
+    ctx.may_write
+        .iter()
+        .all(|pattern| pattern.starts_with(".adlc/"))
+}
+
+/// The runner checks for a command the agent chose. In a step that may write
+/// only answer files, a Cargo command must be a form that writes only its
+/// build output. A command from the repository's test config skips this check.
+fn check_step_runners<'a>(
+    ctx: &StepContext,
+    runners: impl IntoIterator<Item = &'a shell::Runner>,
+) -> Option<Decision> {
+    let runners = runners.into_iter().collect::<Vec<_>>();
+    if answer_only(ctx)
+        && let Some(runner) = runners.iter().find(|runner| runner.cargo_may_edit)
+    {
+        let command = runner.words[runner.program_word..].join(" ");
+        return Some(deny(
+            format!(
+                "`{command}` is not a known read-only Cargo form, and step `{}` may write only {}.",
+                ctx.step,
+                list_or_none(&ctx.may_write)
+            ),
+            "Use a read-only form, such as `cargo fmt --check`, `cargo clippy` without `--fix`, or `cargo test`. Write the answer file with write, edit or apply_patch.".into(),
+        ));
+    }
+    check_runners(ctx, runners)
+}
+
 fn check_runners<'a>(
     ctx: &StepContext,
     runners: impl IntoIterator<Item = &'a shell::Runner>,
@@ -1447,7 +1479,7 @@ fn decide_unknown(
         && !(wrapper_active && shell::names_cargo_anywhere(command))
         && let Some(line) = shell::plain_unlisted_line(command, args["workdir"].as_str(), &ctx.root)
     {
-        if let Some(denial) = check_runners(
+        if let Some(denial) = check_step_runners(
             ctx,
             line.commands.iter().filter_map(|cmd| cmd.runner.as_ref()),
         ) {
@@ -2068,6 +2100,14 @@ pub fn decide_for_session(
 const EVAL_VARIABLE_NEXT: &str =
     "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.";
 
+fn grant_denial() -> Decision {
+    deny(
+        "A launch grant is set only by the process that starts the core.".into(),
+        "Run the command without ADLC_NEXT_GRANT; ask the person who starts the harness to set it."
+            .into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -2149,6 +2189,9 @@ pub fn eval_boundary_at(
     };
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial(EVAL_VARIABLE_NEXT));
+    }
+    if commands.iter().any(|s| shell::names_grant_variable(s)) {
+        return Some(grant_denial());
     }
     if folders.is_empty() {
         return None;

@@ -74,6 +74,7 @@ The [mutator crate](../../crates/adlc-mutator/README.md) loads the grammar and t
 - decimal integers, including integer suffixes
 - return values and boolean literals
 - removed `!`, negated conditions and removed early returns
+- removed expression statements that end in `;`: assignments, compound assignments, calls, `?` and `.await`
 
 When the test command is exactly `cargo test`, each mutant runs `cargo test -p <package>` for the package that holds
 the mutated file. This happens only when `cargo tree` shows the same packages and features for both commands. Otherwise

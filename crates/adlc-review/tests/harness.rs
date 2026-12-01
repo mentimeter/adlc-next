@@ -1631,3 +1631,96 @@ fn fixer_cannot_change_a_review_answer() {
     );
     assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
 }
+
+/// Appends a synthetic passing statement for `step` on the HEAD tree.
+fn pass_statement(repo: &Repo, step: &str) {
+    use adlc_evidence::*;
+    let st = Statement {
+        _type: STATEMENT_TYPE.into(),
+        predicate_type: PREDICATE_TYPE.into(),
+        subject: vec![Subject {
+            name: "change".into(),
+            digest: subject(&repo.top, "HEAD", None).unwrap(),
+        }],
+        predicate: Predicate {
+            eval: false,
+            ticket: RUN.into(),
+            step: step.into(),
+            result: StepResult::Pass,
+            signals: vec![],
+            reviewers: vec![],
+            missing_capabilities: vec![],
+            evidence: vec![],
+            tool: Tool {
+                version: "0".into(),
+                policy: None,
+            },
+            previous: None,
+            time: "2026-01-01T00:00:00Z".into(),
+        },
+    };
+    append(&repo.top, RUN, st, &Signer::Unsigned).unwrap();
+}
+
+fn commit(repo: &Repo, path: &str, text: &str) {
+    repo.write(path, text);
+    support::git(&repo.top, &["add", "--", path]);
+    support::git(
+        &repo.top,
+        &["commit", "--no-gpg-sign", "-qm", &format!("Add {path}")],
+    );
+}
+
+#[test]
+fn tests_reviewer_packet_lists_the_files_added_at_mutation() {
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "tests/planned.rs", "planned test\n");
+    commit(&repo, "src/a.rs", "built\n");
+    pass_statement(&repo, "static-checks");
+    commit(&repo, "tests/base_mutation.rs", "kills a survivor\n");
+    commit(&repo, "src/README.md", "not a test\n");
+    pass_statement(&repo, "mutation");
+    let config = ModelsConfig::builtin();
+    let ctx = context(&repo, &config);
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    for id in ["correctness", "tests"] {
+        let packet =
+            std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+        let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+        let data: serde_json::Value = serde_json::from_str(data).unwrap();
+        let rule = "Mutation must put the tests that kill surviving mutants in new test files.";
+        if id == "tests" {
+            assert_eq!(data["mutationTests"], json!(["tests/base_mutation.rs"]));
+            assert!(instructions.contains(rule), "{instructions}");
+            assert!(
+                instructions.contains("Each file in `mutationTests` was added at mutation."),
+                "{instructions}"
+            );
+        } else {
+            assert!(data.get("mutationTests").is_none(), "{data}");
+            assert!(!instructions.contains(rule), "{instructions}");
+        }
+    }
+}
+
+#[test]
+fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "tests/new.rs", "new test\n");
+    pass_statement(&repo, "static-checks");
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert!(data.get("mutationTests").is_none(), "{data}");
+    assert!(data.get("testNeighbors").is_some(), "{data}");
+    assert!(!instructions.contains("mutationTests"), "{instructions}");
+}

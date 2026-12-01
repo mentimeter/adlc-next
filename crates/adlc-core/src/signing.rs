@@ -62,7 +62,7 @@ pub fn chain_report(repo: &Repo, run: &str, verify: &Verify<'_>) -> Result<Chain
     })
 }
 
-/// Reports on captured chain bytes, including the trusted express policy.
+/// Reports on captured chain bytes, including the trusted express and human gate policies.
 pub fn chain_report_entries(
     repo: &Repo,
     run: &str,
@@ -72,32 +72,68 @@ pub fn chain_report_entries(
     adlc_evidence::reuse_object_reads(|| {
         let failure = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
         let mut allow_express = false;
+        let mut allow_policy = false;
+        let mut signals: Vec<adlc_signals::SignalId> = Vec::new();
+        let mut approvals = Vec::new();
+        let mut approved_at = None;
         for (commit, bytes) in entries {
-            if serde_json::from_slice::<Statement>(bytes)
-                .is_ok_and(|s| !s.predicate.eval && s.predicate.step == "plan-approval")
-                && adlc_evidence::actor(&repo.top, commit).map_err(failure)? == "express"
+            let Ok(statement) = serde_json::from_slice::<Statement>(bytes) else {
+                continue;
+            };
+            for id in statement
+                .predicate
+                .signals
+                .iter()
+                .filter_map(|id| adlc_signals::SignalId::parse(id))
             {
-                match state::load(&repo.common_dir, run) {
-                    Ok(st) => {
-                        if let Some(base) = crate::signals::trusted_run_base(repo, &st)? {
-                            allow_express =
-                                adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
-                                    .map_err(|e| Refusal::new("config", e.message, e.next))?
-                                    .allow_express;
-                        }
-                    }
-                    Err(e) if e.code == "unknown-run" => {}
-                    Err(e) => return Err(e),
+                if !signals.contains(&id) {
+                    signals.push(id);
                 }
-                break;
+            }
+            if !statement.predicate.eval && statement.predicate.step == "plan-approval" {
+                approvals.push(adlc_evidence::actor(&repo.top, commit).map_err(failure)?);
+                approved_at = Some(statement.predicate.time.clone());
             }
         }
-        adlc_evidence::check_chain_entries_with_express(
+        if approvals
+            .iter()
+            .any(|actor| matches!(actor.as_str(), "express" | "policy"))
+        {
+            match state::load(&repo.common_dir, run) {
+                Ok(st) => {
+                    if let Some(base) = crate::signals::trusted_run_base(repo, &st)? {
+                        let policy = adlc_gate::policy::BasePolicy::read(&repo.top, &base, None)
+                            .map_err(|e| Refusal::new("config", e.message, e.next))?;
+                        allow_express = policy.allow_express;
+                        // Without a readable diff, the `paths` caps are unknown: fail closed.
+                        if let Some(table) = &policy.human_gates
+                            && let Ok(diff) = adlc_signals::diff_between(&repo.top, &base, "HEAD")
+                        {
+                            let changed: Vec<String> =
+                                diff.files.into_iter().map(|f| f.path).collect();
+                            // A grant that held at the approval opens its `grant` gates.
+                            let grant = approved_at
+                                .as_deref()
+                                .and_then(|at| crate::grant::held_at(repo, &st, at));
+                            allow_policy = table.allows_approval_with(
+                                &adlc_signals::gates::approval_gates(&signals),
+                                &changed,
+                                grant.as_ref().map(|held| held.grant.scope.as_slice()),
+                            );
+                        }
+                    }
+                }
+                Err(e) if e.code == "unknown-run" => {}
+                Err(e) => return Err(e),
+            }
+        }
+        adlc_evidence::check_chain_entries_with_approvals(
             &repo.top,
             run,
             verify,
             entries,
             allow_express,
+            allow_policy,
         )
         .map_err(failure)
     })

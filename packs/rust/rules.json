@@ -1,5 +1,6 @@
 {
   "schema": "adlc.rules/1",
+  "code": "[ (block (let_declaration) @code) (block (expression_statement) @code) (block (_expression) @code .) ]",
   "rules": [
     {"name":"lt-to-lte","query":"(binary_expression operator: \"<\" @target)","replacement":"<="},
     {"name":"lt-to-gt","query":"(binary_expression operator: \"<\" @target)","replacement":">"},
@@ -35,6 +36,7 @@
     {"name":"remove-not","query":"((unary_expression) @target (#match? @target \"^!\"))","substitute":{"pattern":"^!\\s*","replacement":""}},
     {"name":"negate-identifier-condition","query":"[ (if_expression condition: (identifier) @target) (while_expression condition: (identifier) @target) ]","replacement":"!$target"},
     {"name":"negate-condition","query":"[ (if_expression condition: [ (binary_expression) (call_expression) (field_expression) (unary_expression) (parenthesized_expression) ] @target) (while_expression condition: [ (binary_expression) (call_expression) (field_expression) (unary_expression) (parenthesized_expression) ] @target) ]","replacement":"!($target)"},
-    {"name":"remove-early-return","query":"(expression_statement (return_expression)) @target","replacement":""}
+    {"name":"remove-early-return","query":"(expression_statement (return_expression)) @target","replacement":""},
+    {"name":"remove-statement","query":"(expression_statement [ (assignment_expression) (compound_assignment_expr) (call_expression) (try_expression) (await_expression) ] \";\") @target","replacement":""}
   ]
 }
