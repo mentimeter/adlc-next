@@ -225,6 +225,7 @@ fn repository_config_is_accepted_by_every_reader() {
 const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "crates/adlc-conformance/**",
     "crates/adlc-core/**",
+    "conformance/vectors/*.jsonl",
     "conformance/vectors/adapter/**",
     "conformance/vectors/planning/**",
     "docs/**",
@@ -277,6 +278,20 @@ fn repository_contract_conformance_data_and_core_use_core_and_conformance_tests(
             "docs/contract.md",
             "conformance/vectors/planning/run-folder.jsonl",
             "conformance/vectors/adapter/dispatch.jsonl",
+        ],
+        CORE_AND_CONFORMANCE_COMMAND,
+        Some(CORE_AND_CONFORMANCE_PATHS),
+    );
+}
+
+#[test]
+fn repository_contract_top_level_vectors_and_core_use_core_and_conformance_tests() {
+    // Only the adlc-conformance walk reads vector files directly under conformance/vectors.
+    assert_selected_test_command(
+        &[
+            "docs/contract.md",
+            "conformance/vectors/x.jsonl",
+            "crates/adlc-core/src/x.rs",
         ],
         CORE_AND_CONFORMANCE_COMMAND,
         Some(CORE_AND_CONFORMANCE_PATHS),

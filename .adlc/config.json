@@ -15,6 +15,7 @@
         "paths": [
           "crates/adlc-conformance/**",
           "crates/adlc-core/**",
+          "conformance/vectors/*.jsonl",
           "conformance/vectors/adapter/**",
           "conformance/vectors/planning/**",
           "docs/**"
