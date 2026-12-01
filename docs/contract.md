@@ -2050,7 +2050,8 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
-command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The pinning test is
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
+verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
 
 #### Review: choosing reviewers
@@ -2167,11 +2168,32 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 A failing review test rerun counts as a `not-ready` try and keeps the fixer open.
 
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
-checks and mutation run again before certification. Build can reuse the last quick test rerun instead of running
+checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
+records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
+the builder only if a check fails. Build can reuse the last quick test rerun instead of running
 `test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
 that new diff. A reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
+
+#### Review: the packet instruction
+
+The `review` packet instruction follows the phase in `review.json`:
+
+| Phase | Instruction |
+| --- | --- |
+| No review state | Call `done` to start the review. |
+| `reviewing` | Call `done` to run the round's reviewers. |
+| `answering` | Run the reviewer dispatch. |
+| `verifying` | Run the verifier dispatch. |
+| `fixing` | Run the fixer dispatch. |
+| `owner` | Relay the owner question. |
+| `passed` | Call `done`. |
+| `notrun` | Relay the owner question. |
+
+A refused `done` at `review` or `second-opinion` puts the concrete recovery action in `next`. That action is the last
+sentence of the review error. The pinning test is `review_pass_reopens_build_without_a_builder_dispatch` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `certificate`
 
@@ -5570,10 +5592,12 @@ reaching that limit stops the run terminally.
 |---|---|
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
-| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
+
+A policy that finds no valid answer for another moment stops with reason `no-valid-answer`.
 
 Not built yet: the `design-loop` step. The core only parses its config and maps its question.
 
@@ -5664,6 +5688,8 @@ When settlement changes state, a successful request rebuilds its packet or statu
 rebuild covers instructions, dispatch, position and approval prompt.
 
 - The reply keeps the request's own notice and merges the current eval notice.
+- It drops the sentences of the request's notice that start with "Ask the owner". Settlement already handled that
+  owner moment.
 - It drops the eval notice from before settlement.
 
 A refusal keeps its code, message and next action. It gains eval fields. On a stop, it also gains the eval-stopped
@@ -5717,6 +5743,7 @@ Status, packets and dashboard rows carry `eval: true`. Recorded answers have `by
 - Each simulated answer logs `eval-answer` with its moment, policy, question, answer and `ts` (Unix milliseconds).
 - Approval also records the statement commit.
 - Replies carry a `notice` that names the simulated answers.
+- After an eval stop, the `notice` is the stop sentence of the packet instead. It does not name earlier answers.
 
 Eval state and status include `interventions`. It maps a moment or intervention type to a policy or outcome, and that
 to a count. For example:
@@ -5724,6 +5751,7 @@ to a count. For example:
 
 - Each simulated answer and each eval stop increments its own entry in the same state write.
 - A simulated stop answer counts both the answer and the resulting stop.
+- A handover stop under policy `retry` counts as `handover.stop`, apart from the granted retries in `handover.retry`.
 - Repeated status reads do not increment counts.
 - Answer, stop and question-denial log events include the current counts. Restarts keep the counts.
 - Real runs omit the field.
@@ -10094,6 +10122,8 @@ does not read it.
   - A builder that is already named keeps its naming step. Its children and descendants do not replace it.
   - `builderStep` records the step where the core named the builder.
   - Both fields are optional. Older state has neither.
+  - A passing `review` or `second-opinion` step clears both fields. The builder returned before that step, so no
+    builder serves the steps that review reopens until the core names a new one.
 
 #### Pull request
 

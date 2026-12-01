@@ -254,6 +254,35 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/eval-handover-stop.jsonl",
+        id_prefix: "eval-handover-stop.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["budget-exhausted", "stop-only", "invalid-answer"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("stoppedPolicy", Ty::OneOf(&["retry", "recommended"])),
+                    req(
+                        "reason",
+                        Ty::OneOf(&[
+                            "retry-budget-exhausted",
+                            "stop-only-handover",
+                            "no-valid-answer",
+                        ]),
+                    ),
+                    req("interventions", Ty::Obj),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "planning/spec-readability.jsonl",
         id_prefix: "spec-readability.",
         fields: &[
