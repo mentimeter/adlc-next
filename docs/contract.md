@@ -10342,6 +10342,29 @@ config (§7.5). No repository strength or effort override applies to it.
     check without the lock.
   - The lock is released when the check ends, before a judge reads the diff.
 
+#### Check command groups
+
+A check command can outlive a core that is killed. The core records each command's process group, so a later
+request can end it.
+
+- Each command that a check starts runs in its own process group. On Linux, the command also gets `SIGKILL` when
+  the core thread that started it ends.
+- During a `done`, the core writes one record for each started group to `check-groups/<pid>.json` in the run's
+  state folder. The record holds `pgid`, `token`, `started` (Unix milliseconds), `core` (the core's process id) and
+  `coreStart` (the core's start time, or null where the core cannot read it).
+- Each command of the group has the token in `ADLC_NEXT_CHECK_GROUP`. The core removes the record when the command
+  ends.
+- A `done` of an open run, and the save of a stopped run, end each recorded group that is still alive. Then the core
+  removes the record. The `done` does this before its check.
+- The core ends a group only when it can show that the group is the recorded one. Otherwise it removes the record
+  and ends no process.
+  - On Linux and other Unix systems, a living member of the group must have the recorded token.
+  - On Windows, the recorded process must still run and must have started within 5 seconds of `started`. The core
+    then ends its process tree.
+  - A record whose core still runs stays. That core ends its own groups.
+- These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/process_groups.rs) and
+  `done_and_stop_end_a_check_group_that_a_killed_core_left` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
+
 #### Step table
 
 A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
