@@ -3198,10 +3198,36 @@ fn mutation_added_clean_test_finishes_without_rebuilding() {
             .1;
         assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
     }
+    // Mutation checked the added test on the final tree, so the older build and
+    // static-checks statements are not stale for verify.
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("Missing or different patch id"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_added_after_mutation_still_fails_verify_for_stale_patch_ids() {
+    if fixture::isolated("test_added_after_mutation_still_fails_verify_for_stale_patch_ids") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    run.repo.commit(
+        "tests/after.rs",
+        "#[test]\nfn after() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
     let output = run.verify();
     let text = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    for step in ["build", "static-checks"] {
+    for step in ["build", "static-checks", "mutation"] {
         assert!(
             text.contains(&format!("Missing or different patch id for `{step}`")),
             "{text}"

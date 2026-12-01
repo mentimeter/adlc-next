@@ -1369,8 +1369,8 @@ When `review` or `second-opinion` passes, or the owner accepts a second opinion 
 the tree with the checked tree. A different tree reopens build and its scheduled checks before certification. A test that mutation added does not, alone,
 reopen build.
 
-`verify` may still warn about stale build and static-checks patch IDs after mutation adds tests. Not built yet: the gate
-change that removes this warning.
+So `build` and `static-checks` can name a tree from before mutation added tests. The gate accepts their patch ids only in
+the case that §10 describes in "Tests added during mutation".
 
 The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 `mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`,
@@ -7002,7 +7002,7 @@ steps:
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks the chain:
    - It has a passing statement for every step the signals require.
-   - Its subject matches the pull request's change.
+   - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof`.
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
@@ -7102,6 +7102,34 @@ The reason is scrubbed and cut at 200 characters. The pinning tests are `only_la
 
 The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
 confirmation, not that a person signed it.
+
+#### Tests added during mutation
+
+Mutation can add or edit tests after `build` and `static-checks` pass (§6). Then the latest `build` and `static-checks`
+statements name an older tree, and their patch ids differ from the pull request's change.
+
+The gate accepts such a `build` or `static-checks` statement only when all of these are true:
+
+- The statement passes.
+- The latest `mutation` statement passes, comes after it in the chain, and has the pull request's patch id.
+- The latest `static-checks` statement passes and comes before that `mutation` statement.
+- The `mutation` evidence names the tree of that `static-checks` statement as `staticCheckBase`. The gate reads the
+  evidence bytes from the run's evidence ref and checks them against the statement digest.
+- Between the statement's tree and the `mutation` tree, each change other than run data (§9.2) adds or edits a
+  regular file that a built-in pack names as a test. A deleted, renamed or non-test file does not qualify.
+- No gitlink or `.adlc` symlink disables the run data exclusion in the `mutation` tree.
+
+In every other case, a different patch id stays a finding. The rule never applies to other steps. The pinning tests
+are in [`gate.rs`](../crates/adlc-gate/tests/gate.rs) and
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs):
+
+- `test_added_after_build_passes_when_mutation_checked_final_tree`
+- `non_test_file_after_build_still_fails_verify`
+- `deleted_test_after_build_still_fails_verify`
+- `test_after_build_fails_verify_without_mutation_proof`
+- `test_after_build_fails_verify_when_build_follows_mutation`
+- `mutation_added_clean_test_finishes_without_rebuilding`
+- `test_added_after_mutation_still_fails_verify_for_stale_patch_ids`
 
 #### Existing work
 
