@@ -57,6 +57,7 @@ pub struct Engine {
     repo_list: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
     title_certificates: session_titles::CertificateMemo,
+    machine_lock_dir: PathBuf,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -79,6 +80,9 @@ const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 
 pub(crate) enum ReplyBudget {
     Work(Duration),
+    /// The one work frame of a `done` that waits for the machine-wide lock.
+    /// The text says what the run waits for.
+    Waiting(Duration, String),
     Staged(Duration, &'static str),
     Publication(Duration),
 }
@@ -307,7 +311,15 @@ impl Engine {
             repo_list: None,
             eval: None,
             title_certificates: Default::default(),
+            machine_lock_dir: std::env::temp_dir(),
         }
+    }
+
+    /// Tests put the machine-wide lock in their own folder.
+    #[cfg(test)]
+    pub(crate) fn with_machine_lock_dir(mut self, dir: PathBuf) -> Self {
+        self.machine_lock_dir = dir;
+        self
     }
 
     /// Configure registration once, rather than reading the process environment
@@ -367,7 +379,7 @@ impl Engine {
                                 ReplyBudget::Publication(_) => {
                                     adlc_evidence::set_git_deadline(None)
                                 }
-                                ReplyBudget::Work(_) => {}
+                                ReplyBudget::Work(_) | ReplyBudget::Waiting(..) => {}
                             }
                             announce(budget);
                         });
@@ -2319,10 +2331,30 @@ impl Engine {
         } else {
             limit
         };
-        if let Some(limit) = limit {
-            announce(ReplyBudget::Work(limit));
+        // Heavy steps share a machine-wide lock. A busy lock sends the one work
+        // frame with the wait cap and says what the run may wait for.
+        let mut machine_lock = crate::machine_lock::heavy(open.id).then(|| {
+            crate::machine_lock::Slot::try_take(
+                &self.machine_lock_dir,
+                &crate::machine_lock::holder(&run, open.id),
+            )
+        });
+        match (
+            machine_lock.as_ref().and_then(|slot| slot.waits_for()),
+            limit,
+        ) {
+            (Some(waits_for), limit) => announce(ReplyBudget::Waiting(
+                limit.unwrap_or(DONE_REPLY_MARGIN) + crate::machine_lock::WAIT_CAP,
+                waits_for.into(),
+            )),
+            (None, Some(limit)) => announce(ReplyBudget::Work(limit)),
+            (None, None) => {}
         }
         if open.id == "build" && st.refreeze.is_some() && self.table.signal_driven() {
+            // The re-freeze runs the tests, so it waits for the lock first.
+            if let Some(slot) = machine_lock.as_mut() {
+                slot.hold(crate::machine_lock::WAIT_CAP)?;
+            }
             match crate::refreeze::apply(repo, st, &self.table, &ctx, self.eval.as_ref()) {
                 Ok(None) => {}
                 // The re-freeze used this call's budget; the build checks get the next one.
@@ -2365,8 +2397,12 @@ impl Engine {
         };
         let outcome = match verified {
             Ok(()) => timing::phase("check", || {
-                adlc_evidence::check_boundary(|| (open.check)(&ctx))
-            }),
+                let check = || adlc_evidence::check_boundary(|| (open.check)(&ctx));
+                match machine_lock.as_mut() {
+                    Some(slot) => slot.run(crate::machine_lock::WAIT_CAP, check),
+                    None => Ok(check()),
+                }
+            })?,
             Err(error) => {
                 if let Some(cause) = error.cause {
                     adlc_packs::trace::cause(cause);
@@ -2377,6 +2413,8 @@ impl Engine {
                 }
             }
         };
+        // Release the machine-wide lock before a judge reads the diff.
+        drop(machine_lock);
         let clean = if let Some(head) = checked_head {
             let result = timing::phase("clean-after", || {
                 if matches!(open.id, "test-first" | "mutation") {
@@ -4773,6 +4811,155 @@ mod tests {
             }])
             .unwrap(),
         )
+    }
+
+    fn runs_a_command(ctx: &CheckCtx) -> Outcome {
+        match adlc_packs::command::run(ctx.top, "git --version", &Default::default()) {
+            Ok(_) => Outcome::Pass,
+            Err(error) => Outcome::NotReady {
+                message: error.message,
+                next: error.next,
+            },
+        }
+    }
+
+    #[test]
+    fn a_heavy_done_without_a_command_does_not_wait_for_a_busy_machine_lock() {
+        let repo = temp_repo("machine-lock-no-command");
+        let locks = repo.join(".git/machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let engine = Engine::new(
+            repo.clone(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: passes,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(locks.clone());
+        ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let _holder =
+            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {
+                panic!("the lock was free")
+            })
+            .unwrap()
+            .unwrap();
+        let mut frames = Vec::new();
+        let req = json!({"session":"s-1","op":"done","replyBudget":true});
+        // The holder never releases: this done must answer anyway.
+        let reply = adlc_models::stub::without_provider_env(|| {
+            engine.handle_with_budget(&req, &mut |budget| {
+                frames.push(matches!(budget, ReplyBudget::Waiting(..)))
+            })
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(frames, [true]);
+    }
+
+    #[test]
+    fn a_heavy_done_waits_for_the_machine_lock_outside_the_step_budget() {
+        let repo = temp_repo("machine-lock-wait");
+        let locks = repo.join(".git/machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let engine = Engine::new(
+            repo.clone(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: runs_a_command,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(locks.clone());
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        assert_eq!(started["step"], "build", "{started}");
+        let holder = crate::machine_lock::acquire(
+            &locks,
+            "T-other at mutation",
+            Duration::ZERO,
+            &mut |_| panic!("the lock was free"),
+        )
+        .unwrap()
+        .unwrap();
+        let (frames, waiting) = std::sync::mpsc::channel();
+        let reply = std::thread::scope(|scope| {
+            let done = scope.spawn(|| {
+                let req = json!({"session":"s-1","op":"done","replyBudget":true});
+                adlc_models::stub::without_provider_env(|| {
+                    engine.handle_with_budget(&req, &mut |budget| {
+                        frames
+                            .send(match budget {
+                                ReplyBudget::Waiting(limit, text) => (limit, Some(text)),
+                                ReplyBudget::Work(limit) => (limit, None),
+                                _ => panic!("unexpected frame"),
+                            })
+                            .unwrap()
+                    })
+                })
+            });
+            // The start marker: done found the lock busy and sent its one frame.
+            let (limit, text) = waiting.recv().unwrap();
+            assert_eq!(
+                limit,
+                adlc_packs::steps::STEP_BUDGET + DONE_REPLY_MARGIN + crate::machine_lock::WAIT_CAP
+            );
+            let text = text.expect("the frame says what the run waits for");
+            assert!(text.contains("Run T-other at mutation holds it"), "{text}");
+            // The release marker: the other run's step ends.
+            drop(holder);
+            done.join().unwrap()
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(waiting.try_recv().is_err(), "a second work frame followed");
+        // The lock is free again after the step.
+        drop(
+            crate::machine_lock::acquire(&locks, "T-next at build", Duration::ZERO, &mut |_| {
+                panic!("the step kept the lock")
+            })
+            .unwrap()
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn a_heavy_done_with_a_free_machine_lock_sends_the_usual_work_frame() {
+        let repo = temp_repo("machine-lock-free");
+        let locks = repo.join(".git/machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let engine = Engine::new(
+            repo.clone(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: passes,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(locks.clone());
+        ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let mut frames = 0;
+        let req = json!({"session":"s-1","op":"done","replyBudget":true});
+        let reply = adlc_models::stub::without_provider_env(|| {
+            engine.handle_with_budget(&req, &mut |budget| {
+                assert!(
+                    matches!(budget, ReplyBudget::Work(_)),
+                    "a free lock needs no wait frame"
+                );
+                frames += 1;
+            })
+        });
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(frames, 1);
     }
 
     #[test]

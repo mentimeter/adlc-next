@@ -173,7 +173,6 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                     };
                 }
             };
-        let _lock = machine_lock(pack.deadline);
         let proof = match steps::test_first_on_base(pack, &base, advanced) {
             Ok(Some(proof)) => proof,
             Ok(None) => return Verdict::Pass,
@@ -392,19 +391,6 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         };
     }
     let mut pack = pack_context(ctx);
-    let _machine_lock = if step == "base-proof" {
-        let lock = machine_lock(pack.deadline);
-        if step_budget_remaining(pack.deadline, std::time::Instant::now()).is_none() {
-            return Outcome::NotReady {
-                message: "The base proof timed out or was stopped by a signal; this is not proof."
-                    .into(),
-                next: "Fix the test command or reduce its runtime, then call done.".into(),
-            };
-        }
-        lock
-    } else {
-        None
-    };
     pack.tests_required = match crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir) {
         Ok(required) => required,
         Err(refusal) => {
@@ -554,45 +540,6 @@ fn pack_outcome(verdict: Verdict) -> Outcome {
     }
 }
 
-fn step_budget_remaining(
-    deadline: std::time::Instant,
-    now: std::time::Instant,
-) -> Option<std::time::Duration> {
-    deadline
-        .checked_duration_since(now)
-        .filter(|left| !left.is_zero())
-}
-
-/// This best-effort lock spreads build load within the proof's existing budget.
-fn machine_lock(deadline: std::time::Instant) -> Option<std::fs::File> {
-    let warning = |error: &dyn std::fmt::Display| {
-        eprintln!("Warning: continuing without the machine build lock: {error}.");
-        None
-    };
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = match options.open(std::env::temp_dir().join("adlc-next-heavy-step.lock")) {
-        Ok(file) => file,
-        Err(error) => return warning(&error),
-    };
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Some(file),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let Some(left) = step_budget_remaining(deadline, std::time::Instant::now()) else {
-                    return warning(&"the step budget elapsed while waiting");
-                };
-                std::thread::sleep(left.min(std::time::Duration::from_millis(100)));
-            }
-            Err(error) => return warning(&error),
-        }
-    }
-}
 pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
     Ctx {
         top: ctx.top,
@@ -1210,20 +1157,6 @@ mod tests {
             assert!(text.contains(required), "missing {required}: {text}");
         }
         assert!(crate::steps::word_count(&text) <= 300, "{text}");
-    }
-
-    #[test]
-    fn base_proof_wait_for_the_lock_counts_against_the_step_budget() {
-        use std::time::{Duration, Instant};
-        let start = Instant::now();
-        let deadline = start + steps::STEP_BUDGET;
-        let wait = Duration::from_secs(1);
-        assert_eq!(
-            step_budget_remaining(deadline, start + wait),
-            Some(steps::STEP_BUDGET - wait)
-        );
-        assert_eq!(step_budget_remaining(deadline, deadline), None);
-        assert_eq!(step_budget_remaining(deadline, deadline + wait), None);
     }
 
     #[test]

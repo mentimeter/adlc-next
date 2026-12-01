@@ -24,6 +24,7 @@ pub mod ids;
 mod ignore_baseline;
 pub mod init;
 pub mod lookup;
+mod machine_lock;
 mod models;
 mod named_issue;
 mod plan_hygiene;

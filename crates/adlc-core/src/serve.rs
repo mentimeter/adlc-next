@@ -27,6 +27,7 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
                     if written.is_ok() && request["replyBudget"] == true {
                         let frame = match budget {
                             ReplyBudget::Work(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis()}),
+                            ReplyBudget::Waiting(limit, waits_for) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "waitsFor": waits_for}),
                             ReplyBudget::Staged(limit, stage) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "stage": stage}),
                             ReplyBudget::Publication(limit) => json!({"id": id, "replyTimeoutMs": limit.as_millis(), "phase": "publication"}),
                         };
@@ -75,4 +76,99 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
 fn with_id(mut reply: Value, id: Value) -> Value {
     reply["id"] = id;
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::steps::{CheckCtx, Outcome, Step, StepTable};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// Sends each written line to the test as it is flushed.
+    struct Lines(mpsc::Sender<Value>, Vec<u8>);
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.1.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            while let Some(end) = self.1.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = self.1.drain(..=end).collect();
+                self.0.send(serde_json::from_slice(&line).unwrap()).unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_done_that_waits_for_the_machine_lock_sends_one_frame_that_says_why() {
+        fn runs_a_command(ctx: &CheckCtx) -> Outcome {
+            match adlc_packs::command::run(ctx.top, "git --version", &Default::default()) {
+                Ok(_) => Outcome::Pass,
+                Err(error) => Outcome::NotReady {
+                    message: error.message,
+                    next: error.next,
+                },
+            }
+        }
+        let repo = crate::testutil::temp_repo("serve-machine-lock");
+        let locks = repo.join(".git/machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let engine = Engine::new(
+            repo,
+            StepTable::new(vec![Step {
+                id: "mutation",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: runs_a_command,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(locks.clone());
+        let holder =
+            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {
+                panic!("the lock was free")
+            })
+            .unwrap()
+            .unwrap();
+        let (sender, lines) = mpsc::channel();
+        let input = concat!(
+            r#"{"id":"start","session":"s-1","op":"start","request":"Synthetic request"}"#,
+            "\n",
+            r#"{"id":"done","session":"s-1","op":"done","replyBudget":true}"#,
+            "\n"
+        );
+        std::thread::scope(|scope| {
+            let served = scope.spawn(|| {
+                adlc_models::stub::without_provider_env(|| {
+                    serve(&engine, input.as_bytes(), Lines(sender, Vec::new()))
+                })
+            });
+            let started = lines.recv().unwrap();
+            assert_eq!(started["ok"], true, "{started}");
+            // The start marker: the wait frame is on the wire before the lock is free.
+            let frame = lines.recv().unwrap();
+            let limit = adlc_packs::steps::STEP_BUDGET
+                + Duration::from_secs(60)
+                + crate::machine_lock::WAIT_CAP;
+            assert_eq!(
+                frame,
+                json!({
+                    "id": "done",
+                    "replyTimeoutMs": limit.as_millis() as u64,
+                    "waitsFor": "The machine-wide lock for builds, test suites and mutation. Run T-other at build holds it."
+                })
+            );
+            // The release marker: the other run's step ends.
+            drop(holder);
+            let reply = lines.recv().unwrap();
+            assert_eq!(reply["id"], "done");
+            assert_eq!(reply["ok"], true, "{reply}");
+            served.join().unwrap().unwrap();
+        });
+        assert!(lines.try_recv().is_err(), "a second frame followed");
+    }
 }
