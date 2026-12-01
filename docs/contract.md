@@ -4755,6 +4755,9 @@ When the oldest request misses its limit, the adapter keeps the core. What it do
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
   is not lost, and a successful `done` does not invite a retry. If the core stops, the error says to call `next`
   before retrying `done`.
+- **`start` or `answer`**: the adapter rejects it, and the outcome is unknown. The request may still take effect. The
+  rejection says so, tells the agent not to repeat the request, and names `status` as the next action. It does not
+  offer a retry.
 - **Any other request**: the adapter rejects it.
 
 The core answers in order. So no other request runs a timer until the late reply arrives. While the adapter waits:
@@ -4763,7 +4766,13 @@ The core answers in order. So no other request runs a timer until the late reply
 - An invalid limit, or a line for another request, stops the core.
 - Without a new limit, 60 s of silence after the missed limit stops the core.
 
-When the core stops, the outage rule applies, as for any failed core.
+When the core stops, the outage rule applies, as for any failed core. The error then says to call `status` before
+retrying `start` or `answer`, and `next` before retrying `done`, `approve` or `confirm`.
+
+A late reply still settles the adapter's own records, though the request was already rejected:
+
+- A late `start` reply settles the saved request text by the rules of "The `command` reply" (§8).
+- A late `start` reply that opens a run, or a late `answer` that resumes a start, records the run for undo reports.
 
 ### 7.4 Handoffs
 
@@ -5255,10 +5264,23 @@ start" below. The adapter has these duties:
 - A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
   whitespace-only arguments, for `bug-report`, and for settings.
 - `request` keeps the arguments word for word. The core does not trim them.
-- The adapter saves `request` per session. It puts that text in the next `start` request, even when the agent omits
-  the field.
+- The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
+  next `start` request, even when the agent omits the field.
 - A `command` reply without `request` clears the session's saved text.
-- A successful `start` or a `run-open` refusal uses up the saved text. Any other refused `start` keeps it for a retry.
+- A successful `start` or a `run-open` refusal uses up the saved text that the `start` carried. Any other refused
+  `start` keeps it for a retry.
+- The adapter matches by request id, not by text. So a late `start` reply uses up only the request it carried. A newer
+  `command` request saved in the meantime stays for the next `start`. This holds for a repeated identical text too.
+
+#### Session lookups
+
+The OpenCode adapter reads the harness session to find its parent and its model. Each lookup waits at most 5 s.
+
+- When a lookup on the tool-call path times out, the adapter denies the call. It sends nothing to the core, so a
+  retry is safe. The error names a retry and an OpenCode restart.
+- When the lookup for `start` or `next` times out, the adapter rejects the action before it sends it.
+- A timed-out lookup for an undo check or a usage report skips that work. The normal tool-call check still runs.
+- The adapter never stores a timed-out lookup as a session without a parent.
 
 #### Capabilities
 
