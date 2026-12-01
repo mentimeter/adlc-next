@@ -2763,6 +2763,12 @@ fn planning_git_read(words: &[Word]) -> bool {
     while let Some(word) = words.get(i) {
         match word.text.as_str() {
             "-P" | "--no-pager" | "--no-optional-locks" => i += 1,
+            "-c" if words.get(i + 1).is_some_and(|setting| {
+                !setting.ansi_escape && display_git_config(&setting.text)
+            }) =>
+            {
+                i += 2;
+            }
             "-C" if words
                 .get(i + 1)
                 .is_some_and(|dir| matches!(dir.text.as_str(), "" | ".")) =>
@@ -2812,6 +2818,36 @@ fn planning_git_read(words: &[Word]) -> bool {
         }
     }
     true
+}
+
+/// A `git -c` setting whose key only changes how git shows its output.
+///
+/// This is an allow-list. Git has many keys that make it run a program, such as
+/// `core.pager`, `gpg.program`, `diff.<driver>.textconv` and `alias.*`, and new
+/// git versions add more. A deny-list would miss the next one; an unknown key
+/// here stays unknown, so steps that allow only reads refuse it. The listed keys
+/// select colours, quoting and date or decoration formats. Git reads them as
+/// plain values and runs nothing for them. Git compares keys without case.
+fn display_git_config(setting: &str) -> bool {
+    let key = setting
+        .split_once('=')
+        .map_or(setting, |(key, _)| key)
+        .to_ascii_lowercase();
+    let readable = !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        && !key.split('.').any(str::is_empty);
+    readable
+        && (key.starts_with("color.")
+            || [
+                "core.quotepath",
+                "log.abbrevcommit",
+                "log.date",
+                "log.decorate",
+                "log.showroot",
+            ]
+            .contains(&key.as_str()))
 }
 
 /// Planning alone may stage and commit literal pathspecs. Keep this separate
@@ -8412,6 +8448,26 @@ fn git_global_options(
         if matches!(text, "-P" | "--no-pager" | "--no-optional-locks") {
             i += 1;
             continue;
+        }
+        if text == "-c" {
+            let setting = words.get(i + 1).filter(|value| !value.ansi_escape);
+            match setting.map(Word::literal) {
+                Some(Ok(setting)) if display_git_config(setting) => {
+                    i += 2;
+                    continue;
+                }
+                Some(Ok(setting)) => {
+                    let key = setting.split_once('=').map_or(setting, |(key, _)| key);
+                    return Err(ReadError::Unknown(format!(
+                        "git -c `{key}` is not a display key such as `color.ui`; omit it"
+                    )));
+                }
+                _ => {
+                    return Err(ReadError::Unknown(
+                        "git -c needs a literal display key such as `color.ui=never`".into(),
+                    ));
+                }
+            }
         }
         let (dir, consumed) = if text == "-C" {
             let value = words
