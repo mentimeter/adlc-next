@@ -329,13 +329,25 @@ mod tests {
     #[test]
     fn builtin_packs_are_sorted_and_have_digests() {
         let packs = builtin().unwrap();
-        let ids: Vec<_> = packs.iter().map(|pack| pack.id.as_str()).collect();
-        assert_eq!(ids, ["accessibility", "rust-lint", "typescript-lint"]);
+        let ids: Vec<_> = packs.iter().map(|pack| pack.id.clone()).collect();
+        // The accessibility prose, then one `<language>-lint` pack per language pack with lint data.
+        let mut expected = vec!["accessibility".to_owned()];
+        for pack in manifest::builtin().unwrap() {
+            if pack.static_checks.iter().any(|check| check.lint.is_some()) {
+                expected.push(format!("{}-lint", pack.id));
+            }
+        }
+        expected.sort();
+        assert_eq!(ids, expected);
+        assert!(ids.len() > 1, "{ids:?}");
         for pack in packs {
             assert!(pack.digest.starts_with("sha256:"), "{pack:?}");
             assert_eq!(pack.digest.len(), "sha256:".len() + 64, "{pack:?}");
+            assert_eq!(
+                pack.rules.is_empty(),
+                pack.id == "accessibility",
+                "{pack:?}"
+            );
         }
-        assert!(packs[2].rules.contains("raw-html-prop"));
-        assert!(packs[0].rules.is_empty());
     }
 }

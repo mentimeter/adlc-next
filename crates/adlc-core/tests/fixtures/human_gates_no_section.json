@@ -369,6 +369,18 @@
       "evidence": [
         {
           "digest": "<hex>",
+          "name": "pack:accessibility"
+        },
+        {
+          "digest": "<hex>",
+          "name": "pack:rust-lint"
+        },
+        {
+          "digest": "<hex>",
+          "name": "pack:typescript-lint"
+        },
+        {
+          "digest": "<hex>",
           "name": "usage"
         }
       ],

@@ -3218,9 +3218,11 @@ mod planted_tests {
         std::fs::create_dir(repo.0.join(".adlc")).unwrap();
         let base = repo.commit(".adlc/config.json", r#"{"test":{"command":"cargo test"}}"#);
         // The change edits the pack list, then leaves an invalid working edit.
+        let mut listed = adlc_packs::rule_packs::recommended().unwrap();
+        listed.reverse();
         repo.commit(
             ".adlc/config.json",
-            r#"{"packs":{"use":["typescript-lint","rust-lint","accessibility"]}}"#,
+            &serde_json::json!({"packs": {"use": listed}}).to_string(),
         );
         std::fs::write(
             repo.0.join(".adlc/config.json"),
