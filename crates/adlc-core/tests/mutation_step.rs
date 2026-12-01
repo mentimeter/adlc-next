@@ -399,3 +399,91 @@ fn existing_unfrozen_test_cannot_be_edited_during_mutation() {
         "{reply}"
     );
 }
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Model a process killed mid-mutant: `src/lib.rs` holds `current`, and the journal records
+/// the committed original and `mutant`. Returns the original bytes.
+fn killed_mid_mutant(s: &Scenario, mutant: &[u8], current: &[u8]) -> Vec<u8> {
+    let file = s.top.join("src/lib.rs");
+    let original = std::fs::read(&file).unwrap();
+    let state = s.state().join("mutation");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), &original).unwrap();
+    std::fs::write(
+        state.join("restore.json"),
+        json!({"file":"src/lib.rs","originalSha256":sha256(&original),"mutantSha256":sha256(mutant)})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(&file, current).unwrap();
+    original
+}
+
+fn mutant_of(original: &[u8]) -> Vec<u8> {
+    let source = String::from_utf8(original.to_vec()).unwrap();
+    let mutant = source.replacen("weight_kg > 30", "weight_kg >= 30", 1);
+    assert_ne!(mutant, source);
+    mutant.into_bytes()
+}
+
+#[test]
+fn next_names_a_leftover_mutant_and_done_restores_it_in_the_mutation_step() {
+    let mut s = prepared("mutation-leftover-done-restores");
+    let original = std::fs::read(s.top.join("src/lib.rs")).unwrap();
+    let mutant = mutant_of(&original);
+    killed_mid_mutant(&s, &mutant, &mutant);
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["mutantLeftover"]["file"], "src/lib.rs", "{packet}");
+    assert_eq!(packet["mutantLeftover"]["state"], "mutant", "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("Do not edit, restore, stash or commit `src/lib.rs`"),
+        "{packet}"
+    );
+    let reply = s.done();
+    assert_ne!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert_ne!(reply["refusal"]["code"], "mutant-leftover", "{reply}");
+    assert_eq!(std::fs::read(s.top.join("src/lib.rs")).unwrap(), original);
+    assert!(!s.state().join("mutation/restore.json").exists());
+    assert!(!s.state().join("mutation/restore.bin").exists());
+    let packet = s.ask("next", json!({}));
+    assert!(packet.get("mutantLeftover").is_none(), "{packet}");
+}
+
+#[test]
+fn done_in_the_mutation_step_keeps_a_later_edit_byte_identical() {
+    let mut s = prepared("mutation-leftover-done-keeps-edit");
+    let original = std::fs::read(s.top.join("src/lib.rs")).unwrap();
+    let mutant = mutant_of(&original);
+    let mut edited = mutant.clone();
+    edited.extend_from_slice(b"// A later edit by the owner.\n");
+    killed_mid_mutant(&s, &mutant, &edited);
+    for _ in 0..2 {
+        let reply = s.done();
+        assert_refusal(&reply, "mutant-leftover");
+        assert_eq!(reply["refusal"]["audience"], "owner", "{reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(
+            next.contains("Save your later edits to `src/lib.rs`")
+                && next.contains("call done again"),
+            "{reply}"
+        );
+        assert!(!next.contains("Commit or remove"), "{reply}");
+        assert_eq!(std::fs::read(s.top.join("src/lib.rs")).unwrap(), edited);
+        assert!(s.state().join("mutation/restore.json").exists());
+        assert!(s.state().join("mutation/restore.bin").exists());
+    }
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["mutantLeftover"]["state"], "changed", "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(instruction.starts_with("Tell the owner:"), "{packet}");
+    assert!(!instruction.contains("Commit or remove"), "{packet}");
+    assert_eq!(std::fs::read(s.top.join("src/lib.rs")).unwrap(), edited);
+}

@@ -1812,9 +1812,19 @@ Recovery follows these rules:
 - When the source already matches the original, recovery only clears the journal.
 - When the source holds any other content, recovery refuses with a next action, so it overwrites no later edits.
 
-The mutation step, `stop` and `status` read the same journal. The mutation step and `stop` recover. `stop` checks the
-journal before it asks the owner to confirm, and refuses `mutant-leftover` when recovery would refuse. `status` only
-reports the journal. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) pin this.
+The mutation step, `done`, `stop`, `status` and `next` read the same journal.
+
+- The mutation step, `done` and `stop` recover.
+- `done` recovers first, whatever the open step. This comes before the clean-tree check and any step check. When the
+  source still holds the mutant, `done` restores it and goes on.
+- When recovery would refuse, `done` refuses `mutant-leftover` and changes no file. The refusal is for the owner. It
+  names the file and says to save the later edits first. It never tells the agent to commit or remove the file.
+- `stop` checks the journal before it asks the owner to confirm, and refuses `mutant-leftover` when recovery would
+  refuse.
+- `status` and `next` only report the journal in `mutantLeftover`.
+
+The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs), [`signals.rs`](../crates/adlc-core/tests/signals.rs) and
+[`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs) pin this.
 
 #### Mutation: cost rules
 
@@ -3494,6 +3504,12 @@ original. See "Mutation: restoring the source". The field holds `file`, `state`,
 
 `status` changes no file. The field is absent when no journal is left or the file already holds the original.
 
+A `next` packet of an open run has the same `mutantLeftover` field. Its instruction then starts with a warning about
+the file. The warning tells the agent not to edit, restore, stash or commit the file.
+
+- For `mutant`, it tells the agent to call `done` first, because `done` restores the file.
+- For the other states, it tells the agent to relay `message` and `next` to the owner.
+
 #### Time limits for `start` and `done`
 
 The commands of each step check share a hard 1500 s step budget. The core allows 1560 s for a command-only `done`.
@@ -4930,7 +4946,8 @@ does not cover HEAD or ordinary run fields. So the planning commit does not void
 
 #### Rules for `done`: dirty working tree
 
-`uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree.
+`uncommitted-changes` refuses a checked-step or closing statement from a dirty working tree. A leftover mutant does
+not reach this check: `done` recovers it first, or refuses `mutant-leftover`. See "Mutation: restoring the source".
 
 - Its message lists up to five changed paths and the remaining count.
 - Its next action is "Commit or remove these changes, then retry done."

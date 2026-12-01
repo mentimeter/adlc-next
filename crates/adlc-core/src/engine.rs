@@ -2149,6 +2149,9 @@ impl Engine {
         }
         st.counted_refusal = None;
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A crash during mutation can leave a mutant in a source file. Restore it before any
+        // check reads the working tree, so the clean-tree check never names the mutant.
+        crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
         let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
@@ -4290,6 +4293,13 @@ impl Engine {
         }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
+        }
+        if st.status == RunStatus::Open
+            && let Some((leftover, text)) = crate::mutant_leftover::packet(repo, st, &state_dir)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{text} {instruction}"));
+            packet["mutantLeftover"] = leftover;
         }
         let relay = st.questions.iter().any(can_relay);
         // Existing-work build asks the holder to call done directly. It publishes a
