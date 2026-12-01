@@ -872,6 +872,28 @@ fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
     );
 }
 
+// The call's budget starts when its first test command is about to start, and that
+// command's time limit counts from when it writes `marker`. Setup and process start on
+// a loaded machine then cannot spend the budget before the command runs.
+struct CommandBudget;
+impl CommandBudget {
+    fn start(budget: Duration, marker: PathBuf) -> Self {
+        crate::mutation::set_budget_from_first_test_command(Some(budget));
+        crate::command::set_timeout_from_start_marker(Some(marker));
+        Self
+    }
+    fn started(&self) -> Instant {
+        crate::mutation::budget_from_first_test_command_started()
+            .expect("a test command must start the budget")
+    }
+}
+impl Drop for CommandBudget {
+    fn drop(&mut self) {
+        crate::mutation::set_budget_from_first_test_command(None);
+        crate::command::set_timeout_from_start_marker(None);
+    }
+}
+
 // Use a synthetic syntax check here, not cargo check: compilation belongs to
 // fixture setup, outside the two-second window being tested.
 struct DeadlineScenario {
@@ -895,7 +917,7 @@ fn main() {
     }
     if Path::new(".git/mutant-wait").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() {
         fs::write(".git/mutant-started", "yes").unwrap();
-        thread::sleep(Duration::from_secs(3));
+        thread::sleep(Duration::from_secs(30));
     }
     println!("test result: FAILED. 0 passed; 1 failed;");
     if Path::new(".git/source").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() { process::exit(1); }
@@ -943,12 +965,13 @@ fn main() {
         })
     }
     fn cut(&self) -> (String, String, Value) {
-        let start = Instant::now();
-        let Verdict::NotReady { message, next } = self.check(Duration::from_secs(2)) else {
+        let top = &self.scenario.scratch.path;
+        let budget = CommandBudget::start(Duration::from_secs(2), top.join(".git/mutant-started"));
+        let Verdict::NotReady { message, next } = self.check(crate::steps::STEP_BUDGET) else {
             panic!("the first mutant must be cut");
         };
-        assert!(start.elapsed() < Duration::from_secs(4));
-        let top = &self.scenario.scratch.path;
+        assert!(budget.started().elapsed() < Duration::from_secs(4));
+        drop(budget);
         assert!(
             top.join(".git/mutant-started").exists(),
             "exercise the first mutant, not just setup"
@@ -1343,6 +1366,91 @@ fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
             .path
             .join(".git/baselines")
             .exists()
+    );
+}
+
+// The baseline writes its marker, then waits far past the two-second budget.
+fn waiting_baseline() -> Scenario {
+    let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
+    let scenario = Scenario::with_helper(
+        true,
+        Some(json!({"command":command})),
+        Some(
+            r#"
+fn main() {
+    use std::{fs, path::Path, process, thread, time::Duration};
+    if !Path::new(".git/green").exists() { process::exit(1); }
+    if Path::new(".git/baseline-wait").exists() {
+        fs::write(".git/baseline-started", "yes").unwrap();
+        thread::sleep(Duration::from_secs(30));
+    }
+}
+"#,
+        ),
+    );
+    fs::write(scenario.scratch.path.join(".git/baseline-wait"), "yes").unwrap();
+    scenario
+}
+
+fn baseline_cut(scenario: &Scenario) -> Verdict {
+    let marker = scenario.scratch.path.join(".git/baseline-started");
+    let _budget = CommandBudget::start(Duration::from_secs(2), marker);
+    crate::steps::mutation(&scenario.ctx())
+}
+
+fn mutation_refusal(verdict: Verdict) -> (String, String) {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected mutation refusal")
+    };
+    (message, next)
+}
+
+fn assert_baseline_budget(verdict: Verdict) {
+    let (message, next) = mutation_refusal(verdict);
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("fails"),
+        "a budget cut is not a failing baseline: {message}"
+    );
+    assert!(
+        next.to_lowercase().contains("call done to continue"),
+        "{next}"
+    );
+}
+
+#[test]
+fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
+    let s = waiting_baseline();
+    assert_baseline_budget(baseline_cut(&s));
+    assert!(
+        s.scratch.path.join(".git/baseline-started").is_file(),
+        "exercise a running baseline, not just an expired deadline"
+    );
+}
+
+#[test]
+fn fresh_baseline_budget_cut_warns_about_hangs_and_names_the_step_budget() {
+    let s = waiting_baseline();
+    let (message, next) = mutation_refusal(baseline_cut(&s));
+    assert!(
+        message.contains("baseline") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        s.scratch.path.join(".git/baseline-started").is_file(),
+        "exercise a running baseline"
+    );
+    assert!(next.contains("test command may hang"), "{next}");
+    assert!(
+        next.contains(&format!("{} seconds", crate::steps::STEP_BUDGET.as_secs())),
+        "name the full fresh-call budget: {next}"
+    );
+    assert!(
+        next.contains("new test files") && next.contains("restore the implementation from build"),
+        "give an allowed repair instead of only repeating done: {next}"
     );
 }
 

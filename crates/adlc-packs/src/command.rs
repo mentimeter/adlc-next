@@ -430,7 +430,9 @@ fn execute(
         capture.clone(),
         true,
     );
+    let mut timer = started;
     let exit = loop {
+        hold_timer_until_start_marker(&mut timer);
         let status = match child.try_wait() {
             Ok(status) => status,
             Err(e) => {
@@ -442,7 +444,7 @@ fn execute(
         if let Some(status) = status {
             break status.code().map_or(Exit::Signal, Exit::Code);
         }
-        if started.elapsed() >= limits.timeout {
+        if timer.elapsed() >= limits.timeout {
             kill(&mut child).map_err(|e| {
                 error(format!(
                     "Cannot stop timed-out `{command}`: {e}. Stop its process group and retry."
@@ -498,6 +500,27 @@ fn execute(
     let took = started.elapsed();
     record.took = Some(took);
     Ok((Ran { exit, tail, took }, first_stderr_line))
+}
+
+#[cfg(test)]
+thread_local! {
+    static START_MARKER: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests count a command's timeout from when the command writes `marker`, so a slow
+/// process start on a loaded machine cannot spend it. `None` restores the real timer.
+#[cfg(test)]
+pub(crate) fn set_timeout_from_start_marker(marker: Option<PathBuf>) {
+    START_MARKER.with(|hook| *hook.borrow_mut() = marker);
+}
+
+fn hold_timer_until_start_marker(timer: &mut Instant) {
+    #[cfg(test)]
+    if START_MARKER.with(|hook| hook.borrow().as_ref().is_some_and(|m| !m.exists())) {
+        *timer = Instant::now();
+    }
+    #[cfg(not(test))]
+    let _ = timer;
 }
 
 #[cfg(test)]
