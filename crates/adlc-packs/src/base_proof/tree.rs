@@ -271,8 +271,8 @@ impl Tree {
         git(&self.path, &["read-tree", &self.commit])?;
         Ok(())
     }
-    /// Base package folders whose dependencies are not installed in the checkout.
-    pub(super) fn missing_dependencies(&self) -> Vec<String> {
+    /// The reason and next action when a base package has no installed dependencies.
+    pub(super) fn missing_dependencies(&self) -> Result<Option<(String, String)>, PackError> {
         super::deps::missing(&self.checkout, self.base.keys())
     }
     /// Only cargo's build cache survives Run A; Run B gets a separate base export

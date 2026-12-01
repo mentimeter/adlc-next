@@ -431,13 +431,9 @@ fn run_ab(
                 let line: String = line.chars().take(512).collect();
                 error.message.push_str(&format!(" {label}: {line}"));
             }
-            if let Some(dir) = tree.missing_dependencies().first() {
-                error.message.push_str(&format!(
-                    " The checkout has no installed dependencies in `{dir}`, so the base export has none."
-                ));
-                error.next = format!(
-                    "Install the dependencies in the checkout (for example, run `npm ci` in `{dir}`), then call done."
-                );
+            if let Some((reason, next)) = tree.missing_dependencies()? {
+                error.message.push_str(&reason);
+                error.next = next;
             }
             return Err(error);
         }

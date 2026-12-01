@@ -1348,12 +1348,15 @@ fn typescript_base_proof_without_installed_dependencies_names_the_install() {
     assert!(
         error
             .message
-            .contains("The checkout has no installed dependencies in `.`"),
+            .contains("The checkout has no installed dependencies (`node_modules`) in `.`"),
         "{error}"
     );
-    assert_eq!(
-        error.next,
-        "Install the dependencies in the checkout (for example, run `npm ci` in `.`), then call done."
+    assert!(error.next.contains("run npm ci in its folder"), "{error}");
+    assert!(
+        error
+            .next
+            .ends_with("Do this in `.` in the checkout, then call done."),
+        "{error}"
     );
     assert!(!s.top.join("node_modules").exists());
     assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
@@ -1406,5 +1409,9 @@ fn typescript_symlinked_dependency_folder_is_refused() {
             .contains("`node_modules` in the checkout is a symlink"),
         "{error}"
     );
-    assert!(error.next.contains("run `npm ci` in `.`"), "{error}");
+    assert!(error.next.contains("npm ci"), "{error}");
+    assert!(
+        error.next.contains("Do this in `.` in the checkout"),
+        "{error}"
+    );
 }
