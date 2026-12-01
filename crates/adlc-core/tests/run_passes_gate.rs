@@ -3332,6 +3332,56 @@ fn mutation_added_clean_test_finishes_without_rebuilding() {
 
 #[cfg(unix)]
 #[test]
+fn mutation_test_added_to_the_run_owned_test_passes_verify() {
+    if fixture::isolated("mutation_test_added_to_the_run_owned_test_passes_verify") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    // tests/expected.rs is the test that this run created at test-first.
+    let final_head = run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n\
+         #[test]\nfn extra() { assert_ne!(synthetic_answer::answer(), 41); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    let mutation = &chain
+        .iter()
+        .rfind(|(_, st)| st.predicate.step == "mutation")
+        .unwrap()
+        .1;
+    assert_eq!(mutation.subject[0].digest.git_commit, final_head);
+    let output = run.verify();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("Changed frozen file"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused() {
+    if fixture::isolated("mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused") {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], false, "{packet}");
+    assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
+    let message = packet["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("`tests/expected.rs`"), "{packet}");
+    assert!(message.contains("other than added lines"), "{packet}");
+}
+
+#[cfg(unix)]
+#[test]
 fn test_added_after_mutation_still_fails_verify_for_stale_patch_ids() {
     if fixture::isolated("test_added_after_mutation_still_fails_verify_for_stale_patch_ids") {
         return;

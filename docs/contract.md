@@ -1649,22 +1649,66 @@ The repair changes the guard. It does not change the step packet's instruction, 
 On retry, the config may differ from the run's freeze base only by the added test command. Once the check passes,
 normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command change.
 
+#### Mutation: tests in run-owned files
+
+A run-owned test is a frozen test file that does not exist in the run base. The run created it at `test-first`, or an
+earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files, or as added lines in a
+run-owned test. A test file that exists in the run base stays unchanged.
+
+A run-owned test may only grow. Its frozen bytes stay byte for byte, as untouched lines in the same order:
+
+- The added lines come after, before or between the frozen lines.
+- A changed, removed, split or moved frozen line is a change. So is a changed line end. The last frozen line may gain
+  the line end that it lacked.
+- A grown test must be a regular file that a pack names as a test.
+
+Mutation compares the file with the bytes that the run froze last:
+
+- The run folder keeps a copy of each frozen test's bytes, named by digest. So a later round compares with the grown
+  version.
+- A run without a copy reads the blob at the `test-first` commit. Each source must match the frozen digest.
+- A run-owned test that changed in another way refuses the step with the cause `frozen-changed`. The next action names
+  the file and asks the builder to restore its frozen lines.
+
+When mutation passes, the core re-freezes the grown test with its new digest. Later checks against the `test-first`
+commit accept that digest only when the grown bytes only add lines to the `test-first` blob. A grown test is linted as
+a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation: carry-over").
+
+The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule. The gate applies the same rule
+(§10 "Frozen files"). The pinning tests are:
+
+- `mutation_test_added_to_a_run_owned_file_passes_and_refreezes`,
+  `mutation_changed_line_in_a_run_owned_file_is_refused_without_freezing`,
+  `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_lints_the_tests_added_to_a_run_owned_file` and
+  `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `mutation_test_added_to_the_run_owned_test_passes_verify` and
+  `mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs),
+- `typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation` in
+  [`typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs).
+
 #### Mutation: new test file names
 
-Mutation accepts only new test files. So the builder brief asks the builder to name each new file after the neighboring
-test of the mutated file. The survivors input suggests one name per survivor's source file:
+The builder brief asks the builder to add the tests to a run-owned test, or to name each new file after the
+neighboring test of the mutated file. The survivors input suggests one place per survivor's source file:
 
 - The neighbor is a tracked test file whose name, before its first dot, is the source's stem, alone or with a common
   test affix such as `test_` or `_test`. The test in the source's own folder wins, then the nearest folder.
-- The suggestion inserts `mutation` after the neighbor's name before its first dot, joined with `-` when that name
-  uses `-`, else with `_`. A number follows when the name is taken.
-- A suggestion must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
+- A run-owned test that is such a neighbor wins. The input then says
+  ``Add tests for <source> to <test>, which this run created.``
+- Otherwise the suggestion is a new file. It inserts `mutation` after the neighbor's name before its first dot, joined
+  with `-` when that name uses `-`, else with `_`. A number follows when the name is taken.
+- A new name must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
 
-The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs).
+The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs) and
+`builder_session_mutation_packet_suggests_the_run_owned_test` in
+[`build_steps.rs`](../crates/adlc-core/src/build_steps.rs).
 
 #### Mutation: new-test lint
 
-Before the baseline, mutation lints new test files that were added since build and are not already frozen. It uses the
+Before the baseline, mutation lints new test files that were added since build and are not already frozen, and each
+run-owned test that grew. It uses the
 packs' opted-in lint documents plus the always-on common rules. For the built-in packs, this matches `test-first`. A
 replaced lint check uses only the common rules, in process.
 
@@ -2273,12 +2317,17 @@ The `tests` reviewer's packet lists in `mutationTests` the test files that the l
 the files that the mutation statement's tree adds to the tree of the passing `static-checks`, `build` or `minimal`
 statement before it. The list keeps only paths in `testNeighbors`, in path order.
 
-- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files.
-- The reviewer does not flag such a file only because it is new or because the spec's test plan does not list it. It
-  still judges its tests and its name.
+- The list also keeps a run-owned test that the mutation tree edits, because mutation may add tests to it (§6
+  "Mutation: tests in run-owned files"). A test that exists in the base is not in `testNeighbors`, so it is never
+  listed.
+- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files, or
+  are added to a test file that the run created at `test-first`, without a change to its frozen lines.
+- The reviewer does not flag such a file only because it is new, because it grew at mutation, or because the spec's
+  test plan does not list it. It still judges its tests and its name.
 - The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
 
-The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
+The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
+`tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
@@ -8750,6 +8799,23 @@ contains, and commits that the base contains.
   passes too.
 - A frozen file that becomes a directory counts as a change to that file.
 
+One exception covers a test that grew at mutation (§6 "Mutation: tests in run-owned files"). The gate accepts a change
+to a frozen file of the latest passing `test-first` only when all of these are true:
+
+- The `test-first` commit adds the file: it does not exist at the merge-base. A built-in pack names it as a test, and
+  it is not run metadata under `.adlc/`.
+- The latest `mutation` statement passes. Its tree holds the same entry for the file as the head: the same mode and
+  blob.
+- The head entry is a regular file with the mode that the file has at `F`.
+- Every commit after `F` that touches the file, on any branch that the base does not contain, holds a regular file
+  with the mode at `F`. Its bytes equal the bytes at `F`, or only add lines to them. The [growth
+  vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
+
+Any read problem counts as a change. A test that exists at the merge-base never qualifies. The pinning tests are
+`run_owned_test_grown_at_mutation_passes_verify`, `run_owned_test_with_a_changed_frozen_line_still_fails_verify`,
+`run_owned_test_grown_without_a_passing_mutation_still_fails_verify` and
+`base_test_grown_at_mutation_still_fails_verify` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
 The pinning tests are `restored_frozen_test_still_fails`,
 `frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
 and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
@@ -8785,8 +8851,9 @@ confirmation, not that a person signed it.
 
 #### Tests added during mutation
 
-Mutation can add or edit tests after `build` and `static-checks` pass (§6). Then the latest `build` and `static-checks`
-statements name an older tree, and their patch ids differ from the pull request's change.
+Mutation can add tests after `build` and `static-checks` pass (§6): in new test files, or as added lines in a test that
+the run created at `test-first`. "Frozen files" above checks the added lines. Then the latest `build` and
+`static-checks` statements name an older tree, and their patch ids differ from the pull request's change.
 
 The gate accepts such a `build` or `static-checks` statement only when all of these are true:
 

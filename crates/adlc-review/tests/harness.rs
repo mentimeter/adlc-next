@@ -1585,12 +1585,13 @@ fn tests_reviewer_packet_lists_the_files_added_at_mutation() {
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
         let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
-        let rule = "Mutation must put the tests that kill surviving mutants in new test files.";
+        let rule = "Mutation must put the tests that kill surviving mutants in new test files, or add them to a test file that this run created at test-first without a change to its frozen lines.";
         if id == "tests" {
             assert_eq!(data["mutationTests"], json!(["tests/base_mutation.rs"]));
             assert!(instructions.contains(rule), "{instructions}");
             assert!(
-                instructions.contains("Each file in `mutationTests` was added at mutation."),
+                instructions
+                    .contains("Each file in `mutationTests` was added or extended at mutation."),
                 "{instructions}"
             );
         } else {
@@ -1598,6 +1599,37 @@ fn tests_reviewer_packet_lists_the_files_added_at_mutation() {
             assert!(!instructions.contains(rule), "{instructions}");
         }
     }
+}
+
+#[test]
+fn tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation() {
+    let mut repo = Repo::default();
+    commit(&repo, "tests/base.rs", "base test\n");
+    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    commit(&repo, "tests/planned.rs", "planned test\n");
+    commit(&repo, "src/a.rs", "built\n");
+    pass_statement(&repo, "static-checks");
+    commit(
+        &repo,
+        "tests/planned.rs",
+        "planned test\nkills a survivor\n",
+    );
+    // A test that existed at the base is not new, so the list leaves it out.
+    commit(&repo, "tests/base.rs", "base test\nedited\n");
+    pass_statement(&repo, "mutation");
+    let config = ModelsConfig::builtin();
+    assert_eq!(
+        step::advance(&context(&repo, &config)).unwrap(),
+        Action::Continue
+    );
+    let packet = std::fs::read_to_string(repo.dir.join("review-packet-tests.txt")).unwrap();
+    let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+    let data: serde_json::Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["mutationTests"], json!(["tests/planned.rs"]));
+    assert!(
+        instructions.contains("because it grew at mutation"),
+        "{instructions}"
+    );
 }
 
 #[test]

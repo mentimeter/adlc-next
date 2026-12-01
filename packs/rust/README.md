@@ -59,8 +59,10 @@ The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. 
 
 ## Write tests during mutation
 
-- Add stronger tests in **new test files** that match `testFiles`.
-- Frozen files stay frozen.
+- Add stronger tests to a test file that this run created at `test-first`, or in **new test files** that match
+  `testFiles`. Keep every line that `test-first` froze. See
+  [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Other frozen files and test files that were on the base stay unchanged.
 - You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
 - Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
