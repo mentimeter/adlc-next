@@ -2439,8 +2439,9 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   them.
 - A wrapping row moves to the Branch column when that column fits. Then it lets the branch wrap.
 - No move goes beyond the terminal edge. After a skipped move, the rest of the row advances naturally.
-- When rows wrap, the header keeps an empty state cell, so Branch lines up if the full header fits. Otherwise Branch
-  starts the header.
+- When rows wrap, the header keeps an empty state cell when the state cell, a space and the `Branch` header fit. Branch
+  then lines up with the rows. Otherwise Branch starts the header, cut at the end with the shortening mark when it does
+  not fit.
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
@@ -2469,7 +2470,11 @@ phase shows `P?`.
   The header takes at least five cells.
 
 **The Step column.** Step shows the current step's id, such as `premortem` or `second-opinion`. It is blank when the
-Phase cell is blank. The widest visible id sets the column width. The header takes at least four cells.
+Phase cell is blank.
+
+- The widest selected id sets the column width, so one long id widens the column for every row. In the live view, this
+  includes rows selected before screen clipping. The header takes at least four cells.
+- Step is the first column that narrow terminals drop. It returns only when that full width fits.
 
 **Layout.**
 

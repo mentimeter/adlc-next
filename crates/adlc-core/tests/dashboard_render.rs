@@ -2136,3 +2136,161 @@ fn in_step_uses_the_widest_row_and_stays_bounded_at_narrow_widths() {
         }
     }
 }
+
+/// Two short open runs: the first on step `build`, the second on `second-opinion`.
+fn short_runs() -> Dashboard {
+    let mut view = snapshot();
+    view.runs.truncate(2);
+    view.groups = vec![
+        Group {
+            id: "waiting",
+            count: 1,
+        },
+        Group {
+            id: "stalled-failed",
+            count: 1,
+        },
+    ];
+    for row in &mut view.runs {
+        row.repo = "repo".into();
+        row.request = "Add note".into();
+        row.branch = Some("feature/x".into());
+    }
+    view.runs[1].step.as_mut().unwrap().id = "second-opinion".into();
+    view
+}
+
+const ASCII: Style = Style {
+    emoji: false,
+    ..PLAIN
+};
+
+#[test]
+fn narrow_header_starts_with_branch_until_the_state_cell_and_branch_fit() {
+    let mut view = short_runs();
+    view.runs.truncate(1);
+    view.groups.truncate(1);
+    // The state cell, a space and `Branch` need 9 cells with emoji and 8 in ASCII.
+    for (style, cols, header, row) in [
+        (PLAIN, 5, "Bran…", "🙋 feature/x"),
+        (PLAIN, 6, "Branch", "🙋 feature/x"),
+        (PLAIN, 8, "Branch", "🙋 feature/x"),
+        (PLAIN, 9, "   Branch", "🙋 feature/x"),
+        (PLAIN, 13, "   Branch", "🙋 feature/x"),
+        (ASCII, 5, "Bran~", "? feature/x"),
+        (ASCII, 6, "Branch", "? feature/x"),
+        (ASCII, 7, "Branch", "? feature/x"),
+        (ASCII, 8, "  Branch", "? feature/x"),
+        (ASCII, 12, "  Branch", "? feature/x"),
+    ] {
+        let text = render::table(&view, cols, style);
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines[0], header, "{cols} {style:?}: {text:?}");
+        let symbol = render::state_symbol(State::Waiting, style.emoji);
+        let rows: Vec<_> = lines
+            .iter()
+            .filter(|line| line.starts_with(symbol))
+            .collect();
+        assert_eq!(rows, [&row], "{cols} {style:?}: {text:?}");
+    }
+}
+
+#[test]
+fn step_drops_first_until_the_widest_step_id_fits() {
+    let one = {
+        let mut view = short_runs();
+        view.runs.truncate(1);
+        view.groups.truncate(1);
+        view
+    };
+    let both = short_runs();
+    for (view, style, cols, expected) in [
+        (
+            &one,
+            PLAIN,
+            42,
+            "   #   Repo      Branch    Phase   In step\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo      feature/x 0% · P0 1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            PLAIN,
+            43,
+            "   #   Repo Branch    Phase   Step  In step\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo feature/x 0% · P0 build 1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            ASCII,
+            41,
+            "  #   Repo      Branch    Phase   In step\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo      feature/x 0% | P0 1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        (
+            &one,
+            ASCII,
+            42,
+            "  #   Repo Branch    Phase   Step  In step\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo feature/x 0% | P0 build 1m\n\
+             Hidden: 12 done, 3 abandoned | 1 runs\n",
+        ),
+        // `second-opinion` sets the Step width for both rows, so Step needs nine more cells.
+        (
+            &both,
+            PLAIN,
+            52,
+            "   #   Repo         Branch    Requ… Phase    In step\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo         feature/x Add    0% · P0 1m\n                              note\n\n\
+             Stalled and failed (1)\n\
+             🧊 2   repo         feature/x Add   14% · P1 1m\n                              note\n\
+             Hidden: 12 done, 3 abandoned | 2 runs\n",
+        ),
+        (
+            &both,
+            PLAIN,
+            53,
+            "   #   Repo Branch    Phase    Step           In step\n\n\
+             Waiting for you (1)\n\
+             🙋 1   repo feature/x  0% · P0 build          1m\n\n\
+             Stalled and failed (1)\n\
+             🧊 2   repo feature/x 14% · P1 second-opinion 1m\n\
+             Hidden: 12 done, 3 abandoned | 2 runs\n",
+        ),
+        (
+            &both,
+            ASCII,
+            51,
+            "  #   Repo         Branch    Requ~ Phase    In step\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo         feature/x Add    0% | P0 1m\n                             note\n\n\
+             Stalled and failed (1)\n\
+             ~ 2   repo         feature/x Add   14% | P1 1m\n                             note\n\
+             Hidden: 12 done, 3 abandoned | 2 runs\n",
+        ),
+        (
+            &both,
+            ASCII,
+            52,
+            "  #   Repo Branch    Phase    Step           In step\n\n\
+             Waiting for you (1)\n\
+             ? 1   repo feature/x  0% | P0 build          1m\n\n\
+             Stalled and failed (1)\n\
+             ~ 2   repo feature/x 14% | P1 second-opinion 1m\n\
+             Hidden: 12 done, 3 abandoned | 2 runs\n",
+        ),
+    ] {
+        assert_eq!(
+            render::table(view, cols, style),
+            expected,
+            "{cols} {style:?}"
+        );
+    }
+}
