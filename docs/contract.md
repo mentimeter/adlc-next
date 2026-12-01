@@ -1770,7 +1770,8 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 A failing review test rerun counts as a `not-ready` try and keeps the fixer open.
 
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
-checks and mutation run again before certification. Review reopens only for code that changes again. It checks only
+checks and mutation run again before certification. Build can reuse the last quick test rerun instead of running
+`test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
 that new diff. A reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
@@ -7381,6 +7382,31 @@ review later passes, the final full build covers that fix.
 These quick checks are not statement evidence.
 
 This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
+
+#### Build reuse of the quick test rerun
+
+Build after review reuses the last quick test rerun only when all of these are true:
+
+- The rerun ran only the full `test.command`, not a scope, and it passed.
+- The command did not change the tree while it ran.
+- The final `HEAD` tree is the tree the rerun ran on.
+- `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
+
+Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
+rerun leaves nothing to reuse. Build still runs every done-when check.
+
+The `build` statement then records the same evidence as a fresh build after review. It adds one `reused-review-rerun`
+evidence entry with these fields:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `adlc.review-rerun/1` |
+| `reusedRerun` | The `step` and `round` of the reused rerun |
+| `tree` | The tree the command ran on |
+| `command` | The full `test.command` |
+| `full` | `true` |
+| `exit` | `0` |
+| `configDigest` | The SHA-256 digest of `.adlc/config.json` |
 
 #### Static checks
 

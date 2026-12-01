@@ -4085,6 +4085,7 @@ fn review_fix_reopens_full_build_and_verifies_the_final_head() {
             "{step} must not cite a scope for the full rerun"
         );
     }
+    assert_eq!(reused_rerun(&run), None, "a scoped rerun is never reused");
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -4092,6 +4093,144 @@ fn review_fix_reopens_full_build_and_verifies_the_final_head() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn reused_rerun(run: &Run) -> Option<Value> {
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    build
+        .predicate
+        .evidence
+        .iter()
+        .any(|e| e.name == "reused-review-rerun")
+        .then(|| json!(build.subject[0].digest.git_commit))
+}
+
+/// A fix outside every scope makes the review rerun use the full command.
+#[cfg(unix)]
+fn full_review_rerun() -> (Run, String) {
+    let mut run = scoped_review_open();
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
+    review_verdict(&run, "confirmed");
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
+    run.repo
+        .commit("guide.md", "# Answer\n\nThe answer is a constant.\n");
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{final_head}\n"),
+        "the review rerun runs the full command once"
+    );
+    (run, final_head)
+}
+
+#[cfg(unix)]
+#[test]
+fn build_reuses_a_full_review_rerun_on_the_final_tree() {
+    if fixture::isolated("build_reuses_a_full_review_rerun_on_the_final_tree") {
+        return;
+    }
+    let (run, final_head) = full_review_rerun();
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(
+        packet
+            .to_string()
+            .contains("reused the passing full test run"),
+        "{packet}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{final_head}\n"),
+        "build must not run the full command again"
+    );
+    assert_eq!(reused_rerun(&run), Some(json!(final_head)));
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert!(
+        build
+            .predicate
+            .evidence
+            .iter()
+            .all(|e| e.name != "test-scope")
+    );
+    let entry = build
+        .predicate
+        .evidence
+        .iter()
+        .find(|e| e.name == "reused-review-rerun")
+        .unwrap();
+    let hex = entry.digest.strip_prefix("sha256:").unwrap();
+    let reference = format!(
+        "refs/adlc/evidence/{}/{}:sha256/{hex}",
+        adlc_evidence::shard(&run.id),
+        run.id
+    );
+    let marker: Value =
+        serde_json::from_str(&git(&run.repo.0, &["cat-file", "blob", &reference])).unwrap();
+    assert_eq!(marker["reusedRerun"], json!({"step":"review","round":1}));
+    assert_eq!(marker["command"], "sh full-tests.sh");
+    assert_eq!(marker["full"], true);
+    assert_eq!(marker["exit"], 0);
+    assert_eq!(
+        marker["tree"],
+        git(
+            &run.repo.0,
+            &["rev-parse", &format!("{final_head}^{{tree}}")]
+        )
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_the_full_command_when_the_tree_moved_after_the_rerun() {
+    if fixture::isolated("build_runs_the_full_command_when_the_tree_moved_after_the_rerun") {
+        return;
+    }
+    let (run, rerun_head) = full_review_rerun();
+    let final_head = run
+        .repo
+        .commit("guide.md", "# Answer\n\nThe answer stays 42.\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{rerun_head}\n{final_head}\n"),
+    );
+    assert_eq!(reused_rerun(&run), None);
 }
 
 #[cfg(unix)]

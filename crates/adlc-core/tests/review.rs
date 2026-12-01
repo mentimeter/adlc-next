@@ -857,6 +857,58 @@ fn fixer_brief_drops_a_rerun_result_after_the_rerun_passes() {
     assert!(!dir.join("review-test-rerun.json").exists());
 }
 
+const FULL_RERUN: &str = "review-full-rerun.json";
+
+fn stale_full_rerun(repo: &Repo, run: &str) -> std::path::PathBuf {
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join(FULL_RERUN), "{\"stale\":true}").unwrap();
+    dir
+}
+
+#[test]
+fn a_passing_full_review_rerun_is_kept_for_build() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs", "guide.md"],
+    );
+    let dir = stale_full_rerun(&repo, &run);
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["full"]);
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(FULL_RERUN)).unwrap()).unwrap();
+    assert_eq!(record["command"], FULL_TESTS);
+    assert_eq!(record["full"], true);
+    assert_eq!(record["step"], "review");
+    assert_eq!(record["round"], 1);
+    assert_eq!(
+        record["tree"],
+        adlc_review::snapshot::tree(&repo.top).unwrap()
+    );
+}
+
+#[test]
+fn a_scoped_review_rerun_leaves_nothing_to_reuse() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = stale_full_rerun(&repo, &run);
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["src"]);
+    assert!(!dir.join(FULL_RERUN).exists());
+}
+
+#[test]
+fn a_failing_review_rerun_leaves_nothing_to_reuse() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = stale_full_rerun(&repo, &run);
+    assert_eq!(ask(&engine, "done")["refusal"]["code"], "not-ready");
+    assert!(!dir.join(FULL_RERUN).exists());
+}
+
 #[test]
 fn status_shows_latest_review_test_scope() {
     let (repo, engine, run) = scoped_fix(
