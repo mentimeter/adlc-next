@@ -1,6 +1,7 @@
 //! Workflow wiring for `advisory-check`. The `advisories` module owns the check.
 use crate::advisories::{self, Verdict, osv::Client};
 use crate::refusal::Refusal;
+use crate::state::{Answer, AnswerBy, Question};
 use crate::steps::{CheckCtx, Outcome, Step};
 
 /// The run-folder file with the last verdict.
@@ -12,7 +13,7 @@ pub const BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
 pub fn step() -> Step {
     Step {
         id: "advisory-check",
-        instruction: "Call done. The core asks a public advisory database about the dependency versions that the change adds. It sends only package names and versions. Do not change files in this step. If done refuses with critical or high advisories, relay the refusal to the owner unchanged and stop.",
+        instruction: "Call done. The core asks a public advisory database about the dependency versions that the change adds. It sends only package names and versions. Do not change files in this step. If done asks about a critical or high advisory, relay the question to the owner unchanged. Do not answer it yourself.",
         may_write: &[],
         why: "A dependency version that the change adds can have a known critical or high advisory.",
         check,
@@ -41,7 +42,6 @@ fn check(ctx: &CheckCtx) -> Outcome {
     }
     match run(ctx, &client()) {
         Ok(outcome) => outcome,
-        Err(refusal) if refusal.code == "advisory" => Outcome::Refused(refusal),
         Err(refusal) => Outcome::NotReady {
             message: refusal.message,
             next: refusal.next,
@@ -49,7 +49,8 @@ fn check(ctx: &CheckCtx) -> Outcome {
     }
 }
 
-/// Runs the check with `client`. A blocking advisory gives an `advisory` refusal.
+/// Runs the check with `client`. A blocking advisory that the owner did not
+/// accept gives an owner question.
 pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
     let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
     let base = crate::signals::recorded_run_base(ctx.top, ctx.state_dir, st.signal_base.as_ref())?;
@@ -80,6 +81,8 @@ pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
         let added = advisories::added_packages(ctx.top, &base, "HEAD")?;
         advisories::evaluate(added, &config, client)
     };
+    let mut verdict = verdict;
+    verdict.accept_by_owner(|advisory| owner_reason(ctx.answers, &advisory.id));
     let record = verdict.record();
     std::fs::write(ctx.state_dir.join(RECORD_FILE), format!("{record:#}\n")).map_err(|error| {
         Refusal::new(
@@ -111,12 +114,54 @@ pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
             Ok(Outcome::Pass)
         }
         Verdict::Ran { blocking, .. } if blocking.is_empty() => Ok(Outcome::Pass),
-        Verdict::Ran { blocking, .. } => Err(Refusal::new(
-            "advisory",
-            advisories::blocking_message(&blocking),
-            "Ask the owner how to go on. Either stop this run and start a new one that moves each package to a version without the advisory, or have a person accept each advisory: add {\"id\":\"<advisory id>\",\"reason\":\"<why it is safe>\"} to `advisories.accept` in .adlc/config.json in a new run.",
-        )),
+        Verdict::Ran { blocking, .. } => Ok(Outcome::Ask {
+            questions: blocking
+                .iter()
+                .map(|advisory| Question {
+                    id: format!("{QUESTION_PREFIX}{}", advisory.id),
+                    text: format!(
+                        "The change adds a dependency version with a known advisory: {}. Accept it, or stop the run? To accept, answer `accept` and put the owner's reason in reply. To avoid it, stop and start a new run that moves the package to a version without the advisory.",
+                        advisories::describe(advisory)
+                    ),
+                    options: vec!["accept".into(), "stop".into()],
+                    recommended: None,
+                    reason: None,
+                })
+                .collect(),
+        }),
     }
+}
+
+/// The prefix of the owner question for one blocking advisory.
+pub const QUESTION_PREFIX: &str = "advisory-";
+
+/// The owner's reason for accepting `id`, when the owner answered `accept` with one.
+fn owner_reason(answers: &[Answer], id: &str) -> Option<String> {
+    let question = format!("{QUESTION_PREFIX}{id}");
+    answers
+        .iter()
+        .rev()
+        .find(|answer| answer.question == question)
+        .filter(|answer| answer.by == AnswerBy::Owner && answer.text.trim() == "accept")
+        .and_then(|answer| answer.reply.as_deref())
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+        .map(String::from)
+}
+
+/// An `accept` answer needs the owner's reason in reply.
+pub(crate) fn check_answer(question: &str, text: &str, reply: Option<&str>) -> Result<(), Refusal> {
+    if question.starts_with(QUESTION_PREFIX)
+        && text.trim() == "accept"
+        && reply.is_none_or(|reply| reply.trim().is_empty() || reply.trim() == "accept")
+    {
+        return Err(Refusal::new(
+            "not-an-answer",
+            format!("Accepting {question} needs the owner's reason."),
+            "Ask the owner why the advisory is safe here. Answer `accept` with their words verbatim in reply. The question stays open.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -197,31 +242,83 @@ mod tests {
         assert_eq!(record["result"], "not-run");
     }
 
+    fn answer(text: &str, reply: Option<&str>, by: AnswerBy) -> Answer {
+        Answer {
+            question: "advisory-SYNTH-CRIT".into(),
+            text: text.into(),
+            reply: reply.map(String::from),
+            by,
+            at: 0,
+        }
+    }
+
     #[test]
-    fn a_new_critical_advisory_refuses_with_the_next_action() {
-        let (repo, run, dir) = started("advisory-step-refuse");
+    fn a_new_critical_advisory_asks_the_owner_until_they_accept_with_a_reason() {
+        let (repo, run, dir) = started("advisory-step-ask");
         let stub = crate::advisories::tests::Stub::start(vec![(
             "a@1.0.1",
             crate::advisories::tests::advisory("SYNTH-CRIT", "CRITICAL"),
         )]);
-        let ctx = CheckCtx {
-            eval: None,
-            top: &repo,
-            run: &run,
-            state_dir: &dir,
-            answers: &[],
-            on_done: true,
+        let check = |answers: &[Answer]| {
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo,
+                run: &run,
+                state_dir: &dir,
+                answers,
+                on_done: true,
+            };
+            super::run(&ctx, &stub.client()).unwrap()
         };
-        let refusal = super::run(&ctx, &stub.client()).unwrap_err();
-        assert_eq!(refusal.code, "advisory");
-        assert!(
-            refusal
-                .message
-                .contains("a@1.0.1 has critical advisory SYNTH-CRIT")
-        );
-        assert!(refusal.next.contains("advisories.accept"));
-        // A refusal writes no statement.
+        for answers in [
+            vec![],
+            // An away policy cannot accept, and an accept needs a reason.
+            vec![answer("accept", Some("Synthetic reason"), AnswerBy::Away)],
+            vec![answer("accept", None, AnswerBy::Owner)],
+        ] {
+            let Outcome::Ask { questions } = check(&answers) else {
+                panic!("a blocking advisory must ask the owner");
+            };
+            assert_eq!(questions.len(), 1);
+            assert_eq!(questions[0].id, "advisory-SYNTH-CRIT");
+            assert_eq!(questions[0].options, ["accept", "stop"]);
+            assert!(
+                questions[0]
+                    .text
+                    .contains("a@1.0.1 has critical advisory SYNTH-CRIT"),
+                "{}",
+                questions[0].text
+            );
+        }
+        // Asking writes no statement.
         assert!(adlc_evidence::read_chain(&repo, &run).unwrap().is_empty());
+
+        let accepted = [answer(
+            "accept",
+            Some("Synthetic: the affected function is never called."),
+            AnswerBy::Owner,
+        )];
+        assert_eq!(check(&accepted), Outcome::Pass);
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join(RECORD_FILE)).unwrap()).unwrap();
+        assert_eq!(record["result"], "pass");
+        assert_eq!(record["accepted"][0]["id"], "SYNTH-CRIT");
+        assert_eq!(record["accepted"][0]["by"], "owner");
+        assert_eq!(
+            record["accepted"][0]["reason"],
+            "Synthetic: the affected function is never called."
+        );
+    }
+
+    #[test]
+    fn an_accept_answer_needs_the_owners_reason() {
+        for reply in [None, Some("  "), Some("accept")] {
+            let refusal = check_answer("advisory-SYNTH-1", "accept", reply).unwrap_err();
+            assert_eq!(refusal.code, "not-an-answer");
+        }
+        assert!(check_answer("advisory-SYNTH-1", "accept", Some("Synthetic reason")).is_ok());
+        assert!(check_answer("advisory-SYNTH-1", "stop", None).is_ok());
+        assert!(check_answer("not-run-build", "accept", None).is_ok());
     }
 
     #[test]

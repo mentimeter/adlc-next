@@ -863,7 +863,7 @@ The outcome:
 |---|---|
 | No added version, or no advisory | The step passes |
 | Only `moderate` and `low` advisories | The step passes. The advisories are advice |
-| A `critical` or `high` advisory that no one accepted | `done` refuses with `advisory`. The message names each package, version, level and advisory id |
+| A `critical` or `high` advisory that no one accepted | `done` asks the owner one question for each advisory: `accept` or `stop` |
 | The database cannot be reached, or its reply is not valid | A `not-run` statement with the reason. The step passes and the run goes on |
 | The run base turns the check off | A `not-run` statement with the reason. The step passes and the run goes on |
 
@@ -871,8 +871,17 @@ The outcome:
 - A pass writes no statement. The gate does not repeat the check, because the check needs the network.
 - The core writes the last result to `advisories.json` in the run folder: the checked versions and the blocking,
   advice and accepted advisories.
-- The `advisory` refusal tells the agent to ask the owner. The owner can start a new run that moves the package to a
-  version without the advisory, or that accepts the advisory in `advisories.accept` (§12).
+
+The owner question for one advisory:
+
+- Its id is `advisory-<advisory id>`. Its text names the package, version, level, advisory id and summary.
+- `accept` needs the owner's reason in `reply`. Without one, the answer refuses with `not-an-answer` and the question
+  stays open.
+- Only an owner answer accepts. An away answer (§12) does not, and the question is asked again at the next `done`.
+- `stop` stops the run. The owner can then start a new run that moves the package to a version without the advisory.
+- The decision record holds the answer, with the reason in `reply`. `advisories.json` lists the advisory as accepted,
+  with its reason and `by: owner`.
+- `advisories.accept` (§12) is the list that a person approved before the run. Those advisories are not asked about.
 
 #### `wide-change`
 
@@ -9292,8 +9301,8 @@ optional.
   apply to that run.
 - `accept` lists the advisories that a person accepted. Each entry holds exactly `id` and `reason`. Each is one line of
   at most 300 characters.
-- An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory does not refuse.
-  `advisories.json` lists it with its reason.
+- An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory is not asked
+  about. `advisories.json` lists it with its reason and `by: config`.
 - The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
   `trust-root-change`, so a person approves a new entry in the plan.
 - Unknown keys and invalid entries refuse `config` with the key and its fix.

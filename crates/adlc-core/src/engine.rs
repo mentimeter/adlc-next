@@ -3254,6 +3254,7 @@ impl Engine {
             ));
         };
         let chosen = Self::check_answer_options(&st.questions[index], text)?;
+        crate::advisory_step::check_answer(id, &chosen.text, owner_words)?;
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
         self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
     }
@@ -3359,6 +3360,7 @@ impl Engine {
             None
         };
         if (id.starts_with("not-run-")
+            || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
             || id == crate::named_issue::QUESTION)
             && choice == "stop"

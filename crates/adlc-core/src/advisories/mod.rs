@@ -20,6 +20,8 @@ pub const CONFIG_KEY: &str = "advisories";
 pub struct Accepted {
     pub id: String,
     pub reason: String,
+    /// The owner accepted it during the run, not in the config.
+    pub by_owner: bool,
 }
 
 /// The `advisories` settings of one config file.
@@ -86,7 +88,11 @@ pub fn parse_config(bytes: Option<&[u8]>) -> Result<Config, Refusal> {
                             "An `advisories.accept` entry holds only `id` and `reason`.",
                         ));
                     }
-                    config.accept.push(Accepted { id, reason });
+                    config.accept.push(Accepted {
+                        id,
+                        reason,
+                        by_owner: false,
+                    });
                 }
             }
             other => {
@@ -159,6 +165,7 @@ impl Verdict {
                 "accepted": accepted.iter().map(|(a, why)| {
                     let mut entry = advisory(a);
                     entry["reason"] = json!(why.reason);
+                    entry["by"] = json!(if why.by_owner { "owner" } else { "config" });
                     entry
                 }).collect::<Vec<_>>(),
             }),
@@ -282,30 +289,52 @@ pub fn evaluate(packages: Vec<Package>, config: &Config, client: &Client) -> Ver
     }
 }
 
-/// The refusal message for blocking advisories, one line per advisory.
-pub fn blocking_message(blocking: &[Advisory]) -> String {
-    let lines: Vec<String> = blocking
-        .iter()
-        .map(|a| {
-            format!(
-                "{} {}@{} has {} advisory {} ({}){}",
-                a.package.ecosystem.osv(),
-                a.package.name,
-                a.package.version,
-                a.level.as_str(),
-                a.id,
-                a.basis,
-                if a.summary.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {}", a.summary)
+impl Verdict {
+    /// Moves each blocking advisory that `accept` returns a reason for into the
+    /// accepted list.
+    pub fn accept_by_owner(&mut self, accept: impl Fn(&Advisory) -> Option<String>) {
+        let Verdict::Ran {
+            blocking, accepted, ..
+        } = self
+        else {
+            return;
+        };
+        let mut still = vec![];
+        for advisory in std::mem::take(blocking) {
+            match accept(&advisory) {
+                Some(reason) => {
+                    let id = advisory.id.clone();
+                    accepted.push((
+                        advisory,
+                        Accepted {
+                            id,
+                            reason,
+                            by_owner: true,
+                        },
+                    ));
                 }
-            )
-        })
-        .collect();
+                None => still.push(advisory),
+            }
+        }
+        *blocking = still;
+    }
+}
+
+/// The text of one advisory, for an owner question., one line per advisory.
+pub fn describe(a: &Advisory) -> String {
     format!(
-        "The change adds dependency versions with critical or high advisories. {}.",
-        lines.join("; ")
+        "{} {}@{} has {} advisory {} ({}){}",
+        a.package.ecosystem.osv(),
+        a.package.name,
+        a.package.version,
+        a.level.as_str(),
+        a.id,
+        a.basis,
+        if a.summary.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", a.summary)
+        }
     )
 }
 

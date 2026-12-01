@@ -168,7 +168,7 @@ fn a_new_vulnerable_version_refuses_and_an_old_one_does_not() {
     assert_eq!(blocking.len(), 1);
     assert_eq!(blocking[0].id, "SYNTH-NEW");
     assert!(advice.is_empty());
-    assert!(blocking_message(blocking).contains("moved@1.0.1 has high advisory SYNTH-NEW"));
+    assert!(describe(&blocking[0]).contains("moved@1.0.1 has high advisory SYNTH-NEW"));
     assert_eq!(verdict.record()["result"], "refused");
     // Only the added name and version left the machine; no file text, no repository name.
     let requests = stub.requests();
