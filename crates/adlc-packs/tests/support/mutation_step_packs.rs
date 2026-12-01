@@ -1345,3 +1345,168 @@ fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
             .exists()
     );
 }
+
+// The worker tests start this test binary as the lint worker. The harness runs only
+// `lint_worker_entry`, which acts as the worker when the variable is set.
+const LINT_WORKER_ENV: &str = "ADLC_TEST_LINT_WORKER";
+
+#[test]
+fn lint_worker_entry() {
+    if std::env::var_os(LINT_WORKER_ENV).is_some() {
+        // The harness has printed the test name without a line end.
+        use std::io::Write;
+        std::io::stdout().write_all(b"\n").unwrap();
+        std::process::exit(crate::mutation::lint_worker::lint_worker_main());
+    }
+}
+
+fn test_worker() -> std::io::Result<std::process::Command> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args([
+            "--exact",
+            "mutation_step_tests::lint_worker_entry",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(LINT_WORKER_ENV, "1");
+    Ok(command)
+}
+
+/// Run a check with the lint in a worker child, optionally held forever at one point.
+fn worker_check(scenario: &Scenario, budget: Duration, hold: Option<(&str, &str)>) -> Verdict {
+    use crate::mutation::lint_worker;
+    lint_worker::set_test_worker(Some(test_worker));
+    lint_worker::set_test_hold(hold);
+    let verdict = rust_lint_check(scenario, budget);
+    lint_worker::set_test_hold(None);
+    lint_worker::set_test_worker(None);
+    verdict
+}
+
+fn assert_worker_gone() {
+    let pid =
+        crate::mutation::lint_worker::last_worker_pid().expect("the worker signalled its start");
+    #[cfg(unix)]
+    assert!(
+        !std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success(),
+        "worker {pid} still runs"
+    );
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
+#[test]
+fn mutation_lint_worker_passes_and_records_clean_files() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean test\n");
+    new_test(&scenario, "second.rs", "// another clean test\n");
+    assert_eq!(
+        worker_check(&scenario, crate::steps::STEP_BUDGET, None),
+        Verdict::Pass
+    );
+    assert_worker_gone();
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert_eq!(cache["files"].as_object().unwrap().len(), 2);
+    let frozen = freeze::frozen_paths(&scenario.state).unwrap();
+    assert!(frozen.contains(&"tests/first.rs".to_string()));
+    assert!(frozen.contains(&"tests/second.rs".to_string()));
+}
+
+#[test]
+fn mutation_lint_worker_reports_findings_without_freezing() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", &run_data_reference());
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let verdict = worker_check(&scenario, crate::steps::STEP_BUDGET, None);
+    let Verdict::NotReady { message, .. } = verdict else {
+        panic!("a worker finding must refuse: {verdict:?}")
+    };
+    assert!(message.contains("run-data-reference"), "{message}");
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert!(!scenario.state.join("mutation/lint-clean.json").exists());
+}
+
+/// A worker that never returns from `point` is killed before the step deadline. Nothing is
+/// recorded clean or frozen, and the next call lints the file again.
+fn stuck_worker_is_killed(point: &str) {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "stuck.rs", "// clean test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    let budget = Duration::from_secs(6);
+    let hard_deadline = Instant::now() + budget;
+    let verdict = worker_check(&scenario, budget, Some((point, "tests/stuck.rs")));
+    assert!(
+        Instant::now() < hard_deadline,
+        "the reply came after the deadline"
+    );
+    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
+    assert_worker_gone();
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert!(!scenario.state.join("mutation/lint-clean.json").exists());
+    assert_eq!(
+        worker_check(&scenario, crate::steps::STEP_BUDGET, None),
+        Verdict::Pass
+    );
+}
+
+#[test]
+fn mutation_lint_worker_stuck_in_preparation_is_killed_at_the_deadline() {
+    stuck_worker_is_killed("prepare");
+}
+
+#[test]
+fn mutation_lint_worker_stuck_in_a_rule_is_killed_at_the_deadline() {
+    stuck_worker_is_killed("lint");
+}
+
+#[test]
+fn mutation_lint_worker_stuck_in_a_read_is_killed_at_the_deadline() {
+    stuck_worker_is_killed("read");
+}
+
+#[test]
+fn mutation_lint_worker_kill_keeps_earlier_clean_records() {
+    let scenario = Scenario::new(false);
+    new_test(&scenario, "first.rs", "// clean test\n");
+    new_test(&scenario, "second.rs", "// another clean test\n");
+    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
+    // After the first clean record, the kill comes when the 60 s handoff reserve starts.
+    let budget = Duration::from_secs(80);
+    let reserve_start = Instant::now() + budget - Duration::from_secs(60);
+    let verdict = worker_check(&scenario, budget, Some(("lint", "tests/second.rs")));
+    assert!(
+        Instant::now() < reserve_start + Duration::from_secs(2),
+        "the reply came after the handoff reserve started"
+    );
+    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
+    assert_worker_gone();
+    let cache: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
+            .unwrap();
+    assert!(cache["files"]["tests/first.rs"].is_string());
+    assert!(cache["files"]["tests/second.rs"].is_null());
+    assert_eq!(
+        fs::read(scenario.state.join("frozen.json")).unwrap(),
+        frozen
+    );
+    assert_eq!(
+        worker_check(&scenario, crate::steps::STEP_BUDGET, None),
+        Verdict::Pass
+    );
+    let frozen = freeze::frozen_paths(&scenario.state).unwrap();
+    assert!(frozen.contains(&"tests/second.rs".to_string()));
+}

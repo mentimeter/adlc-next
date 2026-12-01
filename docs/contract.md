@@ -1430,13 +1430,28 @@ Lint refuses a test over 4 MiB, and asks the builder to split or shrink it. Lint
 read, even when no text rule applies. Each read is limited to 4 MiB and checks the size again, in case the file grows.
 The earlier integrity snapshot may already have read the file.
 
-The 2 s lint margin and the 60 s handoff reserve are not proven bounds. These operations can run past the deadline:
+##### The lint worker
 
-- a linter preparation, which may compile multiple grammars,
-- each compile,
-- a lint file read up to the cap,
-- a text rule over input up to the cap,
-- the progress-file write.
+The `adlc-next` binary runs this lint in a child process, the lint worker. The worker is the same binary, started with
+the hidden verb `lint-worker`.
+
+- The core selects the files and sends them to the worker. The worker prepares the linters, reads the files and runs the
+  rules.
+- The worker reports each clean file. Only the core writes the clean records, so a killed worker leaves no partial
+  record.
+- The core kills the worker's process group 2 s before the deadline. After the call records a clean file, the core kills
+  it when the 60 s handoff reserve starts.
+- A killed worker is a deadline cut. It freezes nothing and returns the results above.
+- A worker that stops without a result, or that reports a different version, refuses the call. Nothing is frozen.
+
+So grammar compiles, lint file reads and text rules are bounded by the kill. These operations stay unbounded:
+
+- the core's own work before the worker starts: config and document selection and the clean-record read,
+- each clean-record write, which is small and atomic,
+- the kill and the reap of the worker.
+
+A library caller that does not register the worker runs the same lint in process. That lint has the margin and the
+reserve, but no hard bound.
 
 Older mutation work also has unbounded operations. This includes integrity snapshots, `frozen.verify`, and the
 snapshot, freeze and summary after the mutator loop.
@@ -1455,6 +1470,12 @@ The conformance checks are in [`mutation_step_packs.rs`](../crates/adlc-packs/te
 - `mutation_lint_cut_without_progress_after_full_budget_is_counted`
 - `mutation_lint_rejects_growth_before_post_lint_read`
 - `mutation_lint_rejects_oversized_before_lint_read`
+- `mutation_lint_worker_passes_and_records_clean_files`
+- `mutation_lint_worker_reports_findings_without_freezing`
+- `mutation_lint_worker_stuck_in_preparation_is_killed_at_the_deadline`
+- `mutation_lint_worker_stuck_in_a_rule_is_killed_at_the_deadline`
+- `mutation_lint_worker_stuck_in_a_read_is_killed_at_the_deadline`
+- `mutation_lint_worker_kill_keeps_earlier_clean_records`
 
 #### Mutation: static checks on changed files
 
@@ -1488,8 +1509,8 @@ The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 
 #### Mutation: deadline
 
-The mutation step's intended hard deadline is the start of the check plus the 1500 s step budget. The unbounded
-operations above can still pass it.
+The mutation step's intended hard deadline is the start of the check plus the 1500 s step budget. The new-test lint
+is bounded by the worker kill. The other unbounded operations above can still pass the deadline.
 
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
 - Every mutant, the first included, receives `min(full per-mutant limit, time left)`.
