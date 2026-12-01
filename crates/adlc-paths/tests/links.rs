@@ -188,7 +188,6 @@ fn another_links_place_or_target_cannot_go_through_a_new_link() {
 #[cfg(unix)]
 #[test]
 fn existing_link_into_new_link_is_denied() {
-    
     use std::{fs, os::unix::fs::symlink};
     let scratch = adlc_conformance::target_scratch!("links");
     let root = scratch.path.join("repo");
@@ -241,7 +240,6 @@ fn two_operand_links_check_the_possible_directory_destination() {
 #[cfg(unix)]
 #[test]
 fn disk_alias_of_a_new_links_parent_is_checked() {
-    
     use std::{fs, os::unix::fs::symlink};
     let scratch = adlc_conformance::target_scratch!("link-parent");
     let root = scratch.path.join("repo");
