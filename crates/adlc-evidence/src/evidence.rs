@@ -816,6 +816,14 @@ pub fn push(repo: &Path, remote: &str, ticket: &str) -> Result<(), Error> {
     )
 }
 
+/// Pushes one terminal grant ref to origin.
+pub(crate) fn push_grant(
+    publisher: &crate::program::Publisher,
+    reference: &str,
+) -> Result<(), Error> {
+    push_specs(publisher, "origin", &[format!("{reference}:{reference}")])
+}
+
 fn push_specs(
     publisher: &crate::program::Publisher,
     remote: &str,

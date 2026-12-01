@@ -234,7 +234,7 @@ pub(crate) fn check(
         &report_name,
         &mut violations,
     );
-    let scope = grant.as_ref().map(|(_, grant)| grant.scope.as_slice());
+    let scope = grant.as_ref().map(|(_, grant)| grant);
     let allow_policy = !eval
         && policy
             .human_gates
@@ -699,23 +699,64 @@ fn run_grant(
         return None;
     };
     let repository = host.repository();
-    let checked = adlc_signals::grants::check(
-        top,
-        table,
-        record.grant.as_bytes(),
-        record.signature.as_bytes(),
-        &Binding {
-            repository: repository.as_deref(),
-            request: ticket["request"]["text"].as_str().unwrap_or_default(),
-            at: &closing.predicate.time,
-        },
-    );
+    let binding = Binding {
+        repository: repository.as_deref(),
+        request: ticket["request"]["text"].as_str().unwrap_or_default(),
+        at: &closing.predicate.time,
+    };
+    let checked = match &record.commit {
+        // A terminal grant: a person's signed commit, checked like a person's approval.
+        Some(raw) => terminal_grant(top, policy, host, raw, &record.grant).and_then(|()| {
+            let grant = adlc_signals::grants::Grant::parse(record.grant.as_bytes())?;
+            grant.binds(&binding).map_err(|(_, reason)| reason)?;
+            Ok(grant)
+        }),
+        None => adlc_signals::grants::check(
+            top,
+            table,
+            record.grant.as_bytes(),
+            record.signature.as_bytes(),
+            &binding,
+        ),
+    };
     match checked {
         Ok(grant) => Some((record.id, grant)),
         Err(reason) => {
             violations.push(fail(&reason));
             None
         }
+    }
+}
+
+/// Checks a terminal grant's commit: it holds the grant file, carries `Adlc-Actor:
+/// person`, and the host verifies its signature by an allowed person, as for a person's
+/// plan approval (contract §9.3). An unsigned repository checks no signature.
+fn terminal_grant(
+    top: &Path,
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    raw: &str,
+    grant: &str,
+) -> Result<(), String> {
+    let commit = adlc_evidence::grant_commit(top, raw.as_bytes(), grant.as_bytes())
+        .map_err(|error| format!("{} {}", error.message, error.next))?;
+    match (&policy.signing.signer, &policy.signing.domain) {
+        (Signer::Git, Some(domain)) => {
+            let verification = host
+                .verify(&commit)
+                .map_err(|error| format!("{} {}", error.message, error.next))?;
+            match adlc_evidence::judge(&verification, domain, "grant", "person") {
+                adlc_evidence::Outcome::Certified => Ok(()),
+                _ => Err(format!(
+                    "the host does not verify commit {} as signed by an allowed person.",
+                    crate::report::name(&commit)
+                )),
+            }
+        }
+        (Signer::Git, None) => {
+            Err("the trusted base sets no signing.emailDomain, so no signer is allowed.".into())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -787,7 +828,7 @@ fn human_gate_record(
     {
         violations.push("The human gate policy approved the plan, but the gate-record does not list the approval; a person must approve the plan in a new run.".into());
     }
-    let scope = grant.map(|(_, grant)| grant.scope.as_slice());
+    let scope = grant.map(|(_, grant)| grant);
     for decision in &record.decisions {
         let settles = policy
             .human_gates

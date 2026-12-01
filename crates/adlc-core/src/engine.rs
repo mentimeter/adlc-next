@@ -332,6 +332,49 @@ impl Engine {
         self.repo_list = path;
         self
     }
+    /// Binds the run's grant at `start` (contract §12, "Run grants"): `--grant`, else the
+    /// launch grant, else this clone's standing grant. A standing grant that does not
+    /// apply gives a notice; any other grant that does not apply refuses the start.
+    fn bind_grant(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        obj: &Map<String, Value>,
+    ) -> Result<Option<String>, Refusal> {
+        match (obj.get("grant"), &self.grant) {
+            (Some(_), Some(_)) => Err(bad_request(
+                "`start --grant` and ADLC_NEXT_GRANT both name a grant.",
+                "Use one grant: unset ADLC_NEXT_GRANT, or start without --grant.",
+            )),
+            (Some(Value::String(id)), None) => {
+                let reference = adlc_evidence::grant_ref(id).map_err(|_| {
+                    bad_request(
+                        "`--grant` must name a grant id, such as grant-0123456789ab.",
+                        "Copy the id that adlc-next grant printed, then start again.",
+                    )
+                })?;
+                crate::grant::bind_terminal(repo, st, &reference, "terminal")?;
+                Ok(None)
+            }
+            (Some(_), None) => Err(bad_request(
+                "`grant` must be a grant id.",
+                "Pass the id that adlc-next grant printed, or omit it.",
+            )),
+            (None, Some(launch)) => crate::grant::bind(repo, st, launch).map(|_| None),
+            (None, None) => {
+                let standing = adlc_evidence::STANDING_GRANT_REF;
+                match adlc_evidence::read_grant(&repo.top, standing) {
+                    Ok(Some(_)) => Ok(crate::grant::bind_terminal(repo, st, standing, "standing")
+                        .err()
+                        .map(|refusal| {
+                            format!("The standing grant was not used: {}", refusal.message)
+                        })),
+                    _ => Ok(None),
+                }
+            }
+        }
+    }
+
     /// The launch grant that the process read at start (contract §12, "Run grants").
     pub fn with_grant(mut self, grant: Option<crate::grant::LaunchGrant>) -> Self {
         self.grant = grant;
@@ -2006,9 +2049,10 @@ impl Engine {
             check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
             check_start_git_deadline(phased)?;
-            // A launch grant binds only to a real run; eval mode settles by its own config.
-            if let Some(grant) = self.grant.as_ref().filter(|_| !st.eval) {
-                crate::grant::bind(repo, &st, grant)?;
+            // A grant binds only to a real run; eval mode settles by its own config.
+            let mut grant_notice = None;
+            if !st.eval {
+                grant_notice = self.bind_grant(repo, &st, obj)?;
             }
             if let Some(mode) = &self.eval {
                 if phased {
@@ -2029,7 +2073,10 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            for notice in [base_notice, issue_notice].into_iter().flatten() {
+            for notice in [base_notice, issue_notice, grant_notice]
+                .into_iter()
+                .flatten()
+            {
                 let combined = reply["notice"]
                     .as_str()
                     .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));

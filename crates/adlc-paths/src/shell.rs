@@ -205,6 +205,7 @@ pub fn mentions_setting(command: &str, key: &str) -> bool {
 pub(crate) enum SigningDenial {
     Eval,
     Grant,
+    GrantVerb,
     Command,
     Stop,
     BranchUpdate,
@@ -1524,6 +1525,7 @@ fn time_prefix_len(words: &[Word]) -> usize {
 #[derive(Default)]
 struct SigningRead {
     stop: bool,
+    grant: bool,
     branch_update: bool,
     completion: bool,
     variable_verb: bool,
@@ -1860,6 +1862,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         })
                 {
                     state.stop = true;
+                    return true;
+                }
+                // Only a person grants a run, in a terminal (contract §12, "Run grants").
+                if verb.first().is_some_and(|word| word.text == "grant") {
+                    state.grant = true;
                     return true;
                 }
                 // Shell completion calls the hidden verb on Tab; it is not an agent verb.
@@ -2362,6 +2369,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::VariableVerb
         } else if state.stop {
             SigningDenial::Stop
+        } else if state.grant {
+            SigningDenial::GrantVerb
         } else if state.branch_update {
             SigningDenial::BranchUpdate
         } else if state.completion {

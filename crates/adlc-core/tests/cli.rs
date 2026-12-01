@@ -303,6 +303,35 @@ fn status_why_and_stop_keep_json_for_pipes_and_explicit_flag() {
     assert_eq!(refusal["refusal"]["code"], "person-stop-required");
 }
 
+#[test]
+fn grant_needs_a_terminal_and_start_refuses_a_missing_grant() {
+    let repo = scratch_repo("cli-grant");
+    let (code, reply) = run(&repo, &["grant", "--scope", "all", "--expires", "8h"]);
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "person-grant-required");
+    let refs = std::process::Command::new("git")
+        .args(["for-each-ref", "refs/adlc/grants"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(refs.stdout.is_empty());
+    let (code, _) = run(&repo, &["grant", "--expires", "8h"]);
+    assert_eq!(code, 2);
+    let (code, reply) = run(
+        &repo,
+        &[
+            "start",
+            "--grant",
+            "grant-0123456789ab",
+            "Keep",
+            "line",
+            "breaks",
+        ],
+    );
+    assert_eq!(code, 1, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "grant", "{reply}");
+}
+
 #[cfg(unix)]
 fn terminal_output(mut command: std::process::Command) -> std::process::Output {
     use std::process::Stdio;

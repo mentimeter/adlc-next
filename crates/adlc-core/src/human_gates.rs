@@ -50,8 +50,8 @@ impl Policy {
         })
     }
 
-    fn scope(&self) -> Option<&[String]> {
-        self.grant.as_ref().map(|held| held.grant.scope.as_slice())
+    fn scope(&self) -> Option<&adlc_signals::grants::Grant> {
+        self.grant.as_ref().map(|held| &held.grant)
     }
 
     /// Who settles `gate` in this run without a person, if anyone.
@@ -249,7 +249,20 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
 
 /// The notice of a reply after the policy settled a question.
 pub(crate) fn notice(repo: &Repo, st: &RunState) -> Option<String> {
-    summary(repo, st).map(|items| format!("Decided without you by the human gate policy: {items}."))
+    let decided = summary(repo, st)
+        .map(|items| format!("Decided without you by the human gate policy: {items}."));
+    let stopped = st
+        .stopped
+        .as_ref()
+        .filter(|stopped| stopped["by"] == "policy")
+        .and_then(|stopped| stopped["reason"].as_str())
+        .map(|reason| {
+            format!("The run stopped: {reason} Start a new run when a person can answer.")
+        });
+    match (decided, stopped) {
+        (Some(decided), Some(stopped)) => Some(format!("{decided} {stopped}")),
+        (decided, stopped) => decided.or(stopped),
+    }
 }
 
 struct PolicySettler<'a> {
@@ -395,30 +408,56 @@ impl Engine {
     /// Settles the open questions that the human gate policy decides. Returns whether
     /// the state changed. Real runs only.
     pub(crate) fn settle_policy(&self, repo: &Repo, st: &mut RunState) -> bool {
-        if st.eval
-            || st.status != RunStatus::Open
-            || !st
-                .questions
-                .iter()
-                .any(|q| q.id.starts_with("approval-") || gate(&q.id).is_some())
-        {
+        if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return false;
         }
         let Some(policy) = Policy::of_run(repo, st) else {
             return false;
         };
         let before = st.answers.len();
-        let mut settler = PolicySettler {
-            engine: self,
-            policy: &policy,
-        };
-        self.settle(repo, st, &mut settler);
+        if st
+            .questions
+            .iter()
+            .any(|q| q.id.starts_with("approval-") || gate(&q.id).is_some())
+        {
+            let mut settler = PolicySettler {
+                engine: self,
+                policy: &policy,
+            };
+            self.settle(repo, st, &mut settler);
+        }
         let changed = st.answers.len() != before;
         if changed && st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = state::WaitingFor::Agent;
         }
+        // `onPersonNeeded: stop`: a run that needs a person stops instead of waiting.
+        if policy.table.on_person_needed == adlc_signals::gates::OnPersonNeeded::Stop
+            && st.status == RunStatus::Open
+            && let Some(q) = st.questions.first().cloned()
+        {
+            stop_for_person(repo, st, &q);
+            return true;
+        }
         changed
     }
+}
+
+/// Stops the run because `q` needs a person and the base policy says `onPersonNeeded:
+/// stop` (contract §12).
+fn stop_for_person(repo: &Repo, st: &mut RunState, q: &Question) {
+    st.status = RunStatus::Stopped;
+    st.waiting_for = state::WaitingFor::Agent;
+    st.stopped = Some(json!({
+        "by": "policy",
+        "moment": "person-needed",
+        "question": q.id,
+        "reason": format!("Question {} needs a person, and humanGates.onPersonNeeded is stop.", q.id),
+    }));
+    st.questions.clear();
+    let _ = state::append_log(
+        &state::run_dir(&repo.common_dir, &st.run),
+        &json!({"ts":crate::engine::now_millis(),"event":"policy-stop","question":q.id,"stopped":st.stopped}),
+    );
 }
 
 /// The reply to a request after the policy settled a question: step replies and
@@ -777,6 +816,135 @@ mod tests {
         assert!(status.get("grant").is_none(), "{status}");
         let policy = Policy::of_run(&repo, &st).unwrap();
         assert_eq!(policy.settles("planApproval.sensitive-code"), None);
+    }
+
+    /// Writes a terminal grant in the unsigned repository of `top` before origin exists,
+    /// so nothing is pushed. Returns its id.
+    fn terminal_grant(top: &std::path::Path, body: &Value, standing: bool) -> String {
+        let bytes = body.to_string().into_bytes();
+        let id = adlc_signals::grants::id(&bytes);
+        adlc_evidence::write_grant(top, &id, &bytes, &adlc_evidence::Signer::Unsigned, standing)
+            .unwrap();
+        id
+    }
+
+    #[test]
+    fn a_terminal_grant_binds_with_start_grant_and_opens_its_gates() {
+        let (top, repo, st) = run(
+            "grant-terminal",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
+        );
+        let id = terminal_grant(&top, &grant_body(&["planApproval.sensitive-code"]), false);
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let reference = adlc_evidence::grant_ref(&id).unwrap();
+        assert_eq!(
+            crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap(),
+            id
+        );
+        let record = crate::grant::record(&repo, &st).unwrap();
+        assert!(record.commit.is_some());
+        assert!(record.signature.is_empty());
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(
+            policy.settles("planApproval.sensitive-code"),
+            Some(Settles::Grant)
+        );
+        assert_eq!(policy.settles("planApproval.existing-work"), None);
+        // A changed grant file no longer matches its commit, so it opens nothing.
+        let mut tampered = record.clone();
+        tampered.grant = grant_body(&["planApproval.existing-work"]).to_string();
+        tampered.id = adlc_signals::grants::id(tampered.grant.as_bytes());
+        std::fs::write(
+            state::run_dir(&repo.common_dir, &st.run).join("grant.json"),
+            serde_json::to_vec(&tampered).unwrap(),
+        )
+        .unwrap();
+        assert!(crate::grant::held(&repo, &st).is_none());
+    }
+
+    #[test]
+    fn a_missing_terminal_grant_refuses_the_start() {
+        let (top, repo, st) = run(
+            "grant-missing",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
+        );
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let reference = adlc_evidence::grant_ref("grant-0123456789ab").unwrap();
+        let refusal = crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap_err();
+        assert_eq!(refusal.code, "grant");
+        assert!(
+            refusal.message.contains("does not exist"),
+            "{}",
+            refusal.message
+        );
+    }
+
+    #[test]
+    fn a_personal_level_loosens_gates_only_through_a_standing_grant() {
+        let (top, repo, st) = run(
+            "grant-standing",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"strict"}}),
+        );
+        let scope = ["questions", "planApproval.sensitive-code"];
+        // A one-off grant without a personal level opens nothing at level strict.
+        let plain = terminal_grant(&top, &grant_body(&scope), false);
+        let mut standing = grant_body(&scope);
+        standing["personalLevel"] = json!("standard");
+        terminal_grant(&top, &standing, true);
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let reference = adlc_evidence::grant_ref(&plain).unwrap();
+        crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap();
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(policy.settles(QUESTIONS), None);
+        // The standing grant carries the personal level: it raises the low-risk gate to
+        // grant and opens it. The risky gate stays with a person at level standard.
+        crate::grant::bind_terminal(&repo, &st, adlc_evidence::STANDING_GRANT_REF, "standing")
+            .unwrap();
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(policy.settles(QUESTIONS), Some(Settles::Grant));
+        assert_eq!(policy.settles("planApproval.sensitive-code"), None);
+    }
+
+    #[test]
+    fn on_person_needed_stop_ends_a_run_that_needs_a_person() {
+        for (value, stops) in [("stop", true), ("wait", false)] {
+            let (_top, repo, mut st) = run(
+                &format!("person-needed-{value}"),
+                json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"strict","onPersonNeeded":value}}),
+            );
+            st.questions = vec![Question {
+                id: "D1".into(),
+                text: "Which format?".into(),
+                options: vec!["CSV".into(), "JSON".into()],
+                recommended: Some("CSV".into()),
+                reason: None,
+            }];
+            st.waiting_for = state::WaitingFor::Owner;
+            let engine = Engine::new(repo.top.clone(), crate::steps::stubs());
+            assert_eq!(engine.settle_policy(&repo, &mut st), stops, "{value}");
+            if stops {
+                assert_eq!(st.status, RunStatus::Stopped);
+                assert!(st.questions.is_empty());
+                assert_eq!(st.stopped.as_ref().unwrap()["by"], "policy");
+                assert!(
+                    notice(&repo, &st)
+                        .unwrap()
+                        .contains("onPersonNeeded is stop")
+                );
+            } else {
+                assert_eq!(st.status, RunStatus::Open);
+                assert_eq!(st.questions.len(), 1);
+            }
+        }
     }
 
     #[test]

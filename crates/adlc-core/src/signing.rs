@@ -118,7 +118,7 @@ pub fn chain_report_entries(
                             allow_policy = table.allows_approval_with(
                                 &adlc_signals::gates::approval_gates(&signals),
                                 &changed,
-                                grant.as_ref().map(|held| held.grant.scope.as_slice()),
+                                grant.as_ref().map(|held| &held.grant),
                             );
                         }
                     }

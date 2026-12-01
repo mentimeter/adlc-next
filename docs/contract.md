@@ -3459,6 +3459,21 @@ Paths follow these rules:
 - The stored repository list stays strict. Registration skips a shared git folder that Unicode cannot represent.
 - On Windows, canonical drive and UNC paths lose the verbatim `\\?\` prefix before storage or git calls.
 
+#### Grant a run: `adlc-next grant`
+
+`adlc-next grant --scope GATES|all --expires DURATION [--standing]` signs a terminal grant (§12, "Run grants").
+
+- It needs a terminal: standard input and output must both be terminals. Without one, it refuses
+  `person-grant-required`, and nothing is written. The guard also refuses an agent command that runs it (§8).
+- `--scope` takes human gate names separated by commas, or `all` for every human gate except `policyChange`.
+- `--expires` takes hours or days, such as `8h` or `7d`. It is at most `30d`.
+- origin must name one GitHub repository. The grant is for that repository.
+- The person's git signer signs the grant, as for a plan approval (§9.3), unless `signing.mode` is `unsigned`.
+- The reply is JSON: the grant's id, commit, repository, scope and expiry, and the next step.
+- A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
+- A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
+  `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
+
 #### Stop a run: `adlc-next stop`
 
 The owner stops a run with `adlc-next stop`. It selects the run of this branch. `--run ID` selects a run from any
@@ -3515,6 +3530,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | Verb | Meaning |
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
+| `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
@@ -6614,6 +6630,10 @@ The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants")
 same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
 `tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
 
+The guard also refuses an agent command that runs `adlc-next grant`. The denial says "Granting a run is reserved for
+the person." The terminal check of the verb (§7.1) holds even when the guard does not read a command. `start --grant`
+stays allowed: the agent may start a run with a grant that the person already signed.
+
 #### Stopping a run and the dashboard
 
 Agent tool calls cannot run `adlc-next stop`. This holds through the shell and environment wrappers of "The signing
@@ -7970,8 +7990,9 @@ section (§12), or when the human gate policy decided for the run. Its JSON has 
   omitted when the grant did not.
 
 A run that holds a grant (§12, "Run grants") also gets one `run-grant` evidence entry on its closing statement. Its
-JSON is `{schema: "adlc.run-grant/1", id, grant, signature}`: the grant's id, and the grant file and its signature as
-text.
+JSON is `{schema: "adlc.run-grant/1", id, grant, signature, commit}`: the grant's id, the grant file, the SSH signature
+of a launch grant, and the raw commit of a terminal grant, as text. A terminal grant has an empty `signature`. A launch
+grant has no `commit`.
 
 A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
 A record without a grant decision keeps the bytes that it had before grants existed.
@@ -8701,8 +8722,11 @@ The gate checks the `run-grant` of the closing statement (§9.2) against the tru
 all of these hold:
 
 - Its id is the id of its grant file, and the grant file is valid (§12, "Run grants").
-- Its signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+- A launch grant's signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
   `adlc-next-grant`.
+- A terminal grant's commit holds the grant file as its only file, has no parent and carries exactly one
+  `Adlc-Actor: person`. The host verifies the commit's signature, and its committer email is in the allowed domain, as
+  for a person's approval (§9.3). In unsigned mode, the gate checks no signature.
 - Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
 - Its `request`, when present, is the digest of the ticket's request text.
 - It expires after the time of the closing statement.
@@ -8710,7 +8734,8 @@ all of these hold:
 A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
 not hold, or a grant that does not name its gate, is also a violation. The base's `max`, the organisation's `max` and
-the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`.
+the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`. A standing
+grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 
@@ -9781,6 +9806,7 @@ settles the others.
 | `paths` | At most 50 objects, each with only `paths` (a nonempty list of globs) and `gate` (a value) | None |
 | `floorPaths` | A list of repository-relative globs | None |
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters | None |
+| `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 
 Values, from the most to the least supervised:
 
@@ -9885,6 +9911,28 @@ A **launch grant** is a grant that the process that starts the core names:
   closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
 
+A **terminal grant** is a grant that a person signs with `adlc-next grant` in a terminal (§7.1):
+
+- It is a commit whose tree holds the grant file as `grant.json`. The person's git signer signs it, with
+  `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. `refs/adlc/grants/<id>` names it. The core pushes that
+  ref to origin, so the host can verify the signature.
+- `start --grant <id>` binds it to the new run. The core checks that the commit holds the grant file, is a person's
+  and carries a signature header, unless the repository is unsigned. It checks the request, the expiry and the
+  repository as for a launch grant. A failed check refuses `start` with `grant`.
+- A terminal grant lasts at most 30 days.
+- `--grant` together with `ADLC_NEXT_GRANT` refuses `start`.
+
+A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
+the clone.
+
+- Each `start` without `--grant` and without a launch grant uses the standing grant. When it does not apply, the run
+  starts without a grant, and the reply says why.
+- It carries the personal setting `humanGates.level` as `personalLevel`. That is the only way that a personal setting
+  loosens a human gate. Without a standing grant, the personal level has no effect.
+- `personalLevel` raises a human gate whose preset at that level is above the base value. It raises it to `grant` at
+  most, and never above the cap of the base's `max`. Then the `paths` caps apply. So the grant still has to name the
+  gate, and a floor gate never moves.
+
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
 it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
 the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
@@ -9892,8 +9940,19 @@ the current time. A grant that no longer holds opens nothing. The run base's `ma
 handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
-binds: the expiry, the repository, the request and the listed keys. Not built yet:
-the terminal grant (`adlc-next grant`) and standing personal grants.
+binds: the expiry, the repository, the request, the listed keys and the personal level.
+
+#### When a person is needed
+
+`humanGates.onPersonNeeded` says what a real run does when a question needs a person after the policy settled what it
+can. The repository's value wins over the organisation's.
+
+- `wait`, the default: the run waits, and the regular prompts appear. A `grant` gate without a grant is such a case.
+- `stop`: the run stops instead. `status` shows `stopped` with `by: "policy"`, `moment: "person-needed"` and the
+  question. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
+  a person can answer. Use it for unattended runs.
+
+The `gates.on-person-needed-*` vectors pin the key.
 
 #### Reading the config of the run base
 
@@ -10058,6 +10117,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `notify.waiting` | boolean | `false` |
+| `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
@@ -10072,6 +10132,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
     in the spec.
   - `every-choice`: the planner asks about each choice that the spec makes.
 - `notify.waiting`: turns on notifications, below.
+- `humanGates.level`: the level that a standing grant carries (§12, "Run grants"). On its own, it loosens no gate.
 
 A text value is one line of at most 200 characters, with no control characters. For the other text rules, an empty
 value clears the rule.
