@@ -883,12 +883,11 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .flat_map(|r| &r.findings)
         .cloned()
         .collect::<Vec<_>>();
-    state.follow_ups.extend(
-        findings
-            .iter()
-            .filter(|f| f.severity == Severity::Low)
-            .cloned(),
-    );
+    for finding in findings.iter().filter(|f| f.severity == Severity::Low) {
+        if !state.follow_ups.iter().any(|f| f.id == finding.id) {
+            state.follow_ups.push(finding.clone());
+        }
+    }
     let findings = findings
         .into_iter()
         .filter(|f| f.severity >= Severity::Medium)
@@ -1246,6 +1245,7 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                                 .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
                     })
                     .count() as u32,
+                follow_ups: state.follow_ups.iter().filter(|f| f.reviewer == id).count() as u32,
                 id,
             }
         })

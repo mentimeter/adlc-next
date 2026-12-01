@@ -1806,8 +1806,18 @@ These tests pin the limits:
 Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
 that re-review finds. The number of rounds is a repository setting.
 
-- Low findings become follow-ups.
+- Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
+
+The core shows the follow-ups of `review` and `second-opinion` to the owner. Each entry has `step`, `reviewer`, `path`,
+`line` and `text`, `review` first.
+
+| Where | What it shows |
+| --- | --- |
+| `status` | `followUps`, the list of entries. Absent when the run has none. |
+| The `pull-request` instruction | Each entry, with an instruction to list them in a follow-ups section of the description. |
+| The finished packet | `followUps`, and an instruction to list each entry for the owner. |
+| The review statement | A `followUps` count for each reviewer (§9.2). |
 
 After the last round, the run hands over to a person. The person answers `another round` or `stop`.
 
@@ -6951,6 +6961,10 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries. This includes reviewers that did not run again after a fix.
+- Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
+  `needsPerson` for a dismissed high or critical finding, and `followUps` for low findings (§6, "Review: rounds").
+- `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
+  field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
 - `missingCapabilities` of a `review` or `second-opinion` statement holds at most one family value:
 

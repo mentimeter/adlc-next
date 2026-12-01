@@ -3565,6 +3565,10 @@ impl Engine {
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
+        let follow_ups = crate::follow_ups::list(&dir);
+        if !follow_ups.is_empty() {
+            reply["followUps"] = json!(follow_ups);
+        }
         if !st.eval
             && let Some(review) = crate::team_review::stored(&dir)
         {
@@ -3641,6 +3645,15 @@ impl Engine {
             ),
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let finished = st.status == RunStatus::Finished;
+        if finished
+            && let Some(follow_ups) = crate::follow_ups::sentence(
+                &state_dir,
+                " Then list these follow-ups for the owner. Review kept them as low findings and did not fix them:",
+            )
+        {
+            instruction.push_str(&follow_ups);
+        }
         if step == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 &state_dir,
@@ -4128,6 +4141,12 @@ impl Engine {
         });
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);
+        }
+        if finished {
+            let follow_ups = crate::follow_ups::list(&state_dir);
+            if !follow_ups.is_empty() {
+                packet["followUps"] = json!(follow_ups);
+            }
         }
         if st.eval {
             packet["eval"] = json!(true);
@@ -4814,6 +4833,43 @@ mod tests {
             let saved = state::load(&repo.common_dir, run).unwrap();
             assert_eq!(saved.interventions, st.interventions);
         }
+    }
+
+    #[test]
+    fn a_finished_run_shows_review_follow_ups_in_status_and_its_packet() {
+        let top = temp_repo("finished-follow-ups");
+        let started = ask(
+            &engine(&top),
+            "start",
+            json!({"request":"Synthetic request"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        assert!(
+            ask(&engine(&top), "status", json!({}))
+                .get("followUps")
+                .is_none()
+        );
+        std::fs::write(
+            dir.join("review-follow-ups.json"),
+            json!([{"id":"R1-tests-1","reviewer":"tests","severity":"low","path":"tests/a.rs","line":4,"text":"Name the case."}]).to_string(),
+        )
+        .unwrap();
+        let entry = json!([{"step":"review","reviewer":"tests","path":"tests/a.rs","line":4,"text":"Name the case."}]);
+        let open = ask(&engine(&top), "next", json!({}));
+        assert!(open.get("followUps").is_none(), "{open}");
+        assert_eq!(ask(&engine(&top), "status", json!({}))["followUps"], entry);
+        let mut st = state::load(&repo.common_dir, run).unwrap();
+        st.status = RunStatus::Finished;
+        state::save_atomic(&dir, &st).unwrap();
+        let finished = ask(&engine(&top), "next", json!({}));
+        assert_eq!(finished["followUps"], entry, "{finished}");
+        assert_eq!(
+            finished["instruction"],
+            "Tell the owner the run is finished. Then list these follow-ups for the owner. Review kept them as low findings and did not fix them: 1. `tests/a.rs:4` (review, tests): Name the case."
+        );
+        assert_eq!(ask(&engine(&top), "status", json!({}))["followUps"], entry);
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {
