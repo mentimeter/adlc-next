@@ -1028,6 +1028,7 @@ impl Judge {
     }
 }
 
+#[cfg(test)]
 fn judge(
     dir: &Path,
     judge: Option<&Judge>,

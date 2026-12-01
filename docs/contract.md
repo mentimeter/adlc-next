@@ -564,20 +564,41 @@ General rules:
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   The `judge` row in §7.4 defines its model and fallback.
 - A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
-- Without a provider, `start` can ask the judge through the harness (see "The judge through the harness" below).
+- Without a provider, `start` and `done` can ask the judge through the harness (see "The judge through the harness"
+  below).
 
 #### The judge through the harness
 
-At `start`, when no provider route for the judge exists (§7.4) and the adapter reports `judgeDispatch` (§8), the
-harness answers each judgment. A provider route always wins.
+A harness judge answers a judgment when no provider route for the judge exists (§7.4) and the adapter reports
+`judgeDispatch` (§8). A provider route always wins. It answers at two points:
 
-1. The core writes the judge packet to `adlc-next/judge/<id>.txt` under the Git common directory. The packet holds the
-   task, the reply's JSON Schema and the data. `<id>` is the first 16 hex digits of the packet's SHA-256.
-2. The core refuses `judge-dispatch`. The refusal's `dispatch` has role `judge` and title `start · judge`. Its brief
-   names the packet file. With `modelPerDispatch`, its model is the resolved `judge` model.
-3. The agent runs the dispatch. Then it repeats `start` with the same request and `judgeReplies`: an object that maps
-   each packet id to the subagent's reply text. It keeps earlier replies of the same `start` in the object.
+| Point | Judgments | The call that the agent repeats | Dispatch title |
+|---|---|---|---|
+| `start` | The request judgment, and the diff judgment of existing work | `start`, with the same request | `start · judge` |
+| `done` | The diff judgment after `build`, after `minimal` or at the last step | `done` | `<step> · judge` |
+
+1. The core writes the judge packet to `adlc-next/judge/<scope>/<id>.txt` under the Git common directory. The packet
+   holds the task, the reply's JSON Schema and the data. `<id>` is the first 16 hex digits of the packet's SHA-256.
+   `<scope>` is the first 16 hex digits of the SHA-256 of the point's verb, a NUL byte and the session id.
+2. The core refuses `judge-dispatch`. The refusal's `dispatch` has role `judge` and the point's title. Its brief names
+   the packet file. With `modelPerDispatch`, its model is the resolved `judge` model.
+3. The agent runs the dispatch once. Then it repeats the call with `judgeReplies`: an object that maps each packet id
+   to the subagent's reply text. It keeps earlier replies of the same call in the object.
 4. The core rebuilds the packet. It uses only the reply under that packet's id, and checks the reply itself.
+
+Each packet gets one try. The packet file marks the try:
+
+- With a reply for the packet, the core checks the reply and deletes the packet file.
+- Without a reply, when the packet file exists, the try is spent. The core adds every signal of the packet with
+  `judge reply missing`, and deletes the packet file. It does not dispatch again.
+- Without a reply and without the packet file, the core writes the packet and refuses `judge-dispatch`.
+
+A failed judge keeps the conservative signals, and the reason names the cause:
+
+| What happened to the subagent | What the agent passes | Reason |
+|---|---|---|
+| It failed or timed out | Empty text, or no reply | `judge reply missing; add conservatively` |
+| It refused, or its text breaks the reply check | Its text | `judge reply invalid; add conservatively` |
 
 Rules for the reply check:
 
@@ -590,7 +611,7 @@ Rules for the reply check:
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
   security step. Such a signal adds `questions`, `plan-approval`, `second-opinion`, `premortem` or `consent`, or the
   `security` reviewer. The core adds it even after `none`.
-- Replies for other packet ids are ignored. Without a reply for this packet, the core refuses `judge-dispatch` again.
+- Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
 
@@ -606,16 +627,19 @@ Records:
 
 - `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
   subagent did. It is absent when no judge answered or no judgment was needed.
-- `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment.
+- `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
 - A signal that a harness verdict added has a reason that starts `harness judge:`.
 
 The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open. No agent
-writes a packet or a reply file. The reply reaches the core only through `start`.
+writes a packet or a reply file. The reply reaches the core only through `start` or `done`.
 
 Other rules:
 
 - An answer that resumes `start` from an existing-work question cannot carry replies. It adds the signals.
-- The diff judgment at `done` does not use the harness. Without a provider, it adds the signals.
+- A `judge-dispatch` refusal at `done` does not count toward the step's refusal limit and does not change run state.
+  The repeated `done` runs the step's check again; the packet matches when the checked snapshot is the same.
+- In eval mode, a `judge-dispatch` refusal does not settle owner moments.
+- The harness judge never changes the model fallback of the provider route (§7.4).
 - The `start` record in run state does not keep `judgeReplies`.
 
 A signal reason names the cause when no judge answered:
@@ -4835,7 +4859,7 @@ time. The note and the log show the change.
 
 A pinned judge uses the gateway. It skips the preferred model and the fallback.
 
-Without any provider route, the judge for signals at `start` can run as a harness subagent instead (§5, "The judge
+Without any provider route, the judge for signals at `start` and `done` can run as a harness subagent instead (§5, "The judge
 through the harness"). It reads only its packet and returns its typed answer, which the core checks.
 
 For signals and chat approval, an unpinned judge uses the first of these that applies:
@@ -5238,8 +5262,9 @@ Some capabilities need more detail:
 - `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
   core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
-- `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` (§5). The
-  OpenCode adapter reports it only when its plugin option `judgeDispatch` is `true`, and forwards `judgeReplies`.
+- `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` or `done`
+  (§5). The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
+  `judgeReplies`.
 
 #### The `harness` report
 
@@ -5395,6 +5420,10 @@ The core stops only when all these facts hold:
 
 The timestamps must use the same reliable clock. The adapter must retain an undo that arrives during `start` and
 retry it after start saves the run. Without either timestamp, the core cannot prove the order.
+
+A `start` that refuses `judge-dispatch` (§5) saves no run. The agent repeats it with the judge's reply. So the adapter
+sends the same `startedAt` for the repeat when its starting message is the same. It retains an undo that arrives
+after the refused `start` and before the repeat, and reports it again with the `run` that the repeat saves.
 
 Current context can omit messages without a completed compaction. So a missing start message is not proof, even when
 the compaction id is unchanged. A snapshot never stops a run. A staged undo without proof returns `manualStop` with

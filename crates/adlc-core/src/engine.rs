@@ -977,11 +977,9 @@ impl Engine {
             && !crate::test_command::pending(&st);
         if !settled
             && !committed_test_answer
-            && result
-                .as_ref()
-                .is_err_and(|refusal| {
-                    matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
-                })
+            && result.as_ref().is_err_and(|refusal| {
+                matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
+            })
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
@@ -2404,20 +2402,15 @@ impl Engine {
             None
         };
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
-        let added =
-            if judge_diff && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
-                timing::phase("judge", || {
-                    crate::signals::after_judgment(
-                        repo,
-                        st,
-                        &self.table,
-                        judge,
-                        harness_judge.as_ref(),
-                    )
-                })?
-            } else {
-                vec![]
-            };
+        let added = if judge_diff
+            && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. })
+        {
+            timing::phase("judge", || {
+                crate::signals::after_judgment(repo, st, &self.table, judge, harness_judge.as_ref())
+            })?
+        } else {
+            vec![]
+        };
         // Review can finish with an owner question or a stale-snapshot refusal,
         // not just Pass. Record its terminal facts before returning any of them.
         let terminal_review = crate::second_opinion_step::review_like(open.id)

@@ -6,7 +6,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 
-for (const enabled of [false, true]) test(`reports judgeDispatch ${enabled} from the plugin option and forwards judge replies`, { timeout: 5000 }, async t => {
+// The option is on by default; only `false` turns it off.
+for (const [option, enabled] of [[undefined, true], [false, false], [true, true]]) test(`reports judgeDispatch ${enabled} for the plugin option ${option} and forwards judge replies`, { timeout: 5000 }, async t => {
   const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
   let closed;
   const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
@@ -16,7 +17,7 @@ for (const enabled of [false, true]) test(`reports judgeDispatch ${enabled} from
   });
   syncBuiltinESMExports();
   const plugin = await loadPlugin();
-  const fake = fakeContext(process.cwd(), enabled ? { config: { judgeDispatch: true } } : {});
+  const fake = fakeContext(process.cwd(), option === undefined ? {} : { config: { judgeDispatch: option } });
   const cleanup = await plugin.setup(fake.ctx);
   try {
     const schema = await fake.drive({ kind: "tool-schema" });

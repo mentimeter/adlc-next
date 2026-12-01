@@ -176,8 +176,7 @@ pub(crate) fn for_point(
                 .dispatch(brief, harness.as_ref()),
             None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
         };
-        dispatch["title"] =
-            serde_json::json!(crate::session_title::dispatch_title(&step, "judge"));
+        dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(&step, "judge"));
         dispatch
     };
     Some(HarnessJudge::new(
@@ -224,8 +223,9 @@ pub(crate) fn guard_denial(
     (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`"))).then(|| {
         Decision::Deny {
             reason: "Agents must not write the signal judge's packet folder.".into(),
-            next: "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
-                .into(),
+            next:
+                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
+                    .into(),
         }
     })
 }

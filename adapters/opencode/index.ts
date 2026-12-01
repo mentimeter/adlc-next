@@ -83,6 +83,7 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ctx.tool.list().catch(()=>[])).some(t=>/openchamber_render$/i.test(t.id))};const r=await ask(sessionID,action,{...args,...captured});
   if(typeof r.forward==="string"){nonces.push(r.forward);if(nonces.length>64)nonces.shift()}delete r.forward;
   if((action==="start"||resume)&&r.ok===true){startedRun=r.run;undo.started(sessionID,resume?{startMessage:true}:captured,r.run)}
+  else if(action==="start"&&r.refusal?.code==="judge-dispatch")undo.judging(sessionID,captured);
   if(action==="start"&&(r.ok===true||r.refusal?.code==="run-open"))requests.delete(sessionID);if(action!=="why")applyTitle(sessionID,r.sessionTitle,r.run);
   return{content:JSON.stringify(r)}}finally{finishStart(startedRun)}}}));await ctx.command.transform(e=>e.add({name:"adlc-next",
   description:"Start or resume a change.",execute:async ({sessionID,prompt,delivery}) => { const r=await ask(sessionID,"command",{arguments:prompt.text});
