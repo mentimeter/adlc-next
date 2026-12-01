@@ -26,6 +26,9 @@ impl HostVerifier for Client {
     fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
         self.github()?.verify(sha)
     }
+    fn repository(&self) -> Option<String> {
+        self.repo.clone()
+    }
 }
 impl Comments for Client {
     fn author(&self) -> Result<Option<String>, Error> {

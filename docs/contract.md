@@ -1236,8 +1236,9 @@ request that opens the approval. The reply then says that the policy approved th
 The rules approve the plan only when all of these hold:
 
 - The run has at least one signal that adds `plan-approval`.
-- For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table.
-  `gate-policy-change` maps to `policyChange`, which is always `person`.
+- For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
+  or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
+  `policyChange`, which is always `person`.
 - The run has no existing work, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -1245,7 +1246,8 @@ At level `standard`, only `unclear-request` meets these rules. Otherwise the req
 
 The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
 `Adlc-Approver: rules` (§9.3). The answer, the `plan-approved` event (`source: "policy"`, with its `gates`) and `status`
-record `by: policy`. So nobody reads it as a person's approval.
+record `by: policy`. So nobody reads it as a person's approval. When the grant opened a gate, the event also has
+`grant`.
 
 #### Changes to existing tests
 
@@ -3978,17 +3980,20 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 
 - Every other question stays with a person. The policy never answers `accept`, `restart` or `stop`, and never waives
   a step.
-- A gate whose value is `grant` needs a person in this version.
+- A gate whose value is `grant` needs a person, unless the run holds a valid grant that names it (§12, "Run
+  grants"). Then the policy settles it as a `policy` gate.
 - The policy reads only the run's base: `.adlc/config.json` and the policy file that it names, as the gate does (§10).
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
 - A failed policy decision restores the question for a person and logs `policy-skipped`.
-- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`.
+- Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver: "rules"`. A decision that
+  the grant opened also has `grant`: the grant's id.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
-  decision, in order. Without a decision, `status` has no `automated` field.
+  decision, in order, with `grant` when the grant opened it. Without a decision, `status` has no `automated` field.
+- In the notice and in the list below, a decision that the grant opened shows `grant <id>` in place of `policy`.
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
@@ -6600,6 +6605,12 @@ The check does not evaluate:
 Other guard rules may deny such commands on their own. The `tool-before.eval-*` and `tool-before.limit-eval-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these limits.
 
+#### Launch grants
+
+The guard refuses command text that names `ADLC_NEXT_GRANT` (§12, "Run grants"), as it does for `ADLC_NEXT_EVAL`. The
+same forms and limits apply. The denial says "A launch grant is set only by the process that starts the core." The
+`tool-before.grant-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin it.
+
 #### Stopping a run and the dashboard
 
 Agent tool calls cannot run `adlc-next stop`. This holds through the shell and environment wrappers of "The signing
@@ -6912,6 +6923,14 @@ The signing check accepts these limits. The limit vectors live in
   - Unknown tools can carry command text or arguments under other names, such as `payload`, `body`, `message`,
     `chars` or `flags`. The check does not read those values as commands.
   - Vector `tool-before.limit-sign-unmapped-key` pins command text under `payload`.
+- **L12 — the run signer and grants:**
+  - The agent's operating-system user can reach the run's signer. That key signs `policy` decisions (§9.3). So a
+    process of that user can sign a `policy` statement or a `gate-record` that the run did not make.
+  - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
+    boundary, not the signature.
+  - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
+    that needs a touch for each signature, closes the gap for `grant` gates. A grant key on the same account as the
+    agent does not.
 - **L11 — harness server reach:**
   - The agent's shell can hold the harness server's address and password. OpenCode puts `OPENCODE_SERVER_PASSWORD`
     in its environment.
@@ -7940,12 +7959,19 @@ A real run's closing statement carries one `gate-record` evidence entry when the
 section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
-- `counts`: `{person, policy}`. `person` counts the answers by the owner and away answers. `policy` counts the
-  answers by the policy.
-- `decisions`: one `{gate, question, answer, approver}` for each policy decision, in order. A plan approval gives
-  one entry for each of its plan-approval gates.
+- `counts`: `{person, policy, grant}`. `person` counts the answers by the owner and away answers. `policy` counts the
+  answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened. It is
+  omitted when zero.
+- `decisions`: one `{gate, question, answer, approver, grant}` for each policy decision, in order. A plan approval
+  gives one entry for each of its plan-approval gates. `grant` is the id of the grant that opened the decision. It is
+  omitted when the grant did not.
+
+A run that holds a grant (§12, "Run grants") also gets one `run-grant` evidence entry on its closing statement. Its
+JSON is `{schema: "adlc.run-grant/1", id, grant, signature}`: the grant's id, and the grant file and its signature as
+text.
 
 A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
+A record without a grant decision keeps the bytes that it had before grants existed.
 The [`Record`](../crates/adlc-signals/src/gates.rs) type pins the shape, and the `statements.gate-record` vector pins
 the reference.
 
@@ -8198,7 +8224,8 @@ approval source. The run's signer signs it.
 - `rules` is the only approver in this version. A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
-  when the base policy lets the rules settle every plan-approval gate of the change (§10, "Human gate decisions").
+  when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
+  it (§10, "Human gate decisions").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -8638,11 +8665,13 @@ The gate checks each decision of the human gate policy (§12) against the effect
 `.adlc/config.json` and the policy file that it names. The paths of the pull request's diff apply the `paths` caps.
 
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
-  gate's signals has the value `policy`. `gate-policy-change` maps to `policyChange`, which is always `person`.
+  gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
+  the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
 - The approval must name the approver `rules` (`Adlc-Approver`).
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
-- Each decision in the record must have the approver `rules` and a gate whose value is `policy`.
+- Each decision in the record must have the approver `rules` and a gate whose value is `policy`. A decision of a
+  `grant` gate must name the run's valid grant, and the grant must name the gate.
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -8659,6 +8688,26 @@ policy decision:
 Human gates: 1 decided by a person, 2 by the policy.
 Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
 ```
+
+With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names the grant:
+``Decided by the human gate policy (`rules`, grant `<id>`): …``.
+
+#### Run grants at the gate
+
+The gate checks the `run-grant` of the closing statement (§9.2) against the trusted base. The grant holds only when
+all of these hold:
+
+- Its id is the id of its grant file, and the grant file is valid (§12, "Run grants").
+- Its signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+  `adlc-next-grant`.
+- Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
+- Its `request`, when present, is the digest of the ticket's request text.
+- It expires after the time of the closing statement.
+
+A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
+grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
+not hold, or a grant that does not name its gate, is also a violation. The base's `max`, the organisation's `max` and
+the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
 
@@ -9735,7 +9784,7 @@ Values, from the most to the least supervised:
 | Value | Meaning |
 |---|---|
 | `person` | A person settles the human gate. |
-| `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
+| `grant` | The run settles it when it holds a valid grant that names it ("Run grants" below). Without one, a person settles it. |
 | `policy` | The rules settle it. Answers and approvals are `by: policy`, never `person`. |
 
 The human gates, in the order of the table, with the value of each level preset:
@@ -9783,8 +9832,7 @@ The effective table merges both files:
 - A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
 - The lower `max` of the two files caps the level and every value, by the table above.
 - Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
-- The decider is `rules` for a `policy` value. It is `person` for `person` and for `grant`, because no run holds a
-  grant in this version.
+- The decider is `rules` for a `policy` value, `grant` for a `grant` value and `person` for a `person` value.
 - `paths` and `floorPaths` are the lists of both files.
 
 Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
@@ -9792,6 +9840,57 @@ Runs and the gate read the section from `.adlc/config.json`, at the run's base a
 effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
 decisions. Not built yet: the organisation policy's own `floorPaths` in runs and in the gate. `doctor` and
 `settings` show the table (§7.1).
+
+#### Run grants
+
+A **run grant** is a person's signed permission for runs to settle `grant` gates without them. A grant file holds it.
+A **grant key** signs it. The grant key is an SSH key that is kept outside the repository and outside the agent's
+reach (§8, L12).
+
+The grant file is strict JSON:
+
+```json
+{"schema":"adlc.grant/1","repository":"acme/app","scope":["planApproval.sensitive-code"],
+  "expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
+```
+
+| Key | Value |
+|---|---|
+| `schema` | `adlc.grant/1` |
+| `repository` | The `<owner>/<repo>` that the grant is for. It is compared without case. |
+| `scope` | A nonempty list of distinct human gate names. `policyChange` is not allowed. |
+| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. |
+| `request` | Optional. `sha256:` and the SHA-256 of the request text. Without it, the grant covers every run until it expires. |
+
+- Unknown keys and invalid values make the grant file unusable. The file and its signature are each at most 16 KiB.
+- The signature is `<grant file>.sig`, made with `ssh-keygen -Y sign -n adlc-next-grant -f <grant key> <grant file>`.
+- The grant's id is `grant-` and the first 12 hex digits of the SHA-256 of the grant file.
+
+A **launch grant** is a grant that the process that starts the core names:
+
+- That process sets `ADLC_NEXT_GRANT=<absolute path of the grant file>`. The CLI reads the variable, the file and its
+  signature once, before it chooses a verb. `serve` inherits them. Unset or empty means no grant.
+- An unusable grant file or a missing signature exits 2 before the core accepts a request.
+- `start` of a real run checks the grant against the run's base. The check fails when any of these fail:
+  - the request digest, when the grant has one;
+  - the expiry, at the current time;
+  - the signature, by a key in the base's `humanGates.grantKeys` (the lists of both files);
+  - the repository: origin must name one GitHub repository, and it must be the grant's.
+- A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
+- A valid grant binds to the run: the run folder keeps a copy as `grant.json`, and the log gets a `grant` event.
+- From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
+  closes. A run without a grant has no `grant` field.
+- A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
+
+In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
+it, as it settles a `policy` gate (§7.2, "Policy answers"). The core checks the grant again before each decision, at
+the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
+`paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
+handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
+
+The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
+binds: the expiry, the repository, the request and the listed keys. Not built yet:
+the terminal grant (`adlc-next grant`) and standing personal grants.
 
 #### Reading the config of the run base
 

@@ -29,7 +29,7 @@ fn failure(error: adlc_evidence::Error) -> Refusal {
     Refusal::new("evidence", error.message, error.next)
 }
 
-fn structured_evidence(
+pub(crate) fn structured_evidence(
     top: &Path,
     run: &str,
     name: &str,

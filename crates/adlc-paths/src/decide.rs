@@ -825,6 +825,7 @@ fn git_environment_denial() -> Decision {
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
+        shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
@@ -2071,6 +2072,14 @@ pub fn decide_for_session(
 const EVAL_VARIABLE_NEXT: &str =
     "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.";
 
+fn grant_denial() -> Decision {
+    deny(
+        "A launch grant is set only by the process that starts the core.".into(),
+        "Run the command without ADLC_NEXT_GRANT; ask the person who starts the harness to set it."
+            .into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -2152,6 +2161,9 @@ pub fn eval_boundary_at(
     };
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial(EVAL_VARIABLE_NEXT));
+    }
+    if commands.iter().any(|s| shell::names_grant_variable(s)) {
+        return Some(grant_denial());
     }
     if folders.is_empty() {
         return None;
