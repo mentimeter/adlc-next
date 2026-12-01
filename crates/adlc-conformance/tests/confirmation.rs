@@ -652,7 +652,7 @@ fn relay_refuses_away_and_eval_without_consuming_the_pending_request() {
         "confirm",
         json!({"kind":"stop","reply":"Go ahead"}),
     );
-    assert_eq!(refused["refusal"]["code"], "eval-approval", "{refused}");
+    assert_eq!(refused["refusal"]["code"], "eval-confirm", "{refused}");
     assert_eq!(run_state(&repo, run)["status"], "open");
     drop(eval);
     std::fs::remove_dir_all(eval_folder).unwrap();
