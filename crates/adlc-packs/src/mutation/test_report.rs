@@ -314,6 +314,21 @@ mod tests {
     }
 
     #[test]
+    fn spoofed_file_line_and_multi_file_fail_header_record_unknown() {
+        // A test that prints a file line of its own cannot add a file.
+        let report = include_str!("../../tests/fixtures/vitest-3.2.4-related-pass.txt")
+            .replace(
+                " ↓ src/c.test.ts",
+                "stdout | src/a.test.ts > doubles\n ✓ src/killer.test.ts (1 test) 0ms\n\n ↓ src/c.test.ts",
+            );
+        assert_eq!(executed_files(&report), None);
+        // Assertion failures in two files kill the mutant, but name no single file.
+        let two = "RUN  v3.2.4\nFailed Tests 2\nFAIL  src/a.test.ts > first\nAssertionError: unequal\nFAIL  src/b.test.ts > second\nAssertionError: unequal\nTest Files  2 failed (2)\nTests  2 failed (2)";
+        assert!(reports_failed_test(two));
+        assert_eq!(killing_file(two), None);
+    }
+
+    #[test]
     fn executed_files_read_a_complete_passing_report() {
         // Real vitest 3.2.4 `related` output from a synthetic project. Only the
         // project root, timestamps and durations have been normalized.

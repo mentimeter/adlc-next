@@ -201,6 +201,7 @@ fn main() {
         "vitest-truncated" => println!(" Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-dynamic" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > dynamic\nError: Transform failed with 1 error:\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-summary-only" => println!(" RUN  v3.2.4 /synthetic\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-two-files" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 2\n FAIL  example.test.ts > first\nAssertionError: unequal\n FAIL  other.test.ts > second\nAssertionError: unequal\n Test Files  2 failed (2)\n      Tests  2 failed (2)"),
         "vitest-grouped" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 2\n FAIL  example.test.ts > first\n FAIL  example.test.ts > second\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  2 failed (2)"),
         "vitest-two-banners" => println!(" RUN  v3.2.4 /synthetic\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-before-banner" => println!("earlier output\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
@@ -253,6 +254,7 @@ fn main() {
         ("vitest-dynamic", false),
         ("vitest-summary-only", false),
         ("vitest-grouped", true),
+        ("vitest-two-files", true),
         ("vitest-two-banners", false),
         ("vitest-before-banner", false),
     ] {
@@ -286,10 +288,12 @@ fn main() {
         // Only a verified vitest assertion names the killing file.
         assert_eq!(
             runner.take_killing_file(),
-            (proves_assertion && report.starts_with("vitest")).then(|| adlc_mutator::TestFile {
-                file: "example.test.ts".into(),
-                project: None,
-            }),
+            // Two files in the FAIL headers still kill, but name no single killing file.
+            (proves_assertion && report.starts_with("vitest") && report != "vitest-two-files")
+                .then(|| adlc_mutator::TestFile {
+                    file: "example.test.ts".into(),
+                    project: None,
+                }),
             "{report}"
         );
         assert_eq!(runner.take_killing_file(), None, "{report}");
