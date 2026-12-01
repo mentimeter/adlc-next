@@ -2361,6 +2361,14 @@ open pull request that meets all of these. A draft counts.
 - Its head branch is the run's branch.
 - Its head commit is the certified commit.
 - Its description is not blank.
+- The first paragraph of its description is at most 600 characters. The first paragraph is the text before the first
+  blank line.
+
+The instruction asks for this shape of description:
+
+1. 2 or 3 plain sentences in one short paragraph: what changes for the user, and why.
+2. A link to `spec.md` and the follow-ups.
+3. Check details, run history and other blocks, such as "Decided without you", folded in `<details>`.
 
 HEAD and the run branch must also still name the certified commit.
 
