@@ -1042,6 +1042,13 @@ fn spent_away_failure_opens_one_owner_handover() {
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["answers"][0]["question"], "D1", "{state}");
     assert_eq!(state["answers"][0]["by"], "owner", "{state}");
+    let retry = model.one(Call::send_with(
+        "answer",
+        json!({"question":"handover-questions","text":"retry"}),
+    ));
+    assert_eq!(retry["ok"], true, "{retry}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(state["nudges"].get("questions").is_none(), "{state}");
     let ticket: Value = serde_json::from_slice(
         &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
     )
