@@ -2550,8 +2550,8 @@ fn joined_word(words: &[Word]) -> Option<Word> {
 
 /// Ssh option values that may hold shell code, and the remote command words.
 /// OpenSSH reads options before and after the host operand. Every `-o` value
-/// is read as code, which covers `RemoteCommand`, `LocalCommand`,
-/// `ProxyCommand` and `KnownHostsCommand`.
+/// is read as code, which covers `RemoteCommand`, `LocalCommand`
+/// and `ProxyCommand`.
 fn ssh_codes(args: &[Word]) -> (Vec<Word>, &[Word]) {
     const VALUED: &str = "BbcDEeFIiJLlmOoPpQRSWw";
     let mut codes = Vec::new();
