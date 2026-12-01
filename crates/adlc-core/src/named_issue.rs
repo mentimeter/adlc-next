@@ -220,6 +220,11 @@ pub(crate) struct Capture {
 }
 
 impl Reference<'_> {
+    /// The reference as the request names it. Eval runs use this label, since they never look up a remote.
+    pub(crate) fn label(&self) -> String {
+        format!("{}#{}", self.repo.unwrap_or_default(), self.number)
+    }
+
     pub(crate) fn capture(self, repo: &Repo, before_fetch: impl FnOnce()) -> Capture {
         let current = if self.repo.is_none() {
             origin(&repo.top).filter(|remote| slug(remote).is_some_and(|(_, tail)| tail.is_empty()))
