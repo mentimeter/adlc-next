@@ -7146,6 +7146,21 @@ A known runner writes through its own code, so the core finds no targets for it.
 - Every argument must be literal. `-g`, `--global` and `--no-frozen-lockfile` make the command unknown.
 - Other installs stay unknown, such as `npm install`. They can rewrite the lockfile.
 
+An **answer-only step** may write only files in the `.adlc/` folder, or nothing. Examples are a reviewer, the
+verifier and `second-opinion`. In such a step, a `cargo` command passes only in a read-only form:
+
+- The subcommand is `bench`, `build`, `check`, `clippy`, `doc`, `fmt`, `help`, `locate-project`, `metadata`,
+  `pkgid`, `read-manifest`, `run`, `test`, `tree`, `verify-project` or `version`, or the built-in alias `b`, `c`, `d`,
+  `r` or `t`. A command with no subcommand, such as `cargo --version`, passes too.
+- `fmt` has the word `--check` and no `--emit` word.
+- No word starts with `--fix`, `--out-dir`, `--artifact-dir` or `--config`. An alias can shadow `fmt` or `clippy`.
+- No word before `cargo` holds `CARGO_ALIAS_`, and every argument is literal.
+
+Every other form is denied with the step's `mayWrite` in the reason, such as `cargo fmt`, `cargo fix`, `cargo add`
+or `cargo update`. The next action is "Use a read-only form, such as `cargo fmt --check`, `cargo clippy` without
+`--fix`, or `cargo test`. Write the answer file with write, edit or apply_patch." A command from the repository's test
+configuration skips this check.
+
 In every step, each word of the runner command gets the path checks of "Broad steps":
 
 - `..` segments, absolute paths outside the worktree, and `~`, `$HOME` or variable paths;
