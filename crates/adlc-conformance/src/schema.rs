@@ -254,6 +254,35 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/eval-handover-stop.jsonl",
+        id_prefix: "eval-handover-stop.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["budget-exhausted", "stop-only", "invalid-answer"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("stoppedPolicy", Ty::OneOf(&["retry", "recommended"])),
+                    req(
+                        "reason",
+                        Ty::OneOf(&[
+                            "retry-budget-exhausted",
+                            "stop-only-handover",
+                            "no-valid-answer",
+                        ]),
+                    ),
+                    req("interventions", Ty::Obj),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "planning/spec-readability.jsonl",
         id_prefix: "spec-readability.",
         fields: &[
@@ -321,7 +350,10 @@ pub const SPECS: &[Spec] = &[
                         req("question", Ty::NonEmptyStr),
                         req("text", Ty::Str),
                         opt("reply", Ty::Str),
-                        req("by", Ty::OneOf(&["owner", "away", "eval", "express"])),
+                        req(
+                            "by",
+                            Ty::OneOf(&["owner", "away", "eval", "express", "policy"]),
+                        ),
                         req("at", Ty::Count),
                     ],
                     "answer",
@@ -336,7 +368,7 @@ pub const SPECS: &[Spec] = &[
                             "kind",
                             Ty::OneOf(&["planning", "approval", "handover", "core"]),
                         ),
-                        req("source", Ty::OneOf(&["owner", "away", "express"])),
+                        req("source", Ty::OneOf(&["owner", "away", "express", "policy"])),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),
                         req("answer", Ty::Str),
@@ -995,6 +1027,31 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/gates.jsonl",
+        id_prefix: "gates.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("organisation", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("configured", Ty::Bool),
+                    opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
+                    opt("values", Ty::Obj),
+                    opt("error", Ty::OneOf(&["config-invalid"])),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("values").is_some() {
+                return Err("expect either error or values".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -1320,6 +1377,7 @@ const SIGNAL_IDS: &[&str] = &[
     "dependency-change",
     "wide-change",
     "lint-ignore",
+    "gate-policy-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
@@ -1713,6 +1771,7 @@ fn check_test_repo(v: &Value) -> Result<(), String> {
                     opt("survivorsMin", Ty::Count),
                     opt("survivorsMax", Ty::Count),
                     opt("unviableMin", Ty::Count),
+                    opt("killedMin", Ty::Count),
                     opt("invalidBelowPercent", Ty::Count),
                     opt("linesWithinChanged", Ty::Bool),
                 ],

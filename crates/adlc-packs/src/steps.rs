@@ -1266,18 +1266,67 @@ pub fn may_write_mutation_in_use(top: &Path, run_dir: &Path) -> Vec<String> {
     else {
         return all();
     };
-    let mut globs: Vec<String> = packs
-        .iter()
-        .filter(|pack| files.iter().any(|file| pack.owns(file)))
-        .flat_map(|pack| pack.test_files.iter().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let mut globs = sorted_test_files(
+        packs
+            .iter()
+            .filter(|pack| files.iter().any(|file| pack.owns(file))),
+    );
     if globs.is_empty() {
         return all();
     }
     globs.push(".adlc/changes/{run}/mutation.json".into());
     globs
+}
+fn sorted_test_files<'a>(packs: impl IntoIterator<Item = &'a manifest::Pack>) -> Vec<String> {
+    packs
+        .into_iter()
+        .flat_map(|pack| pack.test_files.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+/// The built-in packs that own a tracked or untracked file in the repository, in
+/// built-in order.
+///
+/// Without such a pack, or when the files cannot be listed, this is every built-in
+/// pack, as in [`may_write_mutation_in_use`].
+pub fn packs_in_use(top: &Path) -> Vec<&'static manifest::Pack> {
+    let Ok(packs) = manifest::builtin() else {
+        return Vec::new();
+    };
+    let all = || packs.iter().collect();
+    let Ok(paths) = changes::visible_paths(top) else {
+        return all();
+    };
+    let mut used = vec![false; packs.len()];
+    for path in paths.split(|byte| *byte == 0) {
+        let Ok(path) = std::str::from_utf8(path) else {
+            continue;
+        };
+        for (pack, used) in packs.iter().zip(used.iter_mut()) {
+            *used = *used || pack.owns(path);
+        }
+        if used.iter().all(|used| *used) {
+            break;
+        }
+    }
+    let in_use: Vec<_> = packs
+        .iter()
+        .zip(used)
+        .filter_map(|(pack, used)| used.then_some(pack))
+        .collect();
+    if in_use.is_empty() { all() } else { in_use }
+}
+/// The test-first globs of [`packs_in_use`]. The guard still allows
+/// [`may_write_test_first`].
+pub fn may_write_test_first_in_use(top: &Path) -> Vec<String> {
+    sorted_test_files(packs_in_use(top))
+}
+/// Whether a pack in [`packs_in_use`] has a format check.
+pub fn formatter_in_use(top: &Path) -> bool {
+    packs_in_use(top)
+        .iter()
+        .any(|pack| pack.static_checks.iter().any(|check| check.format))
 }
 struct StaticCheckPlan {
     checks: Vec<CheckCommand>,

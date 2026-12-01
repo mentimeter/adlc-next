@@ -1433,6 +1433,7 @@ const EXPRESS_BLOCKERS: &[&str] = &[
     "unclear-request",
     "existing-work",
     "existing-test-change",
+    "gate-policy-change",
 ];
 
 fn express_eligible(
@@ -1559,6 +1560,129 @@ pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value>
         }
     }
     None
+}
+
+/// The plan approval gates of a run: one for each signal that adds `plan-approval`.
+/// `None` when a signal is not known.
+pub(crate) fn approval_gates(signals: &[String]) -> Option<Vec<String>> {
+    let mut gates = Vec::new();
+    for signal in signals {
+        let id = adlc_signals::SignalId::parse(signal)?;
+        if adlc_signals::steps::added_by(id).contains(&"plan-approval") {
+            let gate = adlc_signals::gates::approval_gate(signal);
+            if !gates.contains(&gate) {
+                gates.push(gate);
+            }
+        }
+    }
+    Some(gates)
+}
+
+/// The covered plan that the human gate policy may approve (contract §6). Every
+/// signal that adds `plan-approval` must have a gate that the rules settle, and the
+/// plan and decision checks of a person's approval must pass. Returns the plan and
+/// its approval gates.
+pub(crate) fn policy_approvable(
+    repo: &Repo,
+    st: &state::RunState,
+    table: &crate::steps::StepTable,
+    policy: &crate::human_gates::Policy,
+) -> Result<Option<(Covered, Vec<String>)>, Refusal> {
+    let [question] = st.questions.as_slice() else {
+        return Ok(None);
+    };
+    if st.eval || !question.id.starts_with("approval-") || st.existing_work.is_some() {
+        return Ok(None);
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if crate::team_review::stored(&dir).is_some_and(|review| review.open_for(st)) {
+        return Ok(None);
+    }
+    let mut signals = crate::signals::signal_ids(&dir, table)?;
+    let Ok(plan) = check_plan_and_answers(repo, st) else {
+        return Ok(None);
+    };
+    for signal in plan.ticket["signals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|signal| signal["id"].as_str())
+    {
+        if !signals.iter().any(|known| known == signal) {
+            signals.push(signal.into());
+        }
+    }
+    let Some(gates) = approval_gates(&signals) else {
+        return Ok(None);
+    };
+    if gates.is_empty() || !gates.iter().all(|gate| policy.decides(gate)) {
+        return Ok(None);
+    }
+    let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
+    if covered.existing_work.is_some() {
+        return Ok(None);
+    }
+    let settings = crate::settings::Settings::load()?;
+    if settings.team_review(repo, st)?.team {
+        return Ok(None);
+    }
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    Ok((question.id == id).then_some((covered, gates)))
+}
+
+/// Engine-only plan approval by the human gate policy, under the run lock. The
+/// statement carries `Adlc-Actor: policy` and `Adlc-Approver: rules`, never `person`.
+pub(crate) fn approve_policy(
+    repo: &Repo,
+    st: &mut state::RunState,
+    table: &crate::steps::StepTable,
+    policy: &crate::human_gates::Policy,
+) -> Result<Vec<String>, Refusal> {
+    let Some((covered, gates)) = policy_approvable(repo, st, table, policy)? else {
+        return Err(Refusal::new(
+            "policy-approval",
+            "The human gate policy cannot approve this plan.",
+            "Ask the owner to approve the plan.",
+        ));
+    };
+    let run = &st.run;
+    let dir = state::run_dir(&repo.common_dir, run);
+    let digest = covered.hash();
+    let id = format!("approval-{}", &digest[7..19]);
+    // `build` reads the Appendix checks at this commit (contract §4).
+    let plan_commit = crate::statements::head(repo)?;
+    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let signer = signing::for_run(repo, st, None)?.signer;
+    let commit = adlc_evidence::append_policy(
+        &repo.top,
+        run,
+        statement,
+        &signer,
+        adlc_evidence::Approver::Rules,
+    )
+    .map_err(signing::evidence_error)?;
+    let at = crate::engine::now_millis();
+    st.answers.push(Answer {
+        reply: None,
+        question: id.clone(),
+        text: "approve".into(),
+        by: state::AnswerBy::Policy,
+        at,
+    });
+    st.questions.clear();
+    st.waiting_for = WaitingFor::Agent;
+    approval::record_person_approval(&dir, &covered).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot close the policy approval phase.",
+            "Make the run folder writable and retry done.",
+        )
+    })?;
+    state::append_log(
+        &dir,
+        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":"rules","gates":gates,"commit":commit,"planCommit":plan_commit,"digest":digest}),
+    ).map_err(|_| Refusal::new("state-io", "Cannot log the policy approval.", "Make the run folder writable and retry done."))?;
+    Ok(gates)
 }
 
 fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Plan, Refusal> {

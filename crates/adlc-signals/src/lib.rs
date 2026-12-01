@@ -7,6 +7,7 @@ mod config_only_git_tests;
 mod config_only_tests;
 pub mod conformance;
 mod diff;
+pub mod gates;
 pub mod judge;
 pub mod reviewers;
 mod rules;
@@ -38,9 +39,10 @@ pub enum SignalId {
     DependencyChange,
     WideChange,
     LintIgnore,
+    GatePolicyChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -51,6 +53,7 @@ impl SignalId {
         Self::DependencyChange,
         Self::WideChange,
         Self::LintIgnore,
+        Self::GatePolicyChange,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -64,6 +67,7 @@ impl SignalId {
             Self::DependencyChange => "dependency-change",
             Self::WideChange => "wide-change",
             Self::LintIgnore => "lint-ignore",
+            Self::GatePolicyChange => "gate-policy-change",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {
@@ -177,6 +181,12 @@ pub struct RepoRules {
     pub wide_lines: Option<u64>,
     pub wide_files: Option<u64>,
     pub wide_modules: Option<u64>,
+    /// Whether a `humanGates` section turns the fixed floor on (contract §12).
+    pub human_gates: bool,
+    /// The `humanGates.floorPaths` globs.
+    pub floor: Vec<String>,
+    /// The file that `policy` names, as written. It counts only with `human_gates`.
+    pub policy: Vec<String>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -225,7 +235,21 @@ impl RepoRules {
             text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
                 .and_then(|value| value["signals"]["wide-change"][key].as_u64())
         };
+        let value = text.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        let gates = value
+            .as_ref()
+            .map(gates::HumanGates::from_config)
+            .transpose()?
+            .flatten();
+        let policy = value
+            .as_ref()
+            .and_then(|value| value.get("policy")?.as_str())
+            .filter(|path| adlc_paths::config::relative_pattern(path).is_ok())
+            .map(String::from);
         Ok(Self {
+            human_gates: gates.is_some(),
+            floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
+            policy: policy.into_iter().collect(),
             wide_lines: wide("lines"),
             wide_files: wide("files"),
             wide_modules: wide("modules"),
@@ -249,6 +273,17 @@ impl RepoRules {
         self.wide_lines = lower(self.wide_lines, other.wide_lines);
         self.wide_files = lower(self.wide_files, other.wide_files);
         self.wide_modules = lower(self.wide_modules, other.wide_modules);
+        self.human_gates |= other.human_gates;
+        self.floor.extend(other.floor);
+        self.policy.extend(other.policy);
+        self
+    }
+    /// The rules without the `humanGates` floor. The gate reads the floor only from the
+    /// repository's config, as a run does, so both compute the same signals.
+    pub fn without_human_gates(mut self) -> Self {
+        self.human_gates = false;
+        self.floor.clear();
+        self.policy.clear();
         self
     }
 }

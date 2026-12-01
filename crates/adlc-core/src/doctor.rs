@@ -1187,6 +1187,19 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
             }
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
+        match crate::settings::human_gate_table(&repo.top) {
+            Ok(Some(table)) => {
+                for line in table.lines() {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => writeln!(
+                out,
+                "human-gates: missing: {} Fix: {}",
+                error.message, error.next
+            )?,
+        }
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(

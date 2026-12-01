@@ -18,8 +18,12 @@ const CHECKED_STEPS: &[&str] = &[
     "review",
     "second-opinion",
 ];
+// Statements the gate accepts but never requires. `advisory-check` needs the
+// network, so the gate does not repeat it; the core records it when it did not run.
+const RECORDED_ONLY: &[&str] = &["advisory-check"];
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
+        || RECORDED_ONLY.contains(&step)
         || matches!(step, "minimal" | "certificate" | adlc_evidence::WAIVER_STEP)
 }
 
@@ -166,7 +170,7 @@ pub(crate) fn check(
     let mut required: Vec<_> = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER)
         .steps
         .into_iter()
-        .filter(|step| statement_kind(step))
+        .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
         .collect();
     if !required.iter().any(|s| s == "minimal") {
         required.push("certificate".into());
@@ -225,6 +229,9 @@ pub(crate) fn check(
     } else {
         false
     };
+    if express_signed && signals.contains(SignalId::GatePolicyChange) {
+        findings.push("The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.".into());
+    }
     if report.signatures.summary != "certified" && !report.eval {
         findings.push(format!(
             "Signatures: {}. Ask an allowed maintainer to certify every step.",

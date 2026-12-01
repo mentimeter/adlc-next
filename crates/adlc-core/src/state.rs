@@ -68,6 +68,8 @@ pub enum AnswerBy {
     Away,
     Eval,
     Express,
+    /// The human gate policy decided (contract §12).
+    Policy,
 }
 
 impl AnswerBy {
@@ -77,6 +79,7 @@ impl AnswerBy {
             Self::Away => "away",
             Self::Eval => "eval",
             Self::Express => "express",
+            Self::Policy => "policy",
         }
     }
 }

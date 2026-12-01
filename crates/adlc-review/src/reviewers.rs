@@ -30,23 +30,40 @@ pub fn prompt(spec: &ReviewerSpec) -> &'static str {
 /// The sentence that asks a reviewer to audit the packet's lint ignores.
 pub const LINT_IGNORES_RULE: &str = "Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.";
 
+/// Which optional `tests` reviewer fields a packet carries.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TestsData {
+    pub new_tests: bool,
+    pub changed_tests: bool,
+    pub move_candidates: bool,
+    pub mutation_tests: bool,
+}
+impl TestsData {
+    pub(crate) const ALL: Self = Self {
+        new_tests: true,
+        changed_tests: true,
+        move_candidates: true,
+        mutation_tests: true,
+    };
+}
 /// The instructions for a packet without tests data or lint ignores.
 pub fn instructions(spec: &ReviewerSpec) -> String {
-    instructions_for(spec, false, false, false, false)
+    instructions_for(spec, TestsData::default(), false)
 }
-pub(crate) fn instructions_for(
-    spec: &ReviewerSpec,
-    new_tests: bool,
-    changed_tests: bool,
-    move_candidates: bool,
-    lint_ignores: bool,
-) -> String {
+pub(crate) fn instructions_for(spec: &ReviewerSpec, data: TestsData, lint_ignores: bool) -> String {
     let mut text = if spec.id == "tests" {
         prompt(spec)
             .split_inclusive('\n')
-            .filter(|line| new_tests || !line.starts_with("- Judge each new test "))
-            .filter(|line| changed_tests || !line.starts_with("- Compare each `changedTests` "))
-            .filter(|line| move_candidates || !line.starts_with("- Treat `testMoveCandidates` "))
+            .filter(|line| data.new_tests || !line.starts_with("- Judge each new test "))
+            .filter(|line| {
+                data.changed_tests || !line.starts_with("- Compare each `changedTests` ")
+            })
+            .filter(|line| {
+                data.move_candidates || !line.starts_with("- Treat `testMoveCandidates` ")
+            })
+            .filter(|line| {
+                data.mutation_tests || !line.starts_with("- Each file in `mutationTests` ")
+            })
             .collect()
     } else {
         prompt(spec).to_string()
@@ -93,7 +110,7 @@ pub fn validate() -> Result<()> {
                 "Unknown reviewer rule pack. Add a nonempty built-in rule pack and retry.".into(),
             );
         }
-        if instructions_for(spec, true, true, true, false).contains("lint.ignores") {
+        if instructions_for(spec, TestsData::ALL, false).contains("lint.ignores") {
             return Err(format!(
                 "Reviewer {} names `lint.ignores` outside its audit sentence. Use the exact sentence in reviewers::LINT_IGNORES_RULE.",
                 spec.id
@@ -120,8 +137,8 @@ mod tests {
         validate().unwrap();
         let mut audited = 0;
         for spec in all() {
-            let with = instructions_for(spec, true, true, true, true);
-            let without = instructions_for(spec, true, true, true, false);
+            let with = instructions_for(spec, TestsData::ALL, true);
+            let without = instructions_for(spec, TestsData::ALL, false);
             assert!(!without.contains("lint.ignores"), "{}", spec.id);
             assert!(!without.contains("\n\n\n"), "{}", spec.id);
             if with.contains(LINT_IGNORES_RULE) {
