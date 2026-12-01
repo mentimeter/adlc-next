@@ -405,6 +405,33 @@ impl Settler for PolicySettler<'_> {
 }
 
 impl Engine {
+    /// The human gates of `q` that need a person in this run: the gate of a planner
+    /// question or a handover, or the plan-approval gates that neither the rules nor the
+    /// run's grant settle. Empty for a question that no human gate covers.
+    fn needed_gates(
+        &self,
+        repo: &Repo,
+        st: &RunState,
+        policy: &Policy,
+        q: &Question,
+    ) -> Vec<String> {
+        if q.id.starts_with("approval-") {
+            let signals =
+                crate::signals::signal_ids(&state::run_dir(&repo.common_dir, &st.run), &self.table)
+                    .unwrap_or_default();
+            let gates = crate::approve::approval_gates(&signals).unwrap_or_default();
+            let open: Vec<String> = gates
+                .iter()
+                .filter(|gate| !policy.decides(gate))
+                .cloned()
+                .collect();
+            return if open.is_empty() { gates } else { open };
+        }
+        gate(&q.id)
+            .map(|gate| vec![gate.to_string()])
+            .unwrap_or_default()
+    }
+
     /// Settles the open questions that the human gate policy decides. Returns whether
     /// the state changed. Real runs only.
     pub(crate) fn settle_policy(&self, repo: &Repo, st: &mut RunState) -> bool {
@@ -435,7 +462,8 @@ impl Engine {
             && st.status == RunStatus::Open
             && let Some(q) = st.questions.first().cloned()
         {
-            stop_for_person(repo, st, &q);
+            let gates = self.needed_gates(repo, st, &policy, &q);
+            stop_for_person(repo, st, &q, &gates);
             return true;
         }
         changed
@@ -444,14 +472,20 @@ impl Engine {
 
 /// Stops the run because `q` needs a person and the base policy says `onPersonNeeded:
 /// stop` (contract §12).
-fn stop_for_person(repo: &Repo, st: &mut RunState, q: &Question) {
+fn stop_for_person(repo: &Repo, st: &mut RunState, q: &Question, gates: &[String]) {
     st.status = RunStatus::Stopped;
     st.waiting_for = state::WaitingFor::Agent;
+    let gate_text = if gates.is_empty() {
+        "no human gate lets the rules settle it".to_string()
+    } else {
+        format!("the human gate {} needs a person", gates.join(", "))
+    };
     st.stopped = Some(json!({
         "by": "policy",
         "moment": "person-needed",
         "question": q.id,
-        "reason": format!("Question {} needs a person, and humanGates.onPersonNeeded is stop.", q.id),
+        "gates": gates,
+        "reason": format!("Question {}: {gate_text}, and humanGates.onPersonNeeded is stop.", q.id),
     }));
     st.questions.clear();
     let _ = state::append_log(
@@ -710,7 +744,7 @@ mod tests {
         let status = engine.handle(&json!({"op":"status","session":"record","run":st.run}));
         assert_eq!(
             status["grant"],
-            json!({"id":id,"scope":["planApproval.sensitive-code"],"expires":"2999-01-01T00:00:00Z"}),
+            json!({"id":id,"scope":["planApproval.sensitive-code"],"expires":"2999-01-01T00:00:00Z","source":"launch"}),
             "{status}"
         );
         let policy = Policy::of_run(&repo, &st).unwrap();
@@ -912,6 +946,39 @@ mod tests {
         let policy = Policy::of_run(&repo, &st).unwrap();
         assert_eq!(policy.settles(QUESTIONS), Some(Settles::Grant));
         assert_eq!(policy.settles("planApproval.sensitive-code"), None);
+        // `status` shows that the standing grant applied, with its personal level.
+        let status = crate::grant::status(&repo, &st).unwrap();
+        assert_eq!(status["source"], "standing");
+        assert_eq!(status["personalLevel"], "standard");
+        let line = crate::grant::standing_line(&top).unwrap();
+        assert!(line.starts_with("standing-grant: ok ("), "{line}");
+    }
+
+    #[test]
+    fn an_expired_standing_grant_is_ignored_and_doctor_says_so() {
+        let (top, repo, st) = run(
+            "grant-standing-expired",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous"}}),
+        );
+        let mut expired = grant_body(&["planApproval.sensitive-code"]);
+        expired["expires"] = json!("2026-01-01T00:00:00Z");
+        let id = terminal_grant(&top, &expired, true);
+        git(
+            &top,
+            &["remote", "add", "origin", "https://github.com/acme/app.git"],
+        );
+        let refusal =
+            crate::grant::bind_terminal(&repo, &st, adlc_evidence::STANDING_GRANT_REF, "standing")
+                .unwrap_err();
+        assert!(refusal.message.contains("expired"), "{}", refusal.message);
+        assert!(crate::grant::record(&repo, &st).is_none());
+        let line = crate::grant::standing_line(&top).unwrap();
+        assert!(
+            line.starts_with(&format!(
+                "standing-grant: warning: {id} expired at 2026-01-01T00:00:00Z; runs ignore it."
+            )),
+            "{line}"
+        );
     }
 
     #[test]
@@ -935,11 +1002,13 @@ mod tests {
                 assert_eq!(st.status, RunStatus::Stopped);
                 assert!(st.questions.is_empty());
                 assert_eq!(st.stopped.as_ref().unwrap()["by"], "policy");
+                let notice = notice(&repo, &st).unwrap();
+                assert!(notice.contains("onPersonNeeded is stop"), "{notice}");
                 assert!(
-                    notice(&repo, &st)
-                        .unwrap()
-                        .contains("onPersonNeeded is stop")
+                    notice.contains("the human gate questions needs a person"),
+                    "{notice}"
                 );
+                assert_eq!(st.stopped.as_ref().unwrap()["gates"], json!(["questions"]));
             } else {
                 assert_eq!(st.status, RunStatus::Open);
                 assert_eq!(st.questions.len(), 1);

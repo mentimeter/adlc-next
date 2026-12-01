@@ -3473,6 +3473,8 @@ Paths follow these rules:
 - A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
 - A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
   `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
+- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For an
+  expired or invalid standing grant, it prints a warning that says that runs ignore it, and how to make a new one.
 
 #### Stop a run: `adlc-next stop`
 
@@ -9907,8 +9909,9 @@ A **launch grant** is a grant that the process that starts the core names:
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
 - A valid grant binds to the run: the run folder keeps a copy as `grant.json`, and the log gets a `grant` event.
-- From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
-  closes. A run without a grant has no `grant` field.
+- From then on, `status` has `grant`: `{id, scope, expires, source, personalLevel}`. `source` is `launch`,
+  `terminal` or `standing`. `personalLevel` is present only when the grant carries one. So the owner sees that the
+  run holds a grant, and which one, before it closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
 
 A **terminal grant** is a grant that a person signs with `adlc-next grant` in a terminal (§7.1):
@@ -9925,8 +9928,8 @@ A **terminal grant** is a grant that a person signs with `adlc-next grant` in a 
 A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
 the clone.
 
-- Each `start` without `--grant` and without a launch grant uses the standing grant. When it does not apply, the run
-  starts without a grant, and the reply says why.
+- Each `start` without `--grant` and without a launch grant uses the standing grant. When it does not apply, for
+  example because it expired, the run starts without a grant, and the reply's notice says why.
 - It carries the personal setting `humanGates.level` as `personalLevel`. That is the only way that a personal setting
   loosens a human gate. Without a standing grant, the personal level has no effect.
 - `personalLevel` raises a human gate whose preset at that level is above the base value. It raises it to `grant` at
@@ -9948,8 +9951,10 @@ binds: the expiry, the repository, the request, the listed keys and the personal
 can. The repository's value wins over the organisation's.
 
 - `wait`, the default: the run waits, and the regular prompts appear. A `grant` gate without a grant is such a case.
-- `stop`: the run stops instead. `status` shows `stopped` with `by: "policy"`, `moment: "person-needed"` and the
-  question. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
+- `stop`: the run stops instead. `status` shows `stopped` with `by: "policy"`, `moment: "person-needed"`, the
+  question, and `gates`: the human gates that needed a person. For a plan approval, these are the plan-approval gates
+  that neither the rules nor the grant settle. A question that no human gate covers, such as an unreadable named
+  issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
 The `gates.on-person-needed-*` vectors pin the key.

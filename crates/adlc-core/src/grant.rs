@@ -259,6 +259,46 @@ pub(crate) fn bind_terminal(
     Ok(id)
 }
 
+/// The `doctor` line for this clone's standing grant (contract §7.1). `None` without one.
+pub(crate) fn standing_line(top: &Path) -> Option<String> {
+    let stored = match adlc_evidence::read_grant(top, adlc_evidence::STANDING_GRANT_REF) {
+        Ok(Some(stored)) => stored,
+        Ok(None) => return None,
+        Err(error) => {
+            return Some(format!(
+                "standing-grant: warning: {} Fix: {}",
+                error.message, error.next
+            ));
+        }
+    };
+    let id = grants::id(&stored.grant);
+    let Ok(grant) = Grant::parse(&stored.grant) else {
+        return Some(format!(
+            "standing-grant: warning: {id} is not a valid grant; runs ignore it. Fix: run adlc-next grant --standing in a terminal"
+        ));
+    };
+    let level = grant
+        .personal_level
+        .map_or("no personal level".to_string(), |level| {
+            format!("personal level {}", level.as_str())
+        });
+    Some(
+        if grant.expires.as_str() <= adlc_evidence::timestamp().as_str() {
+            format!(
+                "standing-grant: warning: {id} expired at {}; runs ignore it. Fix: run adlc-next grant --standing in a terminal for a new one",
+                grant.expires
+            )
+        } else {
+            format!(
+                "standing-grant: ok ({id} for {}, scope {}, {level}, until {})",
+                grant.repository,
+                grant.scope.join(", "),
+                grant.expires
+            )
+        },
+    )
+}
+
 /// The most days that a terminal grant may last.
 pub const MAX_DAYS: u64 = 30;
 
@@ -378,7 +418,24 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<RunGrant> {
 pub(crate) fn status(repo: &Repo, st: &RunState) -> Option<serde_json::Value> {
     let record = record(repo, st)?;
     let grant = Grant::parse(record.grant.as_bytes()).ok()?;
-    Some(serde_json::json!({"id": record.id, "scope": grant.scope, "expires": grant.expires}))
+    let log = std::fs::read_to_string(state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"))
+        .unwrap_or_default();
+    // Where the grant came from: `launch`, `terminal` or `standing`.
+    let source = log
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|event| event["event"] == "grant" && event["grant"] == record.id.as_str())
+        .and_then(|event| event["source"].as_str().map(str::to_owned));
+    let mut value =
+        serde_json::json!({"id": record.id, "scope": grant.scope, "expires": grant.expires});
+    if let Some(source) = source {
+        value["source"] = serde_json::json!(source);
+    }
+    if let Some(level) = grant.personal_level {
+        value["personalLevel"] = serde_json::json!(level.as_str());
+    }
+    Some(value)
 }
 
 /// The run's grant, when it still holds now: the signature, the base keys, the
