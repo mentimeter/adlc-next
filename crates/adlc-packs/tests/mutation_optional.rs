@@ -85,7 +85,7 @@ fn all_builtin_manifests_and_named_assets_are_embedded_in_folder_order() {
     }
 }
 
-fn built_change(mixed: bool) -> (PathBuf, PathBuf) {
+fn built_change(mixed: bool) -> (adlc_conformance::fixture::Scratch, PathBuf) {
     let top = support::scratch("optional-mutation-step");
     support::fixture(&top);
     support::typescript_tools(&top);

@@ -12,7 +12,7 @@ use std::{
 const RUN: &str = "T-00000000000000000000000000";
 const CARGO: &str = "cargo test --offline --quiet";
 struct Scenario {
-    top: PathBuf,
+    top: adlc_conformance::fixture::Scratch,
     state: PathBuf,
     base: String,
 }

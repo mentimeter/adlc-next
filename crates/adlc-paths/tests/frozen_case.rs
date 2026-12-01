@@ -7,7 +7,7 @@ use serde_json::json;
 use std::path::Path;
 
 fn repo(label: &str) -> (Scratch, StepContext) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
+    let scratch = adlc_conformance::target_scratch!(label);
     let root = scratch.path.canonicalize().unwrap();
     std::fs::create_dir(root.join(".git")).unwrap();
     std::fs::create_dir(root.join("tests")).unwrap();

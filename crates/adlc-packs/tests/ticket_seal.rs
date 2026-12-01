@@ -5,7 +5,14 @@ use std::path::PathBuf;
 
 const RUN: &str = "T-00000000000000000000000000";
 
-fn equal_fields_draft(label: &str) -> (PathBuf, PathBuf, PathBuf, Vec<u8>) {
+fn equal_fields_draft(
+    label: &str,
+) -> (
+    adlc_conformance::fixture::Scratch,
+    PathBuf,
+    PathBuf,
+    Vec<u8>,
+) {
     let (top, state, path) = setup(label);
     let bytes = br#"{"tests":{"skipReason":"No behavior-change signal","required":false},"size":"small","steps":["plan"],"signals":[],"decisions":[],"title":"Synthetic plan"}"#.to_vec();
     std::fs::write(&path, &bytes).unwrap();
@@ -80,7 +87,7 @@ fn unchanged_write_cannot_bless_an_unsealed_edit() {
     );
 }
 
-fn setup(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+fn setup(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, PathBuf) {
     let top = support::scratch(label);
     let path = top.join(format!(".adlc/changes/{RUN}/ticket.json"));
     let state = top.join(".git/run");

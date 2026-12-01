@@ -1599,7 +1599,7 @@ mod tests {
     }
 
     fn scratch_root() -> (Scratch, String) {
-        let scratch = Scratch::new(&std::env::temp_dir(), "broad-unit").unwrap();
+        let scratch = Scratch::temp("broad-unit");
         let canonical = scratch.path.canonicalize().unwrap();
         assert!(canonical.is_absolute());
         // Use shell spelling, without Windows' verbatim-path prefix or escapes.

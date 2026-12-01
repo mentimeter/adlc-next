@@ -1,4 +1,3 @@
-use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
@@ -28,11 +27,7 @@ fn build_context(step: &str, root: &str) -> StepContext {
 
 #[test]
 fn scoped_commits_require_may_write_to_cover_folders() {
-    let scratch = Scratch::new(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "scoped-commit-folders",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("scoped-commit-folders");
     let root = scratch.path.canonicalize().unwrap();
     std::fs::create_dir_all(root.join("tests/x.rs")).unwrap();
     std::fs::write(root.join("tests/x.rs/notes.txt"), "notes").unwrap();

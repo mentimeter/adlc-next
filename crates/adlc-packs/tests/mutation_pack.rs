@@ -1,5 +1,5 @@
 use adlc_conformance::{
-    fixture::{self, Scratch},
+    fixture::{self},
     vectors,
 };
 use adlc_mutator::{Input, Mutator, MutatorError, RunResult, Runner};
@@ -22,7 +22,7 @@ fn fixture_input() -> Input {
 }
 #[test]
 fn rust_pack_from_its_data_files_only() {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "pack-data").unwrap();
+    let scratch = adlc_conformance::target_scratch!("pack-data");
     let dir = scratch.path.join("rust");
     std::fs::create_dir_all(&dir).unwrap();
     for file in ["pack.json", "rules.json", "rust.wasm"] {
@@ -86,7 +86,7 @@ fn invalid_mutants_never_reach_the_runner() {
             panic!("invalid mutant ran")
         }
     }
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "invalid").unwrap();
+    let scratch = adlc_conformance::target_scratch!("invalid");
     adlc_mutator::run(
         &scratch.path,
         &scratch.path.join("state"),
@@ -118,7 +118,7 @@ fn type_error_mutant_is_unviable_and_invalid_baseline_is_refused() {
     }
     let top = support::scratch("unviable-pack");
     support::fixture(&top);
-    let input = serde_json::json!({"id":"type-error","repo":top,"pack":"rust","testCommand":"cargo test --offline --example unviable","changed":[{"file":"examples/unviable.rs","lines":null}]});
+    let input = serde_json::json!({"id":"type-error","repo":top.path,"pack":"rust","testCommand":"cargo test --offline --example unviable","changed":[{"file":"examples/unviable.rs","lines":null}]});
     let reply = mutation::mutate_reply(&input);
     let mutants = reply["mutants"]
         .as_array()
@@ -176,7 +176,7 @@ fn recorded_timeout_uses_the_full_limit() {
     assert_eq!(result["mutants"][0]["timeoutMs"], 60_000);
 }
 
-fn mutation_step_fixture() -> (PathBuf, PathBuf) {
+fn mutation_step_fixture() -> (adlc_conformance::fixture::Scratch, PathBuf) {
     use adlc_packs::{changes, freeze, steps};
     let top = support::scratch("honest-mutation-step");
     support::fixture(&top);

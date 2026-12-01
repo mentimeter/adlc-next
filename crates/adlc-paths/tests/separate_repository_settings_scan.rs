@@ -22,7 +22,7 @@ struct Setup {
 }
 
 fn setup(label: &str) -> Setup {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
+    let scratch = adlc_conformance::target_scratch!(label);
     let base = scratch.path.canonicalize().unwrap();
     let root = base.join("repo");
     let work = base.join("work");

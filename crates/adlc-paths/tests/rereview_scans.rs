@@ -143,8 +143,7 @@ fn literal_git_globs_are_not_expanded() {
 #[cfg(unix)]
 #[test]
 fn bracket_suffixes_find_outside_links_but_runner_literals_do_not_expand() {
-    let scratch =
-        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "rereview-globs").unwrap();
+    let scratch = adlc_conformance::fixture::Scratch::temp("rereview-globs");
     std::fs::create_dir(scratch.path.join("repo")).unwrap();
     std::fs::create_dir(scratch.path.join("outside")).unwrap();
     std::os::unix::fs::symlink("../outside", scratch.path.join("repo/out")).unwrap();

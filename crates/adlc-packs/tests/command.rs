@@ -112,7 +112,7 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     // A watchdog also bounds this regression on the unfixed implementation.
     // Kill the detached child even if the core gets stuck joining its readers.
     for _ in 0..3 {
-        let cleanup_top = top.clone();
+        let cleanup_top = top.path.clone();
         let cleanup = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(3));
             let Ok(pid) = std::fs::read_to_string(cleanup_top.join("detached.pid")) else {

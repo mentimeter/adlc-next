@@ -98,8 +98,7 @@ fn inherited_git_environment_does_not_redirect_diff() {
         assert!(!top.join(".git/external-ran").exists());
         return;
     }
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("signals-env-{}", std::process::id()));
+    let root = adlc_conformance::target_scratch!("signals-env");
     let top = root.join("repo");
     let other = root.join("other");
     for path in [&top, &other] {
@@ -196,15 +195,7 @@ fn system_autocrlf_checkout_is_clean() {
         assert!(diff.files.is_empty(), "{diff:?}");
         return;
     }
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "signals-crlf-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
+    let root = adlc_conformance::target_scratch!("signals-crlf");
     git(&root, &["init", "--quiet", "--initial-branch=master"]);
     std::fs::write(root.join("a.rs"), "a\n").unwrap();
     git(&root, &["add", "."]);
@@ -257,7 +248,6 @@ fn system_autocrlf_checkout_is_clean() {
         .env("GIT_CONFIG_NOSYSTEM", "0")
         .output()
         .unwrap();
-    std::fs::remove_dir_all(&root).unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -280,17 +270,7 @@ fn filter_configuration_is_scanned_once_per_diff() {
         return;
     }
     // The wrapper must live outside the checkout: production rejects tools in it.
-    let root = std::env::temp_dir().join(format!(
-        "signals-scan-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+    let root = adlc_conformance::fixture::Scratch::temp("signals-scan");
     let top = root.join("repo");
     let bin = root.join("bin");
     std::fs::create_dir_all(&top).unwrap();
@@ -356,5 +336,4 @@ fn filter_configuration_is_scanned_once_per_diff() {
     );
     assert_eq!(std::fs::read(scans).unwrap().len(), 1);
     assert_eq!(std::fs::read(hashes).unwrap().len(), 1);
-    std::fs::remove_dir_all(root).unwrap();
 }

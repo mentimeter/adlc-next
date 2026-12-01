@@ -5,10 +5,10 @@ use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use adlc_paths::shell::read;
 use serde_json::json;
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink};
 
 fn repo() -> Scratch {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "links-review").unwrap();
+    let scratch = adlc_conformance::target_scratch!("links-review");
     for dir in ["repo/src", "repo/tests/unit", "outside"] {
         fs::create_dir_all(scratch.path.join(dir)).unwrap();
     }

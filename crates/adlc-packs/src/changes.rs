@@ -651,6 +651,7 @@ impl LineDiffDir {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
+            // scratch: allow, production code; Drop removes this folder.
             let path = std::env::temp_dir().join(format!(
                 "adlc-pack-lines-{}-{}-{}",
                 std::process::id(),

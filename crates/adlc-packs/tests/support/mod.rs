@@ -1,20 +1,11 @@
 #![allow(dead_code)]
+use adlc_conformance::fixture::Scratch;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-pub fn scratch(label: &str) -> PathBuf {
-    static COUNT: AtomicU32 = AtomicU32::new(0);
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "pack-{label}-{}-{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&path).unwrap();
+/// A new Git repository in a scratch folder that is removed when it drops.
+pub fn scratch(label: &str) -> Scratch {
+    let path = adlc_conformance::target_scratch!(&format!("pack-{label}"));
     git(&path, &["init", "--quiet", "--initial-branch=master"]);
     path
 }
@@ -94,11 +85,7 @@ pub fn isolate_cargo(name: &str) -> bool {
     if std::env::var("ADLC_PACK_SCENARIO").as_deref() == Ok(name) {
         return true;
     }
-    let scratch = adlc_conformance::fixture::Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "pack-isolated-cargo",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("pack-isolated-cargo");
     git(
         &scratch.path,
         &["init", "--quiet", "--initial-branch=master"],
@@ -147,7 +134,7 @@ pub fn needs_node(name: &str, tools: bool) -> bool {
 }
 
 pub struct TypeScriptScenario {
-    pub top: PathBuf,
+    pub top: Scratch,
     pub state: PathBuf,
     required: bool,
 }

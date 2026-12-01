@@ -296,10 +296,9 @@ fn text_resolution_adds_folded_written_and_visited_spellings() {
 #[cfg(unix)]
 #[test]
 fn physical_resolution_keeps_a_real_trailing_dot_file() {
-    use adlc_conformance::fixture::Scratch;
-    use std::{fs, path::Path};
+    use std::fs;
 
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "windows-names").unwrap();
+    let scratch = adlc_conformance::target_scratch!("windows-names");
     let root = scratch.path.canonicalize().unwrap().join("repo");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src").join("a."), "").unwrap();

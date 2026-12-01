@@ -53,9 +53,7 @@ fn git_directory_and_named_variable_denials_use_runner_checks() {
 #[cfg(unix)]
 #[test]
 fn runner_final_glob_denials_name_the_runner() {
-    let scratch =
-        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "runner-final-glob")
-            .unwrap();
+    let scratch = adlc_conformance::fixture::Scratch::temp("runner-final-glob");
     std::fs::create_dir(scratch.path.join("repo")).unwrap();
     std::fs::create_dir(scratch.path.join("outside")).unwrap();
     std::os::unix::fs::symlink("../outside", scratch.path.join("repo/out")).unwrap();

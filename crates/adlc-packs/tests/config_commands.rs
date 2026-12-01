@@ -80,14 +80,7 @@ fn check_accepts_literal_quoted_characters() {
 
 #[test]
 fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
-    let root = std::env::temp_dir().join(format!(
-        "adlc-config-commands-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = adlc_conformance::fixture::Scratch::temp("config-commands");
     std::fs::create_dir_all(root.join(".adlc")).unwrap();
     assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
     let config = root.join(".adlc/config.json");
@@ -108,7 +101,6 @@ fn repository_check_reads_the_config_file_and_skips_a_missing_one() {
     // A file that is not JSON is left to the step that runs the test command.
     std::fs::write(&config, "{").unwrap();
     assert!(adlc_packs::config::check_repo_test_settings(&root).is_ok());
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

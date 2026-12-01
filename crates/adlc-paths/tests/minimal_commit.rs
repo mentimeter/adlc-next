@@ -18,7 +18,7 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 fn repo(label: &str) -> (Scratch, StepContext) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
+    let scratch = adlc_conformance::target_scratch!(label);
     let root = scratch.path.canonicalize().unwrap();
     git(&root, &["init", "--quiet", "--initial-branch=master"]);
     git(&root, &["config", "user.name", "Fixture"]);
@@ -152,8 +152,7 @@ fn minimal_checks_the_index_and_all_tracked_changes() {
 
 #[test]
 fn minimal_unscoped_commits_fail_closed_when_git_cannot_read_the_index() {
-    let scratch =
-        Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "minimal-not-a-repo").unwrap();
+    let scratch = adlc_conformance::target_scratch!("minimal-not-a-repo");
     std::fs::write(scratch.path.join(".git"), "invalid repository\n").unwrap();
     let ctx = StepContext {
         harness: "opencode".into(),
@@ -276,11 +275,7 @@ fn minimal_hook_check_denies_an_unreadable_hooks_folder() {
 
 #[test]
 fn unreadable_repository_runs_no_hooks() {
-    let scratch = Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "minimal-hooks-unreadable",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("minimal-hooks-unreadable");
     std::fs::write(scratch.path.join(".git"), "invalid repository\n").unwrap();
     let ctx = StepContext {
         harness: "opencode".into(),

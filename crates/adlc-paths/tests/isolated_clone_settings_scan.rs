@@ -4,20 +4,15 @@
 //! because the scan cannot prove they leave it alone, such as a clone into a new folder outside the worktree
 //! followed by a Git write there. These cases pin the answer for each kind. All paths are synthetic.
 
-use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{ProtectedWrite, protected_file_write, writes_protected_file};
 use serde_json::json;
-use std::{fs, path::Path};
+use std::fs;
 
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
 fn the_scan_answer_is_the_same_for_direct_unproven_and_combined_lines() {
-    let scratch = Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "settings-scan-answer",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("settings-scan-answer");
     let base = scratch.path.canonicalize().unwrap();
     let root = base.join("repo");
     let work = base.join("work");
@@ -74,11 +69,7 @@ fn the_scan_answer_is_the_same_for_direct_unproven_and_combined_lines() {
 
 #[test]
 fn a_partly_unreadable_mixed_line_stays_refused_as_unproven() {
-    let scratch = Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "settings-scan-unreadable",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("settings-scan-unreadable");
     let base = scratch.path.canonicalize().unwrap();
     let root = base.join("repo");
     let work = base.join("work");

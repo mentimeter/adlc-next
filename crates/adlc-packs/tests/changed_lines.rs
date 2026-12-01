@@ -15,7 +15,10 @@ fn git(top: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
 
-fn attributed_fixture(label: &str, attributes: &str) -> (std::path::PathBuf, String) {
+fn attributed_fixture(
+    label: &str,
+    attributes: &str,
+) -> (adlc_conformance::fixture::Scratch, String) {
     let top = support::scratch(label);
     std::fs::create_dir_all(top.join("src")).unwrap();
     let original = (1..=12)

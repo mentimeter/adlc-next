@@ -9,7 +9,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 fn repo() -> Scratch {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "resolve").unwrap();
+    let scratch = adlc_conformance::target_scratch!("resolve");
     for dir in ["real/repo/src", "real/repo/tests", "outside/dir"] {
         fs::create_dir_all(scratch.path.join(dir)).unwrap();
     }

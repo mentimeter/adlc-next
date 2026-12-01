@@ -52,6 +52,7 @@ fn glob_vectors_pass() {
 
 #[test]
 fn tool_before_vectors_pass() {
+    let base = adlc_conformance::target_scratch!("tool-before");
     let cases = cases("path-rules/tool-before.jsonl");
     let mut failures = Vec::new();
     for case in &cases {
@@ -63,11 +64,8 @@ fn tool_before_vectors_pass() {
             continue;
         }
         let mut input = input_of(case, &["expect"]);
-        let _fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let _fixture =
+            materialise_paths(&base, &mut input).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let reply = tool_before_reply(&input);
         let want = case.get("expect")["decision"].as_str().unwrap_or("");
         if reply["id"].as_str() != Some(case.id()) {
@@ -105,6 +103,7 @@ fn tool_before_vectors_pass() {
 
 #[test]
 fn isolated_copy_check_vectors_name_the_frozen_descendant() {
+    let base = adlc_conformance::target_scratch!("isolated-copy");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if ![
@@ -126,12 +125,7 @@ fn isolated_copy_check_vectors_name_the_frozen_descendant() {
             continue;
         }
         let mut input = input_of(&case, &["expect"]);
-        let fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap()
-        .unwrap();
+        let fixture = materialise_paths(&base, &mut input).unwrap().unwrap();
         let root = fixture.path.canonicalize().unwrap().join("repo");
         input["context"]["root"] = json!(root.to_str().unwrap());
         let result = tool_before_reply(&input);
@@ -153,6 +147,7 @@ fn isolated_copy_check_vectors_name_the_frozen_descendant() {
 
 #[test]
 fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
+    let base = adlc_conformance::target_scratch!("file-copy-folder");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if ![
@@ -176,12 +171,7 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
             continue;
         }
         let mut input = input_of(&case, &["expect"]);
-        let fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap()
-        .unwrap();
+        let fixture = materialise_paths(&base, &mut input).unwrap().unwrap();
         let root = fixture.path.canonicalize().unwrap().join("repo");
         input["context"]["root"] = json!(root.to_str().unwrap());
         let reply = tool_before_reply(&input);
@@ -201,6 +191,7 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
 
 #[test]
 fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
+    let base = adlc_conformance::target_scratch!("copy-folder-review");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if !case.id().starts_with("tool-before.copy-folder-review-") {
@@ -208,12 +199,7 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
         }
         matched += 1;
         let mut input = input_of(&case, &["expect"]);
-        let fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap()
-        .unwrap();
+        let fixture = materialise_paths(&base, &mut input).unwrap().unwrap();
         let root = fixture.path.canonicalize().unwrap().join("repo");
         input["context"]["root"] = json!(root.to_str().unwrap());
         let reply = tool_before_reply(&input);
@@ -242,6 +228,7 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
 
 #[test]
 fn late_dash_folder_vectors_check_the_frozen_subtree() {
+    let base = adlc_conformance::target_scratch!("late-dash-folder");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if !case.id().starts_with("tool-before.copy-folder-dash-") {
@@ -249,12 +236,7 @@ fn late_dash_folder_vectors_check_the_frozen_subtree() {
         }
         matched += 1;
         let mut input = input_of(&case, &["expect"]);
-        let fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap()
-        .unwrap();
+        let fixture = materialise_paths(&base, &mut input).unwrap().unwrap();
         let root = fixture.path.canonicalize().unwrap().join("repo");
         input["context"]["root"] = json!(root.to_str().unwrap());
         let reply = tool_before_reply(&input);

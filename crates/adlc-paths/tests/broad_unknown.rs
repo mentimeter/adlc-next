@@ -203,6 +203,7 @@ fn urls_code_slashes_and_shell_braces_stay_allowed() {
 #[cfg(unix)]
 #[test]
 fn brace_alternatives_and_recursive_globs_check_links_without_following_them() {
+    let base = adlc_conformance::target_scratch!("brace-globs");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     let mut failures = Vec::new();
@@ -227,11 +228,7 @@ fn brace_alternatives_and_recursive_globs_check_links_without_following_them() {
             "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
             "request":{"tool":"bash","args":{"command":command}}
         });
-        let _fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap();
+        let _fixture = materialise_paths(&base, &mut input).unwrap();
         let reply = tool_before_reply(&input);
         if reply["decision"] != want {
             failures.push((command, outside_nested, reply));
@@ -243,6 +240,7 @@ fn brace_alternatives_and_recursive_globs_check_links_without_following_them() {
 #[cfg(unix)]
 #[test]
 fn recursive_glob_walk_uses_the_real_shared_disk_budget() {
+    let base = adlc_conformance::target_scratch!("glob-budget");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     let dirs: Vec<_> = (0..1100).map(|i| format!("repo/src/d{i}")).collect();
@@ -252,11 +250,7 @@ fn recursive_glob_walk_uses_the_real_shared_disk_budget() {
         "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
         "request":{"tool":"bash","args":{"command":"npx prettier --write 'src/**/*.ts'"}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_paths(&base, &mut input).unwrap();
     let reply = tool_before_reply(&input);
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert!(
@@ -335,6 +329,7 @@ fn command_arguments_and_operators_are_not_paths_or_link_commands() {
 #[cfg(unix)]
 #[test]
 fn globs_changed_directories_and_glued_options_follow_existing_links() {
+    let base = adlc_conformance::target_scratch!("glob-links");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     let mut failures = Vec::new();
@@ -357,11 +352,7 @@ fn globs_changed_directories_and_glued_options_follow_existing_links() {
             "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[".harness/scratch/**"]},
             "request":{"tool":"bash","args":{"command":command}}
         });
-        let _fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap();
+        let _fixture = materialise_paths(&base, &mut input).unwrap();
         let reply = tool_before_reply(&input);
         if reply["decision"] != "deny" {
             failures.push((command, reply));
@@ -376,6 +367,7 @@ fn globs_changed_directories_and_glued_options_follow_existing_links() {
 #[cfg(unix)]
 #[test]
 fn safe_globs_and_directory_changes_stay_allowed() {
+    let base = adlc_conformance::target_scratch!("safe-globs");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     for command in [
@@ -390,11 +382,7 @@ fn safe_globs_and_directory_changes_stay_allowed() {
             "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
             "request":{"tool":"bash","args":{"command":command}}
         });
-        let _fixture = materialise_paths(
-            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            &mut input,
-        )
-        .unwrap();
+        let _fixture = materialise_paths(&base, &mut input).unwrap();
         let reply = tool_before_reply(&input);
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
@@ -403,6 +391,7 @@ fn safe_globs_and_directory_changes_stay_allowed() {
 #[cfg(unix)]
 #[test]
 fn glob_disk_work_is_bounded_and_fails_closed() {
+    let base = adlc_conformance::target_scratch!("glob-disk-work");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     let dirs: Vec<_> = (0..1100).map(|i| format!("repo/d{i}")).collect();
@@ -412,11 +401,7 @@ fn glob_disk_work_is_bounded_and_fails_closed() {
         "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
         "request":{"tool":"bash","args":{"command":"python3 gen.py d*/x"}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_paths(&base, &mut input).unwrap();
     let reply = tool_before_reply(&input);
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert!(
@@ -437,9 +422,7 @@ fn context() -> StepContext {
 }
 
 fn scratch_context() -> (adlc_conformance::fixture::Scratch, StepContext) {
-    let scratch =
-        adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), "broad-integration")
-            .unwrap();
+    let scratch = adlc_conformance::fixture::Scratch::temp("broad-integration");
     let canonical = scratch.path.canonicalize().unwrap();
     assert!(canonical.is_absolute());
     let mut ctx = context();
@@ -621,6 +604,7 @@ fn every_path_pattern_gets_the_same_broad_guardrail() {
 #[cfg(unix)]
 #[test]
 fn glob_prefix_through_an_existing_link_cannot_leave_the_worktree() {
+    let base = adlc_conformance::target_scratch!("glob-prefix-link");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
     let mut input = json!({
@@ -629,11 +613,7 @@ fn glob_prefix_through_an_existing_link_cannot_leave_the_worktree() {
         "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[".harness/scratch/**"]},
         "request":{"tool":"bash","args":{"command":"echo hi > up/outside/secre[t]"}}
     });
-    let _fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap();
+    let _fixture = materialise_paths(&base, &mut input).unwrap();
     let reply = tool_before_reply(&input);
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert_eq!(

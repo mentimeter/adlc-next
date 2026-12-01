@@ -13,13 +13,15 @@ const FILE: &str = ".adlc/config.json";
 /// checks are path-based, so a race is still possible. On other platforms, and with
 /// `ADLC_KEEP_SCRATCH=1`, the folder is kept.
 fn scratch(name: &str) -> Scratch {
-    Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), name).unwrap()
+    adlc_conformance::target_scratch!(name)
 }
 
 /// A synthetic folder with one file, at the exact base the old `scratch` helper used.
 /// `Scratch` makes the folder with a unique name and removes it on drop, and the file is
 /// made with `create_new`, so the test refuses a collision.
 fn sentinel() -> (Scratch, String, PathBuf) {
+    // The sentinel under this base is a Scratch and is removed on drop.
+    // scratch: allow, this test needs the fixed base the old helper used.
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adlc-paths-config");
     let folder = Scratch::new(&base, "sentinel").unwrap();
     let name = folder

@@ -6,7 +6,7 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 fn context() -> (Scratch, StepContext) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "removed").unwrap();
+    let scratch = adlc_conformance::target_scratch!("removed");
     let root = scratch.path.canonicalize().unwrap().join("repo");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("tests/unit")).unwrap();

@@ -193,15 +193,8 @@ fn package_name(manifest: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn workspace() -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "adlc-test-targets-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+    fn workspace() -> adlc_conformance::fixture::Scratch {
+        let root = adlc_conformance::fixture::Scratch::temp("test-targets");
         for (dir, manifest) in [
             ("", "[workspace]\nmembers = [\"crates/*\"]\n"),
             (

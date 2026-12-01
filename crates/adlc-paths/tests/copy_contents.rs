@@ -2,14 +2,15 @@ use adlc_conformance::fixture::{Scratch, materialise_paths};
 use adlc_paths::conformance::tool_before_reply;
 use serde_json::{Value, json};
 
-fn materialise_repo(input: &mut Value) -> Scratch {
-    let fixture = materialise_paths(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), input)
-        .unwrap()
-        .unwrap();
+/// Returns the fixture and the folder that holds it. The fixture comes first so
+/// that it drops first.
+fn materialise_repo(input: &mut Value) -> (Scratch, Scratch) {
+    let base = adlc_conformance::target_scratch!("copy-contents");
+    let fixture = materialise_paths(&base, input).unwrap().unwrap();
     // Verbatim Windows paths need native joins, not a string suffix of /repo.
     let root = fixture.path.canonicalize().unwrap().join("repo");
     input["context"]["root"] = json!(root.to_str().unwrap());
-    fixture
+    (fixture, base)
 }
 
 // Verbatim Windows operands with mixed separators retain main's fail-closed disk checks.
@@ -22,9 +23,10 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
         "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []},
         "request": {"tool": "bash", "args": {"command": ""}}
     });
-    let fixture = materialise_repo(&mut input);
+    let (fixture, _base) = materialise_repo(&mut input);
     let root = input["context"]["root"].as_str().unwrap().to_string();
     let mut outside_folders = vec![
+        // scratch: allow, only a path outside the fixture; no folder is made.
         std::env::temp_dir().canonicalize().unwrap(),
         fixture.path.canonicalize().unwrap(),
     ];

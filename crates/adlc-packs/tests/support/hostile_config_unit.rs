@@ -1,10 +1,10 @@
 //! Change packs read the working tree with trusted git. Programs that the clone's
 //! config or PATH names inside the checkout must not run.
+use adlc_conformance::fixture::Scratch;
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering},
 };
 
 const MARKERS: [&str; 7] = [
@@ -27,15 +27,10 @@ fn git(top: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().into()
 }
 
-fn temp(label: &str) -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "adlc-packs-{label}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// The parent makes these folders and keeps them until the child exits. The child
+/// only reads their paths from its environment.
+fn temp(label: &str) -> Scratch {
+    Scratch::temp(&format!("packs-{label}"))
 }
 
 /// Write a script that leaves `<markers>/<name>` and passes stdin through.
@@ -49,7 +44,7 @@ fn script(path: &Path, markers: &Path, name: &str) {
 }
 
 /// A committed clone with hostile clone config, attributes, hooks and a planted `git`.
-fn hostile_repo() -> (PathBuf, PathBuf) {
+fn hostile_repo() -> (Scratch, Scratch) {
     let top = temp("hostile");
     let markers = temp("hostile-markers");
     git(&top, &["init", "-q", "--initial-branch=master"]);
