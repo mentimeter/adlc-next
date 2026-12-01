@@ -8013,7 +8013,8 @@ The core lists a path ignore once for each changed file that it covers.
 Checks inspect the whole file but count findings only on the run's trusted changed lines:
 
 - A query or nesting finding counts when any line of its node changed.
-- A text or file-name finding counts only on its own line.
+- A text finding counts only on its own line.
+- A file-name finding counts when any line of the file changed.
 - A new file counts every line.
 - A renamed file counts as a new file, as for every changed-line read. The text-size finding below is the exception.
 - Ignore problems count only on changed comment lines.

@@ -7,6 +7,7 @@ pub(crate) struct Compiled {
     unless_line: Option<Regex>,
     unless_file: Option<Regex>,
     not_match: Option<Regex>,
+    unless_same: Option<Regex>,
 }
 
 impl Compiled {
@@ -47,6 +48,15 @@ impl Compiled {
             {
                 return Err(rule.error("value.capture must name a pattern group."));
             }
+            if let Some(same) = rule.value.as_ref().and_then(|v| v.unless_same.as_ref())
+                && [&same.capture, &same.place]
+                    .into_iter()
+                    .any(|group| !pattern.capture_names().flatten().any(|name| name == group))
+            {
+                return Err(rule.error(
+                    "value.unlessSame.capture and value.unlessSame.where must name pattern groups.",
+                ));
+            }
         }
         if rule.value.is_some() && patterns.is_empty() {
             return Err(rule.error("value needs a pattern matcher."));
@@ -70,6 +80,12 @@ impl Compiled {
                 .and_then(|v| v.not_match.as_ref())
                 .map(|s| compile(s, false))
                 .transpose()?,
+            unless_same: rule
+                .value
+                .as_ref()
+                .and_then(|v| v.unless_same.as_ref())
+                .map(|same| compile(&same.pattern, false))
+                .transpose()?,
         })
     }
 
@@ -82,7 +98,10 @@ impl Compiled {
             return vec![];
         }
         if rule.file_name == Some(true) {
-            return vec![rule.hit(input, 0, 0)];
+            // A file-name finding sits on line 1 but counts when any line of the file changed.
+            let mut hit = rule.hit(input, 0, 0);
+            hit.end_line = usize::MAX;
+            return vec![hit];
         }
         let ranges = if let Some(block) = &self.block {
             let blocks = block_ranges(block, &input.bytes);
@@ -123,6 +142,7 @@ impl Compiled {
                                 && (!characters.chars().any(char::is_alphabetic)
                                     || !characters.chars().any(char::is_numeric)))
                             || self.not_match.as_ref().is_some_and(|r| r.is_match(value))
+                            || self.same_allowed(config, &captures, value)
                         {
                             continue;
                         }
@@ -155,6 +175,25 @@ impl Compiled {
             }
         }
         out
+    }
+}
+
+impl Compiled {
+    fn same_allowed(
+        &self,
+        config: &crate::rules::Value,
+        captures: &regex::bytes::Captures<'_>,
+        value: &[u8],
+    ) -> bool {
+        let (Some(same), Some(regex)) = (&config.unless_same, &self.unless_same) else {
+            return false;
+        };
+        captures
+            .name(&same.capture)
+            .is_some_and(|other| other.as_bytes() == value)
+            && captures
+                .name(&same.place)
+                .is_some_and(|place| regex.is_match(place.as_bytes()))
     }
 }
 

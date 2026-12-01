@@ -43,8 +43,8 @@
       "message": "A URL contains a password.",
       "fix": "Remove the password from the URL and use a secret-backed authentication setting.",
       "tests": "skip",
-      "pattern": "https?://[^\\s/:@]+:(?P<value>[^\\s/@]+)@[^\\s/]+",
-      "value": {"capture": "value", "notMatch": "(?i)^(password|passwd|pass|pwd|secret|token|x+|\\*+|<[^>]*>|\\.\\.\\.)$|(?-i:^\\$[A-Z_][A-Z0-9_]*$)|^\\$\\{[^}]+\\}$|\\{\\{|^#?\\{[^}]*\\}$|^%[a-z]$"},
+      "pattern": "\\b[A-Za-z][A-Za-z0-9+.-]*://(?P<user>[^\\s/:@]*):(?P<value>[^\\s/@]+)@(?P<host>[^\\s/?#\"'`]*)",
+      "value": {"capture": "value", "notMatch": "(?i)^(password|passwd|pass|pwd|secret|token|x+|\\*+|<[^>]*>|\\.\\.\\.)$|(?-i:^\\$[A-Z_][A-Z0-9_]*$)|^\\$\\{[^}]+\\}$|\\{\\{|^#?\\{[^}]*\\}$|^%[a-z]$", "unlessSame": {"capture": "user", "where": "host", "match": "(?i)^(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?$"}},
       "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
     },
     {
@@ -98,7 +98,7 @@
       "fix": "Pass event text through an environment variable and quote its use in the script.",
       "files": [".github/workflows/*.yml", ".github/workflows/*.yaml", "**/action.yml", "**/action.yaml"],
       "block": "^\\s*(?:-\\s+)?(?:run|script):",
-      "pattern": "\\$\\{\\{[^}]*\\bgithub\\.(?:event\\.(?:(?:issue|pull_request|discussion)\\.(?:title|body)|(?:comment|review|review_comment)\\.body|pull_request\\.head\\.(?:ref|label)|head_commit\\.(?:message|author\\.(?:name|email))|commits|pages|workflow_run\\.(?:head_branch|head_commit\\.message))|head_ref)\\b[^}]*\\}\\}"
+      "pattern": "\\$\\{\\{(?:[^}]|\\}[^}])*?\\bgithub\\.(?:event\\.(?:(?:issue|pull_request|discussion)\\.(?:title|body)|(?:comment|review|review_comment)\\.body|pull_request\\.head\\.(?:ref|label)|head_commit\\.(?:message|author\\.(?:name|email))|commits|pages|workflow_run\\.(?:head_branch|head_commit\\.message))\\b|head_ref\\b|event(?:\\.(?:issue|pull_request|discussion|comment|review|review_comment|head_commit|workflow_run))?\\s*[,)])(?:[^}]|\\}[^}])*\\}\\}"
     },
     {
       "id": "workflow-input-in-script",
@@ -174,7 +174,9 @@
       "multiline": true,
       "pattern": [
         "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>(?:eslint|oxlint)-disable(?:-next-line|-line)?(?:[ \\t]*(?:\\*/|-->|$)|[ \\t]+--[ \\t])|@ts-nocheck\\b)",
-        "(?P<value>#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,(?:[^)\"]|\"(?:[^\"\\\\]|\\\\.)*\")*)?\\)\\s*\\])"
+        "(?P<value>#!\\s*\\[\\s*allow\\s*\\(\\s*(?:[A-Za-z0-9_]+(?:\\s*::\\s*[A-Za-z0-9_]+)*\\s*,\\s*)*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,(?:[^)\"]|\"(?:[^\"\\\\]|\\\\.)*\")*)?\\)\\s*\\])",
+        "(?:^|[ \\t{])(?://|/\\*)[ \\t]*(?P<value>biome-ignore(?:-all|-start)?[ \\t]+lint[ \\t]*(?::|\\*/|$))",
+        "#[ \\t]*(?P<value>(?i:noqa))(?:[ \\t]*$|[ \\t]+[^:\\s])"
       ],
       "exclude": ["**/*.md", "**/*.mdx", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"],
       "unlessFile": "\\A(?:[^\\n]*\\n){0,4}[^\\n]*(?:@generated\\b|DO NOT EDIT|[Aa]uto-generated|[Cc]ode generated)"
@@ -188,11 +190,12 @@
       "multiline": true,
       "pattern": [
         "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>(?:eslint|oxlint)-disable(?:-next-line|-line)?[ \\t]+[A-Za-z@][A-Za-z0-9_/@., -]*)",
-        "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>biome-ignore[ \\t]+[A-Za-z][^\\r\\n]*|@ts-(?:ignore|expect-error)\\b[^\\r\\n]*)",
-        "(?P<value>#!?[ \\t]*\\[[ \\t]*allow[ \\t]*\\([^)]*\\)[ \\t]*\\])",
-        "#[ \\t]*(?P<value>noqa[ \\t]*:[ \\t]*[A-Za-z0-9, ]+|type:[ \\t]*ignore\\[[^]\\r\\n]+\\])"
+        "(?:^|[ \\t{])(?://|/\\*|<!--)[ \\t]*(?P<value>biome-ignore(?:-all|-start)?[ \\t]+[A-Za-z][^\\r\\n]*|@ts-(?:ignore|expect-error)\\b[^\\r\\n]*)",
+        "(?P<value>#!?[ \\t]*\\[[ \\t]*(?:allow|expect)[ \\t]*\\([^)]*\\)[ \\t]*\\])",
+        "#[ \\t]*(?P<value>noqa[ \\t]*:[ \\t]*[A-Za-z0-9, ]+|type:[ \\t]*ignore\\[[^]\\r\\n]+\\])",
+        "(?P<value>#!?[ \\t]*\\[[ \\t]*cfg_attr[ \\t]*\\((?:[^()\\]]|\\([^()]*\\))*?\\b(?:allow|expect)[ \\t]*\\([^)]*\\)(?:[^()\\]]|\\([^()]*\\))*\\)[ \\t]*\\])"
       ],
-      "value": {"capture": "value", "notMatch": "(?s)^#!?\\s*\\[\\s*allow\\s*\\([^)]*\\breason\\s*=|^#!\\s*\\[\\s*allow\\s*\\(\\s*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,|\\))"},
+      "value": {"capture": "value", "notMatch": "(?s)^#!?\\s*\\[\\s*(?:allow|expect)\\s*\\([^)]*\\breason\\s*=|^#!?\\s*\\[\\s*cfg_attr\\s*\\(.*\\b(?:allow|expect)\\s*\\([^)]*\\breason\\s*=|^#!\\s*\\[\\s*allow\\s*\\(\\s*(?:[A-Za-z0-9_]+(?:\\s*::\\s*[A-Za-z0-9_]+)*\\s*,\\s*)*(?:warnings|clippy\\s*::\\s*all)\\s*(?:,|\\))|^biome-ignore(?:-all|-start)?[ \\t]+lint[ \\t]*(?::|\\*/|$)"},
       "exclude": ["**/*.md", "**/*.mdx", "**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
     }
   ]
