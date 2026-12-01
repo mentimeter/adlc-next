@@ -135,7 +135,20 @@ fn slow_first_review_failure_leaves_no_time_for_another_call() {
             json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
         ),
     );
-    let result = run(&stub, &config(false), &repo);
+    // The step budget ends 10 s from now: after a 6 s failure, less than a mid call limit is left.
+    let key = ["synthetic", "value"].join("-");
+    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url())
+        .unwrap()
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(10));
+    let result = run_reviewers(
+        &provider,
+        &config(false),
+        &packet(),
+        &["correctness".into()],
+        &repo.dir,
+    )
+    .unwrap()
+    .remove(0);
     assert!(matches!(result.status, Status::Failed));
     assert_eq!(models(&stub), ["globex/one"]);
 }

@@ -13,6 +13,8 @@ pub struct Resolution {
     pub timeout: std::time::Duration,
     pub same_family: bool,
     pub note: Option<String>,
+    /// The role's `fallback` setting for post-call fallback.
+    pub fallback: crate::config::RoleFallback,
 }
 
 pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
@@ -47,6 +49,7 @@ pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
             .timeout(),
         same_family: false,
         note: None,
+        fallback: setting.map(|s| s.fallback.clone()).unwrap_or_default(),
     }
 }
 
@@ -128,6 +131,7 @@ impl Resolution {
             timeout: Strength::Cheap.timeout(),
             same_family: false,
             note: None,
+            fallback: crate::config::RoleFallback::Off,
         }
     }
 
