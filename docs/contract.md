@@ -9107,8 +9107,11 @@ The manifest:
   text appended to existing test files for these markers.
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
-- The marker match is textual. The core does not catch other spellings, such as `#[cfg_attr(test, ignore)]` or
-  `it['only']`.
+- The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
+- A quoted string in brackets counts as `.` and the name. So `it['only'](` matches `.only`.
+- A marker `.name` also matches `name` as a key inside `{…}`, with or without quotes. So the destructured alias in
+  `const {only} = it` matches `.only`.
+- The guard and `done` use this same match. Other spellings stay out of scope, such as `#[cfg_attr(test, ignore)]`.
 
 #### Scoped test commands
 
