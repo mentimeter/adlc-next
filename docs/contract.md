@@ -3309,7 +3309,8 @@ there.
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive, blocked resume or review decision. The request
+setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision or commit with
+git hooks. The request
 does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -3414,6 +3415,24 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
   shown.
 - A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
+
+Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
+
+- `params.command` is the exact commit command that the guard refused. It must be a commit form that `minimal`
+  accepts. Otherwise the request refuses `bad-request`.
+- The run must be open at `minimal`, and git must have at least one hook to run. Otherwise the request refuses
+  `confirmation-step`. The requesting session follows the same rule as for `stop`.
+- The page shows the run, the branch, the command, each hook and the reason. A hook is a file in the hooks folder
+  that does not end in `.sample`, or a `hook.<name>.command` entry in git config.
+- The buttons are `Yes, run this commit with its hooks` and `Do not run the hooks`.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
+- The click refuses `confirmation-stale` when the run state or a hook changed after the page was shown.
+- A confirmed page saves a permission in the run folder and appends
+  `{"op":"confirm","kind":"commit-with-hooks","hooks":…}` to the log. `hooks` is the digest of the hooks shown.
+- The permission is for the requesting session and the exact command, and it is single use. `tool-before` allows
+  that command once while every hook is unchanged. The allow removes the permission and appends
+  `{"event":"commit-with-hooks-used"}` to the log.
+- An unused permission expires after 24 hours. A newer confirmed page replaces it.
 
 #### Away answers
 
@@ -6029,6 +6048,8 @@ The guard reads hooks by these rules:
 - Any entry not ending in `.sample` counts as a hook.
 - The guard refuses config-defined hooks (`hook.<name>.command`), even with the prefix. `core.hooksPath` does not turn
   them off. Ask the owner to commit the change or to remove the `hook.*` entries from git config. Then call done.
+- The owner can let one exact command run its hooks with `confirm` kind `commit-with-hooks` (§7.2). This covers
+  the hooks folder and config-defined hooks.
 - The guard refuses when git names a hooks folder that it cannot list. The exception is a folder that does not exist.
 - No hook can run when the root does not exist. The same holds when git reports `not a git repository` or
   `invalid gitfile format`.

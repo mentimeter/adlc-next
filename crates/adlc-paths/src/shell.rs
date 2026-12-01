@@ -3504,6 +3504,12 @@ fn display_git_config(setting: &str) -> bool {
 
 /// Planning alone may stage and commit literal pathspecs. Keep this separate
 /// from git(): ordinary commits still have unknown writes in other steps.
+/// Whether `command` is a commit form that the `minimal` guard reads: a scoped
+/// commit or a plain commit chain, with or without the hooks prefix.
+pub fn is_commit_form(command: &str) -> bool {
+    planning_commit(command).is_some() || plain_commit(command).is_some()
+}
+
 pub(crate) fn planning_commit(command: &str) -> Option<(Vec<String>, bool)> {
     let tokens = tokenise(command).ok()?;
     let words: Vec<_> = tokens
