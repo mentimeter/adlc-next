@@ -8,11 +8,21 @@ pub struct Comment {
     pub bot: bool,
     pub body: String,
 }
+/// The host's pull request API: status comments, and the facts that the bot account
+/// rule reads (contract §10, "Bot accounts").
 pub trait Comments {
     fn author(&self) -> Result<Option<String>, Error>;
     fn list(&self, pr: u64) -> Result<Vec<Comment>, Error>;
     fn create(&self, pr: u64, body: &str) -> Result<(), Error>;
     fn edit(&self, id: u64, body: &str) -> Result<(), Error>;
+    /// The author, head and commits of the pull request, as the host reports them.
+    /// A host that cannot report them keeps the normal rules.
+    fn pull_request(&self, _pr: u64) -> Result<crate::bots::PullRequest, Error> {
+        Err(error(
+            "The host did not report the pull request author.",
+            crate::bots::HOST_NEXT,
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -154,6 +164,9 @@ impl Comments for GitHubComments {
             )
             .map_err(comment_error)?;
         Ok(())
+    }
+    fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
+        crate::bots::read_github(&self.0, pr)
     }
 }
 
