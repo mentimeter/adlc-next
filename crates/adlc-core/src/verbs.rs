@@ -216,9 +216,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "doctor",
         aliases: &[],
-        flags: &[],
+        flags: &[flag("--run-static-checks")],
         args: &[],
-        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh",
+        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh
+  doctor --run-static-checks  also run the repository's own static check commands once and check their output",
     },
     Verb {
         name: "enable",

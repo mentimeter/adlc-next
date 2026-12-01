@@ -1341,6 +1341,24 @@ E0432 and E0433 can still hide a typo in an external crate path. E0599 and E0609
 A refusal shows the error block, subject to the diagnostic output limit. The final `static-checks` step does not apply
 these exceptions.
 
+A **located error** is an error that names its file and location: a `path(row,col): error` or `path:row:col - error`
+line, or a grouped error with a `--> path:row:col` line. The repository sets a check's command with a `staticChecks`
+entry or a `package.json` script (§11.1). When such a non-lint check fails with no located error, the command is
+usually broken, for example a `tsc` override that prints its usage text. The check refuses `test-first`, because
+`.adlc/config.json` can still change:
+
+- The refusal names the check, the command and the output tail.
+- The next action asks to run the command and to fix the `.adlc/config.json` `staticChecks` entry of the check. For a
+  `package.json` script, it also names the script.
+- A pack default command that fails with no located error passes through. `static-checks` reads its missing tools as
+  setup.
+- At the `build` re-freeze, the config is frozen, so such a failure passes through to `static-checks`.
+- `adlc-next doctor --run-static-checks` finds the same failure before a run starts.
+- The conformance checks are `test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract` in
+  [`typescript_pack.rs`](../crates/adlc-packs/tests/typescript_pack.rs) and
+  `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs).
+
 #### `test-first`: lint
 
 The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`.
@@ -1358,7 +1376,8 @@ test files and call done.
 
 These pass through to `static-checks`:
 
-- static check failures only outside changed test files,
+- static check failures only outside changed test files, when each failure is a located error or the command is a
+  pack default,
 - static check programs that cannot start or are not found.
 
 At `test-first`, setup detection applies only to the test command run in the working checkout. A missing test program
@@ -2271,7 +2290,20 @@ command follows:
 
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
-- Doctor reads the script definition. It never runs the script.
+- Doctor reads the script definition. It never runs the script without `--run-static-checks`.
+
+**Static check dry run.** `adlc-next doctor --run-static-checks` also runs each static check command that comes from
+`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout, with no file
+arguments. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
+
+| Result | Meaning |
+|---|---|
+| `ok` | The command passed, or it failed with located errors (§6, `test-first`: static checks) |
+| `broken: … Fix: …` | A non-lint check failed with no located error, so `test-first` refuses it. The fix names the command and the config entry |
+| `failed with …` | A format or lint check failed |
+| `not run: <why>` | The command uses `{files}`, or its program cannot start |
+
+The dry run never fails doctor.
 
 **Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
 

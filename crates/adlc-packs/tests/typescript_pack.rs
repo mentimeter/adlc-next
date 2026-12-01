@@ -773,3 +773,61 @@ fn typescript_readme_warns_reviewers_about_inline_lint_disables() {
         assert!(readme.contains(text), "README must mention {text}");
     }
 }
+
+#[test]
+fn test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract() {
+    if !support::needs_node(
+        "test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract",
+        false,
+    ) {
+        return;
+    }
+    // Plain `git` prints its usage text and exits 1, like a `tsc` override without `--noEmit`.
+    let s = Scenario::new(
+        "unlocated-static",
+        true,
+        "node --test test/failing.test.ts",
+        json!({"typescript/typecheck": "git"}),
+    );
+    let test = s.top.join("test/failing.test.ts");
+    let text = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, text.replace("shippingFee(1,", "shippingFee(29,")).unwrap();
+    let next = refusal(steps::test_first(&s.ctx()), "typescript/typecheck");
+    for text in [
+        "Run `git`",
+        "`.adlc/config.json` `staticChecks` entry `typescript/typecheck`",
+    ] {
+        assert!(next.contains(text), "{next}");
+    }
+    assert!(!s.state.join("frozen.json").exists());
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"node --test test/failing.test.ts"},
+            "staticChecks":{"typescript/typecheck":"git --version"}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn located_diagnostics_are_file_and_location_errors_only() {
+    use adlc_packs::steps::has_located_diagnostic;
+    for located in [
+        "src/a.ts(3,7): error TS2304: Cannot find name 'x'.",
+        "src/a.ts:3:7 - error TS2304: Cannot find name 'x'.",
+        "\x1b[96msrc/a.ts\x1b[0m:\x1b[93m3\x1b[0m:\x1b[93m7\x1b[0m - \x1b[91merror\x1b[0m TS2304: x",
+        "error[E0425]: cannot find value `x`\n  --> src/lib.rs:3:7\n   |",
+    ] {
+        assert!(has_located_diagnostic(located), "{located}");
+    }
+    for unlocated in [
+        "Version 5.9.2\ntsc: The TypeScript Compiler\n\nCOMMON COMMANDS\n  tsc --help",
+        "usage: git [-v | --version] [-h | --help]",
+        "error TS5083: Cannot read file 'tsconfig.json'.",
+        "error: failed to parse manifest at `Cargo.toml`",
+        "",
+    ] {
+        assert!(!has_located_diagnostic(unlocated), "{unlocated}");
+    }
+}

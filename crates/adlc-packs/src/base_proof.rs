@@ -275,7 +275,8 @@ pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), Pac
                 .with_cause("frozen-changed"),
         );
     }
-    steps::test_file_checks(ctx, packs, &tests, &frozen)?;
+    // The config stays frozen here, so a check with no located diagnostic passes through to static-checks.
+    steps::test_file_checks(ctx, packs, &tests, &frozen, false)?;
     frozen.save(ctx.top, ctx.run_dir)
 }
 

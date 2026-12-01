@@ -317,7 +317,8 @@ fn test_first_check(
         ).with_cause("frozen-changed"));
     }
     let proof = proof?;
-    test_file_checks(ctx, packs, &tests, &frozen)?;
+    // The config freezes only after these checks, so a broken override can still be fixed.
+    test_file_checks(ctx, packs, &tests, &frozen, true)?;
     frozen.save(ctx.top, ctx.run_dir)?;
     Ok(proof)
 }
@@ -369,6 +370,7 @@ pub(crate) fn test_file_checks(
     packs: &[manifest::Pack],
     tests: &[String],
     frozen: &freeze::Frozen,
+    config_open: bool,
 ) -> Result<(), PackError> {
     let overrides = config::static_checks(ctx.top, packs)?;
     let base = changes::base(ctx.run_dir)?;
@@ -407,7 +409,14 @@ pub(crate) fn test_file_checks(
                         });
                         Ok((ran, limit))
                     })?;
-                    check_test_file_output(ctx, check, &key, command, files, &limit, ran)?;
+                    let checked = Checked {
+                        check,
+                        key: &key,
+                        command,
+                        source: resolved.source,
+                        config_open,
+                    };
+                    check_test_file_output(ctx, &checked, files, &limit, ran)?;
                 }
                 if let Some(file) = &check.lint {
                     let report = guard_test_file_check(ctx, frozen, format, || {
@@ -466,15 +475,29 @@ fn guard_test_file_check<T>(
     result
 }
 
+/// One test-first check and where its command comes from.
+struct Checked<'a> {
+    check: &'a manifest::StaticCheck,
+    key: &'a str,
+    command: &'a str,
+    source: Source<'a>,
+    /// Whether `.adlc/config.json` can still change, so a broken command can be fixed in this run.
+    config_open: bool,
+}
+
 fn check_test_file_output(
     ctx: &Ctx,
-    check: &manifest::StaticCheck,
-    key: &str,
-    command: &str,
+    checked: &Checked<'_>,
     files: &[String],
     limit: &Limits,
     ran: Result<command::Ran, PackError>,
 ) -> Result<(), PackError> {
+    let Checked {
+        check,
+        key,
+        command,
+        ..
+    } = *checked;
     let ran = match ran {
         Ok(ran) => Some(ran),
         Err(error) if error.kind == crate::ErrorKind::ProgramUnavailable => None,
@@ -503,11 +526,18 @@ fn check_test_file_output(
             .as_ref()
             .expect("check opted in to test-first");
         let lines = static_output_failures(&output, ctx.top, files, &policy.allow, &policy.refuse);
-        return if lines.is_empty() {
-            Ok(())
-        } else {
-            Err(static_test_error(key, command, &lines.join("\n")))
-        };
+        if !lines.is_empty() {
+            return Err(static_test_error(key, command, &lines.join("\n")));
+        }
+        // A pack default that fails this way lacks its tools; static-checks reads that as setup.
+        if checked.config_open
+            && checked.source != Source::Pack
+            && check.lint.is_none()
+            && !has_located_diagnostic(&output)
+        {
+            return Err(unlocated_static_error(checked, ran.exit, &ran.tail));
+        }
+        return Ok(());
     }
     let unformatted: Vec<_> = files
         .iter()
@@ -517,11 +547,7 @@ fn check_test_file_output(
     if unformatted.is_empty() {
         return Ok(());
     }
-    let exit = match ran.exit {
-        Exit::Code(code) => format!("exit code {code}"),
-        Exit::Signal => "a signal".into(),
-        Exit::TimedOut => "a timeout".into(),
-    };
+    let exit = exit_text(ran.exit);
     Err(PackError::new(
         format!(
             "Static check `{key}` (`{command}`) failed with {exit}.\nUnformatted test files: {}.\n{}",
@@ -532,6 +558,47 @@ fn check_test_file_output(
             "Format the test files named above so `{command}` passes (for cargo fmt --check, run cargo fmt and commit only the test-file changes), then call done."
         ),
     ).with_cause("format-failed"))
+}
+
+/// The text for an exit status, as refusals print it.
+pub fn exit_text(exit: Exit) -> String {
+    match exit {
+        Exit::Code(code) => format!("exit code {code}"),
+        Exit::Signal => "a signal".into(),
+        Exit::TimedOut => "a timeout".into(),
+    }
+}
+
+/// Where to fix the command of static check `key`, by the source of its command.
+pub fn static_command_fix(key: &str, source: Source<'_>) -> String {
+    let entry = format!("the `.adlc/config.json` `staticChecks` entry `{key}`");
+    match source {
+        Source::Config => format!("Fix {entry}"),
+        Source::Script(name) => {
+            format!("Fix the `package.json` script `{name}`, or set {entry}")
+        }
+        Source::Pack => format!("Install the pack's tools, or set {entry}"),
+    }
+}
+
+fn unlocated_static_error(checked: &Checked<'_>, exit: Exit, tail: &str) -> PackError {
+    let Checked {
+        key,
+        command,
+        source,
+        ..
+    } = *checked;
+    PackError::new(
+        format!(
+            "Static check `{key}` (`{command}`) failed with {} at test-first, but its output names no file and location, so it shows no error in the code. The command itself is probably broken, and it would fail again at static-checks after the config is frozen.\n{tail}",
+            exit_text(exit)
+        ),
+        format!(
+            "Run `{command}` in the repository and read its output. {} so the command checks the project and names the file and location of each error, commit the fix, then call done.",
+            static_command_fix(key, source)
+        ),
+    )
+    .with_cause("static-failed")
 }
 
 fn static_test_error(key: &str, command: &str, lines: &str) -> PackError {
@@ -598,6 +665,35 @@ fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
     })
 }
 
+/// Pretty compiler output can color the path, location and error separately.
+fn strip_colors(output: &str) -> std::borrow::Cow<'_, str> {
+    if !output.contains("\x1b[") {
+        return std::borrow::Cow::Borrowed(output);
+    }
+    let mut parts = output.split("\x1b[");
+    let mut clean = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some(rest) = part
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
+            .strip_prefix('m')
+        {
+            clean.push_str(rest);
+        } else {
+            clean.push_str("\x1b[");
+            clean.push_str(part);
+        }
+    }
+    std::borrow::Cow::Owned(clean)
+}
+
+/// Whether the output has an error with a primary file location, in either form
+/// that test-first reads.
+pub fn has_located_diagnostic(output: &str) -> bool {
+    let output = strip_colors(output);
+    output.lines().any(|line| compiler_error(line).is_some())
+        || grouped_output_failures(&output, |_| false, &[], &[]).is_some()
+}
+
 fn static_output_failures(
     output: &str,
     top: &Path,
@@ -605,24 +701,7 @@ fn static_output_failures(
     allow: &[String],
     refuse: &[String],
 ) -> Vec<String> {
-    // Pretty compiler output can color the path, location and error separately.
-    let mut output = std::borrow::Cow::Borrowed(output);
-    if output.contains("\x1b[") {
-        let mut parts = output.split("\x1b[");
-        let mut clean = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            if let Some(rest) = part
-                .trim_start_matches(|c: char| c.is_ascii_digit() || c == ';')
-                .strip_prefix('m')
-            {
-                clean.push_str(rest);
-            } else {
-                clean.push_str("\x1b[");
-                clean.push_str(part);
-            }
-        }
-        output = std::borrow::Cow::Owned(clean);
-    }
+    let output = strip_colors(output);
     let files: Vec<_> = files
         .iter()
         .map(|file| {
@@ -1411,3 +1490,45 @@ pub fn may_write_test_first() -> &'static [&'static str] {
 #[cfg(test)]
 #[path = "../tests/support/format_step.rs"]
 mod format_tests;
+
+/// What one static check did when doctor ran it outside a run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DryRun {
+    Passed,
+    /// It failed and named a file and location: the command works and found errors.
+    Located(Exit),
+    /// It failed and named no file and location: test-first refuses this.
+    Unlocated(Exit, String),
+    /// It failed: a format or lint check, which test-first reads by file name.
+    Failed(Exit),
+    /// It cannot run: the error says why.
+    NotRun(String),
+}
+
+/// Run one static check command once in `top`, as doctor's dry run, and say how test-first
+/// would read its output. It adds no file arguments, so a command with `{files}` does not run.
+pub fn dry_run_static_check(top: &Path, check: &manifest::StaticCheck, command: &str) -> DryRun {
+    if command::words(command).iter().any(|word| word == "{files}") {
+        return DryRun::NotRun("it uses {files}, and doctor does not choose files".into());
+    }
+    let limits = Limits {
+        id: "doctor-static-check".into(),
+        kind: Kind::Static,
+        tail_bytes: command::LOG_BYTES,
+        ..Limits::default()
+    };
+    let ran = match command::run(top, command, &limits) {
+        Ok(ran) => ran,
+        Err(error) => return DryRun::NotRun(error.message),
+    };
+    if ran.passed() {
+        DryRun::Passed
+    } else if check.format || check.lint.is_some() {
+        DryRun::Failed(ran.exit)
+    } else if has_located_diagnostic(&ran.tail) {
+        DryRun::Located(ran.exit)
+    } else {
+        let tail = cap_diagnostic_lines(ran.tail.lines()).join("\n");
+        DryRun::Unlocated(ran.exit, tail)
+    }
+}

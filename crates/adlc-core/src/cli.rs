@@ -130,9 +130,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return crate::completion::print_script(&rest).map_err(Usage);
     }
     if verb == "doctor" {
-        no_more(&rest, &verb)?;
+        let run_static_checks = match rest.as_slice() {
+            [] => false,
+            [flag] if flag == "--run-static-checks" => true,
+            _ => {
+                return Err(usage(
+                    "doctor takes no arguments except --run-static-checks.",
+                ));
+            }
+        };
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
-        return Ok(crate::doctor::run(&mut io::stdout().lock()));
+        return Ok(crate::doctor::run(
+            &mut io::stdout().lock(),
+            run_static_checks,
+        ));
     }
     let eval = crate::eval::EvalMode::from_env(&cwd)
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
