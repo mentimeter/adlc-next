@@ -17,7 +17,7 @@ pub struct Refusal {
     pub next: String,
     pub audience: Audience,
     /// A handoff that the agent runs before it repeats the refused call.
-    pub dispatch: Option<Value>,
+    pub dispatch: Option<Box<Value>>,
 }
 
 impl Refusal {
@@ -33,7 +33,7 @@ impl Refusal {
 
     /// Attach a handoff that the agent runs before it repeats the call.
     pub fn with_dispatch(mut self, dispatch: Value) -> Self {
-        self.dispatch = Some(dispatch);
+        self.dispatch = Some(Box::new(dispatch));
         self
     }
 
@@ -58,7 +58,7 @@ impl Refusal {
         };
         let mut reply = json!({ "ok": false, "refusal": { "code": self.code, "message": self.message, "next": self.next, "audience": audience } });
         if let Some(dispatch) = &self.dispatch {
-            reply["refusal"]["dispatch"] = dispatch.clone();
+            reply["refusal"]["dispatch"] = (**dispatch).clone();
         }
         reply
     }
