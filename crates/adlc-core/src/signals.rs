@@ -756,72 +756,87 @@ fn head(top: &Path) -> Result<Option<String>, Refusal> {
     }
 }
 fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
-    for (reference, label) in [
-        ("refs/remotes/origin/HEAD", "refs/remotes/origin/HEAD"),
-        ("refs/remotes/origin/main", "origin/main"),
-        ("refs/remotes/origin/master", "origin/master"),
-    ] {
-        let candidate = adlc_evidence::git_output(
-            reader(top)?.args([
-                "rev-parse",
-                "--verify",
-                "-q",
-                &format!("{reference}^{{commit}}"),
-            ]),
-            &[],
-        )
-        .map_err(start_read_failure)?;
-        if !candidate.status.success() {
-            continue;
-        }
-        let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
-        let base = adlc_evidence::git_output(
-            reader(top)?.args(["merge-base", candidate.trim(), head]),
-            &[],
-        )
-        .map_err(start_read_failure)?;
-        if !base.status.success() {
-            let next = if base.status.code() == Some(1) {
-                let shallow = adlc_evidence::git_output(
-                    reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
-                    &[],
-                )
-                .map_err(start_read_failure)?;
-                if !shallow.status.success() {
-                    return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
-                }
-                match String::from_utf8_lossy(&shallow.stdout).trim() {
-                    "true" => "Run `git fetch --unshallow origin`, then call start again.",
-                    "false" => {
-                        "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
-                    }
-                    _ => {
-                        return Err(start_read_failure(
-                            "git did not report whether the repository is shallow",
-                        ));
-                    }
-                }
-            } else {
-                "Fix the git error above, then call start again."
-            };
+    // Look up trusted git first, so a missing git refuses `trusted-git`.
+    reader(top)?;
+    let reference = match adlc_evidence::default_base(top).map_err(start_read_failure)? {
+        adlc_evidence::DefaultBase::Found(reference) => reference,
+        adlc_evidence::DefaultBase::Missing => return Ok((head.into(), "HEAD".into())),
+        adlc_evidence::DefaultBase::Ambiguous => {
             return Err(Refusal::new(
                 "signals-diff",
-                format!(
-                    "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
-                    base.status,
-                    git_stderr("merge-base", &base.stderr)
-                ),
-                next,
+                "Cannot choose the run base: refs/remotes/origin/HEAD is missing, and both refs/remotes/origin/main and refs/remotes/origin/master exist.",
+                format!("{}, then call start again.", adlc_evidence::SET_HEAD),
             ));
         }
-        let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
-        let base = base.trim();
-        if base.is_empty() {
-            return Err(start_read_failure("git merge-base returned no commit"));
-        }
-        return Ok((base.into(), label.into()));
+    };
+    // The run state keeps the label: the full ref for origin/HEAD, else the
+    // short `origin/<branch>` name.
+    let label = reference
+        .strip_prefix("refs/remotes/")
+        .filter(|_| reference != "refs/remotes/origin/HEAD")
+        .unwrap_or(reference);
+    let candidate = adlc_evidence::git_output(
+        reader(top)?.args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{reference}^{{commit}}"),
+        ]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    if !candidate.status.success() {
+        return Err(start_read_failure(git_stderr(
+            "rev-parse",
+            &candidate.stderr,
+        )));
     }
-    Ok((head.into(), "HEAD".into()))
+    let candidate = String::from_utf8(candidate.stdout).map_err(start_read_failure)?;
+    let base = adlc_evidence::git_output(
+        reader(top)?.args(["merge-base", candidate.trim(), head]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    if !base.status.success() {
+        let next = if base.status.code() == Some(1) {
+            let shallow = adlc_evidence::git_output(
+                reader(top)?.args(["rev-parse", "--is-shallow-repository"]),
+                &[],
+            )
+            .map_err(start_read_failure)?;
+            if !shallow.status.success() {
+                return Err(start_read_failure(git_stderr("rev-parse", &shallow.stderr)));
+            }
+            match String::from_utf8_lossy(&shallow.stdout).trim() {
+                "true" => "Run `git fetch --unshallow origin`, then call start again.",
+                "false" => {
+                    "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again."
+                }
+                _ => {
+                    return Err(start_read_failure(
+                        "git did not report whether the repository is shallow",
+                    ));
+                }
+            }
+        } else {
+            "Fix the git error above, then call start again."
+        };
+        return Err(Refusal::new(
+            "signals-diff",
+            format!(
+                "Cannot find the run's merge base with {reference}: git merge-base exited with {}. {}",
+                base.status,
+                git_stderr("merge-base", &base.stderr)
+            ),
+            next,
+        ));
+    }
+    let base = String::from_utf8(base.stdout).map_err(start_read_failure)?;
+    let base = base.trim();
+    if base.is_empty() {
+        return Err(start_read_failure("git merge-base returned no commit"));
+    }
+    Ok((base.into(), label.into()))
 }
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = base_config(top, base)?;
@@ -2436,6 +2451,55 @@ mod planted_tests {
         assert_base_history_refusal(
             run_base(&repo.0, &head).unwrap_err(),
             "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again.",
+        );
+    }
+
+    #[test]
+    fn run_base_uses_the_only_default_branch_without_origin_head() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        for branch in ["main", "master"] {
+            let reference = format!("refs/remotes/origin/{branch}");
+            fixture::git(&repo.0, &["update-ref", &reference, &head]);
+            assert_eq!(
+                run_base(&repo.0, &head).unwrap(),
+                (head.clone(), format!("origin/{branch}"))
+            );
+            fixture::git(&repo.0, &["update-ref", "-d", &reference]);
+        }
+    }
+
+    #[test]
+    fn run_base_refuses_two_default_branches_without_origin_head() {
+        let repo = fixture::Repo::new();
+        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        for branch in ["main", "master"] {
+            fixture::git(
+                &repo.0,
+                &[
+                    "update-ref",
+                    &format!("refs/remotes/origin/{branch}"),
+                    &head,
+                ],
+            );
+        }
+        let error = run_base(&repo.0, &head).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert_eq!(
+            error.next,
+            "Run `git remote set-head origin --auto`, then call start again."
+        );
+        fixture::git(
+            &repo.0,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/master",
+            ],
+        );
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (head, "refs/remotes/origin/HEAD".into())
         );
     }
 

@@ -194,6 +194,41 @@ pub(crate) fn reference(kind: &str, ticket: &str) -> Result<String, Error> {
     Ok(format!("refs/adlc/{kind}/{ticket}"))
 }
 
+/// The local ref that names origin's default branch, as `start` and the
+/// statements read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultBase {
+    /// The ref resolves to a commit: `refs/remotes/origin/HEAD`, or else the
+    /// only one of `refs/remotes/origin/main` and `refs/remotes/origin/master`.
+    Found(&'static str),
+    /// No `refs/remotes/origin/HEAD`, and both `main` and `master` exist.
+    Ambiguous,
+    /// None of these refs names a commit.
+    Missing,
+}
+
+/// The next action when [`default_base`] cannot name one branch.
+pub const SET_HEAD: &str = "Run `git remote set-head origin --auto`";
+
+/// Resolves origin's default branch from local refs only. Every reader of the
+/// run base uses this one rule, so `start` and `done` agree on the base.
+pub fn default_base(repo: &Path) -> Result<DefaultBase, Error> {
+    const HEAD: &str = "refs/remotes/origin/HEAD";
+    if resolve(repo, &format!("{HEAD}^{{commit}}"))?.is_some() {
+        return Ok(DefaultBase::Found(HEAD));
+    }
+    let mut found = None;
+    for reference in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
+        if resolve(repo, &format!("{reference}^{{commit}}"))?.is_some() {
+            if found.is_some() {
+                return Ok(DefaultBase::Ambiguous);
+            }
+            found = Some(reference);
+        }
+    }
+    Ok(found.map_or(DefaultBase::Missing, DefaultBase::Found))
+}
+
 pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
     let out = output(
         repo,

@@ -888,16 +888,18 @@ pub(crate) fn record(
     let origin = git(&repo.top, &["remote"])?
         .lines()
         .any(|remote| remote == "origin");
-    let base = git(
-        &repo.top,
-        &["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"],
-    )
-    .ok();
+    let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
+        adlc_evidence::DefaultBase::Found(reference) => Some(git(
+            &repo.top,
+            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+        )?),
+        _ => None,
+    };
     if origin && base.is_none() {
         return Err(Refusal::new(
             "evidence",
             "The origin default branch has no usable base commit.",
-            "Run `git remote set-head origin --auto`, then retry done.",
+            format!("{}, then retry done.", adlc_evidence::SET_HEAD),
         ));
     }
     let base = if !origin {

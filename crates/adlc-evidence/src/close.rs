@@ -148,8 +148,11 @@ fn close(
             signals.push(signal);
         }
     }
-    let base = git::resolve(req.repo, "refs/remotes/origin/HEAD")?
-        .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
+    let base = match git::default_base(req.repo)? {
+        git::DefaultBase::Found(reference) => git::resolve(req.repo, reference)?,
+        _ => None,
+    }
+    .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
     let keep_other = signals.iter().any(|signal| signal == "existing-work")
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
