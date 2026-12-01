@@ -2896,12 +2896,13 @@ impl Engine {
                     evidence.extend(crate::statements::gate_record_evidence(repo, st)?);
                     let signals = crate::signals::signal_ids(&dir, &self.table)?;
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
+                    let packs = crate::statements::rule_pack_records(repo, st)?;
                     let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
                     let held = self.table.index_of("pull-request").is_some()
                         && !remaining.iter().any(|step| step == "pull-request");
                     let mut report = timing::phase("certificate", || {
-                        adlc_evidence::close_run_with_usage(
+                        adlc_evidence::close_run_with_packs(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
                                 ticket: &st.run,
@@ -2910,6 +2911,7 @@ impl Engine {
                                 signer: &signing.signer,
                             },
                             &evidence,
+                            &packs,
                             usage.as_deref(),
                         )
                     });

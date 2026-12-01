@@ -34,7 +34,10 @@ pub use chain::{
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
     closing, entry_signals, eval_tip, read_chain,
 };
-pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
+pub use close::{
+    RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
+    close_run_with_usage,
+};
 pub use evidence::{
     PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
     check_usage_entries, local_refs, probe_publication, probe_publication_reading, publish,

@@ -4230,3 +4230,28 @@ fn a_section_raises_gate_policy_change_and_the_approval_records_it() {
         "{approval}"
     );
 }
+
+#[test]
+fn start_refuses_an_unknown_rule_pack() {
+    if signing_fixture::isolated("start_refuses_an_unknown_rule_pack") {
+        return;
+    }
+    let r = Run::new("signals-unknown-rule-pack");
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        json!({"packs":{"use":["accessibility","rust-lint","typescript-lint","synthetic"]}})
+            .to_string(),
+    )
+    .unwrap();
+    r.commit_all();
+    let refused = r.call(&["start", "Edit README.md"]);
+    assert_eq!(refused["refusal"]["code"], "config", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown pack `synthetic`"),
+        "{refused}"
+    );
+}
