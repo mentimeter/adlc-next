@@ -655,8 +655,13 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 
 /// Writes `state.json` through a temporary file and a rename, so a reader
 /// sees the old state or the new one, never half of one.
+/// Saving a stopped run also ends the check command groups that a killed
+/// core left behind (§13).
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::forward::invalidate_closed(dir, state);
+    if state.status == RunStatus::Stopped {
+        adlc_packs::command::end_recorded_groups(dir);
+    }
     if state
         .harness
         .as_ref()
