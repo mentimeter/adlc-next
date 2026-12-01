@@ -875,6 +875,40 @@ fn docs_only_diff_is_minimal() {
     assert_eq!(c[0]["predicate"]["signals"], json!([]));
 }
 
+#[test]
+fn docs_change_that_only_adds_an_ignore_gets_a_review() {
+    if signing_fixture::isolated("docs_change_that_only_adds_an_ignore_gets_a_review") {
+        return;
+    }
+    let mut r = Run::new("signals-docs-ignore");
+    r.table = "builtin";
+    let p = r.call(&["start", "Edit README.md"]);
+    assert_eq!(p["step"], "minimal", "{p}");
+    let id = p["run"].as_str().unwrap();
+    std::fs::write(
+        r.repo.join("README.md"),
+        "<!-- adlc-lint-ignore-file run-data-reference -- This guide names the run folder on purpose -->\nNew docs\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["step"], "plan", "{done}");
+    let saved = r.saved(id);
+    let ids: Vec<_> = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["lint-ignore"], "{saved}");
+    let steps = saved["steps"].as_array().unwrap();
+    assert!(steps.contains(&json!("review")), "{saved}");
+    for step in ["test-first", "mutation"] {
+        assert!(!steps.contains(&json!(step)), "{saved}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn done_publishes_new_not_run_steps_in_one_push() {

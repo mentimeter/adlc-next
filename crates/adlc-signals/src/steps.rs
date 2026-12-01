@@ -120,6 +120,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::DependencyChange => &["build"],
         // Adds the `spec-diff` reviewer; `split-offer` and `premortem` join once they are built.
         SignalId::WideChange => &["review"],
+        // Adds the `correctness` and `security` reviewers, who audit each added ignore.
+        SignalId::LintIgnore => &["review"],
     }
 }
 #[derive(Serialize)]

@@ -1,0 +1,31 @@
+{
+  "markers": [
+    "adlc-lint-ignore",
+    "eslint-disable",
+    "oxlint-disable",
+    "stylelint-disable",
+    "deno-lint-ignore",
+    "biome-ignore",
+    "prettier-ignore",
+    "@ts-ignore",
+    "@ts-expect-error",
+    "@ts-nocheck",
+    "istanbul ignore",
+    "c8 ignore",
+    "noqa",
+    "type: ignore",
+    "pyright: ignore",
+    "pylint: disable",
+    "nosec",
+    "nosemgrep",
+    "nolint",
+    "rubocop:disable",
+    "shellcheck disable",
+    "#[allow(",
+    "#![allow(",
+    "#[expect(",
+    "#![expect(",
+    "gitleaks:allow",
+    "pragma: allowlist"
+  ]
+}
