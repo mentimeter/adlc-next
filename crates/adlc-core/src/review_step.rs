@@ -4,10 +4,57 @@ use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
 use adlc_models::{GatewayProvider, Provider};
 use adlc_review::step::{self, Action, Context, Kind};
 
+macro_rules! review_loop {
+    () => {
+        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"Review\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
+    };
+}
+const REVIEW_LOOP: &str = review_loop!();
+
+/// The review instruction for the phase that the saved review state is in.
+/// `None` keeps the step's start instruction: no review has started yet.
+pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
+    use adlc_review::state::Phase;
+    let state = adlc_review::state::load(dir).ok().flatten()?;
+    let lead = match state.phase {
+        Phase::Reviewing => {
+            "The review has started. Call done to run this round's reviewers. If done returns a dispatch, run it exactly as given in a fresh-context subagent."
+        }
+        Phase::Answering => {
+            "Reviewers are waiting. Run the reviewer dispatch exactly as given in a fresh-context subagent. Do not change code yourself."
+        }
+        Phase::Verifying => {
+            "Reviewers raised findings. Run the verifier dispatch exactly as given in a fresh-context subagent. It changes no code and writes one verdict for each finding."
+        }
+        Phase::Fixing => {
+            "The verifier confirmed findings. Run the fixer dispatch exactly as given in a fresh-context subagent. Review then checks only the fix."
+        }
+        Phase::Owner => {
+            return Some(
+                "The review needs an owner decision. Relay the owner question in this packet without deciding it yourself, then follow the next packet. If the packet has no question, call done. Do not dispatch a reviewer, the verifier or the fixer.".into(),
+            );
+        }
+        Phase::Passed => {
+            return Some(
+                "The last review round passed. Call done: the core records the pass, or reviews only code that changed since. Do not dispatch a reviewer, the verifier or the fixer before done returns a dispatch.".into(),
+            );
+        }
+        Phase::NotRun => {
+            return Some(
+                "The review could not run. Relay the owner question in this packet without deciding it yourself, then follow the next packet.".into(),
+            );
+        }
+    };
+    Some(format!("{lead} {REVIEW_LOOP}"))
+}
+
 pub fn step() -> Step {
     Step {
         id: "review",
-        instruction: "Call done to start the review. When done returns a dispatch, run it exactly as given in a fresh-context subagent: a reviewer, the verifier or the fixer. Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"Review\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must.",
+        instruction: concat!(
+            "Call done to start the review. When done returns a dispatch, run it exactly as given in a fresh-context subagent: a reviewer, the verifier or the fixer. ",
+            review_loop!()
+        ),
         may_write: &[],
         why: "Independent reviewers check the change; confirmed findings are fixed and only the fix is re-reviewed.",
         check,
@@ -187,9 +234,17 @@ pub(crate) fn advance(
 }
 
 fn not_ready(message: String) -> Outcome {
-    Outcome::NotReady {
-        message,
-        next: "Follow the review error's next action, then call done.".into(),
+    let next = action(&message);
+    Outcome::NotReady { message, next }
+}
+/// The recovery action of a review error: its last sentence. Review errors
+/// name the problem first and end with the action to take.
+pub(crate) fn action(message: &str) -> String {
+    let message = message.trim();
+    let body = message.strip_suffix('.').unwrap_or(message);
+    match body.rfind(". ") {
+        Some(at) => message[at + 2..].trim().to_string(),
+        None => message.to_string(),
     }
 }
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -375,6 +430,26 @@ mod tests {
             super::failed_reviewers(&results),
             "correctness: no error text was saved. tests: no error text was saved."
         );
+    }
+
+    #[test]
+    fn review_refusal_next_is_the_concrete_action() {
+        for (message, next) in [
+            (
+                "Verdict F1 has an empty checked path or command. Name each path read in review-verdicts.json, then call done.",
+                "Name each path read in review-verdicts.json, then call done.",
+            ),
+            (
+                "Reviewers failed: correctness: Timed out. Successful reviewers are saved. Call done to retry only failed reviewers.",
+                "Call done to retry only failed reviewers.",
+            ),
+            (
+                "Restore the run state and retry done.",
+                "Restore the run state and retry done.",
+            ),
+        ] {
+            assert_eq!(super::action(message), next);
+        }
     }
 
     #[test]

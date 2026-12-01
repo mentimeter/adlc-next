@@ -445,6 +445,9 @@ impl Run {
         self.repo.0.join(".git/adlc-next/runs").join(&self.id)
     }
     fn call_with_env(&self, args: &[&str], extra: Option<(&str, &std::ffi::OsStr)>) -> Value {
+        self.call_with_envs(args, extra.as_slice())
+    }
+    fn call_with_envs(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Value {
         let mut command = support::command();
         command
             .current_dir(&self.repo.0)
@@ -454,7 +457,7 @@ impl Run {
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
             .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
             .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
-        if let Some((key, value)) = extra {
+        for (key, value) in extra {
             command.env(key, value);
         }
         let output = command.output().unwrap();
@@ -463,7 +466,7 @@ impl Run {
         if args.first() == Some(&"done")
             && support::planning::commit_after_refusal(&self.repo.0, &reply)
         {
-            return self.call_with_env(args, extra);
+            return self.call_with_envs(args, extra);
         }
         reply
     }
@@ -1767,7 +1770,17 @@ fn done_reads_each_statement_object_once() {
     assert!(!chain.is_empty());
     let expected = fixture::chain_objects(&run.repo.0, &chain);
     let trace = run.repo.0.join(".git/object-reads.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    // The machine-wide lock lives in TMPDIR. A parallel test that holds it makes
+    // the check wait and start again, which is one more read phase. A private
+    // TMPDIR keeps this count free of other tests.
+    let temp = adlc_conformance::fixture::Scratch::temp("statement-reads-lock");
+    let reply = run.call_with_envs(
+        &["done"],
+        &[
+            ("GIT_TRACE2_EVENT", trace.as_os_str()),
+            ("TMPDIR", temp.as_os_str()),
+        ],
+    );
     assert_eq!(reply["step"], "static-checks", "{reply}");
     // State checks, step setup and recording are separated by command boundaries.
     // Immutable raw bytes survive those boundaries: each statement object is
@@ -4164,6 +4177,93 @@ fn scoped_review_fixed() -> (Run, String) {
     assert_eq!(packet["step"], "build", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
     (run, final_head)
+}
+
+/// After a passing review, build only reruns the checks: no builder is
+/// dispatched or tracked, and the builder named before review is not waited on.
+#[cfg(unix)]
+#[test]
+fn review_pass_reopens_build_without_a_builder_dispatch() {
+    if fixture::isolated("review_pass_reopens_build_without_a_builder_dispatch") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    let state_path = run.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["builder"] = json!("synthetic-builder");
+    state["builderStep"] = json!("build");
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let packet = run.call(&["next"]);
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Call done to start the review."),
+        "{packet}"
+    );
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reviewers raised findings. Run the verifier dispatch"),
+        "{packet}"
+    );
+    review_verdict(&run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The verifier confirmed findings. Run the fixer dispatch"),
+        "{packet}"
+    );
+    run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let done = run.call(&["done"]);
+    let next = run.call(&["next"]);
+    for packet in [&done, &next] {
+        assert_eq!(packet["step"], "build", "{packet}");
+        assert!(packet["dispatch"].is_null(), "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with("The review passed, so nothing needs to change."),
+            "{packet}"
+        );
+        assert!(
+            instruction.contains("Call done to rerun the checks"),
+            "{packet}"
+        );
+    }
+    let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(state.get("builder").is_none(), "{state}");
+    assert!(state.get("builderStep").is_none(), "{state}");
+    assert!(
+        !run.dir().join("dispatch.json").exists(),
+        "no builder offer is tracked for the reopened build"
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    assert!(
+        !packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("already dispatched"),
+        "{packet}"
+    );
 }
 
 #[cfg(unix)]

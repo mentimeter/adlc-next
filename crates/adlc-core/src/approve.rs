@@ -1433,6 +1433,7 @@ const EXPRESS_BLOCKERS: &[&str] = &[
     "unclear-request",
     "existing-work",
     "existing-test-change",
+    "gate-policy-change",
 ];
 
 fn express_eligible(

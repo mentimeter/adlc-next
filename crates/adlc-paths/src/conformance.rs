@@ -2,8 +2,9 @@
 //! tool-before`. The binary calls these once per input line.
 
 use crate::decide::{
-    StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
+    Decision, StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
 };
+use crate::existing_tests::{ExistingTest, ExistingTests};
 use crate::glob;
 use crate::restore::PendingRestore;
 use serde_json::{Map, Value, json};
@@ -76,6 +77,42 @@ fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore
     }
 }
 
+/// The optional `context.existingTests`: `{files: [{path, markers, text?}], reason, next}`.
+fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String> {
+    let place = "context.existingTests.";
+    let tests = match context.get("existingTests") {
+        None => return Ok(ExistingTests::default()),
+        Some(Value::Object(tests)) => tests,
+        Some(_) => return Err("field `context.existingTests` must be an object".into()),
+    };
+    let files = match tests.get("files") {
+        Some(Value::Array(files)) => files,
+        _ => return Err(format!("field `{place}files` must be a list of objects")),
+    };
+    let files = files
+        .iter()
+        .map(|file| {
+            let place = "context.existingTests.files[].";
+            let file = file.as_object().ok_or_else(|| {
+                "field `context.existingTests.files[]` must be an object".to_string()
+            })?;
+            Ok(ExistingTest {
+                path: string_field(file, "path", place)?,
+                markers: list_field(file, "markers", place)?,
+                text: match file.get("text") {
+                    None => None,
+                    Some(_) => Some(string_field(file, "text", place)?),
+                },
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(ExistingTests {
+        files,
+        reason: string_field(tests, "reason", place)?,
+        next: string_field(tests, "next", place)?,
+    })
+}
+
 /// The reply to `{id, pattern, path}`: `{id, match}`. A malformed input gets
 /// `{id, error}`, and the error names the missing field.
 pub fn glob_reply(input: &Value) -> Value {
@@ -108,6 +145,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
     type Read = (
         StepContext,
         TestConfigRepair,
+        ExistingTests,
         Option<PendingRestore>,
         String,
         Value,
@@ -120,6 +158,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
             Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
         };
         let restore = pending_restore(context)?;
+        let tests = existing_tests(context)?;
         let request = object_field(object, "request")?;
         let place = "context.";
         let step = StepContext {
@@ -135,10 +174,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, restore, tool, args))
+        Ok((step, repair, tests, restore, tool, args))
     };
     match read() {
-        Ok((step, repair, restore, tool, args)) => {
+        Ok((step, repair, tests, restore, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -155,9 +194,19 @@ pub fn tool_before_reply(input: &Value) -> Value {
                             None
                         }
                     })
-                    .or_else(|| crate::restore::check(&step, restore.as_ref(), &tool, &args))
                     .unwrap_or_else(|| {
-                        decide_guarded(&step, &[], &tool, &args, None, repair, false)
+                        // The same order as the session guard.
+                        let decision = crate::restore::check(&step, restore.as_ref(), &tool, &args)
+                            .unwrap_or_else(|| {
+                                decide_guarded(&step, &[], &tool, &args, None, repair, false)
+                            });
+                        match decision {
+                            Decision::Allow => {
+                                crate::existing_tests::check(&step.root, &tests, &tool, &args)
+                                    .unwrap_or(Decision::Allow)
+                            }
+                            denial => denial,
+                        }
                     })
                     .to_json();
             reply["id"] = id;

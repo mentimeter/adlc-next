@@ -140,7 +140,7 @@ fn pack_tools(
     Ok(lines)
 }
 
-fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> {
+fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_packs::PackError> {
     use adlc_packs::static_commands::{Fallback, Resolver, Source};
     let detected = crate::init::detected_pack_ids(top, Path::is_file);
     if detected.is_empty() {
@@ -150,6 +150,7 @@ fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> 
     let overrides = adlc_packs::config::static_checks(top, packs)?;
     let resolver = Resolver::new(top, "HEAD", &overrides);
     let mut lines = Vec::new();
+    let mut runs = Vec::new();
     for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
         for check in &pack.static_checks {
             let key = format!("{}/{}", pack.id, check.id);
@@ -166,9 +167,42 @@ fn static_check_lines(top: &Path) -> Result<Vec<String>, adlc_packs::PackError> 
             };
             let command = resolved.command.replace('\r', "\\r").replace('\n', "\\n");
             lines.push(format!("static-check {key}: {command} ({origin})"));
+            if dry_run && resolved.source != Source::Pack {
+                let outcome =
+                    adlc_packs::steps::dry_run_static_check(top, check, &resolved.command);
+                runs.push(dry_run_line(&key, &command, resolved.source, outcome));
+            }
         }
     }
+    lines.extend(runs);
     Ok(lines)
+}
+
+/// The doctor line for one static check that `--run-static-checks` ran.
+fn dry_run_line(
+    key: &str,
+    command: &str,
+    source: adlc_packs::static_commands::Source<'_>,
+    outcome: adlc_packs::steps::DryRun,
+) -> String {
+    use adlc_packs::steps::{DryRun, exit_text, static_command_fix};
+    let fix = static_command_fix(key, source);
+    match outcome {
+        DryRun::Passed => format!("static-check-run {key}: ok"),
+        DryRun::Located(exit) => format!(
+            "static-check-run {key}: ok: failed with {} and named the file and location of each error",
+            exit_text(exit)
+        ),
+        DryRun::Failed(exit) => format!(
+            "static-check-run {key}: failed with {}. Check: run `{command}` and read its output",
+            exit_text(exit)
+        ),
+        DryRun::Unlocated(exit, _) => format!(
+            "static-check-run {key}: broken: failed with {} and named no file and location, so test-first refuses it. Fix: run `{command}` and read its output. {fix}, then run adlc-next doctor --run-static-checks again",
+            exit_text(exit)
+        ),
+        DryRun::NotRun(why) => format!("static-check-run {key}: not run: {why}"),
+    }
 }
 
 /// What doctor found when it checked GitHub access the way the core reads GitHub.
@@ -747,8 +781,10 @@ fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io::Result<()>
     result
 }
 
-pub fn run(out: &mut impl Write) -> i32 {
-    match checks(out) {
+/// Run doctor. With `run_static_checks`, it also runs each static check command that the
+/// repository sets, once, and says whether test-first can read its output.
+pub fn run(out: &mut impl Write, run_static_checks: bool) -> i32 {
+    match checks(out, run_static_checks) {
         Ok(()) => 0,
         Err(error) => {
             let _ = writeln!(
@@ -1006,7 +1042,7 @@ pub fn lifecycle(verb: &str, out: &mut impl Write) -> i32 {
     }
 }
 
-fn checks(out: &mut impl Write) -> io::Result<()> {
+fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     let config = opencode_config_dir(|name| std::env::var_os(name))
         .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
     let running = running_binary()?;
@@ -1143,13 +1179,26 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
         }
-        match static_check_lines(&repo.top) {
+        match static_check_lines(&repo.top, run_static_checks) {
             Ok(lines) => {
                 for line in lines {
                     writeln!(out, "{line}")?;
                 }
             }
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
+        }
+        match crate::settings::human_gate_table(&repo.top) {
+            Ok(Some(table)) => {
+                for line in table.lines() {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => writeln!(
+                out,
+                "human-gates: missing: {} Fix: {}",
+                error.message, error.next
+            )?,
         }
     }
     if let Some(value) = crate::eval::process_env() {

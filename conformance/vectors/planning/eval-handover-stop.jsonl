@@ -1,0 +1,3 @@
+{"id":"eval-handover-stop.budget-exhausted","section":"7.5","issue":890,"scenario":"budget-exhausted","expect":{"stoppedPolicy":"retry","reason":"retry-budget-exhausted","interventions":{"handover":{"retry":1,"stop":1}}}}
+{"id":"eval-handover-stop.stop-only","section":"7.5","issue":890,"scenario":"stop-only","expect":{"stoppedPolicy":"retry","reason":"stop-only-handover","interventions":{"handover":{"stop":1}}}}
+{"id":"eval-handover-stop.invalid-answer","section":"7.5","issue":890,"scenario":"invalid-answer","expect":{"stoppedPolicy":"recommended","reason":"no-valid-answer","interventions":{"questions":{"recommended":1}}}}

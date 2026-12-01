@@ -11,6 +11,7 @@ use adlc_evidence::Secret;
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
+mod feedback_host;
 mod planning_host;
 mod team_host;
 pub(crate) use team_host::{PlanPull, team_host_error};

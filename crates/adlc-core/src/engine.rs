@@ -1125,7 +1125,8 @@ impl Engine {
                 ));
             }
         };
-        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        let runs =
+            StoreLookup::new(repo, &self.table, session, parent).with_eval(self.eval.as_ref());
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -2651,6 +2652,12 @@ impl Engine {
                 };
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
+                if crate::second_opinion_step::review_like(open.id) {
+                    // The builder returned before review. A step that review
+                    // reopens has no builder running until a new one is named.
+                    st.builder = None;
+                    st.builder_step = None;
+                }
                 if open.id == "build" {
                     // A passing build leaves no frozen test open for change.
                     st.refreeze = None;
@@ -3004,6 +3011,9 @@ impl Engine {
         let Some(hook) = step.dispatch else {
             return;
         };
+        if step.id == "build" && crate::build_steps::reopened_after_review(dir, st.open) {
+            return;
+        }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -3760,12 +3770,21 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
+        if step == "review"
+            && let Some(text) = crate::review_step::phase_instruction(&state_dir)
+        {
+            instruction = text;
+        }
         if step == "mutation" {
             // List only the test globs of the packs this run's changes use.
             may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
                 .iter()
                 .map(|glob| crate::steps::fill(glob, &st.run))
                 .collect();
+        }
+        if step == "test-first" {
+            // List only the test globs of the packs this repository uses.
+            may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
@@ -3800,6 +3819,11 @@ impl Engine {
         let existing_build = step == "build" && st.existing_work.is_some();
         if existing_build {
             instruction = existing_build_brief.replace("{run}", &st.run);
+        }
+        let review_rebuild =
+            step == "build" && crate::build_steps::reopened_after_review(&state_dir, st.open);
+        if review_rebuild {
+            instruction = crate::build_steps::REVIEW_REBUILD_INSTRUCTION.into();
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
@@ -3905,7 +3929,12 @@ impl Engine {
         }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question && !issue_question)
+            .filter(|_| {
+                !pending_existing_read
+                    && !test_command_question
+                    && !issue_question
+                    && !review_rebuild
+            })
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {
@@ -3950,6 +3979,9 @@ impl Engine {
         } else {
             dispatch
         };
+        if step == "test-first" {
+            instruction = crate::build_steps::without_missing_formatter(instruction, &repo.top);
+        }
         let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
             dispatch.as_ref().is_some_and(|d| {
                 matches!(d.role.as_str(), "planner" | "builder")
@@ -4011,6 +4043,16 @@ impl Engine {
                     }
                 } else {
                     d.brief.into()
+                };
+                let template = if template.contains("{testFiles}") {
+                    template.replace(
+                        "{testFiles}",
+                        &crate::planning::test_file_globs_in_use(&repo.top),
+                    )
+                } else if step == "test-first" {
+                    crate::build_steps::without_missing_formatter(template.into_owned(), &repo.top)
+                } else {
+                    template.into_owned()
                 };
                 let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
                     settings.pull_request_title_rule.as_str()
@@ -4214,11 +4256,7 @@ impl Engine {
             packet["status"] = json!("stopped");
             packet["stopped"] = stop.clone();
             if stop["by"] == "eval" {
-                packet["instruction"] = json!(format!(
-                    "The eval policy stopped this run at `{}`: `{}`.",
-                    stop["moment"].as_str().unwrap_or("unknown"),
-                    stop["reason"].as_str().unwrap_or("stop")
-                ));
+                packet["instruction"] = json!(crate::eval::stopped_instruction(stop));
             }
         }
         let review = (step == "plan-approval" && !st.eval)

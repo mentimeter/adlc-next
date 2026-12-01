@@ -63,6 +63,81 @@ fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
 }
 
 #[test]
+fn related_baseline_records_the_test_files_its_report_lists() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    let scratch = adlc_conformance::fixture::Scratch::new(&root, "related-test-files").unwrap();
+    let top = &scratch.path;
+    let report = include_str!("../fixtures/vitest-3.2.4-related-pass.txt");
+    fs::write(top.join("report.txt"), report).unwrap();
+    let mutants = builtin("typescript")
+        .unwrap()
+        .generate(vec![Input {
+            file: "src.ts".into(),
+            bytes: b"export const answer = 42;\n".to_vec(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants;
+    let command = "./vitest related src.ts --run --bail=1";
+    // A report whose file lines do not add up still passes, but lists no file.
+    let partial = report.replace(" ✓ src/b.test.ts (1 test) 0ms\n", "");
+    for (name, output, files) in [
+        (
+            "complete",
+            report.to_owned(),
+            Some(json!([{"file":"src/a.test.ts"},{"file":"src/b.test.ts"}])),
+        ),
+        ("partial", partial, None),
+        ("summary only", "Tests  1 passed (1)\n".into(), None),
+    ] {
+        fs::write(top.join("report.txt"), output).unwrap();
+        let runner = top.join("vitest");
+        fs::write(&runner, "#!/bin/sh\ncat report.txt\n").unwrap();
+        fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut records = serde_json::Map::new();
+        let related = prepare(
+            top,
+            manifest::builtin().unwrap(),
+            "./vitest run",
+            &mutants,
+            Instant::now() + Duration::from_secs(15),
+            Baselines {
+                key: "this-key",
+                records: &mut records,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(related["src.ts"], command, "{name}");
+        let record = &records[command];
+        assert_eq!(record["passed"], true, "{name}");
+        assert_eq!(record.get("testFiles").cloned(), files, "{name}: {record}");
+    }
+    // A failing baseline vouches for nothing, so it lists no file.
+    fs::write(top.join("report.txt"), report).unwrap();
+    fs::write(top.join("vitest"), "#!/bin/sh\ncat report.txt\nexit 1\n").unwrap();
+    let mut records = serde_json::Map::new();
+    assert!(
+        prepare(
+            top,
+            manifest::builtin().unwrap(),
+            "./vitest run",
+            &mutants,
+            Instant::now() + Duration::from_secs(15),
+            Baselines {
+                key: "this-key",
+                records: &mut records,
+            },
+            || Ok(()),
+        )
+        .unwrap()
+        .is_empty()
+    );
+    assert_eq!(records[command]["passed"], false);
+    assert!(records[command].get("testFiles").is_none());
+}
+
+#[test]
 fn resumed_related_baseline_must_belong_to_this_key_and_command() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
     let scratch = adlc_conformance::fixture::Scratch::new(&root, "related-baseline").unwrap();

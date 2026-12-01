@@ -47,6 +47,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             packs: &packs,
             log: None,
             setup_error: None,
+            killing_file: None,
         };
         adlc_mutator::run(
             top,
@@ -110,6 +111,7 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             packs: std::slice::from_ref(&pack),
             log: None,
             setup_error: None,
+            killing_file: None,
         };
         adlc_mutator::run(
             top,
@@ -199,6 +201,7 @@ fn main() {
         "vitest-truncated" => println!(" Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-dynamic" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > dynamic\nError: Transform failed with 1 error:\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-summary-only" => println!(" RUN  v3.2.4 /synthetic\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
+        "vitest-two-files" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 2\n FAIL  example.test.ts > first\nAssertionError: unequal\n FAIL  other.test.ts > second\nAssertionError: unequal\n Test Files  2 failed (2)\n      Tests  2 failed (2)"),
         "vitest-grouped" => println!(" RUN  v3.2.4 /synthetic\n Failed Tests 2\n FAIL  example.test.ts > first\n FAIL  example.test.ts > second\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  2 failed (2)"),
         "vitest-two-banners" => println!(" RUN  v3.2.4 /synthetic\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
         "vitest-before-banner" => println!("earlier output\n RUN  v3.2.4 /synthetic\n Failed Tests 1\n FAIL  example.test.ts > assertion\nAssertionError: unequal\n Test Files  1 failed (1)\n      Tests  1 failed (1)"),
@@ -251,6 +254,7 @@ fn main() {
         ("vitest-dynamic", false),
         ("vitest-summary-only", false),
         ("vitest-grouped", true),
+        ("vitest-two-files", true),
         ("vitest-two-banners", false),
         ("vitest-before-banner", false),
     ] {
@@ -267,6 +271,7 @@ fn main() {
             packs: &packs,
             log: Some(top.join("test.log")),
             setup_error: None,
+            killing_file: None,
         };
         assert_eq!(
             runner
@@ -280,6 +285,18 @@ fn main() {
             "{report}"
         );
         assert_eq!(marker.exists(), !proves_assertion, "{report}");
+        // Only a verified vitest assertion names the killing file.
+        assert_eq!(
+            runner.take_killing_file(),
+            // Two files in the FAIL headers still kill, but name no single killing file.
+            (proves_assertion && report.starts_with("vitest") && report != "vitest-two-files")
+                .then(|| adlc_mutator::TestFile {
+                    file: "example.test.ts".into(),
+                    project: None,
+                }),
+            "{report}"
+        );
+        assert_eq!(runner.take_killing_file(), None, "{report}");
     }
 }
 
@@ -321,6 +338,14 @@ fn vitest_captured_reports_are_classified() {
         ),
     ] {
         assert_eq!(test_report::reports_failed_test(report), failed, "{name}");
+        assert_eq!(
+            test_report::killing_file(report),
+            failed.then(|| adlc_mutator::TestFile {
+                file: "source.test.ts".into(),
+                project: None,
+            }),
+            "{name}"
+        );
     }
 }
 
@@ -382,6 +407,7 @@ fn main() {
         packs: &packs,
         log: None,
         setup_error: None,
+        killing_file: None,
     };
     adlc_mutator::run(
         top,

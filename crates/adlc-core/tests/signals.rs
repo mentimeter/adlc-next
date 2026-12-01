@@ -165,7 +165,12 @@ impl Run {
             ""
         );
     }
-    fn finish(&self, mut packet: Value) {
+    fn finish(&self, packet: Value) {
+        self.finish_with_packets(packet);
+    }
+    /// Finishes the run and returns every packet that the core sent.
+    fn finish_with_packets(&self, mut packet: Value) -> Vec<Value> {
+        let mut packets = vec![packet.clone()];
         let id = packet["run"].as_str().unwrap().to_owned();
         let dir = self.repo.join(format!(".adlc/changes/{id}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -178,7 +183,7 @@ impl Run {
         ticket["signals"] = json!([]);
         for _ in 0..30 {
             if packet["step"].is_null() {
-                return;
+                return packets;
             }
             if packet["step"] == "plan" && !dir.join("ticket.json").exists() {
                 std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
@@ -200,6 +205,7 @@ impl Run {
                 packet = self.call(&["done"]);
             }
             assert_eq!(packet["ok"], true, "{packet}");
+            packets.push(packet.clone());
         }
         panic!("run did not finish: {packet}");
     }
@@ -4046,4 +4052,105 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     let resumed = r.call(&["done"]);
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert!(resumed["step"].is_null(), "{resumed}");
+}
+
+/// Replaces the run id, the scratch folder, hex digests and times, which differ between runs.
+fn normalized(value: &Value, run: &str, repo: &str) -> Value {
+    match value {
+        Value::String(text) => {
+            let text = text.replace(repo, "<repo>").replace(run, "<run>");
+            let digest = text.strip_prefix("sha256:").unwrap_or(&text);
+            let hex = digest.len() >= 7 && digest.bytes().all(|b| b.is_ascii_hexdigit());
+            let time = text.len() >= 20
+                && text.as_bytes()[4] == b'-'
+                && text.as_bytes()[10] == b'T'
+                && text[..4].bytes().all(|b| b.is_ascii_digit());
+            json!(if hex {
+                "<hex>".into()
+            } else if time {
+                "<time>".into()
+            } else {
+                text
+            })
+        }
+        Value::Array(items) => items
+            .iter()
+            .map(|item| normalized(item, run, repo))
+            .collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| (key.replace(run, "<run>"), normalized(value, run, repo)))
+            .collect(),
+        other => other.clone(),
+    }
+}
+
+/// Runs a change that edits adlc-next's config and policy file. Returns the normalized
+/// packets, saved signals and statement predicates.
+fn policy_edit_run(label: &str, config: Value) -> (Value, Vec<Value>) {
+    let r = Run::new(label);
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::create_dir_all(r.repo.join("policy")).unwrap();
+    std::fs::write(r.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    std::fs::write(r.repo.join("policy/org.json"), "{}\n").unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Edit policy/org.json"]);
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["run"].as_str().unwrap().to_owned();
+    std::fs::write(
+        r.repo.join("policy/org.json"),
+        "{\"gate\":{\"mode\":\"warn\"}}\n",
+    )
+    .unwrap();
+    let packets = r.finish_with_packets(started);
+    let chain = r.chain(&id);
+    let statements: Vec<Value> = chain.iter().map(|s| s["predicate"].clone()).collect();
+    let all = json!({"packets": packets, "signals": r.saved(&id), "statements": statements});
+    let repo = r.repo.to_string_lossy().into_owned();
+    (normalized(&all, &id, &repo), statements)
+}
+
+#[test]
+fn no_section_keeps_packets_and_statements() {
+    if signing_fixture::isolated("no_section_keeps_packets_and_statements") {
+        return;
+    }
+    // Without humanGates, a change to the policy file raises no new signal and no new trust root.
+    let config = json!({"test": {"command": "git status --short"}, "policy": "policy/org.json"});
+    let (actual, _) = policy_edit_run("human-gates-no-section", config);
+    let actual = serde_json::to_string_pretty(&actual).unwrap();
+    let golden = include_str!("fixtures/human_gates_no_section.json");
+    assert!(
+        actual.trim_end() == golden.trim_end(),
+        "packets or statements changed without humanGates:\n{actual}"
+    );
+}
+
+#[test]
+fn a_section_raises_gate_policy_change_and_the_approval_records_it() {
+    if signing_fixture::isolated("a_section_raises_gate_policy_change_and_the_approval_records_it")
+    {
+        return;
+    }
+    let config = json!({
+        "test": {"command": "git status --short"},
+        "policy": "policy/org.json",
+        "humanGates": {"level": "strict"}
+    });
+    let (actual, statements) = policy_edit_run("human-gates-section", config);
+    let signals = actual["signals"]["signals"].as_array().unwrap();
+    for id in ["gate-policy-change", "trust-root-change"] {
+        assert!(signals.iter().any(|s| s["id"] == id), "{id}: {actual}");
+    }
+    let approval = statements
+        .iter()
+        .rfind(|s| s["step"] == "plan-approval")
+        .unwrap_or_else(|| panic!("no plan approval: {actual}"));
+    assert!(
+        approval["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("gate-policy-change")),
+        "{approval}"
+    );
 }

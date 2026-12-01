@@ -199,10 +199,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
     }
 }
 fn not_ready(message: String) -> Outcome {
-    Outcome::NotReady {
-        message,
-        next: "Follow the second-opinion error's next action, then call done.".into(),
-    }
+    let next = crate::review_step::action(&message);
+    Outcome::NotReady { message, next }
 }
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     let handoff = step::dispatch_kind(ctx.state_dir, Kind::SecondOpinion).ok()??;

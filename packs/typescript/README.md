@@ -15,7 +15,11 @@ npm install --save-dev typescript @types/node
 - Commit the lock file and a `tsconfig.json`.
 - If `adlc-next doctor` reports `pack-tools typescript: missing`, install the development dependencies from the
   repository root. For example, run `npm ci`.
-- If a step refuses with `setup`, do the same, then call done. A `setup` refusal does not spend a try.
+- If a step refuses with `setup`, install the development dependencies in the folder that the next action names,
+  then call done. A `setup` refusal does not spend a try.
+- Mutation runs `syntaxCheck` from the nearest folder with a `package.json` that has TypeScript installed. So in a
+  repository whose packages live in subfolders, run `npm ci` in the package folder. The
+  [contract](../../docs/contract.md) states the rule under Tool setup.
 - If you cannot install the tools, tell the owner. After a handover, the owner can fix the setup and reply `retry`.
 
 The security lint needs no Node and no lint tool. It runs inside the core.

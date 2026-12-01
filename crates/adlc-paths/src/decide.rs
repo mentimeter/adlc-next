@@ -43,6 +43,8 @@ pub struct GuardedStep {
     pub test_config_repair: TestConfigRepair,
     /// The restore that an open review refusal asks for, if any.
     pub restore: Option<crate::restore::PendingRestore>,
+    /// Existing tests that `done` refuses to see changed in this step.
+    pub existing_tests: crate::existing_tests::ExistingTests,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1937,6 +1939,7 @@ pub trait RunLookup {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
                             restore: None,
+                            existing_tests: Default::default(),
                         },
                     )
                 })
@@ -2006,6 +2009,7 @@ pub fn decide_for_session(
             context,
             test_config_repair,
             restore,
+            existing_tests,
         },
     ) in steps
     {
@@ -2024,6 +2028,7 @@ pub fn decide_for_session(
             && args["command"].as_str().is_some_and(|command| {
                 runs.confirmed_hook_command(&run, session).as_deref() == Some(command)
             });
+        // The pending review restore is an exact line; existing-test checks still apply.
         let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
             .unwrap_or_else(|| {
                 decide_guarded(
@@ -2036,6 +2041,13 @@ pub fn decide_for_session(
                     hooks_confirmed,
                 )
             });
+        let decision = match decision {
+            Decision::Allow => {
+                crate::existing_tests::check(&context.root, &existing_tests, tool, args)
+                    .unwrap_or(Decision::Allow)
+            }
+            denial => denial,
+        };
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
