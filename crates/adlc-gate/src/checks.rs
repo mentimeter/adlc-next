@@ -810,6 +810,24 @@ fn human_gate_record(
             .human_gates
             .as_ref()
             .and_then(|table| table.settles(&decision.gate, changed, scope));
+        if !adlc_signals::gates::gate_names().contains(&decision.gate) {
+            violations.push(format!(
+                "The gate-record decides {} for {}, but {} is not a human gate; a person must decide in a new run.",
+                report_name(&decision.gate),
+                report_name(&decision.question),
+                report_name(&decision.gate)
+            ));
+            continue;
+        }
+        if decision.approver != "rules" {
+            violations.push(format!(
+                "The gate-record decides {} for {} with the approver {}, but the approver must be `rules`; a person must decide in a new run.",
+                report_name(&decision.gate),
+                report_name(&decision.question),
+                report_name(&decision.approver)
+            ));
+            continue;
+        }
         let allowed = decision.approver == "rules"
             && match settles {
                 Some(adlc_signals::gates::Settles::Rules) => true,
