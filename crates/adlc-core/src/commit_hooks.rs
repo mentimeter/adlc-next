@@ -38,8 +38,39 @@ fn refused(code: &'static str, message: impl Into<String>, next: impl Into<Strin
     Refusal::new(code, message, next)
 }
 
-/// The digest of every hook that git would run in `top`, with the page lines.
-fn hooks(top: &Path) -> Result<(String, Vec<String>), Refusal> {
+/// The branch and commit that HEAD names, as the page shows them.
+fn head(top: &Path) -> Result<String, Refusal> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(top)
+            .args(args)
+            .env("LC_ALL", "C")
+            .output()
+            .ok()
+    };
+    let commit = git(&["rev-parse", "--verify", "-q", "HEAD"])
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .filter(|commit| !commit.is_empty())
+        .ok_or_else(|| {
+            refused(
+                "confirmation-io",
+                "Cannot read the commit that HEAD names.",
+                "Check the repository, then call confirm again.",
+            )
+        })?;
+    let branch = git(&["symbolic-ref", "-q", "HEAD"])
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_else(|| "detached".into());
+    Ok(format!("{branch} at {commit}"))
+}
+
+/// The digest of every hook that git would run in `top` and of HEAD, with the
+/// page lines for the hooks and HEAD. A changed hook file, config value, branch or
+/// commit changes the digest.
+fn hooks(top: &Path) -> Result<(String, Vec<String>, String), Refusal> {
     let list = adlc_paths::hooks::list(&top.to_string_lossy()).map_err(|reason| {
         refused(
             "confirmation-io",
@@ -54,8 +85,11 @@ fn hooks(top: &Path) -> Result<(String, Vec<String>), Refusal> {
             bytes.extend_from_slice(part);
         }
     }
+    let head = head(top)?;
+    bytes.extend_from_slice(&(head.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(head.as_bytes());
     let labels = list.into_iter().map(|hook| hook.label).collect();
-    Ok((adlc_evidence::sha256(&bytes), labels))
+    Ok((adlc_evidence::sha256(&bytes), labels, head))
 }
 
 /// Check a request and build its page text. Returns the detail and the hooks digest.
@@ -91,7 +125,7 @@ pub(crate) fn request(
             "Commit normally, or call next to see the current step.",
         ));
     }
-    let (digest, labels) = hooks(&repo.top)?;
+    let (digest, labels, head) = hooks(&repo.top)?;
     if labels.is_empty() {
         return Err(refused(
             "confirmation-step",
@@ -101,7 +135,7 @@ pub(crate) fn request(
     }
     let list: String = labels.iter().map(|label| format!("\n- {label}")).collect();
     let detail = format!(
-        "Run: {}\nBranch: {}\nStep: minimal\nCommand: {command}\nHooks that will run:{list}\nReason: {reason}\nGit runs these hooks as project code during this commit. `minimal` runs no project code otherwise. This allows the exact command once, while the hooks stay unchanged.",
+        "Run: {}\nBranch: {}\nStep: minimal\nHEAD: {head}\nCommand: {command}\nHooks that will run:{list}\nReason: {reason}\nGit runs these hooks as project code during this commit. `minimal` runs no project code otherwise. This allows the exact command once, while the hooks, the branch and HEAD stay unchanged.",
         st.run,
         st.branch.as_deref().unwrap_or("detached"),
     );
@@ -114,7 +148,7 @@ pub(crate) fn confirmed(repo: &Repo, st: &RunState, pending: &Value) -> Result<V
     let stale = || {
         refused(
             "confirmation-stale",
-            "The run or its git hooks changed after the confirmation was shown.",
+            "The run, its git hooks or HEAD changed after the confirmation was shown.",
             "Call confirm with kind commit-with-hooks again.",
         )
     };
@@ -122,7 +156,7 @@ pub(crate) fn confirmed(repo: &Repo, st: &RunState, pending: &Value) -> Result<V
     if state::step_id(&dir, st.open).as_deref() != Some("minimal") {
         return Err(stale());
     }
-    let (digest, _) = hooks(&repo.top)?;
+    let (digest, _, _) = hooks(&repo.top)?;
     if pending["planDigest"].as_str() != Some(digest.as_str()) {
         return Err(stale());
     }

@@ -3422,15 +3422,17 @@ Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in comm
   accepts. Otherwise the request refuses `bad-request`.
 - The run must be open at `minimal`, and git must have at least one hook to run. Otherwise the request refuses
   `confirmation-step`. The requesting session follows the same rule as for `stop`.
-- The page shows the run, the branch, the command, each hook and the reason. A hook is a file in the hooks folder
+- The page shows the run, the branch, HEAD, the command, each hook and the reason. A hook is a file in the hooks folder
   that does not end in `.sample`, or a `hook.<name>.command` entry in git config.
 - The buttons are `Yes, run this commit with its hooks` and `Do not run the hooks`.
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
-- The click refuses `confirmation-stale` when the run state or a hook changed after the page was shown.
+- The click refuses `confirmation-stale` when the run state, a hook, the branch or HEAD changed after the page was
+  shown. A hook changes when its file content or its config value changes.
 - A confirmed page saves a permission in the run folder and appends
-  `{"op":"confirm","kind":"commit-with-hooks","hooks":…}` to the log. `hooks` is the digest of the hooks shown.
+  `{"op":"confirm","kind":"commit-with-hooks","hooks":…}` to the log. `hooks` is the digest of the hooks, the
+  branch and HEAD shown.
 - The permission is for the requesting session and the exact command, and it is single use. `tool-before` allows
-  that command once while every hook is unchanged. The allow removes the permission and appends
+  that command once while every hook, the branch and HEAD are unchanged. The allow removes the permission and appends
   `{"event":"commit-with-hooks-used"}` to the log.
 - An unused permission expires after 24 hours. A newer confirmed page replaces it.
 

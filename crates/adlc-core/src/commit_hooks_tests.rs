@@ -217,3 +217,59 @@ fn request_checks_the_command_and_the_hooks() {
     let reply = f.confirm(json!({"command":COMMAND,"run":f.run}));
     assert_eq!(reply["refusal"]["code"], "confirmation-step", "{reply}");
 }
+
+#[test]
+fn changed_config_hook_value_revokes_the_permission() {
+    let f = fixture("hooks-confirm-config-value");
+    git(&f.top, &["config", "hook.fmt.command", "true"]);
+    git(&f.top, &["config", "hook.fmt.event", "pre-commit"]);
+    let prompt = f.ask();
+    assert_eq!(f.click(&prompt, YES)["ok"], true);
+    // Same hook name, different command: the digest covers the value.
+    git(&f.top, &["config", "hook.fmt.command", "false"]);
+    let denied = f.commit(COMMAND);
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    git(&f.top, &["config", "hook.fmt.command", "true"]);
+    assert_eq!(f.commit(COMMAND)["decision"], "allow");
+}
+
+#[test]
+fn changed_head_or_branch_revokes_the_permission() {
+    let f = fixture("hooks-confirm-head");
+    let prompt = f.ask();
+    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap();
+    assert!(shown.contains("HEAD: refs/heads/"), "{shown}");
+    // HEAD moves between the page and the click.
+    git(&f.top, &["commit", "-q", "--allow-empty", "-m", "Moved"]);
+    let stale = f.click(&prompt, YES);
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+
+    // HEAD moves after the click.
+    let prompt = f.ask();
+    assert_eq!(f.click(&prompt, YES)["ok"], true);
+    git(
+        &f.top,
+        &["commit", "-q", "--allow-empty", "-m", "Moved again"],
+    );
+    assert_eq!(f.commit(COMMAND)["decision"], "deny");
+
+    // The branch changes after the click, at the same commit.
+    let prompt = f.ask();
+    assert_eq!(f.click(&prompt, YES)["ok"], true);
+    let branch = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["symbolic-ref", "-q", "HEAD"])
+            .current_dir(&f.top)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    git(&f.top, &["update-ref", "refs/heads/other-branch", "HEAD"]);
+    git(&f.top, &["symbolic-ref", "HEAD", "refs/heads/other-branch"]);
+    assert_eq!(f.commit(COMMAND)["decision"], "deny");
+    git(&f.top, &["symbolic-ref", "HEAD", branch.trim()]);
+    assert_eq!(f.commit(COMMAND)["decision"], "allow");
+}
