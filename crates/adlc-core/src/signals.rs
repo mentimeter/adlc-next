@@ -2125,7 +2125,7 @@ pub(crate) fn after_with_eval(
         && let Some(at) = derived
             .steps
             .iter()
-            .position(|id| id == "test-first" || id == "build")
+            .position(|id| matches!(id.as_str(), "premortem" | "test-first" | "build"))
         && table.index_of("plan-approval").is_some()
         && crate::planning::covered_plan(&repo.top, &st.run)
             .is_ok_and(|plan| plan.changed_tests.is_some() || plan.outside_states.is_some())

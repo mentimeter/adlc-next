@@ -321,6 +321,10 @@ impl Run {
                 ));
             }
         }
+        // A behavior change runs one premortem call before review.
+        if behavior_change {
+            replies.push(Response::json(200, support::premortem_completion()));
+        }
         // Behavior changes run correctness and tests; trust-root changes run second-opinion.
         replies.extend((0..2).map(|_| {
             Response::json(
@@ -420,6 +424,9 @@ impl Run {
         } else if start == Start::RepoRule {
             assert_eq!(packet["step"], "plan-approval", "{packet}");
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
+            packet = run.call(&["done"]);
+        }
+        if packet["step"] == "premortem" {
             packet = run.call(&["done"]);
         }
         assert_eq!(
@@ -2003,7 +2010,10 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     let original = std::fs::read(&ticket).unwrap();
     let planned: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(planned["tests"]["required"], false);
-    let late = run.call(&["done"]);
+    let mut late = run.call(&["done"]);
+    // The late behavior change also schedules premortem before test-first.
+    assert_eq!(late["step"], "premortem", "{late}");
+    late = run.call(&["done"]);
     assert_eq!(late["step"], "test-first", "{late}");
     let signals: Value = serde_json::from_slice(
         &std::fs::read(
@@ -2718,8 +2728,8 @@ fn committed_test_first_passes_verify() {
     }
     assert_eq!(
         run.models.requests().len(),
-        3,
-        "one judge and both reviewers must run"
+        4,
+        "one judge, one premortem and both reviewers must run"
     );
     for step in ["build", "static-checks", "mutation", "review"] {
         assert!(
