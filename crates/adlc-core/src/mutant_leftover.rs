@@ -1,9 +1,9 @@
 //! A mutant that a stopped or interrupted mutation step left in a source file.
 //!
 //! The mutation step journals each mutant in `<run dir>/mutation/restore.json` and keeps the
-//! original bytes in `restore.bin`. `stop` and `status` read that journal, so no command leaves a
-//! mutated file behind in silence. Recovery follows the mutator's rules and never overwrites a
-//! later edit.
+//! original bytes in `restore.bin`. `done`, `stop`, `status` and `next` read that journal, so no
+//! command leaves a mutated file behind in silence. Recovery follows the mutator's rules and never
+//! overwrites a later edit.
 use crate::{git::Repo, refusal::Refusal, state::RunState};
 use adlc_packs::mutation::{self, Leftover, Pending};
 use serde_json::{Value, json};
@@ -101,6 +101,11 @@ fn refused(pending: &Pending, dir: &Path, again: &str) -> (String, String) {
 
 /// The `mutantLeftover` field of `status`: present while a mutant journal is left.
 pub(crate) fn status(repo: &Repo, st: &RunState, dir: &Path) -> Option<Value> {
+    report(repo, st, dir, "call status again")
+}
+
+/// The `mutantLeftover` field. `again` names the command to repeat after a manual recovery.
+fn report(repo: &Repo, st: &RunState, dir: &Path, again: &str) -> Option<Value> {
     let open = st.status == crate::state::RunStatus::Open;
     match find(repo, st, dir)? {
         Found::Unchecked { message, next } => Some(json!({
@@ -114,9 +119,7 @@ pub(crate) fn status(repo: &Repo, st: &RunState, dir: &Path) -> Option<Value> {
                 Leftover::Mutant => (
                     format!("`{file}` still holds a mutant from the mutation step."),
                     if open {
-                        format!(
-                            "Call done to continue the mutation step, or run adlc-next stop. Both restore `{file}` first."
-                        )
+                        format!("Call done, or run adlc-next stop. Both restore `{file}` first.")
                     } else {
                         format!(
                             "Copy `{}` over `{file}`, then remove restore.json and restore.bin beside it.",
@@ -124,9 +127,7 @@ pub(crate) fn status(repo: &Repo, st: &RunState, dir: &Path) -> Option<Value> {
                         )
                     },
                 ),
-                Leftover::Changed | Leftover::BadBackup => {
-                    refused(&pending, dir, "call status again")
-                }
+                Leftover::Changed | Leftover::BadBackup => refused(&pending, dir, again),
             };
             Some(json!({
                 "file": file, "state": label(pending.leftover), "message": message, "next": next,
@@ -135,28 +136,76 @@ pub(crate) fn status(repo: &Repo, st: &RunState, dir: &Path) -> Option<Value> {
     }
 }
 
-fn refusal(message: String, next: String) -> Refusal {
+/// The `mutantLeftover` field of a `next` packet and the text that goes before its instruction.
+/// The text tells the agent to leave the journaled file alone.
+pub(crate) fn packet(repo: &Repo, st: &RunState, dir: &Path) -> Option<(Value, String)> {
+    let leftover = report(repo, st, dir, "call done again")?;
+    let file = leftover["file"]
+        .as_str()
+        .map_or("the journaled file".to_owned(), |file| format!("`{file}`"));
+    let text = if leftover["state"] == "mutant" {
+        format!(
+            "{file} still holds a mutant from the mutation step. Call done before any other work: it restores {file} first. Do not edit, restore, stash or commit {file} yourself."
+        )
+    } else {
+        format!(
+            "Tell the owner: {} {} Do not edit, restore, stash or commit {file} yourself.",
+            leftover["message"].as_str().unwrap_or_default(),
+            leftover["next"].as_str().unwrap_or_default()
+        )
+    };
+    Some((leftover, text))
+}
+
+/// The command that recovers, for its refusal text.
+#[derive(Clone, Copy)]
+enum Verb {
+    Done,
+    Stop,
+}
+
+impl Verb {
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Done => "done did not check the open step.",
+            Self::Stop => "The run was not stopped.",
+        }
+    }
+
+    fn again(self) -> &'static str {
+        match self {
+            Self::Done => "call done again",
+            Self::Stop => "run adlc-next stop again",
+        }
+    }
+}
+
+fn refusal(verb: Verb, message: String, next: String) -> Refusal {
     Refusal::new(
         "mutant-leftover",
-        format!("The run was not stopped. {message}"),
+        format!("{} {message}", verb.prefix()),
         next,
     )
     .for_owner()
 }
 
-/// Refuse a stop that would leave a mutant the core cannot restore. Changes no file.
-pub(crate) fn check_stop(repo: &Repo, st: &RunState, dir: &Path) -> Result<(), Refusal> {
+fn check(repo: &Repo, st: &RunState, dir: &Path, verb: Verb) -> Result<(), Refusal> {
     match find(repo, st, dir) {
         None => Ok(()),
-        Some(Found::Unchecked { message, next }) => Err(refusal(message, next)),
+        Some(Found::Unchecked { message, next }) => Err(refusal(verb, message, next)),
         Some(Found::Journal(pending)) => match pending.leftover {
             Leftover::Mutant | Leftover::Restored => Ok(()),
             Leftover::Changed | Leftover::BadBackup => {
-                let (message, next) = refused(&pending, dir, "run adlc-next stop again");
-                Err(refusal(message, next))
+                let (message, next) = refused(&pending, dir, verb.again());
+                Err(refusal(verb, message, next))
             }
         },
     }
+}
+
+/// Refuse a stop that would leave a mutant the core cannot restore. Changes no file.
+pub(crate) fn check_stop(repo: &Repo, st: &RunState, dir: &Path) -> Result<(), Refusal> {
+    check(repo, st, dir, Verb::Stop)
 }
 
 /// Restore a leftover mutant before the run stops. Returns the restored file, if any.
@@ -166,7 +215,22 @@ pub(crate) fn recover_for_stop(
     st: &RunState,
     dir: &Path,
 ) -> Result<Option<String>, Refusal> {
-    check_stop(repo, st, dir)?;
+    recover(repo, st, dir, Verb::Stop)
+}
+
+/// Restore a leftover mutant before `done` checks the working tree, whatever the open step.
+/// Returns the restored file, if any. Refuses, and changes no file, when the source changed
+/// after the mutant.
+pub(crate) fn recover_for_done(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+) -> Result<Option<String>, Refusal> {
+    recover(repo, st, dir, Verb::Done)
+}
+
+fn recover(repo: &Repo, st: &RunState, dir: &Path, verb: Verb) -> Result<Option<String>, Refusal> {
+    check(repo, st, dir, verb)?;
     let Some(top) = top(repo, st) else {
         return Ok(None);
     };
@@ -180,10 +244,9 @@ pub(crate) fn recover_for_stop(
     // Recovery checks the bytes again, so an edit made since the check above is kept.
     mutation::recover_leftover(&top, dir).map_err(|error| {
         refusal(
+            verb,
             error.message,
-            error
-                .next
-                .replace("call done again", "run adlc-next stop again"),
+            error.next.replace("call done again", verb.again()),
         )
     })?;
     Ok(restored)

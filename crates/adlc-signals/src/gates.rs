@@ -1,0 +1,841 @@
+//! The `humanGates` section of `.adlc/config.json` and of the organisation policy
+//! (contract §12, "Repository humanGates"). The rules settle a gate whose value is
+//! `policy`. A `grant` gate behaves as `person` until runs hold grants.
+use adlc_paths::config::{ConfigError, relative_pattern};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The section's key in `.adlc/config.json` and in the policy file.
+pub const KEY: &str = "humanGates";
+
+/// The gate that a change to the policy itself needs. It is always `person`.
+pub const POLICY_CHANGE: &str = "policyChange";
+
+/// The gates that every level keeps at `person` unless the section names them.
+const ADJUSTABLE_FLOOR: &[&str] = &["trustRoot", "waiver", "reviewDecision", "refreeze"];
+
+/// The low-risk gates: `standard` and `autonomous` let the rules settle them.
+const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
+
+/// The risky gates: only `autonomous` lets a run settle them, and only with a person's grant.
+const RISKY: &[&str] = &[
+    "planApproval.existing-test-change",
+    "planApproval.existing-work",
+    "planApproval.sensitive-code",
+    "waiverNotBuilt",
+];
+
+const MAX_GRANT_KEYS: usize = 20;
+const MAX_PATH_RULES: usize = 50;
+
+/// How much a level lets a run settle without a person, in increasing order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Strict,
+    Standard,
+    Autonomous,
+}
+
+impl Level {
+    const ALL: [Self; 3] = [Self::Strict, Self::Standard, Self::Autonomous];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Standard => "standard",
+            Self::Autonomous => "autonomous",
+        }
+    }
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.as_str() == text)
+    }
+}
+
+/// The kind of a gate, which sets its preset and its cap.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    LowRisk,
+    Risky,
+    /// The adjustable floor, with plan approval for a trust-root change.
+    Floor,
+    /// `policyChange`.
+    Fixed,
+}
+
+fn kind(gate: &str) -> Kind {
+    if gate == POLICY_CHANGE {
+        Kind::Fixed
+    } else if LOW_RISK.contains(&gate) {
+        Kind::LowRisk
+    } else if RISKY.contains(&gate) {
+        Kind::Risky
+    } else {
+        Kind::Floor
+    }
+}
+
+/// The value that `level` gives a gate that the section does not name.
+pub fn preset(level: Level, gate: &str) -> GateValue {
+    match (kind(gate), level) {
+        (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
+        (Kind::Risky, Level::Autonomous) => GateValue::Grant,
+        _ => GateValue::Person,
+    }
+}
+
+/// The highest value that `max` lets a gate reach. A named floor gate can reach `grant`
+/// under `autonomous`, as a risky gate can.
+pub fn cap(max: Level, gate: &str) -> GateValue {
+    match (kind(gate), max) {
+        (Kind::LowRisk, Level::Standard | Level::Autonomous) => GateValue::Policy,
+        (Kind::Risky | Kind::Floor, Level::Autonomous) => GateValue::Grant,
+        _ => GateValue::Person,
+    }
+}
+
+/// Who may settle a gate, in increasing order of automation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateValue {
+    /// A person settles the gate.
+    Person,
+    /// The run settles it when a person granted the run; otherwise a person does.
+    Grant,
+    /// The rules settle it.
+    Policy,
+}
+
+impl GateValue {
+    const ALL: [Self; 3] = [Self::Person, Self::Grant, Self::Policy];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Grant => "grant",
+            Self::Policy => "policy",
+        }
+    }
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|value| value.as_str() == text)
+    }
+}
+
+/// One `paths` entry: changes under these paths need at most this gate value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PathGate {
+    pub paths: Vec<String>,
+    pub gate: GateValue,
+}
+
+/// A parsed `humanGates` section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HumanGates {
+    pub level: Option<Level>,
+    pub max: Option<Level>,
+    /// Gate names with their values, in the order of the file.
+    pub gates: Vec<(String, GateValue)>,
+    pub paths: Vec<PathGate>,
+    pub floor_paths: Vec<String>,
+    pub grant_keys: Vec<String>,
+}
+
+/// Plan approval for a trust-root change. It belongs to the floor.
+const TRUST_ROOT_APPROVAL: &str = "planApproval.trust-root-change";
+
+/// Every gate name, in the order that the table shows them: low-risk, risky, then the floor.
+pub fn gate_names() -> Vec<String> {
+    LOW_RISK
+        .iter()
+        .chain(RISKY)
+        .chain(&[TRUST_ROOT_APPROVAL])
+        .chain(ADJUSTABLE_FLOOR)
+        .chain(&[POLICY_CHANGE])
+        .map(|name| name.to_string())
+        .collect()
+}
+
+fn fix(key: &str, expected: &str) -> ConfigError {
+    ConfigError {
+        message: format!(
+            ".adlc/config.json or the policy file: set {KEY}.{key} to {expected}, or remove it."
+        ),
+    }
+}
+
+fn level(value: &Value, key: &str) -> Result<Level, ConfigError> {
+    value
+        .as_str()
+        .and_then(Level::parse)
+        .ok_or_else(|| fix(key, "strict, standard or autonomous"))
+}
+
+fn gate_value(value: &Value, key: &str) -> Result<GateValue, ConfigError> {
+    value
+        .as_str()
+        .and_then(GateValue::parse)
+        .ok_or_else(|| fix(key, "person, grant or policy"))
+}
+
+fn patterns(value: &Value, key: &str, nonempty: bool) -> Result<Vec<String>, ConfigError> {
+    let list = value
+        .as_array()
+        .filter(|list| !nonempty || !list.is_empty())
+        .ok_or_else(|| fix(key, "a list of repository-relative path globs"))?;
+    list.iter()
+        .map(|item| {
+            let pattern = item
+                .as_str()
+                .ok_or_else(|| fix(key, "a list of repository-relative path globs"))?;
+            relative_pattern(pattern).map_err(|error| ConfigError {
+                message: format!("{} The key is {KEY}.{key}.", error.message),
+            })?;
+            Ok(pattern.to_string())
+        })
+        .collect()
+}
+
+impl HumanGates {
+    /// Reads `humanGates` from a parsed config or policy object. A missing section is `None`.
+    pub fn from_config(config: &Value) -> Result<Option<Self>, ConfigError> {
+        let Some(section) = config.get(KEY) else {
+            return Ok(None);
+        };
+        let fields = section.as_object().ok_or_else(|| {
+            fix(
+                "",
+                "an object with level, max, gates, paths, floorPaths and grantKeys",
+            )
+        })?;
+        let names = gate_names();
+        let mut gates = Self::default();
+        for (key, value) in fields {
+            match key.as_str() {
+                "level" => gates.level = Some(level(value, "level")?),
+                "max" => gates.max = Some(level(value, "max")?),
+                "gates" => {
+                    let object = value
+                        .as_object()
+                        .ok_or_else(|| fix("gates", "an object of gate names and values"))?;
+                    for (name, value) in object {
+                        if !names.contains(name) {
+                            return Err(ConfigError {
+                                message: format!(
+                                    ".adlc/config.json or the policy file: unknown gate {KEY}.gates.{name}. Remove it; use only {}.",
+                                    names.join(", ")
+                                ),
+                            });
+                        }
+                        let key = format!("gates.{name}");
+                        let value = gate_value(value, &key)?;
+                        if name == POLICY_CHANGE && value != GateValue::Person {
+                            return Err(fix(&key, "person, the only value of this fixed gate,"));
+                        }
+                        gates.gates.push((name.clone(), value));
+                    }
+                }
+                "paths" => {
+                    let entries = value
+                        .as_array()
+                        .filter(|list| list.len() <= MAX_PATH_RULES)
+                        .ok_or_else(|| {
+                            fix("paths", "a list of at most 50 objects with paths and gate")
+                        })?;
+                    for entry in entries {
+                        let object = entry
+                            .as_object()
+                            .filter(|o| {
+                                o.len() == 2 && o.contains_key("paths") && o.contains_key("gate")
+                            })
+                            .ok_or_else(|| {
+                                fix("paths", "a list of objects with only paths and gate")
+                            })?;
+                        gates.paths.push(PathGate {
+                            paths: patterns(&object["paths"], "paths[].paths", true)?,
+                            gate: gate_value(&object["gate"], "paths[].gate")?,
+                        });
+                    }
+                }
+                "floorPaths" => gates.floor_paths = patterns(value, "floorPaths", false)?,
+                "grantKeys" => {
+                    let invalid = || {
+                        fix(
+                            "grantKeys",
+                            "a list of at most 20 distinct public keys, each one line of 1 to 1000 characters",
+                        )
+                    };
+                    let keys = value
+                        .as_array()
+                        .filter(|list| list.len() <= MAX_GRANT_KEYS)
+                        .ok_or_else(invalid)?;
+                    for key in keys {
+                        let key = key
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|key| {
+                                (1..=1000).contains(&key.chars().count())
+                                    && !key.chars().any(char::is_control)
+                            })
+                            .ok_or_else(invalid)?;
+                        if gates.grant_keys.iter().any(|known| known == key) {
+                            return Err(invalid());
+                        }
+                        gates.grant_keys.push(key.into());
+                    }
+                }
+                other => {
+                    return Err(ConfigError {
+                        message: format!(
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths and grantKeys."
+                        ),
+                    });
+                }
+            }
+        }
+        let max = gates.max.unwrap_or(Level::Autonomous);
+        for (gate, value) in &gates.gates {
+            if *value > cap(max, gate) {
+                return Err(ConfigError {
+                    message: format!(
+                        ".adlc/config.json or the policy file: {KEY}.gates.{gate} is {}, above the {} that max {} allows. Lower the value to {} or person, or raise {KEY}.max.",
+                        value.as_str(),
+                        cap(max, gate).as_str(),
+                        max.as_str(),
+                        cap(max, gate).as_str()
+                    ),
+                });
+            }
+        }
+        if let (Some(level), Some(max)) = (gates.level, gates.max)
+            && level > max
+        {
+            return Err(ConfigError {
+                message: format!(
+                    ".adlc/config.json or the policy file: {KEY}.level {} is above {KEY}.max {}. Lower level or raise max.",
+                    level.as_str(),
+                    max.as_str()
+                ),
+            });
+        }
+        Ok(Some(gates))
+    }
+
+    fn gate(&self, name: &str) -> Option<GateValue> {
+        self.gates
+            .iter()
+            .find(|(gate, _)| gate == name)
+            .map(|(_, value)| *value)
+    }
+}
+
+/// Who settles a gate of this value in this version. Grants do not exist yet, so a
+/// `grant` gate needs a person.
+pub fn decider(value: GateValue) -> &'static str {
+    match value {
+        GateValue::Policy => "rules",
+        GateValue::Person | GateValue::Grant => "person",
+    }
+}
+
+/// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
+/// maps to the fixed gate `policyChange`.
+pub fn approval_gate(signal: &str) -> String {
+    if signal == "gate-policy-change" {
+        POLICY_CHANGE.into()
+    } else {
+        format!("planApproval.{signal}")
+    }
+}
+
+/// The plan-approval gates of a set of signals: one for each signal that adds
+/// `plan-approval`, in signal order, without repeats.
+pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>) -> Vec<String> {
+    let mut gates = Vec::new();
+    for id in signals {
+        if crate::steps::added_by(*id).contains(&"plan-approval") {
+            let gate = approval_gate(id.as_str());
+            if !gates.contains(&gate) {
+                gates.push(gate);
+            }
+        }
+    }
+    gates
+}
+
+/// The schema of a gate record.
+pub const RECORD_SCHEMA: &str = "adlc.gate-record/1";
+
+/// The `gate-record` evidence of a closing statement (contract §9.2): who settled the
+/// run's human gates, with each decision of the policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub schema: String,
+    pub counts: Counts,
+    pub decisions: Vec<Decision>,
+}
+
+/// The number of decisions by each decider.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counts {
+    pub person: u64,
+    pub policy: u64,
+}
+
+/// One decision of the policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub gate: String,
+    pub question: String,
+    pub answer: String,
+    pub approver: String,
+}
+
+/// Where a value in the effective table comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    Default,
+    Repository,
+    Organisation,
+    Fixed,
+}
+
+/// One row of the effective table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub gate: String,
+    pub value: GateValue,
+    /// Who settles the gate in this version: `rules` for `policy`, else `person`.
+    pub decider: &'static str,
+    pub source: Origin,
+}
+
+/// The effective policy of a repository and its organisation policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Effective {
+    /// Whether the repository or the organisation policy holds a `humanGates` section.
+    pub configured: bool,
+    pub level: Level,
+    pub level_source: Origin,
+    pub max: Level,
+    pub max_source: Origin,
+    pub gates: Vec<Row>,
+    pub paths: Vec<PathGate>,
+    pub floor_paths: Vec<String>,
+    pub grant_keys: usize,
+}
+
+/// The effective table. The repository's values win over the organisation's. The lower
+/// `max` of the two caps every value.
+pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGates>) -> Effective {
+    let pick = |get: &dyn Fn(&HumanGates) -> Option<Level>| {
+        repository
+            .and_then(get)
+            .map(|level| (level, Origin::Repository))
+            .or_else(|| {
+                organisation
+                    .and_then(get)
+                    .map(|level| (level, Origin::Organisation))
+            })
+    };
+    let (level, level_source) = pick(&|g| g.level).unwrap_or((Level::Strict, Origin::Default));
+    let (max, max_source) = [
+        repository.and_then(|g| g.max.map(|max| (max, Origin::Repository))),
+        organisation.and_then(|g| g.max.map(|max| (max, Origin::Organisation))),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|(max, _)| *max)
+    .unwrap_or((Level::Autonomous, Origin::Default));
+    let (level, level_source) = if level > max {
+        (max, max_source)
+    } else {
+        (level, level_source)
+    };
+    let gates = gate_names()
+        .into_iter()
+        .map(|gate| {
+            let (value, source) = if gate == POLICY_CHANGE {
+                (GateValue::Person, Origin::Fixed)
+            } else if let Some(value) = repository.and_then(|g| g.gate(&gate)) {
+                (value, Origin::Repository)
+            } else if let Some(value) = organisation.and_then(|g| g.gate(&gate)) {
+                (value, Origin::Organisation)
+            } else {
+                let value = preset(level, &gate);
+                let source = if value == GateValue::Person {
+                    Origin::Default
+                } else {
+                    level_source
+                };
+                (value, source)
+            };
+            let (value, source) = if value > cap(max, &gate) {
+                (cap(max, &gate), max_source)
+            } else {
+                (value, source)
+            };
+            Row {
+                gate,
+                value,
+                decider: decider(value),
+                source,
+            }
+        })
+        .collect();
+    let sections = repository.into_iter().chain(organisation);
+    Effective {
+        configured: repository.is_some() || organisation.is_some(),
+        level,
+        level_source,
+        max,
+        max_source,
+        gates,
+        paths: sections.clone().flat_map(|g| g.paths.clone()).collect(),
+        floor_paths: sections
+            .clone()
+            .flat_map(|g| g.floor_paths.clone())
+            .collect(),
+        grant_keys: sections.map(|g| g.grant_keys.len()).sum(),
+    }
+}
+
+impl Effective {
+    /// The value of `gate` for a change to `changed`: the table value, capped by the
+    /// gate of every `paths` entry that a changed path matches. An unknown gate is `person`.
+    pub fn value(&self, gate: &str, changed: &[String]) -> GateValue {
+        let mut value = self
+            .gates
+            .iter()
+            .find(|row| row.gate == gate)
+            .map_or(GateValue::Person, |row| row.value);
+        for rule in &self.paths {
+            if changed.iter().any(|path| {
+                rule.paths
+                    .iter()
+                    .any(|pattern| adlc_paths::glob::matches(pattern, path))
+            }) {
+                value = value.min(rule.gate);
+            }
+        }
+        value
+    }
+
+    /// The first changed path whose `paths` entry caps `gate` below its table value, with
+    /// that cap. `None` when no entry lowers the gate.
+    pub fn path_cap<'a>(&self, gate: &str, changed: &'a [String]) -> Option<(&'a str, GateValue)> {
+        let value = self.value(gate, &[]);
+        changed.iter().find_map(|path| {
+            self.paths
+                .iter()
+                .filter(|rule| rule.gate < value)
+                .find(|rule| {
+                    rule.paths
+                        .iter()
+                        .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                })
+                .map(|rule| (path.as_str(), rule.gate))
+        })
+    }
+
+    /// Whether the rules settle `gate` for a change to `changed` in this version.
+    pub fn by_policy(&self, gate: &str, changed: &[String]) -> bool {
+        gate != POLICY_CHANGE && self.value(gate, changed) == GateValue::Policy
+    }
+
+    /// Whether the rules may approve a plan with these plan-approval gates: at least one
+    /// gate, and the rules settle each one.
+    pub fn allows_approval(&self, gates: &[String], changed: &[String]) -> bool {
+        !gates.is_empty() && gates.iter().all(|gate| self.by_policy(gate, changed))
+    }
+
+    /// The lines that `doctor` prints for the table.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![format!(
+            "human-gates: level {} ({}), max {} ({}); the rules settle policy gates and a person settles the others",
+            self.level.as_str(),
+            origin(self.level_source),
+            self.max.as_str(),
+            origin(self.max_source)
+        )];
+        lines.extend(self.gates.iter().map(|row| {
+            format!(
+                "human-gate {}: {}; decider {}; source {}",
+                row.gate,
+                row.value.as_str(),
+                row.decider,
+                origin(row.source)
+            )
+        }));
+        for rule in &self.paths {
+            lines.push(format!(
+                "human-gates paths {}: {}",
+                rule.paths.join(", "),
+                rule.gate.as_str()
+            ));
+        }
+        if !self.floor_paths.is_empty() {
+            lines.push(format!(
+                "human-gates floorPaths: {}",
+                self.floor_paths.join(", ")
+            ));
+        }
+        if self.grant_keys > 0 {
+            lines.push(format!("human-gates grantKeys: {}", self.grant_keys));
+        }
+        lines
+    }
+}
+
+fn origin(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Default => "default",
+        Origin::Repository => "repository",
+        Origin::Organisation => "organisation",
+        Origin::Fixed => "fixed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parse(section: Value) -> Result<Option<HumanGates>, ConfigError> {
+        HumanGates::from_config(&json!({ KEY: section }))
+    }
+
+    #[test]
+    fn every_signal_that_adds_plan_approval_has_a_gate() {
+        let names = gate_names();
+        for id in crate::SignalId::ALL {
+            let gate = format!("planApproval.{}", id.as_str());
+            let adds = crate::steps::added_by(id).contains(&"plan-approval");
+            let expected = adds && id != crate::SignalId::GatePolicyChange;
+            assert_eq!(names.contains(&gate), expected, "{gate}");
+        }
+    }
+
+    #[test]
+    fn a_missing_section_is_none() {
+        assert_eq!(HumanGates::from_config(&json!({})).unwrap(), None);
+    }
+
+    #[test]
+    fn every_key_parses() {
+        let gates = parse(json!({
+            "level": "standard",
+            "max": "autonomous",
+            "gates": {"trustRoot": "grant", "planApproval.unclear-request": "policy"},
+            "paths": [{"paths": ["payments/**"], "gate": "person"}],
+            "floorPaths": [".github/workflows/gate.yml"],
+            "grantKeys": ["key-one", "key-two"]
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(gates.level, Some(Level::Standard));
+        assert_eq!(gates.max, Some(Level::Autonomous));
+        assert_eq!(gates.gates.len(), 2);
+        assert_eq!(gates.paths[0].gate, GateValue::Person);
+        assert_eq!(gates.floor_paths, [".github/workflows/gate.yml"]);
+        assert_eq!(gates.grant_keys.len(), 2);
+    }
+
+    #[test]
+    fn unknown_keys_and_bad_values_name_the_fix() {
+        for (section, words) in [
+            (json!({"lvl": "strict"}), "unknown key humanGates.lvl"),
+            (json!({"level": "loose"}), "strict, standard or autonomous"),
+            (
+                json!({"gates": {"merge": "person"}}),
+                "unknown gate humanGates.gates.merge",
+            ),
+            (
+                json!({"gates": {"questions": "bot"}}),
+                "person, grant or policy",
+            ),
+            (json!({"gates": {"policyChange": "policy"}}), "fixed gate"),
+            (
+                json!({"gates": {"planApproval.gate-policy-change": "person"}}),
+                "unknown gate",
+            ),
+            (
+                json!({"paths": [{"paths": ["a/**"]}]}),
+                "only paths and gate",
+            ),
+            (
+                json!({"paths": [{"paths": [], "gate": "person"}]}),
+                "path globs",
+            ),
+            (json!({"floorPaths": ["/abs"]}), "humanGates.floorPaths"),
+            (json!({"grantKeys": ["k", "k"]}), "distinct public keys"),
+            (
+                json!({"level": "autonomous", "max": "standard"}),
+                "Lower level or raise max",
+            ),
+            (json!("strict"), "an object"),
+        ] {
+            let error = parse(section.clone()).unwrap_err().message;
+            assert!(error.contains(words), "{section}: {error}");
+            assert!(
+                error.contains("remove it")
+                    || error.contains("Remove it")
+                    || error.contains("Lower")
+                    || error.contains("Write it"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_section_every_gate_needs_a_person() {
+        let table = effective(None, None);
+        assert!(!table.configured);
+        assert_eq!(table.level, Level::Strict);
+        assert!(table.gates.iter().all(|row| row.value == GateValue::Person));
+        assert!(table.gates.iter().all(|row| row.decider == "person"));
+        assert_eq!(table.gates.last().unwrap().gate, POLICY_CHANGE);
+        assert_eq!(table.gates.last().unwrap().source, Origin::Fixed);
+    }
+
+    #[test]
+    fn presets_keep_the_floor_and_max_caps() {
+        let repository = parse(json!({"level": "autonomous", "gates": {"refreeze": "grant"}}))
+            .unwrap()
+            .unwrap();
+        let organisation = parse(json!({"max": "standard", "gates": {"handover": "person"}}))
+            .unwrap()
+            .unwrap();
+        let table = effective(Some(&repository), Some(&organisation));
+        let row = |name: &str| table.gates.iter().find(|row| row.gate == name).unwrap();
+        assert_eq!(table.level, Level::Standard);
+        assert_eq!(table.level_source, Origin::Organisation);
+        assert_eq!(row("questions").value, GateValue::Policy);
+        assert_eq!(row("questions").source, Origin::Organisation);
+        assert_eq!(row("handover").value, GateValue::Person);
+        assert_eq!(row("handover").source, Origin::Organisation);
+        assert_eq!(row("planApproval.sensitive-code").value, GateValue::Person);
+        assert_eq!(row("trustRoot").value, GateValue::Person);
+        assert_eq!(row("trustRoot").source, Origin::Default);
+        // The organisation's lower max caps the repository's named value.
+        assert_eq!(row("refreeze").value, GateValue::Person);
+        assert_eq!(row("refreeze").source, Origin::Organisation);
+        assert_eq!(row(POLICY_CHANGE).value, GateValue::Person);
+        assert_eq!(
+            row("planApproval.trust-root-change").value,
+            GateValue::Person
+        );
+    }
+
+    #[test]
+    fn standard_lets_the_rules_settle_the_low_risk_gates() {
+        let repository = parse(json!({"level": "standard"})).unwrap().unwrap();
+        let table = effective(Some(&repository), None);
+        let deciders: Vec<_> = table
+            .gates
+            .iter()
+            .filter(|row| row.decider == "rules")
+            .map(|row| row.gate.as_str())
+            .collect();
+        assert_eq!(deciders, LOW_RISK);
+        assert!(table.by_policy("planApproval.unclear-request", &[]));
+        assert!(!table.by_policy("planApproval.sensitive-code", &[]));
+        assert!(!table.by_policy(POLICY_CHANGE, &[]));
+        assert!(!table.by_policy("unknown", &[]));
+    }
+
+    #[test]
+    fn grant_gates_need_a_person_in_this_version() {
+        let repository = parse(json!({"level": "autonomous"})).unwrap().unwrap();
+        let table = effective(Some(&repository), None);
+        let row = |name: &str| table.gates.iter().find(|row| row.gate == name).unwrap();
+        assert_eq!(row("waiverNotBuilt").value, GateValue::Grant);
+        assert_eq!(row("waiverNotBuilt").decider, "person");
+        assert!(!table.by_policy("waiverNotBuilt", &[]));
+    }
+
+    #[test]
+    fn a_paths_entry_caps_a_change_under_it() {
+        let repository = parse(json!({
+            "level": "standard",
+            "paths": [{"paths": ["payments/**"], "gate": "person"}]
+        }))
+        .unwrap()
+        .unwrap();
+        let table = effective(Some(&repository), None);
+        assert!(table.by_policy("questions", &["src/lib.rs".into()]));
+        assert!(!table.by_policy(
+            "questions",
+            &["src/lib.rs".into(), "payments/card.rs".into()]
+        ));
+        assert_eq!(
+            table.value("questions", &["payments/card.rs".into()]),
+            GateValue::Person
+        );
+        let changed = ["src/lib.rs".to_string(), "payments/card.rs".to_string()];
+        assert_eq!(
+            table.path_cap("questions", &changed),
+            Some(("payments/card.rs", GateValue::Person))
+        );
+        assert_eq!(table.path_cap("questions", &changed[..1]), None);
+        assert_eq!(table.path_cap("trustRoot", &changed), None);
+    }
+
+    #[test]
+    fn approval_gates_follow_the_signals_that_add_plan_approval() {
+        use crate::SignalId;
+        assert_eq!(
+            approval_gates(&[SignalId::UnclearRequest, SignalId::BehaviorChange]),
+            ["planApproval.unclear-request"]
+        );
+        assert_eq!(
+            approval_gates(&[SignalId::UnclearRequest, SignalId::GatePolicyChange]),
+            ["planApproval.unclear-request", POLICY_CHANGE]
+        );
+        let table = effective(
+            Some(&parse(json!({"level": "autonomous"})).unwrap().unwrap()),
+            None,
+        );
+        assert!(table.allows_approval(&["planApproval.unclear-request".into()], &[]));
+        assert!(!table.allows_approval(&[], &[]));
+        assert!(!table.allows_approval(
+            &["planApproval.unclear-request".into(), POLICY_CHANGE.into()],
+            &[]
+        ));
+        assert!(!table.allows_approval(&["planApproval.sensitive-code".into()], &[]));
+    }
+
+    #[test]
+    fn approval_gates_name_the_signal() {
+        assert_eq!(
+            approval_gate("unclear-request"),
+            "planApproval.unclear-request"
+        );
+        assert_eq!(approval_gate("gate-policy-change"), POLICY_CHANGE);
+    }
+
+    #[test]
+    fn a_named_value_above_max_refuses() {
+        for (section, words) in [
+            (
+                json!({"gates": {"trustRoot": "policy"}}),
+                "above the grant that max autonomous allows",
+            ),
+            (
+                json!({"max": "standard", "gates": {"waiverNotBuilt": "grant"}}),
+                "above the person that max standard allows",
+            ),
+            (
+                json!({"max": "strict", "gates": {"questions": "policy"}}),
+                "above the person that max strict allows",
+            ),
+        ] {
+            let error = parse(section.clone()).unwrap_err().message;
+            assert!(error.contains(words), "{section}: {error}");
+            assert!(error.contains("raise humanGates.max"), "{error}");
+        }
+        assert!(parse(json!({"max": "standard", "gates": {"questions": "policy"}})).is_ok());
+    }
+}

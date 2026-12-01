@@ -187,6 +187,31 @@ pub fn approval_reply(v: &Value) -> Value {
         "notApproved": missing.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
     })
 }
+/// The effective human gate table of a repository and an organisation section.
+pub fn gates_reply(v: &Value) -> Value {
+    let section = |key: &str| {
+        v.get(key)
+            .map(|section| gates::HumanGates::from_config(&json!({ gates::KEY: section })))
+            .transpose()
+            .map(Option::flatten)
+    };
+    let (Ok(repository), Ok(organisation)) = (section("repository"), section("organisation"))
+    else {
+        return json!({"id": v["id"], "error": "config-invalid"});
+    };
+    let table = gates::effective(repository.as_ref(), organisation.as_ref());
+    let values: serde_json::Map<String, Value> = table
+        .gates
+        .iter()
+        .map(|row| (row.gate.clone(), json!(row.value)))
+        .collect();
+    json!({
+        "id": v["id"],
+        "configured": table.configured,
+        "level": table.level,
+        "values": values,
+    })
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {

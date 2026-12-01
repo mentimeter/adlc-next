@@ -1,6 +1,6 @@
 use crate::{
     changes, freeze, manifest,
-    mutation::check_with_packs,
+    mutation::{check_totals_with_packs, check_with_packs},
     steps::{Ctx, Verdict},
 };
 use adlc_conformance::fixture::{self, Scratch};
@@ -33,6 +33,15 @@ impl Scenario {
         test: Option<Value>,
         helper: Option<&str>,
         overrides: Option<Value>,
+    ) -> Self {
+        Self::with_lib_change(mixed, test, helper, overrides, None)
+    }
+    fn with_lib_change(
+        mixed: bool,
+        test: Option<Value>,
+        helper: Option<&str>,
+        overrides: Option<Value>,
+        lib_change: Option<(&str, &str)>,
     ) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
@@ -136,7 +145,9 @@ impl Scenario {
         if mixed {
             let file = top.join("src/lib.rs");
             let source = fs::read_to_string(&file).unwrap();
-            fs::write(file, source.replace("return 9900;", "return 9901;")).unwrap();
+            let (from, to) = lib_change.unwrap_or(("return 9900;", "return 9901;"));
+            assert!(source.contains(from), "the fixture must hold {from}");
+            fs::write(file, source.replacen(from, to, 1)).unwrap();
         }
         assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass);
         scenario
@@ -156,6 +167,9 @@ impl Scenario {
         }
     }
     fn check(&self, mixed: bool) -> Verdict {
+        self.check_totals(mixed).err().unwrap_or(Verdict::Pass)
+    }
+    fn check_totals(&self, mixed: bool) -> Result<Value, Verdict> {
         let mut packs = vec![manifest::parse("plain", PLAIN).unwrap()];
         if mixed {
             packs.push(
@@ -167,7 +181,7 @@ impl Scenario {
                     .clone(),
             );
         }
-        check_with_packs(&self.ctx(), &packs, |pack, name| {
+        check_totals_with_packs(&self.ctx(), &packs, |pack, name| {
             if pack.id != "plain" {
                 return Ok(manifest::builtin_file(&pack.id, name)
                     .expect("embedded fixture asset")
@@ -1736,4 +1750,71 @@ fn mutation_lint_worker_kill_keeps_earlier_clean_records() {
     );
     let frozen = freeze::frozen_paths(&scenario.state).unwrap();
     assert!(frozen.contains(&"tests/second.rs".to_string()));
+}
+
+const SIGNATURE: &str = "pub fn needs_signature(value_cents: u32, trusted: bool) -> bool {\n";
+
+#[test]
+fn mutation_with_changed_code_but_no_mutant_reports_not_run() {
+    let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
+    let scenario =
+        Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
+    let totals = scenario.check_totals(true).unwrap();
+    let reason = totals["notRun"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{totals} {}", scenario.report()));
+    assert!(
+        reason.starts_with("No mutants on changed lines:") && reason.contains("src/lib.rs:23"),
+        "{reason}"
+    );
+    assert_eq!(totals["selected"], 0, "{totals}");
+    assert_eq!(scenario.report()["noMutants"], reason);
+    let summary: Value =
+        serde_json::from_slice(&fs::read(scenario.state.join("mutation/summary.json")).unwrap())
+            .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Mutation not run: no mutants on changed lines."),
+        "{summary}"
+    );
+    // A cached complete result keeps the not-run reason.
+    assert_eq!(scenario.check_totals(true).unwrap()["notRun"], reason);
+}
+
+#[test]
+fn mutation_with_only_a_changed_comment_passes_without_not_run() {
+    let added = format!("{SIGNATURE}    // A synthetic note.\n");
+    let scenario =
+        Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
+    let totals = scenario.check_totals(true).unwrap();
+    assert!(totals.get("notRun").is_none(), "{totals}");
+    assert_eq!(scenario.report()["noMutants"], Value::Null);
+}
+
+#[test]
+fn mutation_with_a_changed_assignment_statement_runs_its_deletion_mutant() {
+    let added = format!(
+        "{SIGNATURE}    let mut limit = value_cents;\n    limit = limit.saturating_sub(1);\n"
+    );
+    let scenario =
+        Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
+    let verdict = scenario.check(true);
+    let ids = scenario.report()["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        ids.contains(&"src/lib.rs:24:5:remove-statement".to_owned()),
+        "{ids:?}"
+    );
+    // The always-green test command lets every mutant survive, so mutation does not pass silently.
+    let text = format!("{verdict:?}");
+    assert!(
+        text.contains("Surviving mutants") && text.contains("src/lib.rs:24:5:remove-statement"),
+        "{text}"
+    );
 }

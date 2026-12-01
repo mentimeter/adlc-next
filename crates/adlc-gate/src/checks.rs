@@ -18,8 +18,12 @@ const CHECKED_STEPS: &[&str] = &[
     "review",
     "second-opinion",
 ];
+// Statements the gate accepts but never requires. `advisory-check` needs the
+// network, so the gate does not repeat it; the core records it when it did not run.
+const RECORDED_ONLY: &[&str] = &["advisory-check"];
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
+        || RECORDED_ONLY.contains(&step)
         || matches!(step, "minimal" | "certificate" | adlc_evidence::WAIVER_STEP)
 }
 
@@ -43,6 +47,10 @@ pub(crate) struct Checked {
     pub checks_not_frozen: bool,
     /// Required steps that did not run, each with a valid person waiver.
     pub waived: Vec<Waived>,
+    /// Human gate policy or floor violations. They fail the gate in every mode.
+    pub violations: Vec<String>,
+    /// The checked `gate-record` of the closing statement.
+    pub gate_record: Option<adlc_signals::gates::Record>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -166,7 +174,7 @@ pub(crate) fn check(
     let mut required: Vec<_> = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER)
         .steps
         .into_iter()
-        .filter(|step| statement_kind(step))
+        .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
         .collect();
     if !required.iter().any(|s| s == "minimal") {
         required.push("certificate".into());
@@ -206,8 +214,24 @@ pub(crate) fn check(
         }
         _ => Verify::Unsigned,
     };
-    let report =
-        adlc_evidence::check_chain_with_express(top, id, &verification, policy.allow_express)?;
+    // The rules may approve the plan only when the base policy lets them settle every
+    // plan-approval gate of this change (contract §10, "Human gate decisions").
+    let changed: Vec<String> = diff.files.iter().map(|file| file.path.clone()).collect();
+    let ids: Vec<SignalId> = signals.iter().map(|signal| signal.id).collect();
+    let approval_gates = adlc_signals::gates::approval_gates(&ids);
+    let allow_policy = !eval
+        && policy
+            .human_gates
+            .as_ref()
+            .is_some_and(|table| table.allows_approval(&approval_gates, &changed));
+    let report = adlc_evidence::check_chain_entries_with_approvals(
+        top,
+        id,
+        &verification,
+        &entries,
+        policy.allow_express,
+        allow_policy,
+    )?;
     if report.signatures.commits.iter().any(|entry| {
         matches!(&entry.outcome, adlc_evidence::Outcome::EvidenceOnly { reason } if reason == "approval-by-express")
     }) {
@@ -225,6 +249,67 @@ pub(crate) fn check(
     } else {
         false
     };
+    if express_signed && signals.contains(SignalId::GatePolicyChange) {
+        findings.push("The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.".into());
+    }
+    let mut violations = vec![];
+    let policy_approved = statements
+        .iter()
+        .zip(&entries)
+        .filter(|(st, _)| st.predicate.step == "plan-approval")
+        .map(|(_, (sha, _))| adlc_evidence::actor(top, sha))
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .any(|actor| actor == "policy");
+    if policy_approved && !allow_policy {
+        let capped = policy.human_gates.as_ref().and_then(|table| {
+            approval_gates
+                .iter()
+                .find_map(|gate| table.path_cap(gate, &changed).map(|cap| (gate, cap)))
+        });
+        violations.push(match capped {
+            Some((gate, (path, value))) => format!(
+                "The human gate policy approved the plan, but humanGates.paths caps {} at {} for the changed path {}; a person must approve the plan in a new run.",
+                report_name(gate),
+                value.as_str(),
+                report_name(path)
+            ),
+            None => format!(
+                "The human gate policy approved the plan, but the base policy needs a person for {}; a person must approve the plan in a new run.",
+                if approval_gates.is_empty() {
+                    "this plan".to_string()
+                } else {
+                    approval_gates
+                        .iter()
+                        .map(|gate| report_name(gate))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ),
+        });
+    }
+    if policy_approved {
+        for (statement, (sha, _)) in statements.iter().zip(&entries) {
+            if statement.predicate.step == "plan-approval"
+                && adlc_evidence::actor(top, sha)? == "policy"
+                && adlc_evidence::approver(top, sha)?.is_none()
+            {
+                violations.push("A policy plan approval names no known approver (Adlc-Approver); a person must approve the plan in a new run.".into());
+            }
+        }
+    }
+    let gate_record = human_gate_record(
+        reader,
+        top,
+        id,
+        &statements,
+        ticket,
+        policy,
+        &changed,
+        policy_approved,
+        &report_name,
+        &mut violations,
+    );
     if report.signatures.summary != "certified" && !report.eval {
         findings.push(format!(
             "Signatures: {}. Ask an allowed maintainer to certify every step.",
@@ -537,11 +622,109 @@ pub(crate) fn check(
         findings,
         existing_work: summary,
         express_approved,
+        violations,
+        gate_record,
         config_only_no_test,
         refrozen,
         checks_not_frozen,
         waived,
     })
+}
+
+/// Checks the `gate-record` of the closing statement against the base policy. Every
+/// policy decision must be one that the base policy lets the rules settle.
+#[allow(clippy::too_many_arguments)]
+fn human_gate_record(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    ticket: &Value,
+    policy: &BasePolicy,
+    changed: &[String],
+    policy_approved: bool,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Option<adlc_signals::gates::Record> {
+    use adlc_signals::gates::{RECORD_SCHEMA, Record};
+    let closing = statements
+        .iter()
+        .rfind(|st| adlc_evidence::closing(&st.predicate.step));
+    let named = closing.is_some_and(|st| {
+        st.predicate
+            .evidence
+            .iter()
+            .any(|e| e.name == "gate-record")
+    });
+    let record = closing
+        .and_then(|st| evidence_blob(reader, top, run, st, "gate-record"))
+        .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+        .filter(|record| record.schema == RECORD_SCHEMA);
+    if named && record.is_none() {
+        violations.push("Cannot read the gate-record evidence of the closing statement; publish the run's evidence ref, or restart the run.".into());
+        return None;
+    }
+    let by_policy: Vec<&str> = ticket["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["by"] == "policy")
+        .filter_map(|decision| decision["id"].as_str())
+        .collect();
+    let Some(record) = record else {
+        if policy_approved || !by_policy.is_empty() {
+            violations.push("The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.".into());
+        }
+        return None;
+    };
+    for id in &by_policy {
+        if !record
+            .decisions
+            .iter()
+            .any(|decision| decision.question == *id && decision.gate == "questions")
+        {
+            violations.push(format!(
+                "Decision {} is by policy, but the gate-record does not list it; a person must decide in a new run.",
+                report_name(id)
+            ));
+        }
+    }
+    if policy_approved
+        && !record
+            .decisions
+            .iter()
+            .any(|decision| decision.question.starts_with("approval-"))
+    {
+        violations.push("The human gate policy approved the plan, but the gate-record does not list the approval; a person must approve the plan in a new run.".into());
+    }
+    for decision in &record.decisions {
+        let allowed = decision.approver == "rules"
+            && policy
+                .human_gates
+                .as_ref()
+                .is_some_and(|table| table.by_policy(&decision.gate, changed));
+        if !allowed {
+            let capped = policy
+                .human_gates
+                .as_ref()
+                .and_then(|table| table.path_cap(&decision.gate, changed));
+            violations.push(match capped {
+                Some((path, value)) => format!(
+                    "The human gate policy decided {} for {}, but humanGates.paths caps it at {} for the changed path {}; a person must decide in a new run.",
+                    report_name(&decision.gate),
+                    report_name(&decision.question),
+                    value.as_str(),
+                    report_name(path)
+                ),
+                None => format!(
+                    "The human gate policy decided {} for {}, but the base policy needs a person for it; a person must decide in a new run.",
+                    report_name(&decision.gate),
+                    report_name(&decision.question)
+                ),
+            });
+        }
+    }
+    Some(record)
 }
 
 /// The steps whose latest statement is `not-run` and that a valid waiver binds.

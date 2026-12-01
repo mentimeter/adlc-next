@@ -95,6 +95,23 @@ pub(crate) fn eval_record_evidence(
     )?])
 }
 
+/// The `gate-record` of a closing statement, when the run has one (contract §9.2).
+pub(crate) fn gate_record_evidence(
+    repo: &Repo,
+    st: &RunState,
+) -> Result<Vec<adlc_evidence::EvidenceRef>, Refusal> {
+    let Some(record) = crate::human_gates::record(repo, st) else {
+        return Ok(vec![]);
+    };
+    let bytes = serde_json::to_vec(&record).expect("gate record");
+    Ok(vec![structured_evidence(
+        &repo.top,
+        &st.run,
+        "gate-record",
+        &bytes,
+    )?])
+}
+
 fn scrub_usage(value: &mut Value, known: &[&str]) -> Result<(), &'static str> {
     match value {
         Value::String(text) => *text = adlc_evidence::scrub(text, known),
@@ -989,6 +1006,14 @@ pub(crate) fn record(
     let mut result = review
         .as_ref()
         .map_or(StepResult::Pass, |review| review.result.clone());
+    // A mutation check that found changed code but no mutant did not run (§6).
+    if step == "mutation"
+        && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
+    {
+        result = StepResult::NotRun {
+            reason: reason.into(),
+        };
+    }
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
     if let Some(review) = &review {

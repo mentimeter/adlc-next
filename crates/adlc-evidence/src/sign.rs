@@ -82,6 +82,21 @@ impl ApprovalSource {
     }
 }
 
+/// Who decided for a `policy` actor (contract §9.3). Only the rules exist in this version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approver {
+    Rules,
+}
+
+impl Approver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rules => "rules",
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn commit(
     repo: &Path,
     tree: &str,
@@ -90,6 +105,7 @@ pub(crate) fn commit(
     signer: &Signer,
     actor: &str,
     source: Option<ApprovalSource>,
+    approver: Option<Approver>,
 ) -> Result<String, Error> {
     let mode = match signer {
         Signer::Unsigned => "unsigned",
@@ -99,6 +115,10 @@ pub(crate) fn commit(
     let source = source.map_or(String::new(), |source| {
         format!("Adlc-Approval-Source: {}\n", source.as_str())
     });
+    let source = match approver {
+        Some(approver) => format!("{source}Adlc-Approver: {}\n", approver.as_str()),
+        None => source,
+    };
     let mut args = vec!["commit-tree", tree];
     if let Some(parent) = parent {
         args.extend(["-p", parent]);
@@ -274,10 +294,27 @@ pub fn actor(repo: &Path, commit: &str) -> Result<String, Error> {
         "eval"
     } else if values == ["express"] {
         "express"
+    } else if values == ["policy"] {
+        "policy"
     } else {
         "run"
     }
     .into())
+}
+
+/// The approver of a `policy` statement: exactly one known `Adlc-Approver` trailer.
+/// Other actors, unknown values and repeated trailers have none.
+pub fn approver(repo: &Path, commit: &str) -> Result<Option<Approver>, Error> {
+    if actor(repo, commit)? != "policy" {
+        return Ok(None);
+    }
+    let message = git::run(repo, &["show", "-s", "--format=%B", commit], &[])?;
+    let text = String::from_utf8_lossy(&message);
+    let values: Vec<_> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("Adlc-Approver: "))
+        .collect();
+    Ok((values == ["rules"]).then_some(Approver::Rules))
 }
 
 /// The approval source of a person statement. A person statement without the
