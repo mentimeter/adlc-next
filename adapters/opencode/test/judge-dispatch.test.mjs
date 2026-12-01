@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { loadPlugin } from "./load-plugin.mjs";
+import { syncBuiltinESMExports } from "node:module";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { fakeContext } from "./fake-context.mjs";
+
+for (const enabled of [false, true]) test(`reports judgeDispatch ${enabled} from the plugin option and forwards judge replies`, { timeout: 5000 }, async t => {
+  const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url)), spawn = childProcess.spawn, requests = [];
+  let closed;
+  const mock = t.mock.method(childProcess, "spawn", (_bin, _args, opts) => {
+    const child = spawn(process.execPath, [fixture, "allow"], opts), write = child.stdin.write;
+    child.stdin.write = function(chunk, ...args) { requests.push(JSON.parse(chunk)); return write.call(this, chunk, ...args); };
+    closed = new Promise(resolve => child.once("close", resolve)); return child;
+  });
+  syncBuiltinESMExports();
+  const plugin = await loadPlugin();
+  const fake = fakeContext(process.cwd(), enabled ? { config: { judgeDispatch: true } } : {});
+  const cleanup = await plugin.setup(fake.ctx);
+  try {
+    const schema = await fake.drive({ kind: "tool-schema" });
+    assert.equal(schema.properties.judgeReplies.type, "object");
+    const replies = { "0123456789abcdef": "{\"verdicts\":[]}" };
+    await fake.drive({ args: { action: "start", request: "Add a note", judgeReplies: replies } });
+    const start = requests.find(r => r.op === "start");
+    assert.equal(start.capabilities.judgeDispatch, enabled);
+    assert.deepEqual(start.judgeReplies, replies);
+  } finally { await cleanup(); await closed; mock.mock.restore(); syncBuiltinESMExports(); }
+});

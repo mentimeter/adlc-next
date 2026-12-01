@@ -103,7 +103,7 @@ impl HarnessJudge {
             " The judge replies in this start are for other packets.".into()
         };
         let brief = format!(
-            "Act as the signal judge for this run. Read the file {} and follow it. Return only the JSON object that it asks for, with no other text. Do not run commands. Do not change any file.",
+            "Read the file {} and follow it. Return only the JSON object that it asks for, with no other text. Do not run commands. Do not change any file.",
             path.display()
         );
         Err(Refusal::new(

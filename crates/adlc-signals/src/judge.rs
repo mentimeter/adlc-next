@@ -10,7 +10,7 @@ const HEADER: &str =
 /// The longest harness reply text the core reads.
 pub const HARNESS_REPLY_LIMIT: usize = 64 * 1024;
 const REASON_LIMIT: usize = 1000;
-pub const NOT_CONFIGURED: &str = "judge not configured; add conservatively";
+pub const NOT_CONFIGURED: &str = "judge not configured (unavailable); add conservatively";
 pub const REPLY_INVALID: &str = "judge reply invalid; add conservatively";
 pub const REPLY_MISSING: &str = "judge reply missing; add conservatively";
 const UNAVAILABLE: &str = "judge unavailable; add conservatively";
@@ -318,4 +318,92 @@ pub fn harness_packet(undecided: &[Undecided], request: &str, diff: &Diff) -> St
          Reply with one JSON object and nothing else. It must match this JSON Schema:\n\
          {schema}\n\n{packet}\n"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adlc_models::Usage;
+
+    fn undecided() -> Vec<Undecided> {
+        request_rules("Edit README.md", &RepoRules::default()).undecided
+    }
+
+    fn reasons(signals: &[Signal]) -> Vec<&str> {
+        signals.iter().map(|s| s.reason.as_str()).collect()
+    }
+
+    #[test]
+    fn the_reason_names_why_the_judge_did_not_answer() {
+        let undecided = undecided();
+        let none = decide(&undecided, Source::Request, Err(ProviderError::NoKey));
+        assert_eq!(none.len(), undecided.len());
+        assert!(
+            reasons(&none)
+                .iter()
+                .all(|r| r.contains("judge not configured"))
+        );
+        let down = decide(
+            &undecided,
+            Source::Request,
+            Err(ProviderError::Transport {
+                message: "synthetic".into(),
+                next: "retry",
+            }),
+        );
+        assert!(
+            reasons(&down)
+                .iter()
+                .all(|r| r.contains("judge unavailable"))
+        );
+        let bad = decide(
+            &undecided,
+            Source::Request,
+            Ok(ModelReply {
+                answer: json!({"verdicts": "none"}),
+                usage: Usage {
+                    tokens_in: 0,
+                    tokens_out: 0,
+                    cost_usd: None,
+                },
+                model: "synthetic/model".into(),
+                id: None,
+            }),
+        );
+        assert!(
+            reasons(&bad)
+                .iter()
+                .all(|r| r.contains("judge reply invalid"))
+        );
+    }
+
+    #[test]
+    fn a_harness_reply_over_the_limits_is_invalid() {
+        let undecided = undecided();
+        let verdicts = |reason: &str| {
+            json!({"verdicts": undecided
+                .iter()
+                .map(|u| json!({"signal": u.id, "verdict": "none", "reason": reason}))
+                .collect::<Vec<_>>()})
+            .to_string()
+        };
+        assert!(checked(&undecided, Source::Request, Some(&verdicts("clear"))).is_empty());
+        let long = verdicts(&"x".repeat(REASON_LIMIT + 1));
+        let added = checked(&undecided, Source::Request, Some(&long));
+        assert_eq!(added.len(), undecided.len());
+        assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
+        let padded = format!("{}{}", verdicts("clear"), " ".repeat(HARNESS_REPLY_LIMIT));
+        assert!(checked(&undecided, Source::Request, Some(&padded)).is_empty());
+        let huge = format!("{}\n{}", verdicts("clear"), "x".repeat(HARNESS_REPLY_LIMIT));
+        let added = checked(&undecided, Source::Request, Some(&huge));
+        assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
+    }
+
+    #[test]
+    fn the_harness_packet_holds_the_schema_and_the_data() {
+        let text = harness_packet(&undecided(), "Edit README.md", &Diff::default());
+        assert!(text.contains("\"additionalProperties\":false"), "{text}");
+        assert!(text.contains(HEADER), "{text}");
+        assert!(text.contains("Edit README.md"), "{text}");
+    }
 }

@@ -63,10 +63,12 @@ const chat = input => new Promise(resolve => { let out = ""; const p = spawn(bin
   ...result,session:sessionID,tool:e.tool,input:e.input,nonces:[...nonces]}); if(r?.text) result.content=[...(e.tool==="question" ? [] : result.content ?? []),
   {type:"text",text:r.text}]; }); const titleWriter=sessionTitles(ctx,abort.signal), applyTitle=titleWriter.apply, undo=undoReports(ctx,ask,titleWriter);
   const capabilities = { toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications:
-  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true }; const s=()=>({type:"string"}); await ctx.tool.
- transform(e=>e.add({name:"adlc_next",options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
+  false, commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
+  judgeDispatch: ctx.options?.judgeDispatch === true }; const s=()=>({type:"string"}); await ctx.tool.transform(e=>e.add({name:"adlc_next",
+ options:{codemode:false},description:"Use only for owner /adlc-next requests or runs already open in this session. "+
  "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",input:{type:"object",properties:{action:{...s(),enum:[
  "start","next","done","answer","approve","status","why","confirm"]},request:s(),run:s(),step:s(),question:s(),text:s(),reply:s(),params:{type:"object"},
+ judgeReplies:{type:"object",additionalProperties:s()},
  kind:s(),reason:s()},required:["action"],additionalProperties:false},execute:async ({action,...args},context)=>{const {sessionID}=context;if(action==="start"&&
  requests.has(sessionID))args.request=requests.get(sessionID);if(action==="done"){const key=scope(context),until=Date.now()+120000;try{await new Promise(
  resolve=>setTimeout(resolve,0));for(;;){prune();if(![...calls.values()].some(c=>c.key===key)||Date.now()>=until)break;if(context.signal.aborted)throw new

@@ -131,16 +131,26 @@ pub fn rules_reply(v: &Value) -> Value {
     };
     let mut signals = SignalSet::default();
     signals.merge(outcome.raised);
+    let from = if v["phase"] == "request" {
+        Source::Request
+    } else {
+        Source::Diff
+    };
+    if v["judgeRoute"] == "harness" {
+        signals.merge(judge::checked(
+            &outcome.undecided,
+            from,
+            v["harnessReply"].as_str(),
+        ));
+        signals.merge_chain(strings(&v["chainSignals"]));
+        return json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":null,"judgeSource":null,"judgeCalls":0});
+    }
     let judged = judge::ask(
         &provider,
         &config,
         None,
         &outcome.undecided,
-        if v["phase"] == "request" {
-            Source::Request
-        } else {
-            Source::Diff
-        },
+        from,
         request,
         &diff,
     );
