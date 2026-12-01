@@ -21,7 +21,7 @@ pub(crate) use standard_questions;
 
 macro_rules! predict_test_edits {
     () => {
-        " Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>."
+        " Read tests beside changed files. Under ## Changed tests above ---, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
     };
 }
 pub(crate) use predict_test_edits;
@@ -64,7 +64,8 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     let brief = brief
         .replacen(
             request_check_plan!(),
-            &format!(concat!("Check requirements against code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {} Name file and behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe work) with a one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()), threshold),
+            // Not format!: the test edit text holds the `{testFiles}` placeholder.
+            &concat!("Check requirements against code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file and behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe work) with a one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -104,7 +105,7 @@ spec.md:
 ### Changes
 ### Implementation choices
 ### Test plan
-<CI-installed tools; filters reject `--`>
+<Test: `<path>` each; CI-installed tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
 End spec."#
@@ -203,7 +204,16 @@ pub(crate) fn brief_with_issue_context(
         concat!("Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()),
         1,
     );
-    render(&template)
+    let shorter = render(&template);
+    if word_count(&shorter) <= MAX_BRIEF_WORDS {
+        return shorter;
+    }
+    // Last, shorten the test edit text. It keeps the test-file globs.
+    render(&template.replacen(
+        predict_test_edits!(),
+        " Read nearby tests; list expected existing test edits under ## Changed tests above ---: - `<test file>`: <reason>. New tests only in {testFiles}.",
+        1,
+    ))
 }
 
 pub(crate) fn commit_next(run: &str) -> String {
@@ -638,7 +648,30 @@ pub(crate) fn checked_plan(
             return Err(problems(errors));
         }
     }
+    if !plan.spec.test_plan_paths().is_empty() {
+        let is_test = crate::signals::test_path_matcher()?;
+        let errors = plan.spec.check_test_plan_paths(is_test, &test_file_globs());
+        if !errors.is_empty() {
+            return Err(problems(errors));
+        }
+    }
     Ok(plan)
+}
+
+/// The built-in packs' testFiles globs: the only places where test-first may write new tests.
+pub(crate) fn test_file_globs() -> String {
+    adlc_packs::manifest::builtin().map_or_else(
+        |_| "the packs' testFiles globs".into(),
+        |packs| {
+            packs
+                .iter()
+                .flat_map(|pack| pack.test_files.iter())
+                .map(|glob| format!("`{glob}`"))
+                .collect::<Vec<_>>()
+                // One brief word: the planner briefs are near their word limit.
+                .join(",")
+        },
+    )
 }
 
 /// The ticket's title, for the chat approval prompt. A plan that does not parse has none.
@@ -1161,6 +1194,13 @@ pub(crate) mod tests {
                                 }
                                 if !brief.contains("request.txt") {
                                     failures.push(format!("{case}: does not name request.txt"));
+                                }
+                                if !brief
+                                    .contains(&format!("New tests only in {}.", test_file_globs()))
+                                    || !brief.contains("`**/tests.rs`")
+                                {
+                                    failures
+                                        .push(format!("{case}: does not name the test-file globs"));
                                 }
                                 if brief.contains("QuasarMarker") || brief.contains("cut at") {
                                     failures.push(format!("{case}: copies the person's words"));

@@ -845,3 +845,23 @@ fn unclosed_quotes_and_leading_comments_name_the_syntax_fix() {
         );
     }
 }
+
+#[test]
+fn test_plan_paths_are_refused_outside_the_test_globs() {
+    let text = "# Sum\n\n## Intent\nAdd.\n\n## Done when\nSums.\n\n## Out of scope\n\n---\n\n## Appendix\n### Changes\nTest: `src/ignored.rs` is not in the test plan.\n### Test plan\n- Inline. Test: `src/lib.rs`\n- Module. Test: `src/tests.rs` and Test: `tests/sum.rs`\n<Test: `<path>` each>\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(
+        spec.test_plan_paths(),
+        [
+            (17, "src/lib.rs"),
+            (18, "src/tests.rs"),
+            (18, "tests/sum.rs")
+        ]
+    );
+    let is_test = |path: &str| path.ends_with("tests.rs") || path.starts_with("tests/");
+    let problems = spec.check_test_plan_paths(is_test, "`**/tests.rs`");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].line, Some(17));
+    assert!(problems[0].message.contains("`src/lib.rs`"), "{problems:?}");
+    assert!(problems[0].next.contains("`**/tests.rs`"), "{problems:?}");
+}
