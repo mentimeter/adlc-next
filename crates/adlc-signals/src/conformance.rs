@@ -231,6 +231,30 @@ pub fn grants_reply(v: &Value) -> Value {
         },
     };
     let table = gates::effective(repository.as_ref(), None);
+    // A binding vector checks the request, the expiry and the repository of the grant.
+    if let (Some(binding), Some(grant)) = (v.get("binding"), &grant) {
+        let bound = grant.binds(&crate::grants::Binding {
+            repository: binding["repository"].as_str(),
+            request: binding["request"].as_str().unwrap_or_default(),
+            at: binding["at"].as_str().unwrap_or_default(),
+        });
+        return match bound {
+            Ok(()) => json!({"id": v["id"], "bound": true}),
+            Err((why, _)) => json!({"id": v["id"], "error": why.as_str()}),
+        };
+    }
+    // A key vector checks the base keys before any signature is read.
+    if v.get("signature").is_some() {
+        return match adlc_evidence::verify_grant_signature(
+            std::path::Path::new("."),
+            &table.grant_key_values,
+            v["grant"].to_string().as_bytes(),
+            v["signature"].as_str().unwrap_or_default().as_bytes(),
+        ) {
+            Ok(()) => json!({"id": v["id"], "bound": true}),
+            Err(_) => json!({"id": v["id"], "error": "grant-key"}),
+        };
+    }
     let changed = strings(&v["changed"]);
     let settles = match table.settles(
         v["gate"].as_str().unwrap_or_default(),

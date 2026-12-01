@@ -9809,6 +9809,8 @@ A **launch grant** is a grant that the process that starts the core names:
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
 - A valid grant binds to the run: the run folder keeps a copy as `grant.json`, and the log gets a `grant` event.
+- From then on, `status` has `grant`: `{id, scope, expires}`. So the owner sees that the run holds a grant before it
+  closes. A run without a grant has no `grant` field.
 - A grant set after the process started does not reach the run. The agent cannot set it (§8, "Launch grants").
 
 In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
@@ -9817,7 +9819,8 @@ the current time. A grant that no longer holds opens nothing. The run base's `ma
 `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
 handovers and plan approvals. A grant does not waive a step or decide another floor gate in this version.
 
-The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens. Not built yet:
+The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
+binds: the expiry, the repository, the request and the listed keys. Not built yet:
 the terminal grant (`adlc-next grant`) and standing personal grants.
 
 #### Reading the config of the run base

@@ -178,6 +178,73 @@ pub struct Binding<'a> {
     pub at: &'a str,
 }
 
+/// Why a grant does not bind to a run, apart from its signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unbound {
+    /// The grant names another request.
+    Request,
+    /// The grant expired at or before the time of the check.
+    Expired,
+    /// The repository of the change is unknown.
+    UnknownRepository,
+    /// The grant names another repository.
+    Repository,
+}
+
+impl Unbound {
+    /// The short name that the `grants.*` vectors use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "grant-request",
+            Self::Expired => "grant-expired",
+            Self::UnknownRepository => "grant-unknown-repository",
+            Self::Repository => "grant-repository",
+        }
+    }
+}
+
+impl Grant {
+    /// Checks the request, the expiry and the repository against `binding`. The
+    /// signature is checked apart, by [`check`].
+    pub fn binds(&self, binding: &Binding<'_>) -> Result<(), (Unbound, String)> {
+        if let Some(digest) = &self.request
+            && *digest != request_digest(binding.request)
+        {
+            return Err((
+                Unbound::Request,
+                "The grant is for another request. Use a grant for this request, or one without request."
+                    .into(),
+            ));
+        }
+        if !utc_time(binding.at) || self.expires.as_str() <= binding.at {
+            return Err((
+                Unbound::Expired,
+                format!(
+                    "The grant expired at {}. Ask the person who holds the grant key for a new grant.",
+                    self.expires
+                ),
+            ));
+        }
+        let Some(repository) = binding.repository else {
+            return Err((
+                Unbound::UnknownRepository,
+                "The repository of this change is unknown, so no grant can apply. Set origin to the GitHub repository, then start a new run."
+                    .into(),
+            ));
+        };
+        if !self.repository.eq_ignore_ascii_case(repository) {
+            return Err((
+                Unbound::Repository,
+                format!(
+                    "The grant is for {}, not for {repository}. Use a grant for this repository.",
+                    self.repository
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Checks a grant file and its signature against the base policy and `binding`. Returns
 /// the grant when it holds; otherwise the reason, which ends with the next action.
 pub fn check(
@@ -193,34 +260,9 @@ pub fn check(
             "The grant signature is larger than {MAX_BYTES} bytes. Sign the grant file again with ssh-keygen -Y sign."
         ));
     }
-    if let Some(digest) = &parsed.request
-        && *digest != request_digest(binding.request)
-    {
-        return Err(
-            "The grant is for another request. Use a grant for this request, or one without request."
-                .into(),
-        );
-    }
-    if !utc_time(binding.at) || parsed.expires.as_str() <= binding.at {
-        return Err(format!(
-            "The grant expired at {}. Ask the person who holds the grant key for a new grant.",
-            parsed.expires
-        ));
-    }
     adlc_evidence::verify_grant_signature(top, &table.grant_key_values, grant, signature)
         .map_err(|error| format!("{} {}", error.message, error.next))?;
-    let Some(repository) = binding.repository else {
-        return Err(
-            "The repository of this change is unknown, so no grant can apply. Set origin to the GitHub repository, then start a new run."
-                .into(),
-        );
-    };
-    if !parsed.repository.eq_ignore_ascii_case(repository) {
-        return Err(format!(
-            "The grant is for {}, not for {repository}. Use a grant for this repository.",
-            parsed.repository
-        ));
-    }
+    parsed.binds(binding).map_err(|(_, reason)| reason)?;
     Ok(parsed)
 }
 

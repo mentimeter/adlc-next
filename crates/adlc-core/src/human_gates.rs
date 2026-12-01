@@ -666,6 +666,14 @@ mod tests {
             .unwrap();
         let id = crate::grant::bind(&repo, &st, &launch).unwrap();
         assert_eq!(id, launch.id());
+        // `status` shows the grant from the start of the run.
+        let engine = Engine::new(repo.top.clone(), crate::steps::stubs());
+        let status = engine.handle(&json!({"op":"status","session":"record","run":st.run}));
+        assert_eq!(
+            status["grant"],
+            json!({"id":id,"scope":["planApproval.sensitive-code"],"expires":"2999-01-01T00:00:00Z"}),
+            "{status}"
+        );
         let policy = Policy::of_run(&repo, &st).unwrap();
         assert_eq!(
             policy.settles("planApproval.sensitive-code"),
@@ -748,6 +756,27 @@ mod tests {
             "{}",
             refusal.message
         );
+    }
+
+    #[test]
+    fn a_launch_grant_set_after_start_does_not_reach_the_run() {
+        let keys = crate::testutil::temp_dir("grant-late-keys");
+        let Some((key, public)) = grant_key(&keys) else {
+            return;
+        };
+        let (_top, repo, st) = granted_run("grant-late", &public);
+        let path = signed_grant(&keys, &key, &grant_body(&["planApproval.sensitive-code"]));
+        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str())).unwrap();
+        // A later process holds a valid grant, but only `start` binds one.
+        let engine = Engine::new(repo.top.clone(), crate::steps::stubs()).with_grant(launch);
+        for op in ["status", "next"] {
+            engine.handle(&json!({"op":op,"session":"record","run":st.run}));
+        }
+        assert!(crate::grant::record(&repo, &st).is_none());
+        let status = engine.handle(&json!({"op":"status","session":"record","run":st.run}));
+        assert!(status.get("grant").is_none(), "{status}");
+        let policy = Policy::of_run(&repo, &st).unwrap();
+        assert_eq!(policy.settles("planApproval.sensitive-code"), None);
     }
 
     #[test]

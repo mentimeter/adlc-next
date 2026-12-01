@@ -189,6 +189,14 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<RunGrant> {
         .filter(|record| record.schema == RUN_GRANT_SCHEMA)
 }
 
+/// The `grant` field of `status`: the id, scope and expiry of the grant that the run
+/// holds, from the start of the run. `None` without a grant.
+pub(crate) fn status(repo: &Repo, st: &RunState) -> Option<serde_json::Value> {
+    let record = record(repo, st)?;
+    let grant = Grant::parse(record.grant.as_bytes()).ok()?;
+    Some(serde_json::json!({"id": record.id, "scope": grant.scope, "expires": grant.expires}))
+}
+
 /// The run's grant, when it still holds now: the signature, the base keys, the
 /// repository, the request and the expiry. A grant that no longer holds opens nothing.
 pub(crate) fn held(repo: &Repo, st: &RunState) -> Option<Held> {

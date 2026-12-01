@@ -3658,6 +3658,9 @@ impl Engine {
         if !automated.is_empty() {
             reply["automated"] = json!(automated);
         }
+        if let Some(grant) = crate::grant::status(repo, st) {
+            reply["grant"] = grant;
+        }
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }

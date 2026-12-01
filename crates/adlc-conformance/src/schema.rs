@@ -1058,8 +1058,10 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             opt("repository", Ty::Obj),
             opt("grant", Ty::Obj),
-            req("gate", Ty::Str),
+            opt("gate", Ty::Str),
             opt("changed", Ty::StrList),
+            opt("binding", Ty::Obj),
+            opt("signature", Ty::Str),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -1067,12 +1069,31 @@ pub const SPECS: &[Spec] = &[
                 &v["expect"],
                 &[
                     opt("settles", Ty::OneOf(&["rules", "grant", "person"])),
-                    opt("error", Ty::OneOf(&["config-invalid", "grant-invalid"])),
+                    opt("bound", Ty::Bool),
+                    opt(
+                        "error",
+                        Ty::OneOf(&[
+                            "config-invalid",
+                            "grant-invalid",
+                            "grant-request",
+                            "grant-expired",
+                            "grant-unknown-repository",
+                            "grant-repository",
+                            "grant-key",
+                        ]),
+                    ),
                 ],
                 "expect",
             )?;
-            if v["expect"].get("error").is_some() == v["expect"].get("settles").is_some() {
-                return Err("expect either error or settles".into());
+            let answers = ["error", "settles", "bound"]
+                .iter()
+                .filter(|key| v["expect"].get(**key).is_some())
+                .count();
+            if answers != 1 {
+                return Err("expect exactly one of error, settles or bound".into());
+            }
+            if v["expect"].get("settles").is_some() && v.get("gate").is_none() {
+                return Err("a settles vector needs gate".into());
             }
             Ok(())
         },
