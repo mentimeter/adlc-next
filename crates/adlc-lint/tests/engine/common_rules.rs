@@ -21,6 +21,7 @@ fn common_rules_compile_match_exactly_and_cover_the_table() {
             "secret-assigned-value",
             "url-with-password",
             "secret-named-file",
+            "secret-named-file-maybe",
             "action-not-pinned",
             "workflow-write-all",
             "workflow-top-write-scope",
@@ -36,6 +37,7 @@ fn common_rules_compile_match_exactly_and_cover_the_table() {
             "lint-off-comment",
         ],
         &[
+            "secret-named-file-maybe",
             "workflow-top-write-scope",
             "workflow-no-permissions",
             "workflow-input-in-script",
