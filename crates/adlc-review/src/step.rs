@@ -1231,7 +1231,7 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
             return Ok(commit.clone());
         }
     }
-    let mut command = crate::snapshot::command(ctx.top);
+    let mut command = crate::snapshot::write_command(ctx.top)?;
     command.args([
         "-c",
         "commit.gpgsign=false",
@@ -1252,7 +1252,7 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
     // certificate's reviewed ref. Only the core pins the final reviewed HEAD;
     // publishing synthetic snapshot commits there would make that push diverge.
     // Publication of this local retention ref is not implicit.
-    crate::snapshot::output(crate::snapshot::command(ctx.top).args([
+    crate::snapshot::output(crate::snapshot::write_command(ctx.top)?.args([
         "update-ref",
         &format!("refs/adlc/{}-snapshots/{}", ctx.kind.id(), ctx.run),
         &commit,
