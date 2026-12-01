@@ -3035,9 +3035,13 @@ Timing:
 
 Asking:
 
-- The agent may ask through any available ask tool or form, or in chat. After it asks in chat, it ends its turn.
+- The packet may offer the core's page in `questionPage` and the harness form in `questionPrompt`. See the step packet
+  below.
+- With either one, the instruction names one surface in order: `questionPage`, then `questionPrompt`, then any
+  available ask tool or form. Chat is the fallback only when the owner dismisses the surface or replies in chat.
+- Without either one, the agent may ask through any available ask tool or form, or in chat.
+- After the agent asks in chat, it ends its turn.
 - While away answers are on, the packet prefers chat or a page that lets the turn end. That turn end arms the wake.
-- The packet may offer the harness form in `questionPrompt`. See the step packet below.
 
 Settings:
 
@@ -3645,7 +3649,40 @@ Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt`, the instruction keeps the chat path.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path.
+
+#### Packet field: `questionPage`
+
+`questionPage` is present only when all of these hold:
+
+- the step is `questions`, and planner questions are open;
+- the adapter reported `approvalPage` at `start`;
+- the run is outside eval mode;
+- personal settings load, with away answers off;
+- the guard allows the page (§8).
+
+An open handover or approval question leaves it out. When the guard refuses the page, the packet carries
+`questionPrompt` alone, if present. The step does not fail.
+
+It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
+
+- It has one card per open question, in packet order. The card shows the question, the recommended answer and the
+  reason.
+- A question with options has one `Choice` field. A free-text question has one `Input` field, with the
+  recommendation as its placeholder.
+- The field name is the question id.
+- Each option's label is the option text, byte for byte. Each option's description is as in `questionPrompt`.
+- One `Send answers` button sends the values.
+
+The instruction tells the agent to:
+
+- send the arguments unchanged to the tool whose name ends in `openchamber_render`;
+- submit each page value with `answer` for the question id that names its field, read as
+  [Reading an answer](#reading-an-answer) says;
+- pass the page note in `reply`, as the owner's own words;
+- fall back to `questionPrompt`, and then to chat, as "Asking" above says.
+
+The page never signs a plan or confirms an action. `approve --chat` returns `text: null` for its result.
 
 #### Packet field: `approvalPrompt`
 
@@ -4807,7 +4844,8 @@ Some capabilities need more detail:
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `approvalPrompt`: see "Chat approval" below.
-- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`.
+- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
+  core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
 
 #### The `harness` report

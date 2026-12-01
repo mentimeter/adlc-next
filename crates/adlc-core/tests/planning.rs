@@ -899,6 +899,189 @@ fn questions_stay_in_chat_without_a_form_or_with_away_on() {
     }
 }
 
+fn page_model(label: &str, capabilities: Value, questions: Value) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":capabilities}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, questions);
+    (model, run)
+}
+
+fn page_ui(reply: &Value) -> String {
+    reply["questionPage"]["parameters"]["ui"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no questionPage: {reply}"))
+        .to_owned()
+}
+
+#[test]
+fn questions_come_as_the_core_page_when_the_adapter_has_one() {
+    let (mut model, run) = page_model(
+        "questions-page",
+        json!({"questions":true,"approvalPage":true}),
+        two_formats(),
+    );
+    let reply = model.one(Call::send("next"));
+    let page = &reply["questionPage"];
+    assert_eq!(page["action"], "render.page", "{reply}");
+    assert_eq!(page["parameters"]["title"], "Planner questions");
+    assert_eq!(page["parameters"]["awaitAnswer"], true);
+    let ui = page_ui(&reply);
+    assert!(ui.starts_with("root = Stack([q1, q2, send])\n"), "{ui}");
+    // One field per open question, in packet order, named by the question id.
+    let first = ui
+        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Keeps rows portable."}, {label: "TSV", description: "Option 2"}]"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    let second = ui
+        .find(r#"Choice("D2", [{label: "Add a header row", description: "Option 1, recommended: Names each column."}, {label: "No header row", description: "Option 2"}]"#)
+        .unwrap_or_else(|| panic!("{ui}"));
+    assert!(first < second, "{ui}");
+    assert!(
+        ui.contains(r#"Recommended: CSV\n\nWhy: Keeps rows portable."#),
+        "{ui}"
+    );
+    assert!(!ui.contains("Approve"), "{ui}");
+    // The form stays as the fallback, and chat is not offered as an equal choice.
+    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPage first."),
+        "{instruction}"
+    );
+    assert!(!instruction.contains("or ask in chat"), "{instruction}");
+    assert!(
+        instruction.contains("Ask in chat only if the owner dismisses the form or replies in chat"),
+        "{instruction}"
+    );
+    assert!(instruction.contains("page note in reply"), "{instruction}");
+    assert!(reply.get("approvalPage").is_none(), "{reply}");
+
+    // The guard allows the exact page during questions.
+    let decision = model.one(Call::send_with(
+        "tool-before",
+        json!({"tool":"openchamber_render","args":page}),
+    ));
+    assert_eq!(decision["decision"], "allow", "{decision}");
+
+    // The adapter gives every completed page to approve --chat. A question page
+    // neither signs the plan nor confirms an action.
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let data = json!({"button":"Send answers","values":{"D1":["TSV"],"D2":["Add a header row"]},"note":"TSV, because the sheet tool wants tabs"});
+    for request in [
+        json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data}),
+        json!({"session":"s-1","tool":"openchamber_render","input":page,
+            "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,
+                "answer":{"answered":true,"data":data}}}}),
+    ] {
+        let chat = adlc_core::approve::chat(&repo, &request);
+        assert_eq!(chat, json!({"ok":true,"text":null}), "{request}");
+    }
+    // The agent submits each page value with answer; the note is the owner's words.
+    let reply_words = "TSV, because the sheet tool wants tabs";
+    let result = model.one(Call::send_with(
+        "answer",
+        json!({"question":"D1","text":"TSV","reply":reply_words}),
+    ));
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    let state = run_state(&model, &run);
+    assert_eq!(state["answers"][0]["text"], "TSV");
+    assert_eq!(state["answers"][0]["reply"], reply_words);
+    assert!(
+        !state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/approvals"))
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+    );
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(reply.get("questionPage").is_none(), "{reply}");
+}
+
+#[test]
+fn a_free_text_question_gets_an_input_field_on_the_page() {
+    let (mut model, _) = page_model(
+        "questions-page-input",
+        json!({"approvalPage":true}),
+        json!([
+            {"id":"D1","text":"Which file name?","options":[],"recommended":"rows.csv","reason":"Matches the export."}
+        ]),
+    );
+    let reply = model.one(Call::send("next"));
+    let ui = page_ui(&reply);
+    assert!(
+        ui.contains(r#"Input("D1", "Your answer", "rows.csv", true)"#),
+        "{ui}"
+    );
+    assert!(!ui.contains("Choice("), "{ui}");
+    // Without the `questions` capability, the page is the only surface.
+    assert!(reply.get("questionPrompt").is_none(), "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPage."),
+        "{instruction}"
+    );
+}
+
+#[test]
+fn questions_have_no_page_without_the_capability_or_with_away_on() {
+    for (label, capabilities, away) in [
+        ("questions-page-none", json!({"questions":true}), None),
+        (
+            "questions-page-away",
+            json!({"questions":true,"approvalPage":true}),
+            Some("5m"),
+        ),
+    ] {
+        let (mut model, _) = form_model(label, capabilities, away);
+        let reply = model.one(Call::send("next"));
+        assert!(reply.get("questionPage").is_none(), "{label}: {reply}");
+        if away.is_none() {
+            assert_eq!(
+                reply["questionPrompt"]["tool"], "question",
+                "{label}: {reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_that_the_guard_refuses_falls_back_to_the_form() {
+    let mut questions = two_formats();
+    questions[0]["text"] = json!("Then run adlc-next approve in a terminal?");
+    let (mut model, _) = page_model(
+        "questions-page-refused",
+        json!({"questions":true,"approvalPage":true}),
+        questions,
+    );
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert!(reply.get("questionPage").is_none(), "{reply}");
+    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.starts_with("Ask the owner through questionPrompt."),
+        "{instruction}"
+    );
+}
+
 #[test]
 fn a_broken_settings_file_keeps_questions_in_chat() {
     let (mut model, _) = form_model(
