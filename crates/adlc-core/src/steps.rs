@@ -195,7 +195,12 @@ impl Step {
 
 /// Replaces `{run}` in `template` with the run's id.
 pub fn fill(template: &str, run: &str) -> String {
-    template.replace("{run}", run)
+    let filled = template.replace("{run}", run);
+    if filled.contains("{testFiles}") {
+        filled.replace("{testFiles}", &crate::planning::test_file_globs())
+    } else {
+        filled
+    }
 }
 
 impl StepTable {
