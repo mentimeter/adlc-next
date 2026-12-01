@@ -68,6 +68,35 @@ Not every change needs every step. Facts about the change, called **signals**, a
 For example, a change to sensitive code adds a security review and your approval.
 A change with no signals takes the shortest path.
 
+## Use it without OpenCode
+
+You can drive a run from a shell with the `adlc-next` command. The agent part is then yours: you or your own agent
+does the work that each step asks for.
+
+| Verb | What it does |
+|---|---|
+| `adlc-next start <request…>` | Begins a run on the current branch. |
+| `adlc-next next` | Shows the open step again. |
+| `adlc-next done` | Reports the open step finished. The core checks it. |
+| `adlc-next answer <qid> <text…>` | Submits the owner's answer to a question, word for word. |
+| `adlc-next approve` | Approves the plan. A person runs it in a terminal. |
+| `adlc-next status` | Shows where the run is and who is waiting. |
+
+Plan approval needs a person. `adlc-next approve` refuses when its input or output is not a terminal, so a script or
+an agent cannot approve. Without the OpenCode adapter, a person must run it in a terminal.
+
+Without an AI key, the core cannot ask its judge whether a request is clear. It then adds the `unclear-request` signal,
+which adds a questions step and plan approval. A request with an explicit Done-when list skips this:
+
+```text
+Add a --quiet flag to the build command.
+
+## Done when
+- [ ] `build --quiet` prints nothing when the build passes.
+```
+
+The other signals stay. [The contract](docs/contract.md) holds the exact rule.
+
 ## Get started
 
 - [Try a first change](docs/getting-started.md): install, set up a repository and run one small change.
