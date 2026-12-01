@@ -126,6 +126,9 @@ The core still checks the diff, and new signals can add steps.
 
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
 
+After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
+request. It drafts replies for the person to post. It changes nothing.
+
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).
 

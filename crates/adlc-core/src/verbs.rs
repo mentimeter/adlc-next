@@ -180,6 +180,13 @@ pub const VERBS: &[Verb] = &[
         help: "  report [--run ID]       print a scrubbed diagnostic bundle",
     },
     Verb {
+        name: "feedback",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  feedback [--run ID]     list CI failures, review comments and bot findings on the run's pull request, with reply drafts",
+    },
+    Verb {
         name: "verify",
         aliases: &[],
         flags: &[

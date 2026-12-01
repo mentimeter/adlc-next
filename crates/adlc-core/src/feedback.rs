@@ -1,0 +1,347 @@
+//! Feedback on a finished run's pull request: CI failures, review comments and bot findings.
+//!
+//! This reader changes nothing. It writes no run state, no log line and no statement, and it
+//! posts nothing to GitHub. The person posts the drafted replies. Contract 6, "`pull-request`:
+//! feedback".
+
+use crate::{
+    git, ids,
+    pull_request_step::GitHubPullRequests,
+    refusal::Refusal,
+    state::{self, RunState},
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The most characters of one item's text in the reply.
+pub const TEXT_LIMIT: usize = 2000;
+/// The most characters of the quoted line in a reply draft.
+pub const QUOTE_LIMIT: usize = 200;
+/// Check conclusions that count as a CI failure.
+pub const FAILED_CONCLUSIONS: &[&str] = &[
+    "failure",
+    "timed_out",
+    "cancelled",
+    "action_required",
+    "startup_failure",
+];
+/// Commit status states that count as a CI failure.
+pub const FAILED_STATUSES: &[&str] = &["failure", "error"];
+
+/// The next action of a successful reply.
+pub const NEXT: &str = "Show the person every item. For each comment or review the person wants to answer, write the answer below the quote in replyDraft and show the draft to the person. Do not post replies, push commits or edit files: the person posts each reply with its postWith command. To change code for an item, the person starts a new run.";
+
+fn invalid(what: &str) -> String {
+    format!("GitHub returned invalid {what}.")
+}
+
+fn is_bot(user: &Value) -> bool {
+    user["type"] == "Bot"
+        || user["login"]
+            .as_str()
+            .is_some_and(|login| login.ends_with("[bot]"))
+}
+
+fn text_of(body: &str) -> (String, bool) {
+    let body = body.trim();
+    if body.chars().count() > TEXT_LIMIT {
+        let cut: String = body.chars().take(TEXT_LIMIT).collect();
+        (format!("{cut}…"), true)
+    } else {
+        (body.to_string(), false)
+    }
+}
+
+/// The quote that opens a reply draft: the first non-blank line of the text, cut to
+/// [`QUOTE_LIMIT`] characters, then a blank line for the answer.
+pub fn reply_draft(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let quote: String = line.chars().take(QUOTE_LIMIT).collect();
+    let more = if line.chars().count() > QUOTE_LIMIT {
+        "…"
+    } else {
+        ""
+    };
+    format!("> {quote}{more}\n\n")
+}
+
+fn group_rank(group: &str) -> u8 {
+    match group {
+        "ci" => 0,
+        "review" => 1,
+        _ => 2,
+    }
+}
+
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "check" => 0,
+        "status" => 1,
+        "review" => 2,
+        "review-comment" => 3,
+        _ => 4,
+    }
+}
+
+/// Turns one host read into the feedback list. `host` holds `repository`, the raw
+/// `pullRequest`, `reviewComments`, `comments`, `reviews`, `checkRuns`, `statuses` and
+/// `incomplete`, as GitHub's REST API returns them. `recorded_head` is the head commit that
+/// the run recorded at its pull-request check.
+///
+/// The error is a message for a host refusal.
+pub fn collect(host: &Value, recorded_head: &str) -> Result<Value, String> {
+    let repository = host["repository"]
+        .as_str()
+        .ok_or_else(|| invalid("repository"))?;
+    let pull = &host["pullRequest"];
+    let number = pull["number"]
+        .as_u64()
+        .ok_or_else(|| invalid("pull request fields"))?;
+    let head = pull["head"]["sha"]
+        .as_str()
+        .ok_or_else(|| invalid("pull request fields"))?;
+    let author = pull["user"]["login"]
+        .as_str()
+        .ok_or_else(|| invalid("pull request fields"))?;
+    let state = pull["state"]
+        .as_str()
+        .ok_or_else(|| invalid("pull request fields"))?;
+    let merged = pull["merged"].as_bool().unwrap_or(false) || pull["merged_at"].is_string();
+    let list = |key: &str| -> Result<&Vec<Value>, String> {
+        host[key]
+            .as_array()
+            .ok_or_else(|| invalid("feedback lists"))
+    };
+    let mut items: Vec<(u8, u8, u64, Value)> = Vec::new();
+    let mut push = |group: &str, kind: &str, id: u64, item: Value| {
+        items.push((group_rank(group), kind_rank(kind), id, item));
+    };
+    let from_author = |user: &Value| {
+        user["login"]
+            .as_str()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case(author)
+    };
+    let comment_reply = format!("gh pr comment {number} --repo {repository} --body-file reply.md");
+
+    // Checks: the latest run of each name, when it failed.
+    let mut latest: std::collections::BTreeMap<&str, &Value> = std::collections::BTreeMap::new();
+    for run in list("checkRuns")? {
+        let name = run["name"].as_str().ok_or_else(|| invalid("check runs"))?;
+        let id = run["id"].as_u64().ok_or_else(|| invalid("check runs"))?;
+        if latest
+            .get(name)
+            .is_none_or(|old| old["id"].as_u64().unwrap_or(0) < id)
+        {
+            latest.insert(name, run);
+        }
+    }
+    for (name, run) in latest {
+        let conclusion = run["conclusion"].as_str().unwrap_or_default();
+        if run["status"] != "completed" || !FAILED_CONCLUSIONS.contains(&conclusion) {
+            continue;
+        }
+        let id = run["id"].as_u64().unwrap_or(0);
+        let summary = [
+            run["output"]["title"].as_str(),
+            run["output"]["summary"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+        let (text, truncated) = text_of(&summary);
+        let url = run["html_url"]
+            .as_str()
+            .or(run["details_url"].as_str())
+            .unwrap_or_default();
+        push(
+            "ci",
+            "check",
+            id,
+            json!({"id":format!("check-{id}"),"group":"ci","kind":"check","name":name,"conclusion":conclusion,"author":run["app"]["slug"].as_str(),"url":url,"text":text,"truncated":truncated,"replyDraft":null,"postWith":null}),
+        );
+    }
+    for status in list("statuses")? {
+        let state = status["state"]
+            .as_str()
+            .ok_or_else(|| invalid("statuses"))?;
+        if !FAILED_STATUSES.contains(&state) {
+            continue;
+        }
+        let id = status["id"].as_u64().ok_or_else(|| invalid("statuses"))?;
+        let name = status["context"]
+            .as_str()
+            .ok_or_else(|| invalid("statuses"))?;
+        let (text, truncated) = text_of(status["description"].as_str().unwrap_or_default());
+        push(
+            "ci",
+            "status",
+            id,
+            json!({"id":format!("status-{id}"),"group":"ci","kind":"status","name":name,"conclusion":state,"author":null,"url":status["target_url"].as_str().unwrap_or_default(),"text":text,"truncated":truncated,"replyDraft":null,"postWith":null}),
+        );
+    }
+
+    // Reviews with words or a request for changes. Pending and dismissed reviews do not count.
+    for review in list("reviews")? {
+        let id = review["id"].as_u64().ok_or_else(|| invalid("reviews"))?;
+        let user = &review["user"];
+        let login = user["login"].as_str().ok_or_else(|| invalid("reviews"))?;
+        let state = review["state"].as_str().ok_or_else(|| invalid("reviews"))?;
+        let body = review["body"].as_str().unwrap_or_default();
+        if from_author(user)
+            || ["PENDING", "DISMISSED"].contains(&state)
+            || (body.trim().is_empty() && state != "CHANGES_REQUESTED")
+        {
+            continue;
+        }
+        let group = if is_bot(user) { "bot" } else { "review" };
+        let (text, truncated) = text_of(body);
+        let draft = reply_draft(if text.is_empty() { state } else { &text });
+        push(
+            group,
+            "review",
+            id,
+            json!({"id":format!("review-{id}"),"group":group,"kind":"review","state":state,"author":login,"url":review["html_url"].as_str().unwrap_or_default(),"text":text,"truncated":truncated,"replyDraft":draft,"postWith":comment_reply}),
+        );
+    }
+    for comment in list("reviewComments")? {
+        let id = comment["id"]
+            .as_u64()
+            .ok_or_else(|| invalid("review comments"))?;
+        let user = &comment["user"];
+        let login = user["login"]
+            .as_str()
+            .ok_or_else(|| invalid("review comments"))?;
+        let body = comment["body"]
+            .as_str()
+            .ok_or_else(|| invalid("review comments"))?;
+        if from_author(user) || body.trim().is_empty() {
+            continue;
+        }
+        let group = if is_bot(user) { "bot" } else { "review" };
+        // A reply goes to the first comment of its thread.
+        let thread = comment["in_reply_to_id"].as_u64().unwrap_or(id);
+        let (text, truncated) = text_of(body);
+        push(
+            group,
+            "review-comment",
+            id,
+            json!({"id":format!("review-comment-{id}"),"group":group,"kind":"review-comment","author":login,"path":comment["path"].as_str(),"line":comment["line"].as_u64().or(comment["original_line"].as_u64()),"inReplyTo":comment["in_reply_to_id"].as_u64(),"url":comment["html_url"].as_str().unwrap_or_default(),"text":text,"truncated":truncated,"replyDraft":reply_draft(&text),"postWith":format!("gh api --method POST repos/{repository}/pulls/{number}/comments/{thread}/replies -F body=@reply.md")}),
+        );
+    }
+    for comment in list("comments")? {
+        let id = comment["id"].as_u64().ok_or_else(|| invalid("comments"))?;
+        let user = &comment["user"];
+        let login = user["login"].as_str().ok_or_else(|| invalid("comments"))?;
+        let body = comment["body"]
+            .as_str()
+            .ok_or_else(|| invalid("comments"))?;
+        if from_author(user) || body.trim().is_empty() {
+            continue;
+        }
+        let group = if is_bot(user) { "bot" } else { "review" };
+        let (text, truncated) = text_of(body);
+        push(
+            group,
+            "comment",
+            id,
+            json!({"id":format!("comment-{id}"),"group":group,"kind":"comment","author":login,"url":comment["html_url"].as_str().unwrap_or_default(),"text":text,"truncated":truncated,"replyDraft":reply_draft(&text),"postWith":comment_reply}),
+        );
+    }
+
+    items.sort_by_key(|(group, kind, id, _)| (*group, *kind, *id));
+    let count = |group: &str| {
+        items
+            .iter()
+            .filter(|(_, _, _, item)| item["group"] == group)
+            .count()
+    };
+    let counts = json!({"ci":count("ci"),"review":count("review"),"bot":count("bot")});
+    Ok(json!({
+        "pullRequest": {
+            "number": number,
+            "url": pull["html_url"].as_str().unwrap_or_default(),
+            "state": state,
+            "merged": merged,
+            "headSha": head,
+            "headMoved": head != recorded_head,
+        },
+        "counts": counts,
+        "items": items.into_iter().map(|(_, _, _, item)| item).collect::<Vec<_>>(),
+        "incomplete": host["incomplete"].as_array().cloned().unwrap_or_default(),
+    }))
+}
+
+fn no_run() -> Refusal {
+    Refusal::new(
+        "no-run",
+        "No run on this branch.",
+        "Pass --run ID, or run adlc-next dashboard to list runs.",
+    )
+}
+
+fn host_refusal(message: String) -> Refusal {
+    Refusal::new(
+        "pull-request-host",
+        message,
+        "Set GH_TOKEN to a GitHub read token (for example from `gh auth token`), or run `gh auth login`; check GITHUB_API_URL and origin, then run adlc-next feedback again.",
+    )
+}
+
+/// The run that `run_id` names, or this branch's run.
+fn select(
+    common_dir: &Path,
+    branch: Option<&str>,
+    run_id: Option<&str>,
+) -> Result<RunState, Refusal> {
+    match run_id {
+        Some(id) if ids::is_ticket_id(id) => state::load(common_dir, id),
+        Some(_) => Err(no_run()),
+        None => branch
+            .and_then(|branch| state::find_run(common_dir, branch))
+            .ok_or_else(no_run),
+    }
+}
+
+/// Reads the feedback of the selected run's pull request. Writes nothing.
+pub fn read(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
+    let repo = git::discover(cwd)?;
+    let run = select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
+    let dir = state::run_dir(&repo.common_dir, &run.run);
+    let record: Value = std::fs::read(dir.join("pull-request.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| {
+            Refusal::new(
+                "no-pull-request",
+                format!("Run {} has no checked pull request.", run.run),
+                "Finish the run's pull-request step first. Feedback reads the pull request that the step recorded.",
+            )
+        })?;
+    let (Some(number), Some(recorded_head)) =
+        (record["number"].as_u64(), record["headSha"].as_str())
+    else {
+        return Err(Refusal::new(
+            "no-pull-request",
+            format!("The pull request record of run {} is invalid.", run.run),
+            "Call done on the run's pull-request step to record the pull request again.",
+        ));
+    };
+    let host =
+        GitHubPullRequests::from_env(&repo.top).map_err(|error| host_refusal(error.message))?;
+    let snapshot = host
+        .feedback_snapshot(number)
+        .map_err(|error| host_refusal(error.message))?;
+    let mut reply = collect(&snapshot, recorded_head).map_err(host_refusal)?;
+    reply["ok"] = json!(true);
+    reply["run"] = json!(run.run);
+    reply["next"] = json!(NEXT);
+    Ok(reply)
+}
