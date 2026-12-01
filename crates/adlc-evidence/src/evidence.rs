@@ -699,20 +699,14 @@ fn is_default_branch(
 }
 
 fn tracking_default(repo: &Path) -> Result<Option<String>, Error> {
-    if git::resolve(repo, "refs/remotes/origin/HEAD")?.is_none() {
+    let git::DefaultBase::Found(reference) = git::default_base(repo)? else {
         return Ok(None);
-    }
-    Ok(git::text(
-        repo,
-        &[
-            "rev-parse",
-            "--symbolic-full-name",
-            "refs/remotes/origin/HEAD",
-        ],
-        &[],
-    )?
-    .strip_prefix("refs/remotes/origin/")
-    .map(str::to_owned))
+    };
+    Ok(
+        git::text(repo, &["rev-parse", "--symbolic-full-name", reference], &[])?
+            .strip_prefix("refs/remotes/origin/")
+            .map(str::to_owned),
+    )
 }
 
 fn remote_default(

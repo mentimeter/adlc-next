@@ -41,7 +41,7 @@ pub use evidence::{
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
-pub use git::{local_commit_ref, subject, untracked};
+pub use git::{DefaultBase, SET_HEAD, default_base, local_commit_ref, subject, untracked};
 pub use git_deadline::{
     git_deadline, git_deadline_expired, git_output, git_output_limited, set_git_deadline,
     with_git_deadline,

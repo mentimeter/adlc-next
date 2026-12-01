@@ -21,6 +21,17 @@ struct Run {
     _source: Option<Repo>,
 }
 
+/// How the run's clone sees origin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloneKind {
+    /// A full clone with `refs/remotes/origin/HEAD`.
+    Full,
+    /// A depth-one clone with `refs/remotes/origin/HEAD`.
+    Shallow,
+    /// A full clone after a first push, which writes no `refs/remotes/origin/HEAD`.
+    NoOriginHead,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Start {
     Planned,
@@ -199,15 +210,22 @@ impl Run {
         setup: impl FnOnce(&Repo),
         start: Start,
     ) -> Self {
-        Self::open_with_mode_and_shallow(behavior_change, test, static_checks, setup, start, false)
+        Self::open_with_mode_and_clone(
+            behavior_change,
+            test,
+            static_checks,
+            setup,
+            start,
+            CloneKind::Full,
+        )
     }
-    fn open_with_mode_and_shallow(
+    fn open_with_mode_and_clone(
         behavior_change: bool,
         test: Value,
         static_checks: Value,
         setup: impl FnOnce(&Repo),
         start: Start,
-        shallow: bool,
+        clone: CloneKind,
     ) -> Self {
         let minimal = start != Start::Planned;
         let repo = Repo::new();
@@ -247,7 +265,7 @@ impl Run {
         let base = repo.commit(".adlc/config.json", &config.to_string());
         let remote = repo.bare();
         git(&repo.0, &["push", "origin", "main"]);
-        let (repo, source) = if shallow {
+        let (repo, source) = if clone == CloneKind::Shallow {
             let clone = repo.0.join(".git/shallow-clone");
             git(
                 &repo.0,
@@ -267,14 +285,16 @@ impl Run {
         } else {
             (repo, None)
         };
-        git(
-            &repo.0,
-            &[
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/main",
-            ],
-        );
+        if clone != CloneKind::NoOriginHead {
+            git(
+                &repo.0,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/main",
+                ],
+            );
+        }
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
         let mut replies = vec![Response::json(
             200,
@@ -2722,6 +2742,47 @@ fn head_different_from_run_branch_refuses_done() {
 }
 
 #[test]
+fn clone_without_origin_head_records_test_first() {
+    if fixture::isolated("clone_without_origin_head_records_test_first") {
+        return;
+    }
+    let run = Run::open_with_mode_and_clone(
+        true,
+        Run::test_config(true, None),
+        Run::default_static_checks(),
+        |_| {},
+        Start::Planned,
+        CloneKind::NoOriginHead,
+    );
+    assert_eq!(
+        fixture::output(
+            &run.repo.0,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/HEAD"
+            ],
+            &[]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(
+        run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "test-first")
+    );
+}
+
+#[test]
 fn missing_origin_head_refuses_done_with_recovery() {
     if fixture::isolated("missing_origin_head_refuses_done_with_recovery") {
         return;
@@ -2732,6 +2793,16 @@ fn missing_origin_head_refuses_done_with_recovery() {
         &run.repo.0,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
+    // With origin/HEAD gone, a second default-branch candidate leaves the
+    // base ambiguous.
+    git(
+        &run.repo.0,
+        &[
+            "update-ref",
+            "refs/remotes/origin/master",
+            "refs/remotes/origin/main",
+        ],
+    );
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     assert_eq!(
@@ -2741,6 +2812,10 @@ fn missing_origin_head_refuses_done_with_recovery() {
     assert_eq!(run.chain(), before);
     assert_eq!(run.call(&["next"])["step"], "build");
     assert_eq!(run.call(&["status"])["finished"], false);
+    git(
+        &run.repo.0,
+        &["update-ref", "-d", "refs/remotes/origin/master"],
+    );
     git(&run.repo.0, &["remote", "set-head", "origin", "--auto"]);
     run.finish(false);
     assert!(run.verify().status.success());
@@ -2810,13 +2885,13 @@ fn shallow_clone_without_common_history_refuses_done() {
     if fixture::isolated("shallow_clone_without_common_history_refuses_done") {
         return;
     }
-    let run = Run::open_with_mode_and_shallow(
+    let run = Run::open_with_mode_and_clone(
         false,
         Run::test_config(false, None),
         Run::default_static_checks(),
         |_| {},
         Start::Planned,
-        true,
+        CloneKind::Shallow,
     );
     assert_eq!(
         git(&run.repo.0, &["rev-parse", "--is-shallow-repository"]),
