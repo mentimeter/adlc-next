@@ -5200,7 +5200,8 @@ After the policy answers the planner questions, the `questions` instruction says
 It tells the agent not to ask a person and to dispatch the planner to link each answer.
 
 A refusal during settlement stops the run with policy `error`. The reply to `next`, `done` or `answer` is then that
-refusal, with the `stopped` record.
+refusal, with `ok: false` and the `stopped` record. Any other policy stop replies with the stopped packet, with
+`ok: true`.
 
 #### Owner-model answers
 

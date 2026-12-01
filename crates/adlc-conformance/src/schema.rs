@@ -227,6 +227,33 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/eval-stop-reply.jsonl",
+        id_prefix: "eval-stop-reply.",
+        fields: &[
+            req("scenario", Ty::OneOf(&["error-stop", "policy-stop"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("ok", Ty::Bool),
+                    opt("refusalCode", Ty::NonEmptyStr),
+                    req("stoppedPolicy", Ty::OneOf(&["error", "stop"])),
+                ],
+                "expect",
+            )?;
+            let refuses = v["expect"]["ok"] == false;
+            if refuses != v["expect"].get("refusalCode").is_some() {
+                return Err("refusalCode is given exactly when ok is false".into());
+            }
+            if refuses != (v["expect"]["stoppedPolicy"] == "error") {
+                return Err("only an error stop replies with a refusal".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/spec-readability.jsonl",
         id_prefix: "spec-readability.",
         fields: &[
