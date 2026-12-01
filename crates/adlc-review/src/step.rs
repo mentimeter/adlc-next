@@ -583,6 +583,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let mut tests_packet = if tests_id.is_some() {
         let mut variant = approved_packet.take().unwrap_or_else(|| packet.clone());
         variant.add_test_neighbors(ctx.top, ctx.base)?;
+        variant.add_mutation_tests(ctx.top, ctx.run);
         (variant.has_new_tests() || variant.has_changed_tests()).then_some(variant)
     } else {
         None
@@ -599,9 +600,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.config,
                 &ids,
                 &|id| answer_path(ctx.run, round, id),
-                false,
-                false,
-                false,
+                crate::reviewers::TestsData::default(),
                 packet.has_lint_ignores(),
             )?,
         )?;
@@ -615,9 +614,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                     ctx.config,
                     std::slice::from_ref(id),
                     &|id| answer_path(ctx.run, round, id),
-                    variant.has_new_tests(),
-                    variant.has_changed_tests(),
-                    variant.has_test_move_candidates(),
+                    variant.tests_data(),
                     variant.has_lint_ignores(),
                 )?,
             )?;

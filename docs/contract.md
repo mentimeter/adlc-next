@@ -600,7 +600,7 @@ The starting list of signals:
 | `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `plan` and `build`. No `test-first`. Not built yet: `advisory-check` joins once built |
+| `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
@@ -835,6 +835,62 @@ Other rules:
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
   versions.
 
+#### `advisory-check`
+
+`advisory-check` looks up known advisories for the dependency versions that a change adds. It runs after
+`static-checks`, and again after each new `build`. The agent does nothing in this step and may write no file.
+
+What the core reads:
+
+- Each lockfile from the list above that changed between the run base and `HEAD`.
+- From each lockfile, the registry packages with a plain version. Path, git, link and workspace entries do not count.
+- Only the versions at `HEAD` that the same lockfile at the run base did not have. A version that the base already had
+  is never looked up.
+
+What the core sends:
+
+- One query for each added version to the public [OSV.dev](https://osv.dev) API: the ecosystem (`crates.io` or
+  `npm`), the package name and the version.
+- Then one read for each advisory id that the database returns.
+- Never file contents, paths, repository names or branch names.
+
+The core uses system curl, so the proxy settings of curl apply. curl's personal config file is not read.
+
+How the core rates an advisory, in this order:
+
+1. A withdrawn advisory does not count.
+2. An informational advisory, such as an unmaintained crate, is `low`.
+3. A severity name in the advisory is used as it is: `critical`, `high`, `moderate` or `low`.
+4. Otherwise the highest CVSS 3 base score: 9.0 or more is `critical`, 7.0 or more `high`, 4.0 or more `moderate`,
+   less than 4.0 `low`.
+5. An advisory with no severity counts as `high`.
+
+The outcome:
+
+| Found | Result |
+|---|---|
+| No added version, or no advisory | The step passes |
+| Only `moderate` and `low` advisories | The step passes. The advisories are advice |
+| A `critical` or `high` advisory that no one accepted | `done` asks the owner one question for each advisory: `accept` or `stop` |
+| The database cannot be reached, or its reply is not valid | A `not-run` statement with the reason. The step passes and the run goes on |
+| The run base turns the check off | A `not-run` statement with the reason. The step passes and the run goes on |
+
+- A network problem never stops a run, and the step asks nobody.
+- A pass writes no statement. The gate does not repeat the check, because the check needs the network.
+- The core writes the last result to `advisories.json` in the run folder: the checked versions and the blocking,
+  advice and accepted advisories.
+
+The owner question for one advisory:
+
+- Its id is `advisory-<advisory id>`. Its text names the package, version, level, advisory id and summary.
+- `accept` needs the owner's reason in `reply`. Without one, the answer refuses with `not-an-answer` and the question
+  stays open.
+- Only an owner answer accepts. An away answer (§12) does not, and the question is asked again at the next `done`.
+- `stop` stops the run. The owner can then start a new run that moves the package to a version without the advisory.
+- The decision record holds the answer, with the reason in `reply`. `advisories.json` lists the advisory as accepted,
+  with its reason and `by: owner`.
+- `advisories.accept` (§12) is the list that a person approved before the run. Those advisories are not asked about.
+
 #### `gate-policy-change`
 
 `gate-policy-change` marks a change to adlc-next's own configuration or policy. Only path rules raise it. A planner
@@ -1029,6 +1085,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
@@ -1036,7 +1093,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
 #### The core's checks and the agent's own runs
 
@@ -1592,6 +1649,19 @@ The repair changes the guard. It does not change the step packet's instruction, 
 On retry, the config may differ from the run's freeze base only by the added test command. Once the check passes,
 normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command change.
 
+#### Mutation: new test file names
+
+Mutation accepts only new test files. So the builder brief asks the builder to name each new file after the neighboring
+test of the mutated file. The survivors input suggests one name per survivor's source file:
+
+- The neighbor is a tracked test file whose name, before its first dot, is the source's stem, alone or with a common
+  test affix such as `test_` or `_test`. The test in the source's own folder wins, then the nearest folder.
+- The suggestion inserts `mutation` after the neighbor's name before its first dot, joined with `-` when that name
+  uses `-`, else with `_`. A number follows when the name is taken.
+- A suggestion must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
+
+The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs).
+
 #### Mutation: new-test lint
 
 Before the baseline, mutation lints new test files that were added since build and are not already frozen. It uses the
@@ -1954,6 +2024,42 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
 
+#### Mutation: changed code without mutants
+
+A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
+and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
+function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
+
+When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
+reports `not-run`:
+
+- `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
+  the count of the rest.
+- The summary starts with `Mutation not run: no mutants on changed lines.`
+- In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
+  asks the owner `not-run-mutation`, with options `continue` and `stop`.
+- `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
+  with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
+- Test files, generated files and files that no grammar matches give no reason (see
+  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+
+The pinning tests are:
+
+- `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
+  `code_lines_leave_out_attributes_declarations_and_signatures` in
+  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+- `mutation_with_changed_code_but_no_mutant_reports_not_run` and
+  `mutation_with_only_a_changed_comment_passes_without_not_run` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs),
+- `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
+mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
+deletion compiles and that a test kills it.
+
 #### Mutation: evidence
 
 The step-input key covers every file in the run folder except `mutation.json`. The carry-over check needs that file left
@@ -2134,11 +2240,26 @@ In later rounds, earlier context includes a candidate source's earlier diff only
 context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has remained
 present.
 
+#### `tests` reviewer: `mutationTests`
+
+The `tests` reviewer's packet lists in `mutationTests` the test files that the last passing `mutation` added. These are
+the files that the mutation statement's tree adds to the tree of the passing `static-checks`, `build` or `minimal`
+statement before it. The list keeps only paths in `testNeighbors`, in path order.
+
+- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files.
+- The reviewer does not flag such a file only because it is new or because the spec's test plan does not list it. It
+  still judges its tests and its name.
+- The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
+
+The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
+`tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: evidence and packet hashes
 
 When `testNeighbors` or `changedTests` is present, the round records a second `review-packet` evidence entry for the
 `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their recorded
-packet hash never carry `testNeighbors`, `changedTests` or `testMoveCandidates`.
+packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates` or `mutationTests`.
 
 #### `tests` reviewer: `## Outside states`
 
@@ -3835,15 +3956,11 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
   decision, in order. Without a decision, `status` has no `automated` field.
-<<<<<<< HEAD
 - The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
   `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
   they count as a person's, but the owner did not give them in that moment.
-=======
-- The finished reply tells the agent to list each decision under the heading "Decided without you".
-- The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description
-  that lists each decision.
->>>>>>> 71febd1 (feat(gate): check human gate policy decisions against the base policy)
+- The `pull-request` step tells the agent to add a "Decided without you" section to the pull request description,
+  with the same list.
 
 A failed take keeps the answers it already saved.
 
@@ -7549,6 +7666,9 @@ The chain has one statement for each checked step that the gate needs:
 
 A change with no signal gets one statement of step `minimal`.
 
+The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
+it.
+
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
 - Its result is `pass`. It never makes the waived step pass.
@@ -9063,6 +9183,9 @@ The core refuses the result with a next action when:
   - `substitute`: `pattern`, `replacement` and `all`. The replacement may add or subtract a fixed number from a
     captured number.
 - A rule cannot run code.
+- The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
+  expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
+  a grammar extra is code.
 
 #### Test repository and tiers
 
@@ -9461,6 +9584,24 @@ working tree. Other keys under `pullRequest` refuse `config` with the key and it
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+#### Repository `advisories`
+
+`.adlc/config.json` may hold
+`"advisories": {"enabled": true, "accept": [{"id": "<advisory id>", "reason": "<why it is safe>"}]}`. Both keys are
+optional.
+
+- `enabled` is `true` by default. Set it to `false` to turn `advisory-check` off, for example when the packages come
+  from a private registry. Only the config of the run base can turn the check off. A change to it in the run does not
+  apply to that run.
+- `accept` lists the advisories that a person accepted. Each entry holds exactly `id` and `reason`. Each is one line of
+  at most 300 characters.
+- An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory is not asked
+  about. `advisories.json` lists it with its reason and `by: config`.
+- The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
+  `trust-root-change`, or `gate-policy-change` with a `humanGates` section (§5). So a person approves a new entry in
+  the plan.
+- Unknown keys and invalid entries refuse `config` with the key and its fix.
 
 #### Repository `humanGates`
 

@@ -2040,6 +2040,42 @@ fn only_contract_statement_kinds_are_required() {
 }
 
 #[test]
+fn advisory_check_statements_are_accepted_but_never_required() {
+    let mut f = Fixture::standard();
+    let path = format!(".adlc/changes/{ID}/ticket.json");
+    let mut ticket: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(f.repo.0.join(&path)).unwrap()).unwrap();
+    ticket["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"dependency-change","from":"request","reason":"Synthetic dependency"}));
+    ticket["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("advisory-check"));
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    // The gate never asks the advisory database, so a run without the statement passes.
+    f.chain(None, None, true);
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+
+    let mut f = Fixture::standard();
+    f.head = f.repo.commit(&path, &ticket.to_string());
+    let mut steps: Vec<_> = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "advisory-check");
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "advisory-check" {
+            st.predicate.result = StepResult::NotRun {
+                reason: "advisory-check did not run: the advisory database could not be reached"
+                    .into(),
+            };
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
 fn untrusted_names_cannot_add_lines_or_ping_in_comment() {
     let mut f = Fixture::standard();
     let path = format!(".adlc/changes/{ID}/ticket.json");

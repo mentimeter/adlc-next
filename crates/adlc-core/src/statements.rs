@@ -1006,6 +1006,14 @@ pub(crate) fn record(
     let mut result = review
         .as_ref()
         .map_or(StepResult::Pass, |review| review.result.clone());
+    // A mutation check that found changed code but no mutant did not run (§6).
+    if step == "mutation"
+        && let Some(reason) = mutation.and_then(|totals| totals["notRun"].as_str())
+    {
+        result = StepResult::NotRun {
+            reason: reason.into(),
+        };
+    }
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
     if let Some(review) = &review {
