@@ -118,6 +118,15 @@ pub(super) fn list_marker(line: &str) -> bool {
             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// What one list item holds in a section that takes one list item each.
+fn item_name(section: Section) -> &'static str {
+    if section == Section::BehaviorChoices {
+        "choice"
+    } else {
+        "exclusion"
+    }
+}
+
 struct Item<'a> {
     indent: usize,
     line: usize,
@@ -186,6 +195,9 @@ impl Spec {
             let mut outcomes: Vec<(usize, usize)> = Vec::new();
             let mut words = Vec::new();
             let mut items: Vec<Item<'_>> = Vec::new();
+            let one_per_item = matches!(section, Section::BehaviorChoices | Section::OutOfScope)
+                && body.trim() != "None.";
+            let (mut outside, mut nested) = (false, false);
             let mut fence = None;
             for (offset, line) in body.lines().enumerate() {
                 let trimmed = line.trim_start();
@@ -216,10 +228,44 @@ impl Spec {
                         finish_item(&mut problems, section, items.pop().unwrap());
                     }
                 }
+                let line_number = self.starts[&section] + offset;
+                if one_per_item && !blank {
+                    let line_words: Vec<_> = trimmed
+                        .split_whitespace()
+                        .map(|text| Word {
+                            text,
+                            line: line_number,
+                        })
+                        .collect();
+                    if marker && !items.is_empty() && !nested {
+                        nested = true;
+                        report(
+                            &mut problems,
+                            section,
+                            &line_words,
+                            "has a nested list",
+                            &format!(
+                                "Remove the nested list: write each {} as its own top-level `- ` list item. Update spec.md, then call done.",
+                                item_name(section)
+                            ),
+                        );
+                    } else if !marker && items.is_empty() && !outside {
+                        outside = true;
+                        report(
+                            &mut problems,
+                            section,
+                            &line_words,
+                            "has text outside a list item",
+                            &format!(
+                                "Write each {} as one `- ` list item, or write `None.` alone. Update spec.md, then call done.",
+                                item_name(section)
+                            ),
+                        );
+                    }
+                }
                 if skip {
                     continue;
                 }
-                let line_number = self.starts[&section] + offset;
                 let count = line.split_whitespace().count() - usize::from(marker);
                 section_words += count;
                 if section == Section::DoneWhen {

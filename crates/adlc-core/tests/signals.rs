@@ -173,7 +173,7 @@ impl Run {
                 std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
                 std::fs::write(
                     dir.join("spec.md"),
-                    include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+                    include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
                 )
                 .unwrap();
             }

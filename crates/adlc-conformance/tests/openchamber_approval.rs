@@ -24,7 +24,7 @@ fn approval_packet(
         repo,
         serve,
         capabilities,
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
 }
 
@@ -285,7 +285,7 @@ fn a_plan_that_links_the_repository_keeps_its_page_and_falls_back_when_unsafe() 
     let Some(bin) = core::bin_or_skip("approval_page_repository_link_and_fallback") else {
         return;
     };
-    let good = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    let good = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
     let linked = good.replace(
         "Keep exported rows readable.",
         "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",

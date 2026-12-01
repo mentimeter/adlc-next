@@ -9,7 +9,7 @@ Keep exported rows readable.
 - Empty input works.
 
 ## Out of scope
-Remote storage.
+- Remote storage.
 
 ---
 

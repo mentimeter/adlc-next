@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     let mut text =
-        include_str!("fixtures/specs/good.md").replace("Keep exported rows readable.", intent);
+        include_str!("fixtures/specs/listed.md").replace("Keep exported rows readable.", intent);
     if existing {
         text = text.replace("\n---", "\n## Known gaps\nNone.\n\n---");
     }
@@ -70,7 +70,7 @@ fn words(n: usize) -> String {
 
 #[test]
 fn each_covered_section_reports_its_own_line() {
-    let base = include_str!("fixtures/specs/good.md");
+    let base = include_str!("fixtures/specs/listed.md");
     let long = format!("{}.", words(28));
     let cases = [
         (
@@ -249,7 +249,7 @@ fn parenthetical_list_requires_sublist() {
 
 #[test]
 fn changed_tests_sublist_follows_parenthetical_advice() {
-    let base = include_str!("fixtures/specs/good.md");
+    let base = include_str!("fixtures/specs/listed.md");
     let before = base.replace(
         "\n---",
         "\n## Changed tests\n- `tests/rows.rs`: Cover rows (empty, long, escaped).\n\n---",
@@ -295,7 +295,7 @@ fn stale_approved_digest_does_not_exempt_changed_spec() {
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let original = include_str!("fixtures/specs/good.md");
+    let original = include_str!("fixtures/specs/listed.md");
     let digest = approval::covered_ticket(&spec::parse(original).unwrap(), &ticket).hash();
     let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), changed).unwrap();
@@ -328,7 +328,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/good.md")
+    let text = include_str!("fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
@@ -363,7 +363,7 @@ fn all_planning_stages_refuse_long_text() {
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/good.md")
+    let text = include_str!("fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     assert!(plan::check_plan(&top, run, &Lookup::from_env(&top)).is_ok());
@@ -392,7 +392,7 @@ fn one_refusal_lists_ticket_structure_and_readability_problems() {
     let dir = top.join(".adlc/changes").join(&run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/good.md")
+    let text = include_str!("fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)))
         .replace("## Out of scope", "## Bogus\n\n## Out of scope");
     std::fs::write(dir.join("spec.md"), &text).unwrap();
@@ -464,7 +464,7 @@ fn document(intent: &str, outcomes: &[String]) -> String {
         .map(|n| format!("Check {n}: `cargo test`"))
         .collect();
     format!(
-        "# Export rows\n\n## Intent\n{intent}\n\n## Done when\n{}\n\n## Out of scope\nRemote storage.\n\n---\n\n## Appendix\n\n### Checks\n{}\n",
+        "# Export rows\n\n## Intent\n{intent}\n\n## Done when\n{}\n\n## Out of scope\n- Remote storage.\n\n---\n\n## Appendix\n\n### Checks\n{}\n",
         outcomes.join("\n"),
         checks.join("\n")
     )
@@ -528,4 +528,106 @@ fn outcomes_and_the_whole_approved_text_have_limits() {
             .starts_with("The text above --- has 662 words, over the limit of 660. Aim for 600"),
         "{found:?}"
     );
+}
+
+#[test]
+fn choices_and_exclusions_are_one_list_item_each() {
+    let base = include_str!("fixtures/specs/listed.md");
+    let choices = "## Behavior choices\n- Rows export as plain text.\n";
+    let scope = "## Out of scope\n- Remote storage.\n";
+    let cases = [
+        (choices, "## Behavior choices\nNone.\n", None),
+        (scope, "## Out of scope\nNone.\n", None),
+        (scope, "## Out of scope\n", None),
+        (
+            scope,
+            "## Out of scope\n- Remote storage.\n  It needs a server.\n- Scheduled exports.\n",
+            None,
+        ),
+        (
+            scope,
+            "## Out of scope\nRemote storage.\n",
+            Some("list item"),
+        ),
+        (
+            scope,
+            "## Out of scope\n- Remote storage.\n\nNo scheduled exports.\n",
+            Some("list item"),
+        ),
+        (
+            scope,
+            "## Out of scope\nNone.\n- Remote storage.\n",
+            Some("list item"),
+        ),
+        (
+            choices,
+            "## Behavior choices\nRows export as plain text.\n",
+            Some("list item"),
+        ),
+        (
+            scope,
+            "## Out of scope\n- Storage:\n  - Remote storage.\n",
+            Some("nested"),
+        ),
+        (
+            choices,
+            "## Behavior choices\n- Rows export:\n  1. As plain text.\n",
+            Some("nested"),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (old, new, expected) in cases {
+        let section = new.lines().next().unwrap();
+        let problems = check_document(&base.replace(old, new), false);
+        let hit = |word: &str| {
+            problems.iter().any(|p| {
+                p.line.is_some() && p.message.starts_with(section) && p.next.contains(word)
+            })
+        };
+        let ok = match expected {
+            None => problems.is_empty(),
+            Some(word) => hit(word) && problems.len() == 1,
+        };
+        if !ok {
+            failures.push(format!("{new:?}: {problems:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_covered_plan_keeps_its_sentence_out_of_scope() {
+    let top = std::env::temp_dir().join(format!("readability-covered-{}", std::process::id()));
+    let mut ticket: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+    ticket["decisions"] = serde_json::json!([]);
+    let run = ticket["id"].as_str().unwrap();
+    let dir = top.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+    let text = include_str!("fixtures/specs/good.md");
+    std::fs::write(dir.join("spec.md"), text).unwrap();
+    let digest = approval::covered_ticket(&spec::parse(text).unwrap(), &ticket).hash();
+    let check = |digest: Option<&str>| {
+        plan::check_step_with_coverage(
+            &top,
+            run,
+            &dir,
+            &[],
+            &Lookup::from_env(&top),
+            (Stage::Plan, digest),
+            &mut |_| Ok(None),
+        )
+    };
+    assert!(check(Some(&digest)).is_ok());
+    match check(None) {
+        Err(CheckError::Problems(problems)) => assert!(
+            problems
+                .iter()
+                .any(|p| p.message.starts_with("## Out of scope") && p.next.contains("list item")),
+            "{problems:?}"
+        ),
+        _ => panic!("an uncovered plan must write its exclusions as list items"),
+    }
+    std::fs::remove_dir_all(top).unwrap();
 }

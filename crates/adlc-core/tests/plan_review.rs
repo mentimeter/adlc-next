@@ -1142,7 +1142,7 @@ fn open_approval_with_capabilities(
         model,
         committed,
         capabilities,
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
 }
 
@@ -1218,7 +1218,7 @@ fn approval_packet_has_one_form_for_the_reported_capabilities() {
 
 #[test]
 fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
-    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md")
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", "Keep refs/adlc readable.");
     // Without a question form, the refusal stays and names the approval id.
     let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
@@ -1251,7 +1251,7 @@ fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
 #[test]
 fn approval_page_names_the_repository_and_its_exact_page_is_allowed() {
     let mut model = Model::builtin("approval-page-repository").with_personal_settings();
-    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md").replace(
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md").replace(
         "Keep exported rows readable.",
         "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",
     );
@@ -1357,12 +1357,12 @@ fn off_keeps_the_approval_packet() {
   ],
   "questions": [
     {
-      "id": "approval-74500476a1ef",
+      "id": "approval-7a335569b4a4",
       "options": [
         "approve",
         "change"
       ],
-      "text": "Approve this plan, or choose change.\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\nRemote storage.\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it."
+      "text": "Approve this plan, or choose change.\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it."
     }
   ],
   "run": "<run>",

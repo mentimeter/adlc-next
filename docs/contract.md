@@ -182,8 +182,8 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `# <title>` | One line | No |
 | `## Intent` | Why, and the outcome, in a few sentences | **Yes** |
 | `## Done when` | Plain outcomes, one per item. An indented line continues the item above it | **Yes** |
-| `## Behavior choices` | Optional. One line per choice that someone who uses the change can see | **Yes** |
-| `## Out of scope` | What someone might assume this change does, and it does not. May be empty | **Yes** |
+| `## Behavior choices` | Optional. One list item per choice that someone who uses the change can see | **Yes** |
+| `## Out of scope` | What someone might assume this change does, and it does not. One list item per exclusion. May be empty | **Yes** |
 | `## Known gaps` | Required only for existing work. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
@@ -335,6 +335,20 @@ refusal limit 10% above it:
   detail below `---`.
 
 The planning and readability vectors pin each limit, at the limit and over it.
+
+#### One list item per choice and exclusion
+
+At the same steps, with the same exemptions, `## Behavior choices` and `## Out of scope` hold one list item per choice
+or exclusion. The core refuses:
+
+- text outside a list item, such as a paragraph before, between or after the items;
+- a nested list inside a list item.
+
+An indented line continues the list item above it. A section that holds only the line `None.` is valid, and so is an
+empty `## Out of scope`. The refusal names the section and line, quotes the first words and asks for one `- ` list
+item each.
+
+[The planning vectors](../conformance/vectors/planning/spec-readability.jsonl) pin both refusals and the valid forms.
 
 #### Behavior choices and implementation choices
 

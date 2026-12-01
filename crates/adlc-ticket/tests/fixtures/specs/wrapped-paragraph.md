@@ -11,7 +11,7 @@ Rows are exported
   Empty rows stay visible.
 
 ## Out of scope
-Remote storage.
+- Remote storage.
 
 ---
 

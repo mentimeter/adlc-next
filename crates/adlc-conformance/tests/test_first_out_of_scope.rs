@@ -64,7 +64,7 @@ fn test_first_out_of_scope_refusal_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let first = ask(&mut serve, "done", json!({}));

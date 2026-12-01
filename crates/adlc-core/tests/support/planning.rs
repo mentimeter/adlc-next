@@ -2,7 +2,7 @@
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub const SPEC: &str = include_str!("../../../adlc-ticket/tests/fixtures/specs/good.md");
+pub const SPEC: &str = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
 const TICKET: &str = include_str!("../../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
 pub fn write_ticket(repo: &Path, run: &str) {

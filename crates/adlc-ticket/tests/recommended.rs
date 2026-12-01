@@ -20,7 +20,7 @@ fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("fixtures/specs/good.md"),
+        include_str!("fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), json!([question]).to_string()).unwrap();

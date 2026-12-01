@@ -538,7 +538,7 @@ fn relay_skip_team_review_keeps_plan_approval_open() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);

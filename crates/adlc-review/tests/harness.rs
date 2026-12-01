@@ -39,7 +39,7 @@ fn existing_test_edit(changed_tests: &str) -> (Repo, adlc_ticket::approval::Cove
     support::git(&repo.top, &["commit", "--no-gpg-sign", "-qm", "Base tests"]);
     repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
     let spec = format!(
-        "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe check exercises the renamed function.\n\n## Out of scope\nOther changes.\n\n{changed_tests}---\n\n## Appendix\n### Changes\n```text\n## Changed tests\n- `tests/other.rs`: An example, not approved.\n```\n### Checks\nCheck 1: `git --version`\n"
+        "# Ready\n\n## Intent\nRename the check.\n\n## Done when\nThe check exercises the renamed function.\n\n## Out of scope\n- Other changes.\n\n{changed_tests}---\n\n## Appendix\n### Changes\n```text\n## Changed tests\n- `tests/other.rs`: An example, not approved.\n```\n### Checks\nCheck 1: `git --version`\n"
     );
     let approved = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(&spec).unwrap(), &[]);
     repo.write(&format!(".adlc/changes/{RUN}/spec.md"), &spec);
@@ -150,7 +150,7 @@ fn approved_fixture_edit_selects_tests_even_without_test_signals() {
             &["commit", "--no-gpg-sign", "-qm", "Base fixture"],
         );
         repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
-        let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+        let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
         let approved =
             adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
         if changed {

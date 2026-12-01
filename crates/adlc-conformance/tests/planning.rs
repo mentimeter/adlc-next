@@ -75,7 +75,7 @@ pub fn recommendation_rule_and_status(bin: &Path) {
         std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             change.join("spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+            include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
         )
         .unwrap();
         question["id"] = json!("D1");
@@ -234,7 +234,7 @@ fn planning_dirty_handover_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
@@ -322,7 +322,7 @@ fn new_plan_problems_add_no_try_contract() {
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/good.md");
+    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
     let done_without = |serve: &mut Serve, id: &mut u32, heading: &str| {
         let start = spec.find(heading).unwrap();
         let end = start + spec[start..].find("\n\n").unwrap() + 2;
@@ -406,7 +406,7 @@ fn planning_dirty_turn_handover_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
@@ -779,7 +779,7 @@ fn numbered_and_unclear_answers_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([
@@ -887,7 +887,7 @@ fn question_prompt_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([
