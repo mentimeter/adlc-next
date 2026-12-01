@@ -124,7 +124,10 @@ fn eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key() {
         let repo = std::env::var_os("ADLC_TEST_DIGEST_REPO").unwrap();
         let config = std::env::var_os("ADLC_TEST_DIGEST_CONFIG").unwrap();
         let mode = adlc_core::eval::EvalMode::load(Path::new(&repo), Path::new(&config)).unwrap();
-        println!("digest={}", mode.record().gateway_digest.unwrap());
+        println!(
+            "digest={}",
+            mode.gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH").unwrap()
+        );
         return;
     }
     let root = support::scratch_repo("eval-endpoint-digest");

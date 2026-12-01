@@ -3053,9 +3053,13 @@ Timing:
 
 Asking:
 
-- The agent may ask through any available ask tool or form, or in chat. After it asks in chat, it ends its turn.
+- The packet may offer the core's page in `questionPage` and the harness form in `questionPrompt`. See the step packet
+  below.
+- With either one, the instruction names one surface in order: `questionPage`, then `questionPrompt`, then any
+  available ask tool or form. Chat is the fallback only when the owner dismisses the surface or replies in chat.
+- Without either one, the agent may ask through any available ask tool or form, or in chat.
+- After the agent asks in chat, it ends its turn.
 - While away answers are on, the packet prefers chat or a page that lets the turn end. That turn end arms the wake.
-- The packet may offer the harness form in `questionPrompt`. See the step packet below.
 
 Settings:
 
@@ -3683,7 +3687,40 @@ Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt`, the instruction keeps the chat path.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path.
+
+#### Packet field: `questionPage`
+
+`questionPage` is present only when all of these hold:
+
+- the step is `questions`, and planner questions are open;
+- the adapter reported `approvalPage` at `start`;
+- the run is outside eval mode;
+- personal settings load, with away answers off;
+- the guard allows the page (§8).
+
+An open handover or approval question leaves it out. When the guard refuses the page, the packet carries
+`questionPrompt` alone, if present. The step does not fail.
+
+It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
+
+- It has one card per open question, in packet order. The card shows the question, the recommended answer and the
+  reason.
+- A question with options has one `Choice` field. A free-text question has one `Input` field, with the
+  recommendation as its placeholder.
+- The field name is the question id.
+- Each option's label is the option text, byte for byte. Each option's description is as in `questionPrompt`.
+- One `Send answers` button sends the values.
+
+The instruction tells the agent to:
+
+- send the arguments unchanged to the tool whose name ends in `openchamber_render`;
+- submit each page value with `answer` for the question id that names its field, read as
+  [Reading an answer](#reading-an-answer) says;
+- pass the page note in `reply`, as the owner's own words;
+- fall back to `questionPrompt`, and then to chat, as "Asking" above says.
+
+The page never signs a plan or confirms an action. `approve --chat` returns `text: null` for its result.
 
 #### Packet field: `approvalPrompt`
 
@@ -4673,30 +4710,38 @@ Only `done` may make owner-model calls. `start`, `status`, `next` and adapter op
 tell the agent to call `done`, without exposing an owner prompt. Internally the question stays open. Deferral is not an
 intervention.
 
+The core does not end a deferred run. If the agent never calls `done` again, the run waits. The harness time limit
+ends it.
+
 Limits on owner-model calls:
 
 - Each `done` gets one owner-call deadline: 120 seconds from request entry. This includes the time spent checking the
   step.
 - A call's limit is the smaller of 60 seconds and the time left. The same deadline caps curl's wall-clock backstop.
-- Expiry uses `provider-call-failed`.
+- If no time is left before a call starts, and no call failed in that settlement, the core defers the remaining
+  questions. The reply tells the agent to call `done` again. The next `done` gets a new deadline.
+- A call that the deadline cuts off uses `provider-call-failed`.
 - After the first failed provider call, each remaining owner-model question in that settlement uses `otherwise` with
   the same cause. The core makes no other call.
 - Bad provider replies and spend failures also disable further calls in that settlement.
 - Invalid answer shapes or options still use `otherwise`.
 - A serialized packet over 64 KiB uses `packet-too-large` and `otherwise`, before any provider call.
 
-For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of these startup inputs:
+For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of the run id, the eval config digest
+and these startup inputs:
 
 - the gateway URL, including the default;
 - the credential environment value;
 - the curl selection;
 - `ADLC_JUDGE_URL` and `ADLC_JUDGE_MODEL`.
 
-The judge key is not included. The core never records raw credentials. A later process with different inputs refuses
-`eval-config-changed` before it sends anything.
+The run id is a per-run salt, so the same credential gives a different pin in each run. The judge key is not included.
+The core never records raw credentials.
 
-- Resuming or verifying these runs needs the same inputs.
-- Owner-model records without this pin must be restarted.
+- Only `done` checks the pin, because only `done` can send. A process with different inputs refuses
+  `eval-config-changed` before it sends anything.
+- Other operations and `verify --chain` do not need the credential.
+- Owner-model records without this pin, or with a pin from before the salt, must be restarted before `done`.
 
 #### Provenance of simulated answers
 
@@ -4845,7 +4890,8 @@ Some capabilities need more detail:
 - `notifications`: the adapter shows a reply's `notification` with the harness's own notifications. The OpenCode
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `approvalPrompt`: see "Chat approval" below.
-- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`.
+- `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
+  core then also offers `questionPage` (§7.2).
 - `usage`: see "Usage reports" below.
 
 #### The `harness` report
@@ -5197,9 +5243,22 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Dashed `git-<sub>` names.
   - The check compares ref names without case.
 - **Prefixes and wrappers:**
-  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`.
-  - Wrappers: `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`,
-    `caffeinate` and `busybox`.
+  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p`, zsh's `-` and
+    `function NAME`. So the check reads a function body where it is defined.
+  - Wrappers: `env`, `command`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `setsid`, `chronic`,
+    `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`
+    and `bunx`.
+  - Flock skips its lock-file operand. Its `-c` and `--command` forms supply shell code.
+  - Watch runs its words as shell code, so the check reads them that way. With `-x`, it reads them as a program.
+  - Npx and bunx read the package name without its scope or version. Npx's `-c` and `--call` forms supply shell
+    code.
+  - Find's `-exec`, `-execdir`, `-ok` and `-okdir` actions are programs. Each action ends at `;` or `+`.
+  - Parallel runs its command through a shell. With no command, each input after `:::` is a shell command. A
+    command that is `adlc-next`, `git` or a code runner gets its arguments from the inputs, so it is denied as
+    hidden code. Parallel with no command and no inputs, in a pipe, is denied as hidden code too.
+  - `cargo run` and `cargo r` run `adlc-next` unless `--bin` names another literal program, or `--example` is
+    given. The check reads the arguments after `--` as `adlc-next` arguments.
+  - The check reads each `alias` body as shell code.
   - The check reads env's attached and grouped `-S` and `-P`. It reads sudo's role, type, timeout and chroot options.
     It reads xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`.
   - Wrapper option groups use that wrapper's valued letters. A value takes the rest of the word. When its letter is
@@ -5217,7 +5276,9 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
     case and simple string joins.
   - It denies PowerShell encoded code.
   - The runners are POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval, perl,
-    ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
+    ruby, lua/luajit, osascript, php, awk/gawk/mawk/nawk and expect.
+  - Expect's `-c` forms supply code. Expect without a script file reads code from stdin. In a pipe, with a read
+    redirect or with `-`, it is denied as hidden code.
   - Shell options can begin with `+` as well as `-`.
   - Windows PowerShell (`powershell`, with its Windows suffixes) treats the first positional operand onward as command
     text by default. Explicit `-File` mode and pwsh's default positional operand stay script files.
@@ -5581,13 +5642,11 @@ The signing check accepts these limits. The limit vectors live in
   - Vectors `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
     `tool-before.limit-sign-substitution-name` pin these limits.
 - **L6 — unlisted wrappers:**
-  - `find -exec`, `watch`, `setsid`, `flock`, `npx`/`bunx`, `ssh localhost`, `su -c`, `git rebase -x` and
-    `cargo run -- approve` can run other programs.
-  - Unlisted interpreters include `tclsh`, `expect`, `julia`, `irb`, `py`, and version-suffixed names such as
-    `bash5`.
+  - `ssh localhost`, `su -c` and `git rebase -x` can run other programs.
+  - Unlisted interpreters include `tclsh`, `julia`, `irb`, `py`, and version-suffixed names such as `bash5`.
   - Not built yet: checks for these wrappers and interpreters.
-  - Vector `tool-before.limit-sign-unlisted-wrapper` pins setsid. The `tool-before.limit-sign-unlisted-<name>`
-    vectors pin the six interpreters.
+  - Vector `tool-before.limit-sign-unlisted-wrapper` pins `su -c`. The `tool-before.limit-sign-unlisted-<name>`
+    vectors pin the five interpreters.
   - **External time options:** options beyond `-p` and `--` can hide the wrapped program, such as
     `\time -o log adlc-next approve`. Vector `tool-before.limit-sign-time-output-option` pins this limit.
   - **Unmapped inline forms:** these stay outside the flag map:

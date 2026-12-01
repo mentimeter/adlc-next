@@ -1017,3 +1017,58 @@ fn stop_is_reserved_only_at_the_verb_position_through_wrappers() {
         assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
     }
 }
+
+#[test]
+fn reserved_signing_reads_more_wrappers_function_bodies_and_aliases() {
+    for verb in ["stop", "approve"] {
+        for form in [
+            "setsid -w adlc-next VERB",
+            "doas -u root adlc-next VERB",
+            "unbuffer -p adlc-next VERB",
+            "chronic -e adlc-next VERB",
+            "watch -n 2 adlc-next VERB",
+            "watch 'adlc-next VERB'",
+            "watch -x adlc-next VERB",
+            "flock -w 5 /tmp/run.lock adlc-next VERB",
+            "flock /tmp/run.lock --command 'adlc-next VERB'",
+            r"find . -maxdepth 0 -ok adlc-next VERB \;",
+            "parallel -j 2 'adlc-next VERB' ::: x",
+            "parallel ::: 'adlc-next VERB'",
+            "echo VERB | parallel adlc-next",
+            "npx adlc-next@1.2.0 VERB",
+            "npx @scope/adlc-next VERB",
+            "npx -c 'adlc-next VERB'",
+            "bunx adlc-next VERB",
+            "cargo +stable run --release -- VERB",
+            "cargo r -p adlc-core -- VERB",
+            "cargo run --bin=adlc-next -- VERB",
+            "function f() { adlc-next VERB; }",
+            "f() ( adlc-next VERB )",
+            "alias f='adlc-next VERB'",
+            "expect -c 'spawn adlc-next VERB'",
+            "echo $(setsid adlc-next VERB)",
+            "for x in a; do npx adlc-next VERB; done",
+        ] {
+            let command = form.replace("VERB", verb);
+            assert!(adlc_paths::shell::reserved_signing(&command), "{command}");
+        }
+    }
+    for command in [
+        "setsid cat spec.md",
+        "watch -n 1 ls",
+        "flock /tmp/run.lock cargo build",
+        "find . -name '*.rs' -exec grep -n stop {} +",
+        "parallel echo ::: a b",
+        "npx prettier --check .",
+        "cargo run --bin demo -- stop",
+        "cargo run --example demo -- approve",
+        "cargo run -- status",
+        "cargo test run -- stop",
+        "function f { adlc-next status; }; f",
+        "alias ll='ls -l'",
+        "expect script.exp",
+        "expect -c 'puts done'",
+    ] {
+        assert!(!adlc_paths::shell::reserved_signing(command), "{command}");
+    }
+}

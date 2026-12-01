@@ -738,6 +738,12 @@ impl Engine {
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        if op == "done"
+            && let Some(mode) = &self.eval
+        {
+            // Only done may call the eval owner's model.
+            mode.check_gateway(&repo, &st)?;
+        }
         if matches!(op, "next" | "done" | "answer") {
             let policy = crate::adoption::Policy::load(&dir)?;
             if policy.blocks_session(&repo.common_dir, &st, &session)? {
@@ -1807,7 +1813,7 @@ impl Engine {
                 published_refs: vec![],
             };
             if let Some(mode) = &self.eval {
-                mode.write_record(&dir)?;
+                mode.write_record(&dir, &st.run)?;
             }
             st.include_session(&repo.common_dir, session);
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
@@ -3580,15 +3586,27 @@ impl Engine {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
+        let question_page = (step == "questions")
+            .then(|| question_page(st, repo))
+            .flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
-            const SURFACE: &str = "Use any available ask tool or form, or ask in chat. Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
-            instruction = if question_prompt.is_some() {
-                format!(
-                    "{SURFACE} To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header. If the owner dismisses the form or replies in chat instead, show the questions in chat and end your turn. {REPLY}"
-                )
-            } else {
-                format!("{SURFACE} {REPLY}")
+            const SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
+            const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
+            const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
+            const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
+            const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
+            instruction = match (question_page.is_some(), question_prompt.is_some()) {
+                (true, true) => format!(
+                    "Ask the owner through questionPage first. Only if that tool is not available, use questionPrompt; only if neither is, use any available ask tool or form. {PAGE} {FORM} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (true, false) => format!(
+                    "Ask the owner through questionPage. Only if that tool is not available, use any available ask tool or form. {PAGE} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (false, true) => format!(
+                    "Ask the owner through questionPrompt. Only if that tool is not available, use any available ask tool or form. {FORM} {FALLBACK} {CHAT} {REPLY}"
+                ),
+                (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
         }
         let test_command_question = crate::test_command::pending(st);
@@ -3943,6 +3961,9 @@ impl Engine {
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
+        if let Some(page) = question_page {
+            packet["questionPage"] = page;
+        }
         if let Some(prompt) = question_prompt {
             packet["questionPrompt"] = prompt;
         }
@@ -3967,51 +3988,62 @@ impl Engine {
     }
 }
 
-/// The harness form for open planner questions, for an adapter that reports
-/// `questions` (contract 7.2). It never holds an approval or a handover, and
-/// it never uses the approval header, so `approve --chat` ignores its answers.
-fn question_prompt(st: &RunState) -> Option<Value> {
-    if st.eval || st.questions.is_empty() || st.capabilities.get("questions") != Some(&true) {
-        return None;
+/// Whether open planner questions may go to a harness surface that the adapter
+/// reported as `capability` (contract 7.2). Approval and handover questions never
+/// do. A surface keeps the turn open, so the away wake could not fire; with away
+/// answers on, or with unreadable settings, the questions stay in chat.
+fn question_surface(st: &RunState, capability: &str) -> bool {
+    if st.eval || st.questions.is_empty() || st.capabilities.get(capability) != Some(&true) {
+        return false;
     }
     if st
         .questions
         .iter()
         .any(|q| q.id.starts_with("approval-") || q.id.starts_with(HANDOVER_PREFIX))
     {
-        return None;
+        return false;
     }
-    // A form keeps the turn open, so the away wake could not fire; chat ends the turn.
-    // Unreadable settings also fall back to chat.
-    if crate::settings::Settings::load().ok()?.owner_away != "off" {
+    crate::settings::Settings::load().is_ok_and(|settings| settings.owner_away == "off")
+}
+
+/// The option labels of one planner question and their descriptions, in packet
+/// order. A free-text question offers its recommendation as the one option.
+fn question_options(q: &Question) -> Vec<Value> {
+    let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
+    if options.is_empty()
+        && let Some(recommended) = q.recommended.as_deref()
+    {
+        options.push(recommended);
+    }
+    options
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let description = if Some(*label) == q.recommended.as_deref() {
+                match q.reason.as_deref() {
+                    Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
+                    None => format!("Option {}, recommended", i + 1),
+                }
+            } else {
+                format!("Option {}", i + 1)
+            };
+            json!({"label": label, "description": description})
+        })
+        .collect()
+}
+
+/// The harness form for open planner questions, for an adapter that reports
+/// `questions` (contract 7.2). It never holds an approval or a handover, and
+/// it never uses the approval header, so `approve --chat` ignores its answers.
+fn question_prompt(st: &RunState) -> Option<Value> {
+    if !question_surface(st, "questions") {
         return None;
     }
     let questions: Vec<Value> = st
         .questions
         .iter()
         .map(|q| {
-            let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
-            if options.is_empty()
-                && let Some(recommended) = q.recommended.as_deref()
-            {
-                options.push(recommended);
-            }
-            let options: Vec<Value> = options
-                .iter()
-                .enumerate()
-                .map(|(i, label)| {
-                    let description = if Some(*label) == q.recommended.as_deref() {
-                        match q.reason.as_deref() {
-                            Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
-                            None => format!("Option {}, recommended", i + 1),
-                        }
-                    } else {
-                        format!("Option {}", i + 1)
-                    };
-                    json!({"label": label, "description": description})
-                })
-                .collect();
-            json!({"question": q.text, "header": q.id, "options": options, "multiple": false})
+            json!({"question": q.text, "header": q.id, "options": question_options(q), "multiple": false})
         })
         .collect();
     debug_assert!(
@@ -4020,6 +4052,80 @@ fn question_prompt(st: &RunState) -> Option<Value> {
             .all(|q| q["header"] != crate::approve::PROMPT_HEADER)
     );
     Some(json!({"tool": "question", "args": {"questions": questions}}))
+}
+
+/// The title of the core's page for planner questions.
+pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
+
+/// The core's own page for open planner questions, for an adapter that reports
+/// `approvalPage` (contract 7.2). One field per question, named by its id: a
+/// `Choice` for a question with options, an `Input` for a free-text one. The
+/// page never signs a plan or confirms an action. A page that the guard would
+/// refuse is left out, so the packet falls back to `questionPrompt`.
+fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
+    if !question_surface(st, "approvalPage") {
+        return None;
+    }
+    let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
+    let mut names = Vec::new();
+    let mut lines = Vec::new();
+    for (i, q) in st.questions.iter().enumerate() {
+        let name = format!("q{}", i + 1);
+        let mut text = q.text.clone();
+        if let Some(recommended) = q.recommended.as_deref() {
+            text.push_str(&format!("\n\nRecommended: {recommended}"));
+            if let Some(reason) = q.reason.as_deref() {
+                text.push_str(&format!("\n\nWhy: {reason}"));
+            }
+        }
+        let field = if q.options.is_empty() {
+            format!(
+                "Input({}, \"Your answer\", {}, true)",
+                quote(&q.id),
+                quote(q.recommended.as_deref().unwrap_or_default())
+            )
+        } else {
+            let options: Vec<String> = question_options(q)
+                .iter()
+                .map(|option| {
+                    format!(
+                        "{{label: {}, description: {}}}",
+                        quote(option["label"].as_str().unwrap_or_default()),
+                        quote(option["description"].as_str().unwrap_or_default())
+                    )
+                })
+                .collect();
+            format!(
+                "Choice({}, [{}], \"Your answer\", false)",
+                quote(&q.id),
+                options.join(", ")
+            )
+        };
+        lines.push(format!(
+            "{name} = Card({}, [Text({}), {field}])",
+            quote(&q.id),
+            quote(&text)
+        ));
+        names.push(name);
+    }
+    names.push("send".into());
+    let ui = format!(
+        "root = Stack([{}])\n{}\nsend = Button(\"Send answers\", \"primary\")",
+        names.join(", "),
+        lines.join("\n")
+    );
+    let page = json!({"action":"render.page","parameters":{"title":QUESTION_PAGE_TITLE,"ui":ui,"awaitAnswer":true}});
+    let context = adlc_paths::decide::StepContext {
+        harness: "opencode".into(),
+        root: repo.top.to_string_lossy().into(),
+        step: "questions".into(),
+        may_write: vec![],
+        frozen: vec![],
+        harness_owned: vec![],
+    };
+    (adlc_paths::decide::decide(&context, "openchamber_render", &page)
+        == adlc_paths::decide::Decision::Allow)
+        .then_some(page)
 }
 
 /// The chat approval prompt, for an adapter that reports `approvalPrompt`,
