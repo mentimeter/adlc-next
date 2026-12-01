@@ -682,7 +682,7 @@ pub fn ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
     if ids.is_empty()
         || ids.iter().enumerate().any(|(i, id)| {
             table.index_of(id).is_none()
-                || (ids[..i].contains(id) && !adlc_signals::steps::repeatable(id))
+                || (ids[..i].contains(id) && !adlc_signals::steps::may_recur(id))
         })
     {
         return Err(failure("missing, repeated or unavailable step ids"));
@@ -1608,6 +1608,106 @@ pub(crate) fn after_judgment(
     Ok(added)
 }
 
+/// A signal that needs approval and that the latest plan approval does not
+/// record reopens `plan-approval` as the next step (contract §5).
+fn reopens_approval(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    run: &RunSignals,
+    derived: &[String],
+) -> Result<bool, Refusal> {
+    let steps = &run.derived.steps;
+    if table.index_of("plan-approval").is_none()
+        || !derived.iter().any(|id| id == "plan-approval")
+        || !steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "plan-approval")
+        || steps
+            .iter()
+            .skip(st.open + 1)
+            .any(|id| id == "plan-approval")
+    {
+        return Ok(false);
+    }
+    Ok(!late_signals(repo, st, run)?.is_empty())
+}
+
+/// The run's signals that need approval and that the latest passing plan
+/// approval does not record. Without a passing approval there are none.
+pub(crate) fn late_signals(
+    repo: &Repo,
+    st: &RunState,
+    run: &RunSignals,
+) -> Result<Vec<SignalId>, Refusal> {
+    let approval = adlc_evidence::read_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+        .into_iter()
+        .rev()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
+        .find(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        });
+    Ok(approval.map_or_else(Vec::new, |approval| {
+        adlc_signals::steps::not_approved(
+            run.signals.iter().map(|signal| signal.id),
+            &approval.predicate.signals,
+        )
+    }))
+}
+
+/// The approval notice for signals raised after the latest plan approval. It
+/// names each signal and the changed paths that raised it.
+pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Some(run) = load(&dir)? else {
+        return Ok(String::new());
+    };
+    let late = late_signals(repo, st, &run)?;
+    if late.is_empty() {
+        return Ok(String::new());
+    }
+    let base = st
+        .signal_base
+        .as_ref()
+        .and_then(|base| base.base.as_deref());
+    let rules = base_rules(&repo.top, base).ok().map(|rules| {
+        let current = config(&repo.top)
+            .ok()
+            .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
+        rules.union(current.unwrap_or_default())
+    });
+    let diff = adlc_signals::read_diff(&repo.top, base).ok();
+    let lines: Vec<String> = late
+        .iter()
+        .map(|id| {
+            let paths = match (&diff, &rules) {
+                (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, *id),
+                _ => vec![],
+            };
+            let cause = if paths.is_empty() {
+                run.signals
+                    .iter()
+                    .find(|signal| signal.id == *id)
+                    .map_or_else(String::new, |signal| signal.reason.clone())
+            } else {
+                paths
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            format!("- `{}`: {cause}", id.as_str())
+        })
+        .collect();
+    Ok(format!(
+        "\n\n#### Raised after the last approval\nThe last approval does not cover these signals. Approve again to cover them.\n{}",
+        lines.join("\n")
+    ))
+}
+
 /// The recorded schedule also tells the build checker and statement writer to use the full command.
 pub(crate) fn build_after_review(steps: &[String], open: usize) -> bool {
     let checked = steps.get(..=open).unwrap_or_default();
@@ -1990,6 +2090,11 @@ pub(crate) fn after_with_eval(
             &derived.steps,
             true,
         );
+    }
+    if reopens_approval(repo, st, table, &run, &derived.steps)? {
+        run.derived
+            .steps
+            .insert(st.open + 1, "plan-approval".into());
     }
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;

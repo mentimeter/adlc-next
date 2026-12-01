@@ -726,7 +726,9 @@ pub(crate) fn required_question_body(
 }
 
 fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
-    Ok(crate::test_command::notice(repo, st)? + &crate::away::notice(st))
+    Ok(crate::test_command::notice(repo, st)?
+        + &crate::away::notice(st)
+        + &crate::signals::late_signal_notice(repo, st)?)
 }
 
 impl Confirm for ChatConfirm<'_> {
