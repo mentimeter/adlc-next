@@ -5434,6 +5434,20 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - It reads config values with reserved text or glob refspec destinations.
   - Notes and unknown git subcommands that name `refs/adlc` are denied.
   - Read-only git commands and ordinary commit messages may name the refs.
+  - A persistent `git config` write of a program key is denied. The program keys are `gpg.program`,
+    `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`, `core.sshCommand`, `credential.helper` and
+    `credential.<url>.helper`. Trusted git for evidence writes runs the signing program that a `gpg` key names. The
+    core refuses the other keys in clone-local config before publication (§9.3).
+  - The check compares the whole key without case. It covers every scope and file option, `--add`, `--replace-all`,
+    the `set` form and long option prefixes, such as `--ed`.
+  - A key that the check cannot read, such as `"$KEY"`, is denied in a write.
+  - `--edit`, `-e` and `git config edit` are denied, because the editor writes text that the check cannot read.
+  - `--rename-section` to a `gpg`, `core` or `credential` section is denied.
+  - Reads (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`) stay allowed. Unset and remove-section forms
+    stay allowed, because they cannot add a value.
+  - `-c`, `--config-env` and `GIT_CONFIG_*` set a program key for one git process only. The core never inherits them,
+    so the check allows them for program keys.
+  - `gpg.ssh.allowedSignersFile` stays allowed. Core verification sets its own allowed signers file and SSH program.
 - **Harness replies:**
   - The check denies text that names a form or permission reply. That is `/form/` or `/permission/` followed later by
     `/reply`, `form.reply` or `permission.reply`.
