@@ -449,6 +449,27 @@ The approval prompt for existing work also shows the base, head, commit count, o
   comparison then.
 - Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
   compares it with the checks in the head `spec.md` (§10).
+
+The approval also freezes each repository file that an approved check runs.
+
+- A check runs a file when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
+  of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
+  [`run_files.rs`](../crates/adlc-paths/src/run_files.rs).
+- `build` compares each such file with the same path at `planCommit`, before it runs any command. A file that
+  changed, was added or was removed stops `build`. No check runs. The next action names the file to restore.
+- For a link, `build` compares the link and the file it points to.
+- A file in the run's freeze record keeps that freeze instead. An example is a test that `test-first` wrote after
+  approval, such as `node --test test/fee.test.mjs`. `build` checks it against the record (§6).
+- A path that git ignores is a build output, such as `./target/debug/tool`. `build` does not compare it while no
+  `.gitignore` file changed since approval.
+- A check whose files the core cannot name stops `build`. An example is `sh -s`, which reads its script from standard
+  input. The next action asks the owner to approve a check that names each file it runs.
+- Limits: the core does not follow a file that a script runs in turn. It does not read a file that a program loads
+  by itself, such as a test runner's config.
+- The conformance checks are `build_refuses_a_check_script_changed_after_approval_contract`,
+  `build_refuses_a_check_script_added_after_approval_contract` and
+  `build_refuses_a_check_whose_files_the_core_cannot_name_contract` in
+  [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
 - The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` and
   `owner_approval_records_the_approved_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
@@ -6607,6 +6628,30 @@ writes there through its own commands.
   `.git`.
 - Changes of case, and trailing-dot or trailing-space spellings, get the same check.
 
+#### Folders that hold frozen paths
+
+A folder that holds a frozen path is frozen too. So every guard check denies a write to the folder itself. For
+example, `chmod -R 0 tests` is denied when `tests/a.rs` is frozen.
+
+- Each literal folder above a frozen pattern counts, also when it is missing on disk. For `tests/unit/a.rs`, these are
+  `tests/unit`, `tests` and the repository root.
+- A frozen glob counts below each folder on disk where it could match. For `**/*_test.rs`, each existing folder
+  counts.
+- The repository root holds `.git`. So a write to the root itself is denied in every step.
+- A path that is a file or a link on disk holds nothing. The checks of the link's target still apply.
+- A copy, move or install into an existing folder writes the new entry in it, not the folder. The entry gets the
+  ordinary checks.
+- A transfer source that is a link counts as the link, not as the folder it points to.
+- Removals, copies, moves and restores of a folder keep their own denials. These name the risk first.
+
+Each denial starts with a capital letter or with a path in backticks. A denial names the root as "the repository
+root".
+
+The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
+`tool-before.write-tool-frozen-folder-denied` in
+[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
+[`held_frozen.rs`](../crates/adlc-paths/tests/held_frozen.rs).
+
 #### Known runners
 
 A known runner writes through its own code, so the core finds no targets for it. The known runners are `cargo`,
@@ -7068,7 +7113,6 @@ The path rules accept these limits:
 - Broad disk scans still check quoted patterns. For example, a quoted `src/**/*.ts` is denied when a matching folder
   holds an outside link. Runner scans do not expand quoted patterns.
 - A copy source counts as a written path. So `cp -r src dest` with `mayWrite: src/**, dest/**` is denied.
-- A frozen `dir/**` does not match `dir` itself. Real runs also freeze the folders of frozen files.
 - A copy destination that is a file keeps the plain check, even when an earlier command could replace it with a
   folder.
 - The core does not read runner options that name a folder with frozen files, such as `pytest --basetemp=tests`. The
