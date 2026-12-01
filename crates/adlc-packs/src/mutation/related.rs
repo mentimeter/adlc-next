@@ -196,7 +196,7 @@ pub(crate) fn prepare(
     for (file, (command, _)) in &candidates {
         // A previous call may have run out of time before trying this command.
         if !baselines.records.contains_key(command) {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = super::time_left(deadline);
             if left.is_zero() {
                 break;
             }
