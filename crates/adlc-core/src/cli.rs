@@ -1,6 +1,6 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | answer <qid> <text…> | status | runs | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
 //! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
@@ -120,6 +120,35 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
+    if verb == "runs" {
+        if explicit_session || run_id.is_some() || !rest.is_empty() {
+            return Err(usage(
+                "Use adlc-next runs without arguments, --session or --run.",
+            ));
+        }
+        // The run list only reads: no eval setup, no engine and no run lock.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis() as u64);
+        let reply = match crate::runs::list(&cwd, now) {
+            Ok(runs) => serde_json::to_value(&runs).unwrap_or_else(|error| {
+                crate::refusal::Refusal::new(
+                    "runs-unreadable",
+                    format!("Cannot encode the run list: {error}."),
+                    "Retry adlc-next runs, then report this error.",
+                )
+                .to_json()
+            }),
+            Err(refusal) => refusal.to_json(),
+        };
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!(
+            "{}",
+            crate::runs::escape_display(&adlc_evidence::scrub(&reply.to_string(), &known))
+        );
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     if verb == "update" {

@@ -339,7 +339,7 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                             hidden.done += 1;
                             continue;
                         }
-                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now) {
+                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now, true) {
                             rows.push(row);
                         }
                     }
@@ -405,12 +405,13 @@ fn state_file_is_old(dir: &Path, now: u64) -> bool {
         })
 }
 
-fn row(
+pub(crate) fn row(
     repo: &Repository,
     dir: &Path,
     st: &RunState,
     worktrees: &[(PathBuf, Option<String>)],
     now: u64,
+    follow_sessions: bool,
 ) -> Option<Row> {
     let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
         .unwrap_or_default()
@@ -449,7 +450,13 @@ fn row(
         .map(|(p, _)| p.clone());
     let mut open_session = st.session.clone();
     let mut seen = BTreeSet::from([open_session.clone()]);
-    for _ in 0..adlc_paths::decide::MAX_SESSION_DEPTH {
+    // A caller that does not show the open session skips the session files.
+    let depth = if follow_sessions {
+        adlc_paths::decide::MAX_SESSION_DEPTH
+    } else {
+        0
+    };
+    for _ in 0..depth {
         let Some(parent) = state::parent_of(&repo.common_dir, &open_session) else {
             break;
         };
