@@ -142,8 +142,8 @@ In your repository, run:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin and its skills, unless you disabled the integration. Then it checks your
-machine.
+Doctor installs or updates the OpenCode plugin and its skills, unless you disabled the integration. It also installs
+Tab completion for your shell: zsh, bash or fish. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
@@ -270,6 +270,7 @@ until the restart. If OpenCode reads a different config folder from doctor's ins
 | `adlc-next stop` | Stops the open run on this branch. Type `stop` to confirm. |
 | `adlc-next report` | Prints a diagnostic bundle, with secrets removed, for a bug report. |
 | `adlc-next settings` | Shows your settings. See [configuration](configuration.md). |
+| `adlc-next completion zsh` | Prints the Tab completion script for zsh. Use `bash` or `fish` for those shells. |
 
 ## Next steps
 
