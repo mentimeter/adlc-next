@@ -301,6 +301,56 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/decision-record.jsonl",
+        id_prefix: "decision-record.",
+        fields: &[
+            // Planner questions by id, as run state keeps them.
+            opt("planningQuestions", Ty::Obj),
+            // First asked times by question id, in Unix milliseconds.
+            opt("asked", Ty::Obj),
+            // The answers in run state, in order.
+            req("answers", Ty::List),
+            // The record's `decisions` list.
+            req("expect", Ty::List),
+        ],
+        check: |v| {
+            for answer in v["answers"].as_array().unwrap() {
+                check_fields(
+                    answer,
+                    &[
+                        req("question", Ty::NonEmptyStr),
+                        req("text", Ty::Str),
+                        opt("reply", Ty::Str),
+                        req("by", Ty::OneOf(&["owner", "away", "eval", "express"])),
+                        req("at", Ty::Count),
+                    ],
+                    "answer",
+                )?;
+            }
+            for entry in v["expect"].as_array().unwrap() {
+                check_fields(
+                    entry,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req(
+                            "kind",
+                            Ty::OneOf(&["planning", "approval", "handover", "core"]),
+                        ),
+                        req("source", Ty::OneOf(&["owner", "away", "express"])),
+                        opt("question", Ty::Str),
+                        opt("options", Ty::StrList),
+                        req("answer", Ty::Str),
+                        opt("reply", Ty::Str),
+                        opt("askedAt", Ty::Count),
+                        req("answeredAt", Ty::Count),
+                    ],
+                    "decision",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/step-table.jsonl",
         id_prefix: "step-table.",
         fields: &[

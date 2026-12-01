@@ -3626,7 +3626,8 @@ Rules:
   the core refuses it with `decision-record-forged`. The next action is to remove the file, commit the removal and call
   `done` again.
 
-The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs).
+The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
+`conformance/vectors/run-state/decision-record.jsonl` pin the entries, including the exclusion of eval answers.
 
 #### Clean tree at `start`
 
