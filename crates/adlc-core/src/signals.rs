@@ -1587,9 +1587,13 @@ fn missing(
             signer: &crate::signing::for_run(repo, st, mode)?.signer,
         })
         .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+        // Premortem only advises, so its absence never asks a person or stops a run.
+        if not_run.step == "premortem" {
+            continue;
+        }
         // Let planning finish before asking about unavailable execution checks.
         // Missing risk reviews still ask upfront, before their plan can be approved.
-        if planning && !["premortem", "second-opinion"].contains(&not_run.step.as_str()) {
+        if planning && not_run.step != "second-opinion" {
             continue;
         }
         let id = format!("not-run-{}", not_run.step);

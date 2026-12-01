@@ -1982,7 +1982,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     ) {
         return;
     }
-    let run = Run::open_with_setup(
+    let mut run = Run::open_with_setup(
         false,
         Some("git diff --no-index --exit-code tests/expected.rs src/app.rs"),
         |repo| {
@@ -2011,8 +2011,14 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     let planned: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(planned["tests"]["required"], false);
     let mut late = run.call(&["done"]);
-    // The late behavior change also schedules premortem before test-first.
+    // The late behavior change also schedules premortem before test-first. The run
+    // started without one, so script its call ahead of the two reviewers.
     assert_eq!(late["step"], "premortem", "{late}");
+    run.models = Stub::start(vec![
+        Response::json(200, support::premortem_completion()),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
     late = run.call(&["done"]);
     assert_eq!(late["step"], "test-first", "{late}");
     let signals: Value = serde_json::from_slice(

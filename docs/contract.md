@@ -581,7 +581,7 @@ The starting list of signals:
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
-the owner.
+the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
 
 #### When signals are computed
 

@@ -406,6 +406,8 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
     support::planning::commit(&repo, &folder);
     let packet = ask(&mut serve, "done", json!({}));
+    assert_eq!(packet["step"], "premortem", "{packet}");
+    let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "test-first", "{packet}");
 }
 
@@ -915,6 +917,8 @@ fn agent_commits_planning_files_before_test_first() {
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "plan-approval");
+    assert_eq!(packet["step"], "premortem", "{packet}");
+    packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "test-first", "{packet}");
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     assert!(
