@@ -114,6 +114,16 @@ pub(crate) struct Relation {
     pub query: String,
     #[serde(default)]
     pub same: BTreeMap<String, String>,
+    /// Exceptions for a context node. Each is checked from that node, one level deep.
+    #[serde(default)]
+    pub unless: Vec<Relation>,
+}
+
+impl Relation {
+    /// This relation followed by its nested exceptions.
+    pub fn with_nested(&self) -> impl Iterator<Item = &Relation> {
+        std::iter::once(self).chain(&self.unless)
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -276,6 +286,7 @@ pub(crate) fn load(
                 .requires
                 .iter()
                 .chain(&data.unless)
+                .flat_map(Relation::with_nested)
                 .any(|r| matches!(r.relation, RelationKind::Before));
             for (field, allowed) in [
                 ("multiline", data.pattern.is_some()),
@@ -350,10 +361,20 @@ pub(crate) fn load(
                 .requires
                 .iter()
                 .chain(&rule.unless)
+                .flat_map(Relation::with_nested)
                 .any(|r| matches!(r.relation, RelationKind::Before))
                 && rule.scope.is_empty()
             {
                 return Err(rule.error("before needs scope node kinds."));
+            }
+            if rule
+                .requires
+                .iter()
+                .chain(&rule.unless)
+                .flat_map(|r| &r.unless)
+                .any(|r| !r.unless.is_empty())
+            {
+                return Err(rule.error("nest a relation's unless one level only."));
             }
             if rule.query.is_none() && (!rule.requires.is_empty() || !rule.unless.is_empty()) {
                 return Err(rule.error("relations need a query matcher."));
@@ -369,7 +390,13 @@ pub(crate) fn load(
                 for source in rule
                     .query
                     .iter()
-                    .chain(rule.requires.iter().chain(&rule.unless).map(|r| &r.query))
+                    .chain(
+                        rule.requires
+                            .iter()
+                            .chain(&rule.unless)
+                            .flat_map(Relation::with_nested)
+                            .map(|r| &r.query),
+                    )
                 {
                     if !text_predicates_only(source) {
                         return Err(rule.error("only the ten text predicates are allowed."));
