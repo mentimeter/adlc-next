@@ -30,4 +30,6 @@ Facts about the Linux flag:
 - Add cases to an existing test binary when you can. A new file in `tests/` adds a new binary.
 - Do not remove Serve coverage to save disk.
 - [`Serve`](../../../adlc-conformance/src/core.rs) kills and waits for its child process when dropped.
-- Scratch repositories stay under `target/tmp`, so you can inspect them after a run.
+- Make every test folder with [`Scratch`](../../../adlc-conformance/src/fixture.rs). It removes the folder when the test
+  ends. Set `ADLC_KEEP_SCRATCH=1` to keep the folders; each test then prints the path it kept.
+- Link the binary under test with `fixture::link_or_copy` instead of copying it, unless the test writes into the copy.
