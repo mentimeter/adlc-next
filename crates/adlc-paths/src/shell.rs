@@ -8682,6 +8682,9 @@ fn listed_program(name: &str) -> bool {
             | "chmod"
             | "chown"
             | "chgrp"
+            | "setfacl"
+            | "rsync"
+            | "dd"
             | "cp"
             | "mv"
             | "install"
@@ -8795,6 +8798,9 @@ fn program_targets(
         "rm" | "rmdir" => operands(args, &[]),
         "truncate" => operands(args, &["-s", "--size", "-r", "--reference"]),
         "chmod" | "chown" | "chgrp" => change_mode(args),
+        "setfacl" => setfacl(args),
+        "rsync" => rsync(args),
+        "dd" => dd(args),
         "cp" | "mv" => with_target_directory(args, &["-S", "--suffix"]),
         "install" => with_target_directory(
             args,
@@ -9111,6 +9117,337 @@ fn change_mode(args: &[Word]) -> Result<Vec<String>, String> {
             mode_seen = true;
         } else {
             found.push(word.literal()?.to_string());
+        }
+    }
+    Ok(found)
+}
+
+/// `setfacl`: every operand is a file whose access list changes. An option
+/// that is not known, such as `--restore`, which names its files in a file,
+/// gives an error.
+fn setfacl(args: &[Word]) -> Result<Vec<String>, String> {
+    const LONG_FLAGS: &[&str] = &[
+        "--remove-all",
+        "--remove-default",
+        "--no-mask",
+        "--mask",
+        "--default",
+        "--recursive",
+        "--logical",
+        "--physical",
+        "--test",
+    ];
+    const LONG_VALUED: &[&str] = &[
+        "--modify",
+        "--modify-file",
+        "--remove",
+        "--remove-file",
+        "--set",
+        "--set-file",
+    ];
+    let mut found = Vec::new();
+    let mut words = args.iter();
+    let mut options_end = false;
+    while let Some(word) = words.next() {
+        let text = word.literal()?;
+        if options_end || text == "-" || !text.starts_with('-') {
+            found.push(text.to_string());
+        } else if text == "--" {
+            options_end = true;
+        } else if let Some(long) = text.strip_prefix("--") {
+            let option = format!("--{}", long.split('=').next().unwrap_or_default());
+            if LONG_VALUED.contains(&option.as_str()) {
+                if !text.contains('=') && words.next().is_none() {
+                    return Err(format!("setfacl {option} without a value"));
+                }
+            } else if text.contains('=') || !LONG_FLAGS.contains(&text) {
+                return Err(format!("setfacl {option}"));
+            }
+        } else {
+            let flags = &text[1..];
+            for (at, flag) in flags.char_indices() {
+                if "mxMX".contains(flag) {
+                    if at + 1 == flags.len() && words.next().is_none() {
+                        return Err(format!("setfacl -{flag} without a value"));
+                    }
+                    break;
+                }
+                if !"bkndRLPvh".contains(flag) {
+                    return Err(format!("setfacl -{flag}"));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether an `rsync` operand names a remote place: `host:path`, `host::module`
+/// or an `rsync://` URL.
+fn rsync_remote(text: &str) -> bool {
+    text.starts_with("rsync://")
+        || text
+            .find(':')
+            .is_some_and(|colon| !text[..colon].contains('/'))
+}
+
+/// `rsync`: the destination, the last operand, is written. A `--delete*` flag
+/// removes entries below it. `--remove-source-files` removes the sources too.
+/// The backup, partial, temporary, log and batch places are written.
+/// Remote places, options that run a program and unknown options give an
+/// error.
+fn rsync(args: &[Word]) -> Result<Vec<String>, String> {
+    const SHORT_FLAGS: &str = "vqcarRbulLkKHpEAXogDtUNOJSnWxCyzhPiFm0s8dI46";
+    const LONG_FLAGS: &[&str] = &[
+        "verbose",
+        "quiet",
+        "checksum",
+        "archive",
+        "recursive",
+        "relative",
+        "backup",
+        "update",
+        "links",
+        "copy-links",
+        "copy-unsafe-links",
+        "safe-links",
+        "munge-links",
+        "copy-dirlinks",
+        "keep-dirlinks",
+        "hard-links",
+        "perms",
+        "executability",
+        "acls",
+        "xattrs",
+        "owner",
+        "group",
+        "devices",
+        "specials",
+        "times",
+        "atimes",
+        "crtimes",
+        "omit-dir-times",
+        "omit-link-times",
+        "super",
+        "fake-super",
+        "sparse",
+        "preallocate",
+        "dry-run",
+        "whole-file",
+        "one-file-system",
+        "existing",
+        "ignore-non-existing",
+        "ignore-existing",
+        "remove-source-files",
+        "delete",
+        "del",
+        "delete-before",
+        "delete-during",
+        "delete-delay",
+        "delete-after",
+        "delete-excluded",
+        "ignore-missing-args",
+        "delete-missing-args",
+        "ignore-errors",
+        "force",
+        "partial",
+        "delay-updates",
+        "prune-empty-dirs",
+        "numeric-ids",
+        "ignore-times",
+        "size-only",
+        "compress",
+        "cvs-exclude",
+        "from0",
+        "secluded-args",
+        "protect-args",
+        "trust-sender",
+        "human-readable",
+        "progress",
+        "itemize-changes",
+        "stats",
+        "8-bit-output",
+        "list-only",
+        "no-motd",
+        "inplace",
+        "append",
+        "append-verify",
+        "dirs",
+        "mkpath",
+        "implied-dirs",
+        "fuzzy",
+        "old-dirs",
+        "old-d",
+        "open-noatime",
+        "msgs2stderr",
+        "ipv4",
+        "ipv6",
+        "blocking-io",
+        "write-devices",
+        "fsync",
+        "copy-devices",
+        "old-args",
+        "motd",
+    ];
+    const LONG_VALUED: &[&str] = &[
+        "exclude",
+        "include",
+        "filter",
+        "exclude-from",
+        "include-from",
+        "files-from",
+        "chmod",
+        "chown",
+        "usermap",
+        "groupmap",
+        "max-delete",
+        "max-size",
+        "min-size",
+        "block-size",
+        "timeout",
+        "contimeout",
+        "modify-window",
+        "suffix",
+        "iconv",
+        "checksum-choice",
+        "cc",
+        "compress-choice",
+        "zc",
+        "compress-level",
+        "zl",
+        "skip-compress",
+        "bwlimit",
+        "stop-after",
+        "stop-at",
+        "time-limit",
+        "info",
+        "debug",
+        "out-format",
+        "log-file-format",
+        "protocol",
+        "checksum-seed",
+        "compare-dest",
+        "copy-dest",
+        "link-dest",
+        "password-file",
+        "port",
+        "address",
+        "sockopts",
+        "outbuf",
+        "max-alloc",
+        "stderr",
+    ];
+    // Relative places below the destination, and places from the working folder.
+    const DEST_PLACES: &[&str] = &["backup-dir", "partial-dir", "temp-dir"];
+    const PLACES: &[&str] = &["log-file", "write-batch", "only-write-batch"];
+    let mut operands = Vec::new();
+    let mut dest_places = Vec::new();
+    let mut places = Vec::new();
+    let mut remove_sources = false;
+    let mut words = args.iter();
+    let mut options_end = false;
+    while let Some(word) = words.next() {
+        let text = word.literal()?;
+        if options_end || text == "-" || !text.starts_with('-') {
+            operands.push(text.to_string());
+            continue;
+        }
+        if text == "--" {
+            options_end = true;
+            continue;
+        }
+        if let Some(long) = text.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            let valued = LONG_VALUED.contains(&name)
+                || DEST_PLACES.contains(&name)
+                || PLACES.contains(&name);
+            if valued {
+                let value = match inline {
+                    Some(value) => value.to_string(),
+                    None => words
+                        .next()
+                        .ok_or_else(|| format!("rsync --{name} without a value"))?
+                        .literal()?
+                        .to_string(),
+                };
+                if DEST_PLACES.contains(&name) {
+                    dest_places.push(value);
+                } else if PLACES.contains(&name) {
+                    places.push(value);
+                }
+                continue;
+            }
+            let flag = name.strip_prefix("no-").unwrap_or(name);
+            if inline.is_some() || !LONG_FLAGS.contains(&flag) {
+                return Err(format!("rsync --{name}"));
+            }
+            remove_sources |= name == "remove-source-files";
+            continue;
+        }
+        let flags = &text[1..];
+        for (at, flag) in flags.char_indices() {
+            if "BfT@".contains(flag) {
+                let rest = &flags[at + 1..];
+                let value = if rest.is_empty() {
+                    words
+                        .next()
+                        .ok_or_else(|| format!("rsync -{flag} without a value"))?
+                        .literal()?
+                        .to_string()
+                } else {
+                    rest.to_string()
+                };
+                if flag == 'T' {
+                    dest_places.push(value);
+                }
+                break;
+            }
+            if !SHORT_FLAGS.contains(flag) {
+                return Err(format!("rsync -{flag}"));
+            }
+        }
+    }
+    if operands.iter().any(|operand| rsync_remote(operand)) {
+        return Err("rsync with a remote place".into());
+    }
+    let mut found = places;
+    // One operand only lists it.
+    if let Some((dest, sources)) = operands.split_last().filter(|_| operands.len() > 1) {
+        found.push(dest.clone());
+        let base = dest.trim_end_matches('/');
+        for place in dest_places {
+            if place.starts_with('/') {
+                found.push(place);
+            } else if base.is_empty() {
+                found.push(format!("/{place}"));
+            } else {
+                found.push(format!("{base}/{place}"));
+            }
+        }
+        if remove_sources {
+            found.extend(sources.iter().cloned());
+        }
+    }
+    Ok(found)
+}
+
+/// `dd`: the `of=` operand is written. An operand or option that is not known
+/// gives an error.
+fn dd(args: &[Word]) -> Result<Vec<String>, String> {
+    const KEYS: &[&str] = &[
+        "if", "bs", "ibs", "obs", "cbs", "count", "skip", "seek", "iseek", "oseek", "conv",
+        "iflag", "oflag", "status",
+    ];
+    let mut found = Vec::new();
+    for word in args {
+        let text = word.literal()?;
+        match text.split_once('=') {
+            Some(("of", path)) => found.push(path.to_string()),
+            Some((key, _)) if KEYS.contains(&key) => {}
+            _ if matches!(text, "--help" | "--version") => {}
+            _ => return Err(format!("dd {text}")),
         }
     }
     Ok(found)
