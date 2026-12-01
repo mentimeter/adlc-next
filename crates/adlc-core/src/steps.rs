@@ -21,6 +21,7 @@ pub struct Dispatch {
 }
 
 /// The brief's template, a context line before it, and the owner's title rule.
+#[derive(Clone, Copy)]
 pub(crate) struct BriefText<'a> {
     pub template: &'a str,
     pub context: &'a str,

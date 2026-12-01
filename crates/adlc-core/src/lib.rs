@@ -30,6 +30,7 @@ pub mod human_output;
 pub mod ids;
 mod ignore_baseline;
 pub mod init;
+mod links;
 pub mod lookup;
 mod machine_lock;
 mod models;

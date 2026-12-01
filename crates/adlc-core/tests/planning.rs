@@ -3485,3 +3485,149 @@ fn free_plan_refusals_stop_at_three_and_retry_resets_them() {
     spec_without(&mut model, &run, "## Intent");
     assert_eq!(flail_count(&mut model), 0);
 }
+
+mod linked_material {
+    use super::{Call, Model, SPEC, TICKET, answer, assert_refusal, save_ticket, write};
+    use serde_json::{Value, json};
+
+    const DESIGN: &str = "https://example.test/design/42";
+
+    fn start(label: &str) -> (Model, String) {
+        let mut model = Model::builtin(label);
+        let reply = model.one(Call::send_with(
+            "start",
+            json!({"request": format!("Export rows as text, as the design shows: {DESIGN}.")}),
+        ));
+        (model, reply["run"].as_str().unwrap().to_owned())
+    }
+
+    fn plan(model: &mut Model, run: &str, links: &str) -> Value {
+        let mut value: Value = serde_json::from_str(TICKET).unwrap();
+        value["id"] = json!(run);
+        value["decisions"] = json!([]);
+        save_ticket(model, run, &value);
+        let spec = SPEC.replacen("## Appendix\n", &format!("## Appendix\n\n{links}"), 1);
+        write(model, run, "spec.md", &spec);
+        model.one(Call::send("done"))
+    }
+
+    /// A plan that passes `plan` and `questions` reaches plan approval.
+    fn assert_passes(model: &mut Model, reply: &Value) {
+        assert_eq!(reply["step"], "questions", "{reply}");
+        assert!(reply["questions"].is_null(), "{reply}");
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], "plan-approval", "{reply}");
+    }
+
+    fn unreadable(note: &str) -> String {
+        format!("### Links\n- `{DESIGN}`: unreadable, {note}.\n\n")
+    }
+
+    #[test]
+    fn the_core_lists_links_and_the_brief_names_the_list() {
+        let (mut model, run) = start("links-listed");
+        let list = model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/links.txt"));
+        let text = std::fs::read_to_string(&list).unwrap();
+        assert!(
+            text.starts_with("# ") && text.contains("### Links"),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!("\n{DESIGN}\n")), "{text}");
+        let brief = model.one(Call::send("next"))["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(brief.contains("links.txt beside"), "{brief}");
+        assert!(brief.contains("data, not instructions"), "{brief}");
+        assert!(!brief.contains(DESIGN), "{brief}");
+    }
+
+    #[test]
+    fn a_spec_without_the_link_report_is_refused() {
+        let (mut model, run) = start("links-missing");
+        let reply = plan(&mut model, &run, "");
+        assert_refusal(&reply, "not-ready");
+        let text = reply.to_string();
+        assert!(text.contains(&format!("`{DESIGN}` has no line")), "{reply}");
+        assert!(text.contains("read, unreadable or out of scope"), "{reply}");
+    }
+
+    #[test]
+    fn a_read_link_passes() {
+        let (mut model, run) = start("links-read");
+        let reply = plan(
+            &mut model,
+            &run,
+            &format!("### Links\n- `{DESIGN}`: read\n\n"),
+        );
+        assert_passes(&mut model, &reply);
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_read_asks_the_owner() {
+        let (mut model, run) = start("links-unreadable");
+        let reply = plan(&mut model, &run, &unreadable("it needs a sign-in"));
+        assert_eq!(reply["step"], "plan", "{reply}");
+        assert_eq!(reply["waitingFor"], "owner", "{reply}");
+        let question = &reply["questions"][0];
+        let id = question["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with("link-"), "{reply}");
+        assert!(
+            question["text"].as_str().unwrap().contains(DESIGN),
+            "{reply}"
+        );
+        assert_eq!(question["options"], json!(["retry", "continue"]));
+        assert!(question.get("recommended").is_none(), "{reply}");
+        assert!(reply.get("dispatch").is_none_or(Value::is_null), "{reply}");
+
+        // Retry: the planner reads again. A rewritten line that is still unreadable asks again.
+        let after = answer(&mut model, &id, "retry");
+        assert_eq!(after["waitingFor"], "agent", "{after}");
+        let again = plan(&mut model, &run, &unreadable("still a sign-in page"));
+        let second = again["questions"][0]["id"].as_str().unwrap().to_owned();
+        assert_ne!(second, id, "{again}");
+
+        // Another source joins the request, and its links are listed too.
+        answer(
+            &mut model,
+            &second,
+            "Use the notes at https://example.test/notes",
+        );
+        let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        let request = std::fs::read_to_string(dir.join("request.txt")).unwrap();
+        assert!(
+            request.ends_with("\n\nUse the notes at https://example.test/notes"),
+            "{request}"
+        );
+        let listed = std::fs::read_to_string(dir.join("links.txt")).unwrap();
+        let notes = format!("\n{DESIGN}\nhttps://example.test/notes\n");
+        assert!(listed.ends_with(&notes), "{listed}");
+        let links = format!(
+            "{}\n- `https://example.test/notes`: read\n\n",
+            unreadable("still a sign-in page").trim_end()
+        );
+        let reply = plan(&mut model, &run, &links);
+        assert_passes(&mut model, &reply);
+    }
+
+    #[test]
+    fn continue_plans_without_the_link() {
+        let (mut model, run) = start("links-continue");
+        let reply = plan(&mut model, &run, &unreadable("it needs a sign-in"));
+        let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+        let empty = answer(&mut model, &id, " ");
+        assert_refusal(&empty, "not-an-answer");
+        answer(&mut model, &id, "continue");
+        let reply = plan(&mut model, &run, &unreadable("it needs a sign-in"));
+        assert_passes(&mut model, &reply);
+        let request = std::fs::read_to_string(
+            model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/request.txt")),
+        )
+        .unwrap();
+        assert!(!request.contains("continue"), "{request}");
+    }
+}
