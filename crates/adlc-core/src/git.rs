@@ -34,8 +34,19 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
         return Err(no_repo(cwd, "it is inside the git folder"));
     }
     let top = plain_path(top.to_path_buf());
-    let common = trusted(&top, cwd, &["rev-parse", "--git-common-dir"])?;
-    let common = common.strip_suffix('\n').unwrap_or(&common);
+    let out = trusted(
+        &top,
+        cwd,
+        &["rev-parse", "--show-toplevel", "--git-common-dir"],
+    )?;
+    let mut lines = out.lines();
+    let (Some(shown), Some(common)) = (lines.next(), lines.next()) else {
+        return Err(no_repo(cwd, "git printed an unexpected answer"));
+    };
+    // `GIT_WORK_TREE` pins the top, so git must report the same folder.
+    if Path::new(shown).canonicalize().ok() != top.canonicalize().ok() {
+        return Err(no_repo(cwd, "git reported a different top folder"));
+    }
     // The shared git folder may be relative to where git ran.
     // Capture a stable path before a step can move the caller's directory.
     let common_dir = plain_path(
