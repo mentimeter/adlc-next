@@ -3008,11 +3008,11 @@ The fields follow these rules:
 - `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session.
 - `folder` is the worktree whose branch matches the run.
 - `open` is null without that folder or without a holder session.
-- `cost` comes from a running OpenCode server. Without one, it is null. `gone` and `busy` are always null: the
-  dashboard does not read them.
+- `cost`, `gone` and `busy` come from a running OpenCode server. Without one, they are null. Each one is about the
+  session that `--open` opens.
 
-**OpenCode session cost and name.** Every failure leaves `cost` null and the name unknown. The dashboard then works
-as without a server.
+**OpenCode session cost, name and activity.** Every failure leaves `cost`, `gone` and `busy` null and the name
+unknown. The dashboard then works as without a server.
 
 - The dashboard reads only `$XDG_STATE_HOME/opencode/service.json`, or `$HOME/.local/state/opencode/service.json`
   when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME` gives no file.
@@ -3027,6 +3027,12 @@ as without a server.
 - `cost` is `data.cost` of a 200 reply when that is a finite number of zero or more. Any other reply sets nothing.
 - The session name is `data.title` of the same reply when it is text. Control characters become spaces, and the
   ends are trimmed. An empty name counts as unknown. Only the live view shows the name. JSON does not include it.
+- `gone` is false after a 200 reply whose `data` is an object. It is true after a 404 reply whose JSON body has
+  `_tag` `SessionNotFoundError` or `name` `NotFoundError`. Any other reply leaves it null.
+- After the session requests, it sends one `GET /session/status`, only when it asked about a session. A 200 reply
+  must be a JSON object keyed by session id. Any other reply leaves every `busy` null.
+- `busy` is true when the session's entry has `type` `busy` or `retry`. It is false when the `type` is `idle`. A
+  missing entry or any other `type` leaves it null.
 - It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
   a 1.5 s limit. A reply over 1 MiB counts as no reply.
 
