@@ -1173,6 +1173,82 @@ fn minimal_refuses_uncommitted_changes_without_a_closing_statement() {
     assert_eq!(r.call(&["next"])["step"], "minimal");
     assert_eq!(r.call(&["status"])["finished"], false);
 }
+/// Model a process killed mid-mutant: `README.md` holds `current`, and the run's journal records
+/// the committed `original` and `mutant`, as the mutator writes them.
+fn kill_mid_mutant(r: &Run, id: &str, original: &[u8], mutant: &[u8], current: &[u8]) -> PathBuf {
+    let hex = |bytes: &[u8]| adlc_evidence::lower_hex(&Sha256::digest(bytes));
+    let state = r.repo.join(format!(".git/adlc-next/runs/{id}/mutation"));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), original).unwrap();
+    std::fs::write(
+        state.join("restore.json"),
+        json!({"file":"README.md","originalSha256":hex(original),"mutantSha256":hex(mutant)})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(r.repo.join("README.md"), current).unwrap();
+    state
+}
+
+#[test]
+fn done_restores_a_leftover_mutant_before_the_clean_tree_check() {
+    if signing_fixture::isolated("done_restores_a_leftover_mutant_before_the_clean_tree_check") {
+        return;
+    }
+    let r = Run::new("signals-mutant-leftover-restored");
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    let id = started["run"].as_str().unwrap();
+    let original = b"New docs\n";
+    std::fs::write(r.repo.join("README.md"), original).unwrap();
+    r.commit_all();
+    let state = kill_mid_mutant(&r, id, original, b"Mutant docs\n", b"Mutant docs\n");
+    let packet = r.call(&["next"]);
+    assert_eq!(packet["mutantLeftover"]["file"], "README.md", "{packet}");
+    assert_eq!(packet["mutantLeftover"]["state"], "mutant", "{packet}");
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
+    assert_eq!(std::fs::read(r.repo.join("README.md")).unwrap(), original);
+    assert!(!state.join("restore.json").exists());
+    assert!(!state.join("restore.bin").exists());
+    assert_eq!(r.chain(id).len(), 1);
+}
+
+#[test]
+fn done_refuses_a_leftover_mutant_after_a_later_edit_and_keeps_the_file() {
+    if signing_fixture::isolated(
+        "done_refuses_a_leftover_mutant_after_a_later_edit_and_keeps_the_file",
+    ) {
+        return;
+    }
+    let r = Run::new("signals-mutant-leftover-changed");
+    let started = r.call(&["start", "Edit README.md"]);
+    let id = started["run"].as_str().unwrap();
+    let original = b"New docs\n";
+    std::fs::write(r.repo.join("README.md"), original).unwrap();
+    r.commit_all();
+    let edited = b"Mutant docs\nA later edit by the owner.\n";
+    let state = kill_mid_mutant(&r, id, original, b"Mutant docs\n", edited);
+    let done = r.call(&["done"]);
+    assert_eq!(done["refusal"]["code"], "mutant-leftover", "{done}");
+    assert_eq!(done["refusal"]["audience"], "owner", "{done}");
+    let next = done["refusal"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("Save your later edits to `README.md`") && next.contains("call done again"),
+        "{done}"
+    );
+    assert_eq!(std::fs::read(r.repo.join("README.md")).unwrap(), edited);
+    assert!(state.join("restore.json").exists());
+    assert!(state.join("restore.bin").exists());
+    assert!(r.chain(id).is_empty());
+    let packet = r.call(&["next"]);
+    assert_eq!(packet["mutantLeftover"]["state"], "changed", "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(!instruction.contains("Commit or remove"), "{packet}");
+    assert_eq!(std::fs::read(r.repo.join("README.md")).unwrap(), edited);
+}
+
 #[test]
 fn why_trust_root_change_names_reason_and_steps() {
     if signing_fixture::isolated("why_trust_root_change_names_reason_and_steps") {
