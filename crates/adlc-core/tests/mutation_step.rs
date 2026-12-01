@@ -487,3 +487,50 @@ fn done_in_the_mutation_step_keeps_a_later_edit_byte_identical() {
     assert!(!instruction.contains("Commit or remove"), "{packet}");
     assert_eq!(std::fs::read(s.top.join("src/lib.rs")).unwrap(), edited);
 }
+
+#[test]
+fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
+    let mut s = building("mutation-no-mutants");
+    let file = s.top.join("src/lib.rs");
+    // The new lines change behavior but hold no operator, literal, condition or statement.
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "pub fn shipping_fee(weight_kg: u32, express: bool) -> u32 {\n",
+        "pub fn shipping_fee(weight_kg: u32, express: bool) -> u32 {\n    weight_kg\n        .checked_ilog2()\n        .map_or(u32::MIN, |_| paid_fee(weight_kg, express))\n}\n\nfn paid_fee(weight_kg: u32, express: bool) -> u32 {\n",
+    );
+    std::fs::write(file, source).unwrap();
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let reply = s.done();
+    assert_eq!(reply["step"], "mutation", "{reply}");
+    let reply = s.done();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["step"], "mutation", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let question = &reply["questions"][0];
+    assert_eq!(question["id"], "not-run-mutation", "{reply}");
+    assert_eq!(question["options"], json!(["continue", "stop"]));
+    let text = question["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("No mutants on changed lines:")
+            && text.contains("src/lib.rs:13, src/lib.rs:14, src/lib.rs:15."),
+        "{text}"
+    );
+    let summary: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/summary.json")).unwrap())
+            .unwrap();
+    assert!(
+        summary["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Mutation not run: no mutants on changed lines."),
+        "{summary}"
+    );
+    let reply = s.ask(
+        "answer",
+        json!({"question":"not-run-mutation","text":"continue"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let done = s.done();
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(done["step"].is_null(), "{done}");
+}

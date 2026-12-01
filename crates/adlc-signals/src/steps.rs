@@ -9,6 +9,7 @@ pub const ORDER: &[&str] = &[
     "base-proof",
     "build",
     "static-checks",
+    "advisory-check",
     "mutation",
     "review",
     "second-opinion",
@@ -48,7 +49,7 @@ pub fn phase(step: &str) -> Option<u8> {
         "plan-approval" => Some(2),
         "premortem" | "test-first" | "base-proof" => Some(3),
         "minimal" | "build" => Some(4),
-        "static-checks" | "mutation" | "review" | "second-opinion" => Some(5),
+        "static-checks" | "advisory-check" | "mutation" | "review" | "second-opinion" => Some(5),
         "pull-request" => Some(7),
         _ => None,
     }
@@ -87,7 +88,7 @@ pub fn may_recur(step: &str) -> bool {
 fn post_build(step: &str) -> bool {
     matches!(
         step,
-        "static-checks" | "mutation" | "review" | "second-opinion"
+        "static-checks" | "advisory-check" | "mutation" | "review" | "second-opinion"
     )
 }
 
@@ -146,8 +147,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
         SignalId::ExistingTestChange => &["plan-approval", "review"],
         SignalId::OutsideDependency => &[],
-        // `advisory-check` joins once it is built (#183).
-        SignalId::DependencyChange => &["build"],
+        SignalId::DependencyChange => &["build", "advisory-check"],
         // Adds the `spec-diff` reviewer; `split-offer` and `premortem` join once they are built.
         SignalId::WideChange => &["review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
