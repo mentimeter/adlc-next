@@ -139,6 +139,8 @@ The loader refuses other combinations.
 - `minEntropy`, in Shannon bits per character.
 - `letterAndDigit`.
 - `notMatch`, a byte shape to exclude.
+- `unlessSame`, with `capture`, `where` and `match`. A match is dropped when the value equals the `capture` group
+  and the `where` group matches the `match` regex.
 
 Length and entropy count characters. Invalid UTF-8 in a captured value uses replacement characters. Every pattern
 must declare the group. A match without that optional group is dropped.
@@ -224,8 +226,11 @@ Report details:
 `listing()` uses the `listed` [common rules](rules/common.json):
 
 - Blanket disable directives are errors. Named exceptions are advice. Both are listed.
-- A named Rust `allow` attribute with a `reason =` argument produces no advice and no listing entry.
-- A blanket Rust allowance stays an error, even with a reason.
+- A named Rust `allow` or `expect` attribute with a `reason =` argument produces no advice and no listing entry. This
+  holds inside `cfg_attr` too. The reason is visible in the diff, so reviewers read it there.
+- A bare `# noqa` and a Biome `lint` suppression without a rule name are blanket directives.
+- A blanket Rust allowance stays an error, even with a reason. `warnings` or `clippy::all` anywhere in the list of an
+  inner `allow` makes it blanket.
 
 ## Tests
 
@@ -279,8 +284,13 @@ The [common rules](rules/common.json) read text. They do not parse workflows or 
 - Package runners are checked only in workflows, actions and shell scripts.
 - Credential literals in JSON need the token-format check. The named-value heuristic excludes JSON, because JSON
   cannot carry a local reasoned ignore.
-- A file-name finding counts only when line 1 changes or the file is new. Edits to other lines of an existing
-  secret-named file produce no file-name finding.
+- A file-name finding sits on line 1. It counts when any line of the file changed.
+- A password in a URL of any scheme is an error, such as `postgres://app:value@db`. One local default is allowed: the
+  host is `localhost`, `127.0.0.1` or `[::1]`, and the password equals the user name.
+- A private-credential shape stays an error on a public-prefixed line, such as `NEXT_PUBLIC_`. A browser key can be
+  public by design, but the rule cannot tell. Use a reasoned ignore or a path ignore when the key is meant to ship.
+- Event text inside a workflow expression is an error, also inside `format()` or `toJSON()`. Passing a whole event
+  object to a function, such as `toJSON(github.event.pull_request)`, is also an error.
 - Blanket disable comments in a generated file are skipped only when a generated-file marker is in the first five
   lines.
 - Markdown and MDX are not checked for disable comments. So `<!-- eslint-disable -->` in Markdown is not reported.

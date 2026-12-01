@@ -93,6 +93,18 @@ pub(crate) struct Value {
     #[serde(default)]
     pub letter_and_digit: bool,
     pub not_match: Option<String>,
+    pub unless_same: Option<UnlessSame>,
+}
+
+/// Drops a match whose value equals another group while a third group matches a regex.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnlessSame {
+    pub capture: String,
+    #[serde(rename = "where")]
+    pub place: String,
+    #[serde(rename = "match")]
+    pub pattern: String,
 }
 
 #[derive(Deserialize)]

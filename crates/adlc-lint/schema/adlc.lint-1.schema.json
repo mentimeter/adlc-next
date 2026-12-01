@@ -38,7 +38,16 @@
         "minLength": {"type": "integer"},
         "minEntropy": {"type": "number"},
         "letterAndDigit": {"type": "boolean"},
-        "notMatch": {"type": "string"}
+        "notMatch": {"type": "string"},
+        "unlessSame": {
+          "type": "object", "additionalProperties": false,
+          "required": ["capture", "where", "match"],
+          "properties": {
+            "capture": {"type": "string", "minLength": 1},
+            "where": {"type": "string", "minLength": 1},
+            "match": {"type": "string"}
+          }
+        }
       }
     },
     "rule": {

@@ -1,6 +1,7 @@
 use super::support::*;
-use adlc_lint::Limits;
+use adlc_lint::{Limits, Linter};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[test]
 fn line_patterns_arrays_and_multiline_groups() {
@@ -153,14 +154,51 @@ fn each_value_condition() {
 }
 
 #[test]
-fn file_name_and_changed_line_one() {
+fn unless_same_drops_only_equal_values_in_matching_places() {
+    let r = rule(json!({
+        "pattern":"(?P<user>\\w*):(?P<value>\\w+)@(?P<host>\\w*)",
+        "value":{"capture":"value","unlessSame":{"capture":"user","where":"host","match":"^local$"}}
+    }));
+    for (text, found) in [
+        ("a:a@local", 0),
+        ("a:b@local", 1),
+        ("a:a@remote", 1),
+        (":a@local", 1),
+    ] {
+        assert_eq!(
+            run(vec![r.clone()], text, false).findings.len(),
+            found,
+            "{text}"
+        );
+    }
+    for missing in ["capture", "where"] {
+        let mut same = json!({"capture":"user","where":"host","match":"x"});
+        same[missing] = json!("absent");
+        let r = rule(json!({
+            "pattern":"(?P<user>\\w*):(?P<value>\\w+)@(?P<host>\\w*)",
+            "value":{"capture":"value","unlessSame":same}
+        }));
+        assert!(
+            Linter::load(vec![doc(vec![r], false)]).is_err(),
+            "{missing}"
+        );
+    }
+}
+
+#[test]
+fn file_name_counts_on_any_changed_line() {
     let d = doc(vec![rule(json!({"fileName":true}))], false);
     let mut i = input("one\ntwo");
-    i.changed = Some([2].into());
+    i.changed = Some(BTreeSet::new());
     assert!(
         lint(vec![d.clone()], i.clone(), &Limits::default())
             .findings
             .is_empty()
+    );
+    i.changed = Some([2].into());
+    assert_eq!(
+        lines(&lint(vec![d.clone()], i.clone(), &Limits::default())),
+        vec![1]
     );
     i.changed = Some([1].into());
     assert_eq!(
