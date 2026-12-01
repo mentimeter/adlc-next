@@ -358,21 +358,25 @@ pub(crate) fn prepare(
                 .same_build
                 .iter()
                 .all(|same| same_build(top, same, deadline, &mut outputs));
-            let passed = same
-                && crate::trace::without_causes(|| {
-                    run_tests(
-                        top,
-                        command,
-                        super::time_left(deadline),
-                        Kind::Baseline,
-                        None,
-                    )
+            let ran = same
+                .then(|| {
+                    crate::trace::without_causes(|| {
+                        run_tests(
+                            top,
+                            command,
+                            super::time_left(deadline),
+                            Kind::Baseline,
+                            None,
+                        )
+                    })
+                    .ok()
                 })
-                .is_ok_and(|ran| {
-                    ran.passed()
-                        && (!require_test.contains(command.as_str())
-                            || test_report::reports_passing_test(&ran.tail))
-                });
+                .flatten();
+            let passed = ran.as_ref().is_some_and(|ran| {
+                ran.passed()
+                    && (!require_test.contains(command.as_str())
+                        || test_report::reports_passing_test(&ran.tail))
+            });
             let ms = started.elapsed().as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":passed});
@@ -383,6 +387,14 @@ pub(crate) fn prepare(
             if passed {
                 record["key"] = json!(baselines.key);
                 record["command"] = json!(command);
+                // The files the run itself reported, when its whole report can be read.
+                // Provenance only: no outcome depends on it.
+                if let Some(files) = ran
+                    .as_ref()
+                    .and_then(|ran| test_report::executed_files(&ran.tail))
+                {
+                    record["testFiles"] = json!(files);
+                }
             }
             baselines.records.insert(command.clone(), record);
         }

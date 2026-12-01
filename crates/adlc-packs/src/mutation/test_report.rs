@@ -159,6 +159,99 @@ fn vitest_failed(lines: &[&str]) -> bool {
     headers == failed && !needs_assertion
 }
 
+/// Splits a report label `[|project| ]file` into its test file.
+fn test_file(label: &str) -> Option<adlc_mutator::TestFile> {
+    let (project, file) = match label.strip_prefix('|') {
+        Some(rest) => {
+            let (project, file) = rest.split_once("| ")?;
+            (Some(project.to_owned()), file)
+        }
+        None => (None, label),
+    };
+    (!file.is_empty()
+        && file == file.trim()
+        && project
+            .as_deref()
+            .is_none_or(|p| !p.is_empty() && p == p.trim()))
+    .then(|| adlc_mutator::TestFile {
+        file: file.to_owned(),
+        project,
+    })
+}
+
+/// The one test file that a verified vitest assertion report names in every
+/// `FAIL` header. Several files, or any report that is not a verified assertion
+/// failure, give none.
+pub(crate) fn killing_file(output: &str) -> Option<adlc_mutator::TestFile> {
+    let lines = output.lines().collect::<Vec<_>>();
+    if !vitest_failed(&lines) {
+        return None;
+    }
+    let mut files = lines.iter().map(|line| strip_csi(line)).filter_map(|line| {
+        let header = line.trim().strip_prefix("FAIL  ")?;
+        let (label, _) = header.split_once(" > ")?;
+        Some(test_file(label))
+    });
+    let first = files.next()??;
+    files
+        .all(|file| file.as_ref() == Some(&first))
+        .then_some(first)
+}
+
+/// The test files with passing tests that a complete, passing vitest report
+/// lists. It needs exactly one `RUN  v` banner as the first line and one file
+/// line for each file in the `Test Files` total. So printed test output that
+/// looks like a file line, or a cut report, gives none.
+pub(crate) fn executed_files(output: &str) -> Option<Vec<adlc_mutator::TestFile>> {
+    let lines = output.lines().map(strip_csi).collect::<Vec<_>>();
+    let mut text = lines
+        .iter()
+        .map(|line| line.trim())
+        .filter(|l| !l.is_empty());
+    if !text.next()?.starts_with("RUN  v") || text.any(|line| line.starts_with("RUN  v")) {
+        return None;
+    }
+    let summary = lines
+        .iter()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("Test Files "))?;
+    if summary.contains("failed") {
+        return None;
+    }
+    let total = summary
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once('('))
+        .and_then(|(_, total)| total.parse::<usize>().ok())?;
+    let mut listed = 0;
+    let mut passed = std::collections::BTreeSet::new();
+    for line in &lines {
+        // A file line has one leading space; the tests under it are indented further.
+        let Some((mark, rest)) = line
+            .strip_prefix(' ')
+            .filter(|rest| !rest.starts_with(' '))
+            .and_then(|rest| rest.split_once(' '))
+        else {
+            continue;
+        };
+        if !matches!(mark, "✓" | "↓" | "❯" | "×") {
+            continue;
+        }
+        let (label, counts) = rest.rsplit_once(" (")?;
+        if !counts.starts_with(|c: char| c.is_ascii_digit()) || !counts.contains(" test") {
+            return None;
+        }
+        listed += 1;
+        match mark {
+            "✓" => {
+                passed.insert(test_file(label)?);
+            }
+            "↓" => {}
+            _ => return None,
+        }
+    }
+    (listed == total).then(|| passed.into_iter().collect())
+}
+
 pub(crate) fn strip_csi(line: &str) -> String {
     let mut chars = line.chars().peekable();
     let mut plain = String::with_capacity(line.len());
@@ -179,7 +272,116 @@ pub(crate) fn strip_csi(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::reports_failed_test;
+    use super::{executed_files, killing_file, reports_failed_test};
+    use adlc_mutator::TestFile;
+
+    fn file(file: &str, project: Option<&str>) -> TestFile {
+        TestFile {
+            file: file.into(),
+            project: project.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn killing_file_needs_one_file_in_a_verified_assertion_report() {
+        let valid = "RUN  v3.2.4\nFailed Tests 1\nFAIL  src/a.test.ts > doubles\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  1 failed (1)";
+        assert_eq!(killing_file(valid), Some(file("src/a.test.ts", None)));
+        assert_eq!(
+            killing_file(&valid.replace("FAIL  src", "FAIL  |unit| src")),
+            Some(file("src/a.test.ts", Some("unit")))
+        );
+        assert_eq!(
+            killing_file(&valid.replace("FAIL  ", "\x1b[41m\x1b[1m FAIL \x1b[22m\x1b[49m ")),
+            Some(file("src/a.test.ts", None))
+        );
+        let same = "RUN  v3.2.4\nFailed Tests 2\nFAIL  src/a.test.ts > first\nFAIL  src/a.test.ts > second\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  2 failed (2)";
+        assert_eq!(killing_file(same), Some(file("src/a.test.ts", None)));
+        for report in [
+            same.replace(
+                "FAIL  src/a.test.ts > second",
+                "FAIL  src/b.test.ts > second",
+            ),
+            same.replace(
+                "FAIL  src/a.test.ts > second",
+                "FAIL  |other| src/a.test.ts > second",
+            ),
+            valid.replace("AssertionError:", "Error:"),
+            valid.replace("RUN  v3.2.4\n", ""),
+            valid.replace("src/a.test.ts", "|| src/a.test.ts"),
+        ] {
+            assert_eq!(killing_file(&report), None, "{report}");
+        }
+    }
+
+    #[test]
+    fn spoofed_file_line_and_multi_file_fail_header_record_unknown() {
+        // A test that prints a file line of its own cannot add a file.
+        let report = include_str!("../../tests/fixtures/vitest-3.2.4-related-pass.txt")
+            .replace(
+                " ↓ src/c.test.ts",
+                "stdout | src/a.test.ts > doubles\n ✓ src/killer.test.ts (1 test) 0ms\n\n ↓ src/c.test.ts",
+            );
+        assert_eq!(executed_files(&report), None);
+        // Assertion failures in two files kill the mutant, but name no single file.
+        let two = "RUN  v3.2.4\nFailed Tests 2\nFAIL  src/a.test.ts > first\nAssertionError: unequal\nFAIL  src/b.test.ts > second\nAssertionError: unequal\nTest Files  2 failed (2)\nTests  2 failed (2)";
+        assert!(reports_failed_test(two));
+        assert_eq!(killing_file(two), None);
+    }
+
+    #[test]
+    fn executed_files_read_a_complete_passing_report() {
+        // Real vitest 3.2.4 `related` output from a synthetic project. Only the
+        // project root, timestamps and durations have been normalized.
+        let plain = include_str!("../../tests/fixtures/vitest-3.2.4-related-pass.txt");
+        let project = include_str!("../../tests/fixtures/vitest-3.2.4-related-project.txt");
+        // A skipped file ran no test, so it is not listed.
+        assert_eq!(
+            executed_files(plain),
+            Some(vec![
+                file("src/a.test.ts", None),
+                file("src/b.test.ts", None)
+            ])
+        );
+        assert_eq!(
+            executed_files(project),
+            Some(vec![
+                file("src/a.test.ts", Some("unit")),
+                file("src/b.test.ts", Some("unit"))
+            ])
+        );
+        let colored = plain
+            .replace(" ✓ ", " \x1b[32m✓\x1b[39m ")
+            .replace(" RUN ", "\x1b[46m RUN \x1b[49m");
+        assert_eq!(executed_files(&colored), executed_files(plain));
+        let spoofed = plain.replace(
+            " ✓ src/a.test.ts",
+            "stdout | src/a.test.ts > doubles\n ✓ src/other.test.ts (1 test) 0ms\n\n ✓ src/a.test.ts",
+        );
+        for report in [
+            // Printed test output that looks like a file line breaks the count.
+            spoofed,
+            plain.replace(" ✓ src/b.test.ts (1 test) 0ms\n", ""),
+            plain.replace(" RUN  v3.2.4 /synthetic/vitest\n", ""),
+            format!("earlier output\n{plain}"),
+            format!("{plain}\n RUN  v3.2.4 /synthetic/vitest\n"),
+            plain.replace(
+                "Test Files  2 passed | 1 skipped (3)",
+                "Test Files  2 passed",
+            ),
+            plain.replace(
+                " ✓ src/b.test.ts (1 test) 0ms",
+                " ❯ src/b.test.ts (1 test | 1 failed) 0ms",
+            ),
+            plain.replace(
+                "Test Files  2 passed | 1 skipped (3)",
+                "Test Files  1 failed | 1 passed | 1 skipped (3)",
+            ),
+            plain.replace(" ✓ src/b.test.ts (1 test)", " ✓ src/b.test.ts"),
+            "Tests  1 passed (1)\n".into(),
+        ] {
+            assert_eq!(executed_files(&report), None, "{report}");
+        }
+    }
 
     #[test]
     fn vitest_summary_parsing() {

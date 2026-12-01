@@ -1,4 +1,5 @@
 use crate::{Generated, Input, Mutant, Mutator, MutatorError};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{QueryCursor, StreamingIterator};
 impl Mutator {
@@ -84,6 +85,13 @@ impl Mutator {
             for (start, end, rule_index, replacement, line) in edits {
                 let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
                 let column = source[line_start..start].chars().count() + 1;
+                let line_end = source[start..]
+                    .find('\n')
+                    .map_or(source.len(), |at| start + at);
+                let text = &source[line_start..line_end];
+                let line_sha256 = adlc_evidence::lower_hex(&Sha256::digest(
+                    text.strip_suffix('\r').unwrap_or(text).as_bytes(),
+                ));
                 let rule = self.rules[rule_index].name.clone();
                 let base = format!("{}:{line}:{column}:{rule}", input.file);
                 let count = ids.entry(base.clone()).or_default();
@@ -99,6 +107,7 @@ impl Mutator {
                     line,
                     column,
                     rule,
+                    line_sha256,
                     original: source[start..end].into(),
                     replacement,
                     outcome: "pending".into(),
@@ -107,6 +116,7 @@ impl Mutator {
                     tests: None,
                     command: None,
                     carried: false,
+                    killing_file: None,
                     start,
                     end,
                 };
