@@ -265,6 +265,8 @@ fn privacy_later_done_reuses_gateway_decision() {
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     // Simulate a later step so done for an already-completed plan returns its packet.
     state["open"] = json!(1);
+    // An owner answer that waits for a link keeps the planner dispatch in `questions`.
+    state["answers"] = json!([{"question":"D1","text":"CSV"}]);
     std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
     model.replay(vec![Call::Restart {
         session: "s-1".into(),

@@ -3854,6 +3854,12 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
     let id = started["run"].as_str().unwrap();
     assert_eq!(started["step"], "plan", "{started}");
     support::planning::write_plan(&r.repo, id);
+    // An open planner question keeps the planner dispatch, which reads the model config.
+    std::fs::write(
+        r.repo.join(format!(".adlc/changes/{id}/questions.json")),
+        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+    )
+    .unwrap();
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, id);
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
@@ -3880,6 +3886,35 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
     let retry = r.call(&["done"]);
     assert_eq!(retry["ok"], true, "{retry}");
     assert_eq!(retry["step"], "questions", "{retry}");
+}
+
+#[test]
+fn questions_without_a_question_only_asks_for_done() {
+    if signing_fixture::isolated("questions_without_a_question_only_asks_for_done") {
+        return;
+    }
+    let r = Run::with_judge(
+        "signals-no-questions",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"docs"},
+            {"signal":"unclear-request","verdict":"add","reason":"needs planning"}
+        ]}),
+    );
+    let started = r.call(&["start", "Clarify the documentation"]);
+    let id = started["run"].as_str().unwrap();
+    support::planning::write_plan(&r.repo, id);
+    let packet = r.call(&["done"]);
+    assert_eq!(packet["step"], "questions", "{packet}");
+    assert_eq!(packet["questions"], Value::Null, "{packet}");
+    assert_eq!(packet["dispatch"], Value::Null, "{packet}");
+    assert_eq!(
+        packet["instruction"],
+        "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: the core passes this step, or it returns a new question to relay.",
+        "{packet}"
+    );
+    let done = r.call(&["done"]);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["step"], "plan-approval", "{done}");
 }
 
 #[test]

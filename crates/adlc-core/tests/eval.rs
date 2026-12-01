@@ -2884,3 +2884,63 @@ fn why_keeps_its_reply_after_settlement() {
     );
     assert!(saved(&repo, run).questions.is_empty());
 }
+
+#[test]
+fn eval_plan_approval_packet_after_approval_only_asks_for_done() {
+    let repo = support::scratch_repo("eval-approved-packet");
+    let (mode, _) = config(
+        &repo,
+        json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}),
+    );
+    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let r = ask(
+        &e,
+        "start",
+        json!({"request":"Synthetic change","capabilities":{"approvalPrompt":true}}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let run = r["run"].as_str().unwrap();
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    support::planning::write_plan(&repo, run);
+    let mut approved = None;
+    for _ in 0..8 {
+        let r = ask(&e, "done", json!({}));
+        if support::planning::commit_after_refusal(&repo, &r) {
+            continue;
+        }
+        assert_eq!(r["ok"], true, "{r}");
+        if r["step"] == "plan-approval" {
+            approved = Some(r);
+            break;
+        }
+    }
+    let packet = approved.expect("an eval plan-approval packet");
+    assert!(
+        packet["notice"].as_str().unwrap().contains("approval-")
+            && packet["notice"].as_str().unwrap().contains(": approve"),
+        "{packet}"
+    );
+    assert_eq!(
+        packet["instruction"],
+        "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.",
+        "{packet}"
+    );
+    assert_eq!(packet["dispatch"], Value::Null, "{packet}");
+    assert_eq!(packet["questions"], Value::Null, "{packet}");
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
+    let next = ask(&e, "next", json!({}));
+    assert_eq!(next["step"], "plan-approval", "{next}");
+    assert_eq!(next["instruction"], packet["instruction"], "{next}");
+    let done = ask(&e, "done", json!({}));
+    assert_eq!(done["ok"], true, "{done}");
+    assert_ne!(done["step"], "plan-approval", "{done}");
+}
