@@ -564,7 +564,8 @@ fn token(text: &str, i: usize, split: bool) -> Option<usize> {
         ],
         b'A' => &["AKIA", "ASIA", "AIza"],
         b'x' => &["xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"],
-        b's' => &["sk-"],
+        b's' => &["sk-", "sk_live_", "sk_test_"],
+        b'r' => &["rk_live_", "rk_test_"],
         b'n' => &["npm_"],
         _ => return None,
     };

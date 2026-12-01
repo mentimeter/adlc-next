@@ -424,3 +424,141 @@ fn evidence_scrub_vectors_give_the_same_result_in_review_packets() {
     }
     assert!(checked >= 40, "{checked}");
 }
+
+#[test]
+fn payment_provider_keys_are_scrubbed_but_ordinary_code_stays() {
+    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
+    for prefix in [
+        ["sk", "_live_"],
+        ["sk", "_test_"],
+        ["rk", "_live_"],
+        ["rk", "_test_"],
+    ] {
+        let token = [prefix.concat(), payload.clone()].concat();
+        let input = format!("let key = {token}; // {token}.");
+        let scrubbed = adlc_review::scrub::scrub(&input);
+        assert_eq!(
+            scrubbed, "let key = <redacted:token>; // <redacted:token>.",
+            "{token}"
+        );
+        assert_eq!(adlc_review::scrub::scrub(&scrubbed), scrubbed);
+        // A prefix inside a longer word is code.
+        for before in ["x", "_", "-", "ri"] {
+            let embedded = format!("{before}{token}");
+            assert_eq!(adlc_review::scrub::scrub(&embedded), embedded);
+        }
+        // A short name that starts like a key is code.
+        let short = [prefix.concat(), "a".repeat(15)].concat();
+        assert_eq!(adlc_review::scrub::scrub(&short), short);
+    }
+    for input in [
+        "let sk_live_mode = true;",
+        "fn rk_test_setup() {}",
+        "risk_live_total += 1;",
+        "disk_test_runner",
+        "mask_live_",
+    ] {
+        assert_eq!(adlc_review::scrub::scrub(input), input);
+    }
+}
+
+/// Builds the fixture packet named by the environment and writes its rendered
+/// bytes and manifest. The child processes of the two-process test run this.
+fn write_packet_from_env(out: &str) {
+    let top = std::env::var("ADLC_REVIEW_PACKET_TOP").unwrap();
+    let base = std::env::var("ADLC_REVIEW_PACKET_BASE").unwrap();
+    let packet = Packet::build(std::path::Path::new(&top), &base, &base, RUN, 1).unwrap();
+    let manifest = packet.manifest().unwrap();
+    let rendered = packet.render().unwrap();
+    std::fs::write(out, format!("{manifest}\n{rendered}")).unwrap();
+}
+
+#[test]
+fn packet_bytes_are_the_same_in_two_processes_with_different_environments() {
+    const TEST: &str = "packet_bytes_are_the_same_in_two_processes_with_different_environments";
+    const OUT: &str = "ADLC_REVIEW_PACKET_OUT";
+    if let Ok(out) = std::env::var(OUT) {
+        write_packet_from_env(&out);
+        return;
+    }
+    let repo = Repo::default();
+    let stripe = [["sk", "_live_"].concat(), "a".repeat(24)].concat();
+    let jwt = [
+        "ey",
+        "JhbGciOiJIUzI1NiJ9",
+        ".",
+        "ey",
+        "JzdWIiOiJzeW50aGV0aWMifQ",
+        ".",
+        "c3ludGhldGlj",
+    ]
+    .concat();
+    let gateway = ["synthetic", "gateway", "value", "for", "packets"].join("-");
+    repo.write(
+        "src/a.rs",
+        &format!("let key = \"{stripe}\";\nlet jwt = {jwt};\nlet gateway = {gateway};\n"),
+    );
+    let credentials = [
+        "AI_GATEWAY_API_KEY",
+        "ADLC_JUDGE_API_KEY",
+        "GITHUB_TOKEN",
+        "GH_TOKEN",
+    ];
+    let run = |name: &str, env: &[(&str, &str)]| {
+        let out = repo.dir.join(format!("packet-{name}"));
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST])
+            .env(OUT, &out)
+            .env("ADLC_REVIEW_PACKET_TOP", &repo.top)
+            .env("ADLC_REVIEW_PACKET_BASE", &repo.base);
+        for name in credentials {
+            command.env_remove(name);
+        }
+        command.envs(env.iter().copied());
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        let bytes = std::fs::read_to_string(out).unwrap();
+        let (manifest, rendered) = bytes.split_once('\n').unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(manifest).unwrap();
+        (manifest, rendered.to_string())
+    };
+    // An unrelated credential value and other variables do not change the packet.
+    let unrelated = ["synthetic", "unrelated", "value"].join("-");
+    let (first_manifest, first) = run("first", &[("LC_ALL", "C"), ("TZ", "UTC")]);
+    let (second_manifest, second) = run(
+        "second",
+        &[
+            ("AI_GATEWAY_API_KEY", &unrelated),
+            ("GITHUB_TOKEN", &unrelated),
+            ("TZ", "Pacific/Auckland"),
+            ("ADLC_REVIEW_UNRELATED", "1"),
+        ],
+    );
+    assert_eq!(first.as_bytes(), second.as_bytes());
+    assert_eq!(first_manifest, second_manifest);
+    assert_eq!(first_manifest["gatewayKeyScrubbed"], false);
+    assert_eq!(
+        first_manifest["scrubVersion"],
+        adlc_review::scrub::SCRUB_VERSION
+    );
+    for secret in [&stripe, &jwt] {
+        assert!(!first.contains(secret.as_str()));
+    }
+    assert!(first.contains(&gateway));
+
+    // A gateway key value in the packet changes its bytes, and the manifest says so.
+    let (keyed_manifest, keyed) = run("keyed", &[("AI_GATEWAY_API_KEY", &gateway)]);
+    assert!(!keyed.contains(&gateway));
+    assert!(keyed.contains("<redacted:gateway-key>"));
+    assert_eq!(keyed_manifest["gatewayKeyScrubbed"], true);
+    assert_ne!(keyed_manifest["packetHash"], first_manifest["packetHash"]);
+    let (again_manifest, again) = run("again", &[("AI_GATEWAY_API_KEY", &gateway)]);
+    assert_eq!(keyed.as_bytes(), again.as_bytes());
+    assert_eq!(keyed_manifest, again_manifest);
+}
