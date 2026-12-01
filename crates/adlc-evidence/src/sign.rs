@@ -132,6 +132,9 @@ pub(crate) fn commit(
         Signer::Eval { key: Some(_) } => "-S",
         Signer::Eval { key: None } => "--no-gpg-sign",
     });
+    if matches!(signer, Signer::Git) {
+        crate::program::signing_programs(repo)?;
+    }
     let message = format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n");
     args.extend(["-F", "-"]);
     git::text(repo, &args, message.as_bytes()).map_err(|error| {

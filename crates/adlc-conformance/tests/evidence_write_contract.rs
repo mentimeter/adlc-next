@@ -20,10 +20,19 @@ fn signing_contract_states_the_evidence_write_boundary_and_its_limits() {
         "disables config-defined hooks (`hook.<name>`) from every config scope",
         "so clone config still overrides global config",
         "No other key from system or global config reaches the write.",
-        "A signed write runs the signing program that config names, also when clone-local config names it.",
+        "before a signed write, trusted git refuses these keys in clone-local or worktree config, including included config files:",
+        "`gpg.program` and `gpg.<format>.program`, when the value is a path.",
+        "`gpg.ssh.defaultKeyCommand`, with any value.",
+        "remove it with `git config --local --unset-all <key>`",
+        "A signing program from global or system config runs.",
+        "A bare program name in any scope resolves on the filtered PATH.",
     ] {
         assert!(section.contains(text), "§9.3 must say {text}");
     }
+    assert!(
+        !section.contains("also when clone-local config names it"),
+        "§9.3 must not let a clone-local signing program path run in a signed write"
+    );
     let rest = contract[end..]
         .split_whitespace()
         .collect::<Vec<_>>()

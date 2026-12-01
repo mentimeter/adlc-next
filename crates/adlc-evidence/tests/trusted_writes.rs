@@ -162,3 +162,78 @@ fn evidence_writes_keep_global_identity_and_signing_setup() {
         ],
     );
 }
+
+#[test]
+fn signed_writes_refuse_clone_signing_program_paths() {
+    let name = "signed_writes_refuse_clone_signing_program_paths";
+    if let Some(top) = child(name) {
+        let program = top.join(".git/planted-signer");
+        let marker = top.join("planted-signer-ran");
+        script(&program, &marker);
+        let path = program.to_str().unwrap();
+        let included = top.join(".git/included-signing");
+        std::fs::write(&included, format!("[gpg]\n\tprogram = {path}\n")).unwrap();
+        let included = included.to_str().unwrap();
+        git(&top, &["config", "extensions.worktreeConfig", "true"]);
+        let before = read_chain(&top, TICKET).unwrap();
+        for (scope, key, value) in [
+            ("--local", "gpg.program", path),
+            ("--local", "gpg.openpgp.program", path),
+            ("--local", "gpg.ssh.program", path),
+            ("--local", "gpg.x509.program", path),
+            ("--worktree", "gpg.ssh.program", path),
+            ("--local", "gpg.ssh.defaultKeyCommand", "ssh-add -L"),
+            ("--local", "include.path", included),
+        ] {
+            git(&top, &["config", scope, key, value]);
+            let error = append(&top, TICKET, statement(&top, "build"), &Signer::Git).unwrap_err();
+            let refused = if key == "include.path" {
+                "gpg.program"
+            } else {
+                &key.to_ascii_lowercase()
+            };
+            assert!(error.message.contains(refused), "{key}: {error}");
+            assert!(
+                error
+                    .next
+                    .contains(&format!("git config --local --unset-all {refused}")),
+                "{key}: {error}"
+            );
+            assert!(error.next.contains("includeIf"), "{key}: {error}");
+            assert!(!marker.exists(), "{key}: the clone signer must not run");
+            assert_eq!(read_chain(&top, TICKET).unwrap(), before, "{key}");
+            git(&top, &["config", scope, "--unset-all", key]);
+        }
+        // A bare program name resolves on the filtered PATH and stays allowed.
+        git(&top, &["config", "gpg.ssh.program", "ssh-keygen"]);
+        let commit = append(&top, TICKET, statement(&top, "build"), &Signer::Git).unwrap();
+        assert!(has_signature(&top, &commit).unwrap());
+        // Unsigned writes never run a signing program, so clone config does not block them.
+        git(&top, &["config", "gpg.program", path]);
+        append(&top, TICKET, statement(&top, "review"), &Signer::Unsigned).unwrap();
+        assert!(!marker.exists());
+        return;
+    }
+    let repo = Repo::new();
+    let Some(_) = key(&repo.0) else {
+        return;
+    };
+    let signing_key = git(&repo.0, &["config", "user.signingkey"]);
+    for key in ["gpg.format", "user.signingkey"] {
+        git(&repo.0, &["config", "--unset", key]);
+    }
+    let global = repo.0.join("global config");
+    std::fs::write(
+        &global,
+        format!("[user]\n\tsigningkey = {signing_key}\n[gpg]\n\tformat = ssh\n"),
+    )
+    .unwrap();
+    reexec(
+        name,
+        &repo.0,
+        &[
+            ("GIT_CONFIG_GLOBAL", global.as_os_str()),
+            ("HOME", repo.0.as_os_str()),
+        ],
+    );
+}

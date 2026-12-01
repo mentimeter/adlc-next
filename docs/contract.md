@@ -7550,8 +7550,13 @@ global config reaches the write.
 
 Limits:
 
-- A signed write runs the signing program that config names, also when clone-local config names it. This keeps the
-  owner's per-clone signing setup. A bare program name resolves on the filtered PATH.
+- A build runs project code that can write `.git/config`. So before a signed write, trusted git refuses these keys in
+  clone-local or worktree config, including included config files:
+  - `gpg.program` and `gpg.<format>.program`, when the value is a path.
+  - `gpg.ssh.defaultKeyCommand`, with any value.
+- The error names the key and the next actions of clone-local config: move it to global config, optionally under
+  `[includeIf "gitdir:<clone>/"]`, or remove it with `git config --local --unset-all <key>`.
+- A signing program from global or system config runs. A bare program name in any scope resolves on the filtered PATH.
 - Eval signing pins its own `ssh-keygen` and key, so clone config cannot change the eval signer.
 
 #### Clone-local config
