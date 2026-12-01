@@ -2304,6 +2304,16 @@ impl Engine {
                 refusal.next,
             ));
         }
+        if let Err(refusal) = crate::decision_record::check_unwritten(ctx.top, ctx.run) {
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
+        }
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);

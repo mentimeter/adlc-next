@@ -3594,6 +3594,40 @@ words (§7.1):
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
 
+#### The decision record
+
+The **decision record** is `.adlc/changes/<run>/decision-record.json`. It lists the decisions of a run. Only the core
+writes it, from the answers in run state.
+
+- `questions.json` stays the planner's list of questions. The record does not replace it.
+- `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
+
+The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
+the core recorded them. A replaced away answer keeps both entries. Each entry has these fields:
+
+| Field | Value |
+|---|---|
+| `id` | The question id |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, else `core` |
+| `source` | `owner`, `away` or `express`: who gave the answer (`by` in run state) |
+| `question` | The planner's question text. Only for `planning` |
+| `options` | The planner's options. Only for `planning` with options |
+| `answer` | The recorded answer text |
+| `reply` | The owner's own words, when they differ from `answer` |
+| `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
+| `answeredAt` | The answer time in Unix milliseconds |
+
+Rules:
+
+- Eval answers (`by: eval`, §7.5) never enter the record.
+- The bytes are the record as pretty-printed JSON with a final newline. The same state gives the same bytes.
+- The name is run data (§9.2). So the record never changes the patch id, and adding it does not void a certificate.
+- Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
+  the core refuses it with `decision-record-forged`. The next action is to remove the file, commit the removal and call
+  `done` again.
+
+The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs).
+
 #### Clean tree at `start`
 
 For signal-driven step tables (`builtin` and `signals-fixture`), `start` requires a clean working tree under §9.2's
@@ -4608,6 +4642,7 @@ At `done` for any planning step, and before refreshing plan approval on `next`, 
 for:
 
 - files not in [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs);
+- `decision-record.json`, which only the core writes (see "The decision record");
 - symlinks and other non-regular artifacts.
 
 Rules:
@@ -7097,7 +7132,7 @@ certificate.
 The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json` or
+- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json` or
   `second-opinion-verdicts.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
