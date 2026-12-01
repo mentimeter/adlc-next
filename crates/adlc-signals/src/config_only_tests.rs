@@ -63,6 +63,7 @@ fn ignores_only_listed_data_for_the_current_run() {
         "ticket.json",
         "spec.md",
         "questions.json",
+        "decision-record.json",
         "mutation.json",
         "review-verdicts.json",
         "second-opinion-verdicts.json",

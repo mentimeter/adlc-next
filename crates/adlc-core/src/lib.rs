@@ -13,6 +13,7 @@ mod confirm;
 pub mod conformance;
 pub mod dashboard;
 pub mod debug;
+pub mod decision_record;
 mod dispatch_state;
 pub mod doctor;
 pub mod engine;

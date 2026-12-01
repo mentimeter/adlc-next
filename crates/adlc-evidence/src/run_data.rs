@@ -35,12 +35,16 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
         })
 }
 
+/// The core-owned record of a run's decisions. Only the core writes it.
+pub const DECISION_RECORD: &str = "decision-record.json";
+
 /// The exact run-folder names omitted from a change's patch id.
 pub fn listed(file: &str) -> bool {
     const NAMES: &[&str] = &[
         "ticket.json",
         "spec.md",
         "questions.json",
+        DECISION_RECORD,
         "mutation.json",
         "review-verdicts.json",
         "second-opinion-verdicts.json",
@@ -290,6 +294,7 @@ mod tests {
             "ticket.json",
             "spec.md",
             "questions.json",
+            "decision-record.json",
             "mutation.json",
             "review-verdicts.json",
             "second-opinion-verdicts.json",
