@@ -4179,6 +4179,93 @@ fn scoped_review_fixed() -> (Run, String) {
     (run, final_head)
 }
 
+/// After a passing review, build only reruns the checks: no builder is
+/// dispatched or tracked, and the builder named before review is not waited on.
+#[cfg(unix)]
+#[test]
+fn review_pass_reopens_build_without_a_builder_dispatch() {
+    if fixture::isolated("review_pass_reopens_build_without_a_builder_dispatch") {
+        return;
+    }
+    let mut run = scoped_review_open();
+    let state_path = run.dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["builder"] = json!("synthetic-builder");
+    state["builderStep"] = json!("build");
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let packet = run.call(&["next"]);
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Call done to start the review."),
+        "{packet}"
+    );
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Reviewers raised findings. Run the verifier dispatch"),
+        "{packet}"
+    );
+    review_verdict(&run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The verifier confirmed findings. Run the fixer dispatch"),
+        "{packet}"
+    );
+    run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let done = run.call(&["done"]);
+    let next = run.call(&["next"]);
+    for packet in [&done, &next] {
+        assert_eq!(packet["step"], "build", "{packet}");
+        assert!(packet["dispatch"].is_null(), "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with("The review passed, so nothing needs to change."),
+            "{packet}"
+        );
+        assert!(
+            instruction.contains("Call done to rerun the checks"),
+            "{packet}"
+        );
+    }
+    let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    assert!(state.get("builder").is_none(), "{state}");
+    assert!(state.get("builderStep").is_none(), "{state}");
+    assert!(
+        !run.dir().join("dispatch.json").exists(),
+        "no builder offer is tracked for the reopened build"
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    assert!(
+        !packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("already dispatched"),
+        "{packet}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn review_fix_reopens_full_build_and_verifies_the_final_head() {

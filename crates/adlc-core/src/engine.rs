@@ -2652,6 +2652,12 @@ impl Engine {
                 };
                 st.setup_refusals.remove(open.id);
                 st.plan_problems.remove(open.id);
+                if crate::second_opinion_step::review_like(open.id) {
+                    // The builder returned before review. A step that review
+                    // reopens has no builder running until a new one is named.
+                    st.builder = None;
+                    st.builder_step = None;
+                }
                 if open.id == "build" {
                     // A passing build leaves no frozen test open for change.
                     st.refreeze = None;
@@ -3005,6 +3011,9 @@ impl Engine {
         let Some(hook) = step.dispatch else {
             return;
         };
+        if step.id == "build" && crate::build_steps::reopened_after_review(dir, st.open) {
+            return;
+        }
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
@@ -3761,6 +3770,11 @@ impl Engine {
             may_write =
                 crate::second_opinion_step::may_write(&ctx, step.as_str().unwrap_or_default());
         }
+        if step == "review"
+            && let Some(text) = crate::review_step::phase_instruction(&state_dir)
+        {
+            instruction = text;
+        }
         if step == "mutation" {
             // List only the test globs of the packs this run's changes use.
             may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
@@ -3805,6 +3819,11 @@ impl Engine {
         let existing_build = step == "build" && st.existing_work.is_some();
         if existing_build {
             instruction = existing_build_brief.replace("{run}", &st.run);
+        }
+        let review_rebuild =
+            step == "build" && crate::build_steps::reopened_after_review(&state_dir, st.open);
+        if review_rebuild {
+            instruction = crate::build_steps::REVIEW_REBUILD_INSTRUCTION.into();
         }
         let joined = crate::build_steps::joined(&state_dir, &self.table);
         if step == "test-first" && joined {
@@ -3910,7 +3929,12 @@ impl Engine {
         }
         let dispatch = self
             .open_step(st, repo)
-            .filter(|_| !pending_existing_read && !test_command_question && !issue_question)
+            .filter(|_| {
+                !pending_existing_read
+                    && !test_command_question
+                    && !issue_question
+                    && !review_rebuild
+            })
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
         let dispatch = if step == "test-first" && (joined || late_test_first) {

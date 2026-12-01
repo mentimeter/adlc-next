@@ -2030,7 +2030,8 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
-command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The pinning test is
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
+verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
 
 #### Review: choosing reviewers
@@ -2147,11 +2148,32 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 A failing review test rerun counts as a `not-ready` try and keeps the fixer open.
 
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
-checks and mutation run again before certification. Build can reuse the last quick test rerun instead of running
+checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
+records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
+the builder only if a check fails. Build can reuse the last quick test rerun instead of running
 `test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
 that new diff. A reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
+
+#### Review: the packet instruction
+
+The `review` packet instruction follows the phase in `review.json`:
+
+| Phase | Instruction |
+| --- | --- |
+| No review state | Call `done` to start the review. |
+| `reviewing` | Call `done` to run the round's reviewers. |
+| `answering` | Run the reviewer dispatch. |
+| `verifying` | Run the verifier dispatch. |
+| `fixing` | Run the fixer dispatch. |
+| `owner` | Relay the owner question. |
+| `passed` | Call `done`. |
+| `notrun` | Relay the owner question. |
+
+A refused `done` at `review` or `second-opinion` puts the concrete recovery action in `next`. That action is the last
+sentence of the review error. The pinning test is `review_pass_reopens_build_without_a_builder_dispatch` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `certificate`
 
@@ -10034,6 +10056,8 @@ does not read it.
   - A builder that is already named keeps its naming step. Its children and descendants do not replace it.
   - `builderStep` records the step where the core named the builder.
   - Both fields are optional. Older state has neither.
+  - A passing `review` or `second-opinion` step clears both fields. The builder returned before that step, so no
+    builder serves the steps that review reopens until the core names a new one.
 
 #### Pull request
 
