@@ -4001,7 +4001,7 @@ value in run state.
 `dispatch`, when present, keeps the workflow `role` and `gatewayModel` apart from the harness-ready `model` and
 `agent`.
 
-While `waitingFor` is `owner`, `dispatch` is `null`. The agent starts no subagent until the owner answers.
+While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent starts no planner until the owner answers.
 
 - The agent passes `model`, `agent`, `effort` and `brief` to the harness's subagent tool as given.
 - Each packet with a non-null `dispatch.model` instructs the agent to pass it exactly as given.

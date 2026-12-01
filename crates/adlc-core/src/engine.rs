@@ -3871,9 +3871,11 @@ impl Engine {
         } else {
             dispatch
         };
-        // No subagent starts while the run waits for the owner.
+        // No planner starts while the run waits for the owner.
         let owner_waits = st.waiting_for == WaitingFor::Owner;
-        let dispatch = dispatch.filter(|_| !nothing_to_relay && !eval_approved && !owner_waits);
+        let dispatch = dispatch.filter(|d| {
+            !nothing_to_relay && !eval_approved && !(owner_waits && d.role == "planner")
+        });
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
                 crate::build_steps::builder_packet(
