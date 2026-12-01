@@ -248,6 +248,8 @@ fn fixer_brief_puts_tests_in_scope() {
         "Never weaken a test",
         "Write only inside mayWrite and do not edit frozen files",
         "Do not change review verdicts or run state",
+        "Do not run the test command or the test scopes yourself",
+        "the core reruns the test scopes that cover the changed files",
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");
     }

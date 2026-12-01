@@ -826,6 +826,38 @@ fn review_rerun_failure_counts_and_keeps_the_fixer() {
 }
 
 #[test]
+fn fixer_sees_the_failing_rerun_and_is_not_told_to_run_it_first() {
+    let (_repo, engine, _) = scoped_fix(
+        json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
+        &["src/a.rs"],
+    );
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let next = ask(&engine, "next");
+    assert_eq!(next["dispatch"]["role"], "fixer", "{next}");
+    let brief = next["dispatch"]["brief"].as_str().unwrap();
+    assert!(brief.contains("the core reruns the test scopes"), "{brief}");
+    assert!(brief.contains("Do not run the test command"), "{brief}");
+    assert!(
+        brief.contains("test rerun after the last fix failed"),
+        "{brief}"
+    );
+    assert!(brief.contains(FAILING_TESTS), "{brief}");
+}
+
+#[test]
+fn fixer_brief_drops_a_rerun_result_after_the_rerun_passes() {
+    let (repo, engine, run) = scoped_fix(
+        json!([{"paths":["src/**"],"command":SRC_TESTS}]),
+        &["src/a.rs"],
+    );
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    std::fs::write(dir.join("review-test-rerun.json"), "\"stale failure\"").unwrap();
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert!(!dir.join("review-test-rerun.json").exists());
+}
+
+#[test]
 fn status_shows_latest_review_test_scope() {
     let (repo, engine, run) = scoped_fix(
         json!([{"paths":["src/**"],"command":SRC_TESTS}]),
