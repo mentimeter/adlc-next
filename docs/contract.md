@@ -4046,15 +4046,31 @@ This happens only when all of these hold:
 - the run waits for the agent;
 - no questions are open;
 - no owner confirmation is pending;
-- no planner or builder is running;
-- the step is not review-like.
+- no planner or builder that this session's own dispatch record names for the open step is running.
+
+A builder that holds the run opens it the same way. A dispatch record of another session does not hold it back.
+
+While this session's own record for the open step is running, the spent-nudge turn end stays silent. Its reply
+carries `wakeAfterMs` until the record expires, with the same delay as for a running planner or builder below. The wake
+after expiry opens the handover. So a child that never reports a turn end cannot keep the run silent.
+
+A review-like step (`review` or `second-opinion`) waits for a verifier that the core does not track. So its handover
+waits for more turn ends:
+
+- After the three nudges, each turn end that meets the conditions above stays silent and adds one to the step's nudge
+  count. `REVIEW_TURN_LIMIT` in [`adapter.rs`](../crates/adlc-core/src/engine/adapter.rs) is 10.
+- The next turn end after those 10 silent turn ends opens `handover-<step>`. Its text says that the agent ended 14
+  turns at the step without progress and that a verifier may still be running.
+- Progress starts a new count, as for every nudge count.
+- The options stay `retry` and `stop`. A `retry` grants no review round.
 
 Other rules:
 
 - Opening the handover adds no try.
 - A saved counted refusal that sees the checkout change keeps the turn silent, as in the saved-refusal rule above.
-- Scheduled wakes, builder turns, other sessions and eval runs never open it. The exception is a wake that finds the
-  holder's own dispatch record expired. It is handled as an unscheduled turn end.
+- Scheduled wakes, other sessions and eval runs never open it. The exception is a wake that finds the holder's own
+  dispatch record expired. It is handled as an unscheduled turn end.
+- An open handover question stops a repeat until the owner answers it.
 - `retry` starts a new nudge count.
 - When the holder's own dispatch record for the open step is expired in the one read of the record that this turn
   uses, the question has different text. It is a short sentence about the step, a sentence saying that the planner or
@@ -4072,12 +4088,13 @@ Other rules:
   `every_line_of_the_expired_spent_nudge_question_is_short` and
   `a_counted_refusal_handover_warns_only_for_a_matching_expired_record`.
 
-A failed away take also stays silent once the step's nudges are spent. It opens no handover.
+A failed away take at an unscheduled turn end with spent nudges opens `handover-<step>` once.
 
-- For unreadable personal settings, this cannot loop. Away answers apply only while planning questions are open.
-- So the open question has already asked the owner, and the run waits for the owner.
-- The owner's own answer still works.
-- `spent_away_failure_waits_for_the_owner_without_a_handover` pins this.
+- The question text names the step and keeps the away failure's message and next action, as for `done`.
+- The planning questions stay open. The owner's own answer to them still works.
+- While that handover is open, later turn ends stay silent. `retry` starts a new nudge count.
+- `spent_away_failure_opens_one_owner_handover` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) pins
+  this.
 
 Two failures also refuse the owner's answer, because answering is not safe:
 

@@ -1453,3 +1453,58 @@ fn tool_before_decision_does_not_depend_on_dispatch_tracking() {
     assert_eq!(decide(&f), baseline);
     drop(held);
 }
+
+// A child's tool call can start the record without the holder's own dispatch
+// call. With spent nudges the holder's turn end stays silent while it runs, so
+// the record's expiry must wake the holder and reach the owner.
+#[test]
+fn undispatched_child_with_spent_nudges_wakes_the_holder_and_reaches_the_owner() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::new(role);
+        for _ in 0..3 {
+            let reply = f.ask("holder", "turn-ended", json!({}));
+            assert!(reply["nudge"].is_string(), "{role}: {reply}");
+        }
+        f.tool("child", Some("holder"), "read");
+        let live = f.ask("holder", "turn-ended", json!({}));
+        assert!(live["nudge"].is_null(), "{role}: {live}");
+        let wake = live["wakeAfterMs"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{role}: no timer is left: {live}"));
+        assert!(wake <= MAX_WAKE_MS, "{role}: {live}");
+        f.assert_no_new_question(role, &live);
+        f.expire();
+        let woken = f.ask("holder", "turn-ended", json!({"wake":true}));
+        let id = format!("handover-{}", f.step);
+        assert_eq!(
+            woken["nudge"],
+            format!("Call adlc_next with action next to see the owner question `{id}`."),
+            "{role}: {woken}"
+        );
+        let repo = git::discover(&f.path).unwrap();
+        let st = state::load(&repo.common_dir, &f.run).unwrap();
+        assert_eq!(st.waiting_for, state::WaitingFor::Owner, "{role}");
+        assert_eq!(st.questions.len(), 1, "{role}");
+        assert_eq!(st.questions[0].id, id, "{role}");
+        assert_eq!(f.question_text(), warned_handover(f.step, role), "{role}");
+    }
+}
+
+// Another session's live record cannot be woken for this holder, so it does
+// not hold the spent-nudge handover back.
+#[test]
+fn another_holders_live_record_does_not_hold_back_the_handover() {
+    let (f, _) = Fixture::new("planner");
+    for _ in 0..3 {
+        f.ask("holder", "turn-ended", json!({}));
+    }
+    f.tool("child", Some("holder"), "read");
+    f.edit_record(|record| record["holder"] = json!("other"));
+    let reply = f.ask("holder", "turn-ended", json!({}));
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-draft`.",
+        "{reply}"
+    );
+    assert_eq!(f.question_text(), plain_handover(f.step));
+}
