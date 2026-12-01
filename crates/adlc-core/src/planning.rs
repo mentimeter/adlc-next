@@ -684,16 +684,27 @@ fn late_notice(ctx: &CheckCtx) -> String {
 pub(crate) fn test_file_globs() -> String {
     adlc_packs::manifest::builtin().map_or_else(
         |_| "the packs' testFiles globs".into(),
-        |packs| {
-            packs
-                .iter()
-                .flat_map(|pack| pack.test_files.iter())
-                .map(|glob| format!("`{glob}`"))
-                .collect::<Vec<_>>()
-                // One brief word: the planner briefs are near their word limit.
-                .join(",")
-        },
+        |packs| brief_globs(packs.iter()),
     )
+}
+
+/// The testFiles globs of the packs in use, for the planner brief.
+pub(crate) fn test_file_globs_in_use(top: &std::path::Path) -> String {
+    let packs = adlc_packs::steps::packs_in_use(top);
+    if packs.is_empty() {
+        return test_file_globs();
+    }
+    brief_globs(packs)
+}
+
+fn brief_globs<'a>(packs: impl IntoIterator<Item = &'a adlc_packs::manifest::Pack>) -> String {
+    packs
+        .into_iter()
+        .flat_map(|pack| pack.test_files.iter())
+        .map(|glob| format!("`{glob}`"))
+        .collect::<Vec<_>>()
+        // One brief word: the planner briefs are near their word limit.
+        .join(",")
 }
 
 /// The ticket's title, for the chat approval prompt. A plan that does not parse has none.

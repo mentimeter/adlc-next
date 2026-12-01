@@ -518,8 +518,13 @@ asks what the code must do in each state.
 
 #### New test files
 
-`test-first` may write only files that match a language pack's `testFiles` globs. The planner brief lists these globs
-and says that new tests go only there.
+`test-first` may write only files that match a language pack's `testFiles` globs. The planner brief lists the globs of
+the packs in use and says that new tests go only there.
+
+- A pack is in use when it owns a tracked or untracked file in the repository.
+- When no pack is in use, or the files cannot be listed, every pack is in use.
+- The `test-first` packet's `mayWrite` also holds only the globs of the packs in use. The guard allows every pack's
+  `testFiles` globs.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
