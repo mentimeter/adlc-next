@@ -2191,8 +2191,8 @@ fn committed_branch_changes_before_start_are_classified_from_merge_base() {
     );
 }
 #[test]
-fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
-    if signing_fixture::isolated("why_uses_saved_step_states_and_marks_absent_signals_would_add") {
+fn why_uses_saved_step_states_for_present_and_absent_signals() {
+    if signing_fixture::isolated("why_uses_saved_step_states_for_present_and_absent_signals") {
         return;
     }
     let r = Run::new("signals-why-saved");
@@ -2223,12 +2223,31 @@ fn why_uses_saved_step_states_and_marks_absent_signals_would_add() {
     assert_eq!(step["reason"], "saved review limitation");
     let absent = r.call(&["why", "behavior-change"]);
     assert_eq!(absent["present"], false);
+    // An absent signal says `would-add` only for a step the run lacks and this
+    // version has. The run's steps and missing steps keep their own states.
+    let states: Vec<_> = absent["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["step"].as_str().unwrap(), s["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("plan", "in-run"),
+            ("test-first", "not-run"),
+            ("build", "not-run"),
+            ("mutation", "not-run"),
+            ("review", "not-run"),
+        ]
+    );
     assert!(
         absent["steps"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|s| s["state"] == "would-add")
+            .filter(|s| s["state"] == "not-run")
+            .all(|s| s["reason"].as_str().is_some_and(|r| !r.trim().is_empty()))
     );
 }
 #[test]

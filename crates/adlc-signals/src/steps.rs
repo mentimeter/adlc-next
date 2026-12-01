@@ -156,19 +156,27 @@ pub fn explain(
                     && (available.contains(step) || recorded.iter().any(|s| s == *step)))
         })
         .filter_map(|step| {
-            if !present {
-                return Some(serde_json::json!({"step":step,"state":"would-add"}));
-            }
             if let Some(n) = not_run.iter().find(|n| n.step == *step) {
                 return Some(serde_json::json!({"step":step,"state":"not-run","reason":n.reason}));
             }
-            recorded
-                .iter()
-                .any(|s| s == *step)
-                .then(|| serde_json::json!({"step":step,"state":"in-run"}))
+            if recorded.iter().any(|s| s == *step) {
+                return Some(serde_json::json!({"step":step,"state":"in-run"}));
+            }
+            if present {
+                return None;
+            }
+            // An absent signal cannot add a step that this version lacks.
+            Some(if available.contains(step) {
+                serde_json::json!({"step":step,"state":"would-add"})
+            } else {
+                serde_json::json!({"step":step,"state":"not-run","reason":not_built(step)})
+            })
         })
         .collect();
     Explanation { steps, reviewers }
+}
+fn not_built(step: &str) -> String {
+    format!("{step} is not built in this version of adlc-next")
 }
 pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     let mut wanted = vec![];
@@ -218,7 +226,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
             } else {
                 out.not_run.push(NotRun {
                     step: (*step).into(),
-                    reason: format!("{step} is not built in this version of adlc-next"),
+                    reason: not_built(step),
                 });
             }
         }
