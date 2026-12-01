@@ -1576,7 +1576,15 @@ fn check_inner(
         let mut message = survivors
             .iter()
             .take(20)
-            .map(|m| m["id"].as_str().unwrap_or("").to_string())
+            .map(|m| {
+                let text = |key: &str| m[key].as_str().unwrap_or("").to_string();
+                format!(
+                    "{} ({} → {})",
+                    text("id"),
+                    text("original"),
+                    text("replacement")
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         if survivors.len() > 20 {
@@ -1619,7 +1627,7 @@ fn check_inner(
     summary(
         ctx,
         &format!(
-            "Mutation passed: {} selected, {} run, {} carried over, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}. Ignored explanations: {}.",
+            "Mutation passed: {} selected, {} run, {} carried over, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}.{}",
             totals["selected"],
             totals["run"],
             totals["carriedOver"],
@@ -1632,7 +1640,11 @@ fn check_inner(
             result["unmatched"],
             totals["skipped"],
             result["skipped"],
-            ignored.join(", ")
+            if ignored.is_empty() {
+                String::new()
+            } else {
+                format!(" Ignored explanations: {}.", ignored.join(", "))
+            }
         ),
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
