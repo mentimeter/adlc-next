@@ -16,8 +16,15 @@ pub fn closing(step: &str) -> bool {
     matches!(step, "minimal" | "certificate")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads root first. Each commit must have one file and at most one parent.
 pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    #[cfg(test)]
+    CHAIN_READS.set(CHAIN_READS.get() + 1);
     let reference = git::reference("cert", ticket)?;
     let mut tip = git::resolve(repo, &reference)?;
     let mut entries = Vec::new();
@@ -139,14 +146,26 @@ pub fn check_chain_entries_with_express(
     })
 }
 
+/// Reads the chain once and checks it. Callers reuse the returned entries,
+/// so a ref swapped after the check is never read unchecked.
+/// A ticket without a certificate ref has an empty chain.
+pub fn checked_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    let entries = read_chain(repo, ticket)?;
+    check_chain_entries_with_express(repo, ticket, &Verify::Unsigned, &entries, false)?;
+    Ok(entries)
+}
+
 /// Keeps signal ids from a checked chain, including ids unknown to this version.
 /// A ticket without a certificate ref has no chain signals.
 pub fn chain_signals(repo: &Path, ticket: &str) -> Result<Vec<String>, Error> {
-    let entries = read_chain(repo, ticket)?;
-    check_chain_entries_with_express(repo, ticket, &Verify::Unsigned, &entries, false)?;
+    entry_signals(&checked_chain(repo, ticket)?)
+}
+
+/// Keeps signal ids from entries that `checked_chain` returned.
+pub fn entry_signals(entries: &[(String, Vec<u8>)]) -> Result<Vec<String>, Error> {
     let mut signals = Vec::new();
     for (commit, bytes) in entries {
-        for id in statement::decode(&commit, &bytes)?.predicate.signals {
+        for id in statement::decode(commit, bytes)?.predicate.signals {
             if !signals.contains(&id) {
                 signals.push(id);
             }
@@ -345,15 +364,6 @@ pub fn append_person_from(
     check_entries(repo, ticket, &Verify::Unsigned, &entries)?;
     if let Some((commit, bytes)) = entries.last() {
         let last = statement::decode(commit, bytes)?;
-        let approved = |st: &Statement| {
-            st.predicate
-                .evidence
-                .iter()
-                .filter(|e| e.name == "approved-plan")
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        let evidence = approved(&st);
         if last.predicate.step == "plan-approval"
             && last.predicate.result == crate::StepResult::Pass
             && st.predicate.result == crate::StepResult::Pass
@@ -361,8 +371,9 @@ pub fn append_person_from(
             && st._type == STATEMENT_TYPE
             && st.predicate_type == PREDICATE_TYPE
             && last.subject == st.subject
-            && evidence.len() == 1
-            && approved(&last) == evidence
+            // The same plan and the same checks: approved-checks binds them too.
+            && statement::approval_evidence(&st.predicate.evidence).is_some()
+            && last.predicate.evidence == st.predicate.evidence
             && sign::actor(repo, commit)? == "person"
             && same_person(repo, commit)?
             && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)

@@ -225,7 +225,7 @@ impl Linter {
                             grammars.iter_mut().zip(doc.grammars).enumerate()
                         {
                             if plan.grammars.contains(&(document, index)) {
-                                entry.loaded = Some(grammar::Loaded::load(data)?);
+                                entry.loaded = Some(grammar::load(data)?);
                             }
                         }
                         let pairs: Vec<_> = plan
@@ -237,7 +237,7 @@ impl Linter {
                         rules
                     } else {
                         for (entry, data) in grammars.iter_mut().zip(doc.grammars) {
-                            entry.loaded = Some(grammar::Loaded::load(data)?);
+                            entry.loaded = Some(grammar::load(data)?);
                         }
                         rules::load(&doc.text, &grammars, false)?
                     };

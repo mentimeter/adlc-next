@@ -32,7 +32,14 @@ fn fixture() -> (Repo, String, crate::settings::TestSettingsGuard) {
         .as_str()
         .unwrap_or_else(|| panic!("{started}"))
         .to_owned();
+    report_root(&engine, "owner");
     (crate::git::discover(&top).unwrap(), run, settings)
+}
+
+/// The adapter sends `parentSession: null` on every tool call of a root session.
+fn report_root(engine: &Engine, session: &str) {
+    let reply = engine.handle(&json!({"op":"tool-before","session":session,"tool":"read","args":{"filePath":"README.md"},"parentSession":null}));
+    assert_eq!(reply["ok"], true, "{reply}");
 }
 
 fn setting(repo: &Repo) -> Value {
@@ -702,4 +709,44 @@ fn superseded_looking_record_counts_as_pending_while_a_request_holds_the_lock() 
     // superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable; checking
     // it here would race with parallel tests whose child processes briefly hold the lock.
     drop(lock);
+}
+
+#[test]
+fn ancestry_unknown_session_cannot_confirm_its_own_runless_request() {
+    let (repo, _, _settings) = fixture();
+    let engine = Engine::new(repo.top.clone(), steps::stubs());
+    let mut request = setting(&repo);
+    request["op"] = json!("confirm");
+    request["session"] = json!("unreported");
+    let prompt = testutil::serve_once(&engine, &request);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let before = std::fs::read(repo.top.join("personal-settings.json")).ok();
+    let reply = chat(
+        &repo,
+        &json!({"session":"unreported","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":CHANGE},"nonces":[prompt["forward"]]}),
+    );
+    assert_ne!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        std::fs::read(repo.top.join("personal-settings.json")).ok(),
+        before
+    );
+    let pending: Value = serde_json::from_slice(
+        &std::fs::read(folder(&repo).unwrap().join(name("unreported"))).unwrap(),
+    )
+    .unwrap();
+    assert!(!allowed_session(&repo, &pending, "unreported"));
+    report_root(&engine, "unreported");
+    assert!(allowed_session(&repo, &pending, "unreported"));
+}
+
+#[test]
+fn ancestry_reported_null_does_not_turn_a_child_into_a_root() {
+    let (repo, _, _settings) = fixture();
+    let engine = Engine::new(repo.top.clone(), steps::stubs());
+    let reply = engine.handle(&json!({"op":"tool-before","session":"child","tool":"read","args":{"filePath":"README.md"},"parentSession":"owner"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    report_root(&engine, "child");
+    let pending = json!({"session":"child","kind":"setting"});
+    assert!(!allowed_session(&repo, &pending, "child"));
+    assert!(allowed_session(&repo, &pending, "owner"));
 }

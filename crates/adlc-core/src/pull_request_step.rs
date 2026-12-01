@@ -196,6 +196,48 @@ struct Destination {
     repository: String,
 }
 
+/// Where doctor checks GitHub access: the same destination the pull-request step reads.
+pub(crate) enum GitHubDestination {
+    Repository {
+        api: String,
+        host: String,
+        repository: String,
+    },
+    /// No repository to read. Doctor still checks for a token for this host.
+    NoRepository { host: String, why: &'static str },
+    /// The configuration is wrong; the text names the fix.
+    Invalid(&'static str),
+}
+
+/// The token host for `GITHUB_API_URL`, or github.com.
+pub(crate) fn env_token_host() -> String {
+    let api = std::env::var("GITHUB_API_URL")
+        .ok()
+        .filter(|value| !value.is_empty());
+    token_host(Some(api.as_deref().unwrap_or("https://api.github.com")))
+        .unwrap_or_else(|| "github.com".into())
+}
+
+pub(crate) fn github_destination(top: &Path) -> GitHubDestination {
+    match resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false) {
+        Ok(destination) => GitHubDestination::Repository {
+            api: destination.api,
+            host: destination.host,
+            repository: destination.repository,
+        },
+        Err(error @ (DestinationError::MissingOrigin | DestinationError::NeedsBinding)) => {
+            let host = env_token_host();
+            let why = if error == DestinationError::MissingOrigin {
+                "no origin"
+            } else {
+                "origin names no single GitHub repository; set GITHUB_API_URL and GITHUB_REPOSITORY to check one"
+            };
+            GitHubDestination::NoRepository { host, why }
+        }
+        Err(error) => GitHubDestination::Invalid(error.message()),
+    }
+}
+
 // These Git queries only read configuration. Use the same preflight, environment,
 // rewrites, and trusted executable as publication; never run a transport helper.
 fn origin_destinations(top: &Path) -> Result<Vec<String>, DestinationError> {

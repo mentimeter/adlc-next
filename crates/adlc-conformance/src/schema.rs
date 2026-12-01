@@ -957,7 +957,7 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
                 req("id", Ty::OneOf(SIGNAL_IDS)),
                 req(
                     "from",
-                    Ty::OneOf(&["request", "diff", "repo-config", "chain", "branch"]),
+                    Ty::OneOf(&["request", "diff", "repo-config", "ci", "chain", "branch"]),
                 ),
             ],
             "signal",
@@ -1487,6 +1487,20 @@ mod tests {
             value[field] = bad;
             assert!(super::check_vector(file, &value).is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn signal_rule_vectors_accept_every_contract_source() {
+        let file = "signals/rules.jsonl";
+        let base = serde_json::json!({"id":"signals.synthetic","section":"5","issue":5,"phase":"diff","files":[{"path":"src/x.rs","status":"M","old":"a","new":"b"}],"expect":{"signals":[{"id":"sensitive-code","from":"repo-config"}],"judgeAsked":[]}});
+        for from in ["request", "diff", "repo-config", "ci", "chain", "branch"] {
+            let mut value = base.clone();
+            value["expect"]["signals"][0]["from"] = serde_json::json!(from);
+            super::check_vector(file, &value).unwrap();
+        }
+        let mut unknown = base;
+        unknown["expect"]["signals"][0]["from"] = serde_json::json!("future-source");
+        assert!(super::check_vector(file, &unknown).is_err());
     }
 
     #[test]

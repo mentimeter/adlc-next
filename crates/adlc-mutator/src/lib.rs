@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 mod generate;
-mod grammar;
+pub mod grammar;
 mod rules;
 mod run;
 pub mod substitute;

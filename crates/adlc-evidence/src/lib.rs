@@ -29,13 +29,13 @@ pub use not_run::{NotRun, not_run};
 pub use chain::{
     append, append_express, append_local, append_person, append_person_from, chain_signals,
     check_chain, check_chain_entries_with_express, check_chain_with_express, check_statements,
-    closing, eval_tip, read_chain,
+    checked_chain, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{close_run, close_run_with_evidence, close_run_with_usage};
 pub use evidence::{
     PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, local_refs, probe_publication, publish, publish_plan_branch, push,
-    put_evidence, remove_created_refs, set_reviewed, usage_bytes_safe,
+    check_usage_entries, local_refs, probe_publication, probe_publication_reading, publish,
+    publish_plan_branch, push, put_evidence, remove_created_refs, set_reviewed, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
@@ -52,8 +52,8 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command, local_url,
-    owner_only_group, publication_programs,
+    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command,
+    git_write_command, local_url, owner_only_group, publication_programs,
 };
 pub use refreeze::{
     REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA, RefreezeEvidence, refreeze_digest, regular_blobs,

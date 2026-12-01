@@ -74,6 +74,9 @@ impl std::error::Error for PackError {}
 pub mod mutation;
 mod setup;
 
+#[cfg(all(test, unix))]
+#[path = "../tests/support/hostile_config_unit.rs"]
+mod hostile_config_unit;
 pub mod lint;
 #[cfg(test)]
 #[path = "../tests/support/mutation_carry_unit.rs"]

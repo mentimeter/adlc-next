@@ -1,6 +1,6 @@
 use crate::{
     CloseReport, CloseRun, Error, PREDICATE_TYPE, Predicate, STATEMENT_TYPE, Statement, StepResult,
-    Subject, Tool, chain, chain_signals, evidence, git, read_chain, set_reviewed, statement,
+    Subject, Tool, chain, checked_chain, entry_signals, evidence, git, set_reviewed, statement,
     subject, time,
 };
 
@@ -125,8 +125,8 @@ fn close(
     evidence: &[crate::EvidenceRef],
     usage: Option<&[u8]>,
 ) -> Result<String, Error> {
-    let kept = chain_signals(req.repo, req.ticket)?;
-    let entries = read_chain(req.repo, req.ticket)?;
+    let entries = checked_chain(req.repo, req.ticket)?;
+    let kept = entry_signals(&entries)?;
     if let Some((commit, bytes)) = entries.last() {
         let st = statement::decode(commit, bytes)?;
         if chain::closing(&st.predicate.step) {
@@ -227,4 +227,32 @@ fn report(
 }
 fn failed(e: Error) -> CloseReport {
     report("certificate-failed", None, false, &e.message, &e.next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::fixtures::{Repo, git};
+
+    #[test]
+    fn close_reads_one_chain_snapshot() {
+        let repo = Repo::new();
+        let ticket = "T-00000000000000000000000001";
+        let req = CloseRun {
+            repo: &repo.0,
+            ticket,
+            branch: None,
+            signals: &[],
+            signer: &crate::Signer::Unsigned,
+        };
+        assert_eq!(close_run(&req).event, "certificate");
+        let head = git(&repo.0, &["rev-parse", "HEAD"]);
+        crate::chain::CHAIN_READS.set(0);
+        close(&req, &head, &[], None).unwrap();
+        assert_eq!(
+            crate::chain::CHAIN_READS.get(),
+            1,
+            "check and reuse one chain snapshot"
+        );
+    }
 }

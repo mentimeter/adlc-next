@@ -343,12 +343,40 @@ fn lines(text: &str, sensitive: bool) -> Vec<&str> {
         .collect()
 }
 // Only closed, single-line literals may hide their contents from the rules.
-fn mask(text: &str, rust: bool) -> String {
+fn mask(text: &str, apostrophe_strings: bool) -> String {
     text.split_inclusive('\n')
-        .map(|line| mask_line(line, rust))
+        .map(|line| mask_line(line, apostrophe_strings))
         .collect()
 }
-fn rust_char_literal(text: &str) -> bool {
+/// File types where `'` opens a string. Elsewhere `'` is a digit separator, a
+/// lifetime, a prime or a quote with no closing mark, so it masks only a
+/// character literal such as `'x'` or `'\n'`.
+fn apostrophe_strings(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if [
+        "makefile",
+        "gnumakefile",
+        "dockerfile",
+        "gemfile",
+        "rakefile",
+    ]
+    .contains(&name.as_str())
+    {
+        return true;
+    }
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    [
+        "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte", "py", "pyw", "pyi",
+        "rb", "rake", "gemspec", "php", "sh", "bash", "zsh", "ksh", "fish", "ps1", "psm1", "sql",
+        "pl", "pm", "lua", "dart", "r", "groovy", "gradle", "coffee", "ex", "exs", "erl", "hrl",
+        "yaml", "yml", "toml", "html", "htm", "xml", "css", "scss", "sass", "less", "mk", "vim",
+        "pas",
+    ]
+    .contains(&ext)
+}
+fn char_literal(text: &str) -> bool {
     let mut chars = text.chars();
     if chars.next() != Some('\'') {
         return false;
@@ -383,7 +411,7 @@ fn rust_char_literal(text: &str) -> bool {
         _ => false,
     }
 }
-fn mask_line(line: &str, rust: bool) -> String {
+fn mask_line(line: &str, apostrophe_strings: bool) -> String {
     let mut out = String::new();
     let mut quote = None;
     let mut escape = false;
@@ -400,7 +428,7 @@ fn mask_line(line: &str, rust: bool) -> String {
         } else {
             out.push(c);
             if ['"', '`'].contains(&c)
-                || (c == '\'' && (!rust || rust_char_literal(&line[index..])))
+                || (c == '\'' && (apostrophe_strings || char_literal(&line[index..])))
             {
                 quote = Some(c);
             }
@@ -551,8 +579,8 @@ fn behavior(file: &FileChange) -> Behavior {
             Behavior::None
         };
     }
-    let rust = rust_file(&file.path);
-    if mask(old, rust) == mask(new, rust) {
+    let strings = apostrophe_strings(&file.path);
+    if mask(old, strings) == mask(new, strings) {
         Behavior::Judge
     } else {
         Behavior::Add

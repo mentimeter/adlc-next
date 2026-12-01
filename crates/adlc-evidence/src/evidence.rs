@@ -971,6 +971,37 @@ fn ssh_url(url: &str) -> bool {
 /// With `ssh` false, a push URL that uses SSH skips the probe, so the call
 /// never runs the SSH command.
 pub fn probe_publication(repo: &Path, ssh: bool) -> Result<PublicationProbe, Error> {
+    probe_publication_reading(repo, ssh, None).map(|(probe, _)| probe)
+}
+
+/// Runs [`probe_publication`] and reads one more ref of origin in the same
+/// `ls-remote` call, so the caller needs no second network read.
+///
+/// `branch` is a full ref name, such as `refs/heads/main`. The second value
+/// holds the object ID that each push destination reports for it. It is empty
+/// when no destination has the ref or when the probe did not read origin.
+pub fn probe_publication_reading(
+    repo: &Path,
+    ssh: bool,
+    branch: Option<&str>,
+) -> Result<(PublicationProbe, Vec<String>), Error> {
+    let mut tips = Vec::new();
+    let probe = probe_publication_inner(repo, ssh, branch, &mut tips)?;
+    if !matches!(
+        probe,
+        PublicationProbe::Accepted | PublicationProbe::Left(_) | PublicationProbe::Refused(_)
+    ) {
+        tips.clear();
+    }
+    Ok((probe, tips))
+}
+
+fn probe_publication_inner(
+    repo: &Path,
+    ssh: bool,
+    branch: Option<&str>,
+    tips: &mut Vec<String>,
+) -> Result<PublicationProbe, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
     if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
         return Ok(PublicationProbe::NoOrigin);
@@ -998,9 +1029,13 @@ pub fn probe_publication(repo: &Path, ssh: bool) -> Result<PublicationProbe, Err
             ));
         }
         args.extend(["--refs", "--", destination, &probe].map(String::from));
+        args.extend(branch.map(String::from));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT) {
-            Ok(Some(_)) => {}
+            Ok(Some(text)) => tips.extend(text.lines().filter_map(|line| {
+                let (oid, name) = line.split_once('\t')?;
+                (Some(name) == branch && crate::memo::full_oid(oid)).then(|| oid.to_owned())
+            })),
             Ok(None) => {
                 return Ok(PublicationProbe::Unreachable(format!(
                     "Reading origin did not finish within {limit} s."

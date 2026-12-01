@@ -877,6 +877,150 @@ pub fn git_read_command(repo: &Path) -> Result<Command, Error> {
     Ok(base_read_command(repo, &trusted_program("git", repo)?))
 }
 
+/// Config keys that local evidence writes take from every config scope: identity, signing and
+/// config-defined hooks. Git matches the lowercase section and key, and the subsection as written.
+const WRITE_KEYS: &str = "^(user\\.(name|email|signingkey|useconfigonly)|author\\.(name|email)|committer\\.(name|email)|gpg\\.(format|program|[^.]+\\.program|ssh\\.defaultkeycommand)|hook\\..*\\.(command|event))$";
+
+/// Environment that identity and the person's signing program need. Everything else is cleared.
+const WRITE_ENV: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "GNUPGHOME",
+    "GPG_AGENT_INFO",
+    "GPG_TTY",
+    "SSH_AUTH_SOCK",
+    "TERM",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+];
+
+/// Trusted git for local evidence writes: `hash-object -w`, `mktree`, `commit-tree`, `update-ref`
+/// and the other evidence commands that are not object reads or publication.
+pub(crate) struct Writer {
+    repo: PathBuf,
+    trusted: TrustedProgram,
+    config: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+}
+
+impl Writer {
+    pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+        let trusted = trusted_program_on_path(
+            "git",
+            repo,
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+            true,
+            None,
+        )?;
+        let mut command = base_read_command(repo, &trusted);
+        command
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GIT_CONFIG_NOSYSTEM");
+        for key in [
+            "HOME",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_NOSYSTEM",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command.args([
+            "config",
+            "--includes",
+            "--null",
+            "--show-scope",
+            "--get-regexp",
+            WRITE_KEYS,
+        ]);
+        let output =
+            crate::git_output(&mut command, &[]).map_err(|e| write_error(&e.to_string()))?;
+        if !output.status.success() && output.status.code() != Some(1) {
+            return Err(write_error(&String::from_utf8_lossy(&output.stderr)));
+        }
+        let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
+        let mut config = Vec::new();
+        let mut hooks = std::collections::BTreeSet::new();
+        for entry in fields[..fields.len().saturating_sub(1)].chunks_exact(2) {
+            let (name, value) = match entry[1].iter().position(|b| *b == b'\n') {
+                Some(newline) => (&entry[1][..newline], Some(&entry[1][newline + 1..])),
+                None => (entry[1], None),
+            };
+            if name.starts_with(b"hook.") {
+                if let Some(dot) = name.iter().rposition(|b| *b == b'.') {
+                    let mut key = name[..dot].to_vec();
+                    key.extend_from_slice(b".enabled");
+                    hooks.insert(key);
+                }
+                continue;
+            }
+            let Some(value) = value else {
+                continue;
+            };
+            // Keep every scope in git's order, so clone config still overrides global config.
+            config.push((os_string(name)?, os_string(value)?));
+        }
+        for key in hooks {
+            config.push((os_string(&key)?, "false".into()));
+        }
+        Ok(Self {
+            repo: repo.to_path_buf(),
+            trusted,
+            config,
+        })
+    }
+
+    pub(crate) fn command(&self) -> Command {
+        let mut command = base_read_command(&self.repo, &self.trusted);
+        for key in WRITE_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        append_config(&mut command, &self.config);
+        command
+    }
+}
+
+fn write_error(stderr: &str) -> Error {
+    Error::new(
+        format!(
+            "Cannot read the identity and signing settings: {}.",
+            stderr
+                .lines()
+                .next()
+                .unwrap_or("git config failed")
+                .trim_end_matches('.')
+        ),
+        "Repair the git config file named above so that git config --list succeeds, then retry.",
+    )
+}
+
+/// Build trusted git for local evidence writes. It runs no clone hooks and no program from the
+/// clone, except a signing program that clone config names. It keeps the person's identity and
+/// signing settings from every config scope.
+pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
+    Ok(Writer::new(repo)?.command())
+}
+
 /// Resolve the host CLI with the same checkout exclusions as other inspection tools.
 /// An explicit absolute executable is used as selected, without a PATH lookup.
 pub fn gh_read_command(repo: &Path, explicit: Option<&Path>) -> Result<Command, Error> {

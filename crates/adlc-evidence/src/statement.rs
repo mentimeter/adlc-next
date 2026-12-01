@@ -84,6 +84,34 @@ pub struct EvidenceRef {
     pub digest: String,
 }
 
+/// The evidence of a passing plan approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApprovalEvidence<'a> {
+    /// The `approved-plan` digest: the covered plan text.
+    pub plan: &'a str,
+    /// The `approved-checks` digest: the Appendix checks frozen at approval.
+    /// Approvals written before this entry existed have none.
+    pub checks: Option<&'a str>,
+}
+
+/// Reads a plan approval's evidence. It is exactly `[approved-plan]` or
+/// `[approved-plan, approved-checks]`, in that order. Any other shape gives none.
+pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_>> {
+    match evidence {
+        [plan] if plan.name == "approved-plan" => Some(ApprovalEvidence {
+            plan: &plan.digest,
+            checks: None,
+        }),
+        [plan, checks] if plan.name == "approved-plan" && checks.name == "approved-checks" => {
+            Some(ApprovalEvidence {
+                plan: &plan.digest,
+                checks: Some(&checks.digest),
+            })
+        }
+        _ => None,
+    }
+}
+
 pub enum EvidenceKind {
     ReviewPacket,
     ReviewerAnswer,

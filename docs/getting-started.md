@@ -120,6 +120,7 @@ GitHub must show your signed commits as **Verified**.
    work.
 
 A key that needs a touch or a passphrase for each signature is safer. Then no other program can approve in your name.
+[Signing keys](signing-keys.md) shows how to set one up.
 
 **GitHub.** Sign in with the GitHub CLI:
 

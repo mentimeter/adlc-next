@@ -93,6 +93,27 @@ pub fn record_person_approval(state_dir: &Path, now: &Covered) -> io::Result<()>
     current(state_dir, &id(now), "approved")
 }
 
+/// The digest of the Appendix checks that a plan approval freezes. It covers
+/// each check's number and command, in number order, and nothing else.
+pub fn checks_hash(spec: &Spec) -> String {
+    let mut checks: Vec<_> = spec
+        .checks()
+        .into_iter()
+        .map(|check| (check.number, check.command))
+        .collect();
+    checks.sort();
+    let mut hash = Sha256::new();
+    hash.update(b"adlc.approved-checks/1");
+    hash.update(format!("{}:", checks.len()).as_bytes());
+    for (number, command) in &checks {
+        for text in [number.to_string().as_str(), command.as_str()] {
+            hash.update(format!("{}:", text.len()).as_bytes());
+            hash.update(text.as_bytes());
+        }
+    }
+    format!("sha256:{:x}", hash.finalize())
+}
+
 /// Each Appendix check in `current` that differs from the checks in the
 /// `approved` spec, which is the spec at the approval's plan commit.
 pub fn changed_checks(approved: &Spec, current: &Spec) -> Vec<crate::Problem> {

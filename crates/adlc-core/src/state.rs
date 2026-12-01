@@ -800,6 +800,59 @@ pub(crate) fn parent_checked(common_dir: &Path, session: &str) -> io::Result<Opt
     Ok(Some(parent))
 }
 
+/// What the core knows about the session that started a session.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Ancestry {
+    /// The harness reported that no session started this one.
+    Root,
+    /// The harness reported this parent session.
+    Parent(String),
+    /// The harness never reported a parent or its absence.
+    Unknown,
+}
+
+/// The root marker sits next to the parent record. A parent record wins.
+fn root_file(common_dir: &Path, session: &str) -> PathBuf {
+    session_file(common_dir, session).with_extension("root")
+}
+
+/// Remembers that the harness reported no parent for `session`. Does nothing
+/// when a parent is already recorded, so a child never becomes a root.
+pub fn record_root(common_dir: &Path, session: &str) -> io::Result<()> {
+    let path = root_file(common_dir, session);
+    if std::fs::symlink_metadata(session_file(common_dir, session)).is_ok()
+        || std::fs::symlink_metadata(&path).is_ok()
+    {
+        return Ok(());
+    }
+    std::fs::create_dir_all(sessions_dir(common_dir))?;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Like [`parent_checked`], but tells a reported root from a session whose
+/// ancestry was never reported.
+pub(crate) fn ancestry_checked(common_dir: &Path, session: &str) -> io::Result<Ancestry> {
+    if let Some(parent) = parent_checked(common_dir, session)? {
+        return Ok(Ancestry::Parent(parent));
+    }
+    match std::fs::symlink_metadata(root_file(common_dir, session)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Ancestry::Unknown),
+        Err(error) => Err(error),
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            Err(io::Error::other("root record is not a regular file"))
+        }
+        Ok(_) => Ok(Ancestry::Root),
+    }
+}
+
 /// The session that started `session`, as last recorded.
 pub fn parent_of(common_dir: &Path, session: &str) -> Option<String> {
     std::fs::read_to_string(session_file(common_dir, session))
@@ -973,6 +1026,38 @@ mod tests {
         symlink(&original, &path).unwrap();
         assert!(archive_verify_open_file(&file, &path).is_err());
         assert!(archive_open_checked(&path, &mut options).is_err());
+    }
+
+    #[test]
+    fn ancestry_checked_tells_root_from_unknown() {
+        let common = temp_dir("ancestry-checked");
+        assert_eq!(ancestry_checked(&common, "s").unwrap(), Ancestry::Unknown);
+        record_root(&common, "s").unwrap();
+        assert_eq!(ancestry_checked(&common, "s").unwrap(), Ancestry::Root);
+        assert_eq!(parent_of(&common, "s"), None);
+        record_parent(&common, "s", "p").unwrap();
+        assert_eq!(
+            ancestry_checked(&common, "s").unwrap(),
+            Ancestry::Parent("p".into())
+        );
+        record_parent(&common, "c", "p").unwrap();
+        record_root(&common, "c").unwrap();
+        assert!(!root_file(&common, "c").exists());
+        assert_eq!(
+            ancestry_checked(&common, "c").unwrap(),
+            Ancestry::Parent("p".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ancestry_checked_rejects_a_linked_root_record() {
+        let common = temp_dir("ancestry-root-link");
+        std::fs::create_dir_all(sessions_dir(&common)).unwrap();
+        let target = common.join("elsewhere");
+        std::fs::write(&target, "").unwrap();
+        std::os::unix::fs::symlink(&target, root_file(&common, "s")).unwrap();
+        assert!(ancestry_checked(&common, "s").is_err());
     }
 
     #[test]

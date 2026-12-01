@@ -1835,3 +1835,43 @@ fn generated_marks_come_from_the_base_only() {
     assert!(generated_paths(&top, &base, &only).is_empty());
     assert!(generated_paths(&top, "not-a-commit", &changed).is_empty());
 }
+
+#[test]
+fn submodule_folder_without_its_own_repository_uses_the_recorded_commit() {
+    let source = repo("signals-unowned-module-source");
+    std::fs::write(source.join("a.rs"), "a\n").unwrap();
+    commit(&source);
+    let top = repo("signals-unowned-module");
+    git(
+        &top,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source.to_str().unwrap(),
+            "module",
+        ],
+    );
+    commit(&top);
+    let base = oid(&top);
+    let module = top.join("module");
+    std::fs::write(module.join("a.rs"), "b\n").unwrap();
+    commit(&module);
+    let bumped = oid(&module);
+    commit(&top);
+    // An empty `.git` folder is not a repository, so Git run inside the
+    // folder finds the enclosing repository and its HEAD instead.
+    std::fs::remove_dir_all(&module).unwrap();
+    std::fs::create_dir_all(module.join(".git")).unwrap();
+    let diff = read_diff(&top, Some(&base)).unwrap();
+    let change = diff.files.iter().find(|f| f.path == "module").unwrap();
+    assert_eq!(change.new.as_deref(), Some(bumped.as_str()));
+    // Without a committed bump, the folder adds no change.
+    let unchanged = read_diff(&top, Some("HEAD")).unwrap();
+    assert!(
+        unchanged.files.iter().all(|f| f.path != "module"),
+        "{:?}",
+        unchanged.files
+    );
+}

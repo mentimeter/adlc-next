@@ -9,20 +9,13 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   URL("./binary.json", import.meta.url))); return isAbsolute(p) && statSync(p, { throwIfNoEntry: false })?.isFile() && p; }; const text = path => { if
   (!statSync(path).isFile()) throw new Error("Not a file"); return readFileSync(path, "utf8").trim(); }; const directory = (base, path) => { if (!path)
   throw new Error("Missing Git directory");const dir=realpathSync(resolve(base,path));if(!statSync(dir).isDirectory()) throw new Error("Not a Git directory");
-  return dir; }; const openRun = async session => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true; let
-  dir = realpathSync(cwd), dot = join(dir, ".git"), branch = git => /^ref: refs\/heads\/(.+)$/.exec(text(join(git, "HEAD")))?.[1]; while (!present(dot)) {
-  const up = dirname(dir); if (up === dir) return false; dir = up; dot = join(dir, ".git"); } const git = directory(dir, statSync(dot).isDirectory() ? dot :
-  /^gitdir: (.+)$/.exec(text(dot))?.[1]), common = join(git, "commondir"); const root = join(present(common) ? directory(git, text(common)) : git,
-  "adlc-next"), runs = join(root, "runs"), head = branch(git); const chain = async id => { const seen = new Set(); while (id != null) { if (typeof id !==
-  "string" || !id || seen.has(id) || seen.size > 32) throw 0; seen.add(id); const file = join(root, "sessions", Buffer.from(id).toString("hex")), info = await
-  ctx.session.get({ sessionID: id }); const saved = present(file) ? readFileSync(file, "utf8") : null, live = info?.parentID ?? null; if (!info || (saved !==
-  null && live !== null && saved !== live)) throw 0; id = live ?? saved; } return seen; }; if (!present(runs)) return false; let caller; if (!session)
-  return true; for (const name of readdirSync(runs)) { if (!/^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name)) continue; const s = JSON.parse(text(join(runs, name,
-  "state.json"))); if (["finished", "stopped"].includes(s?.status)) continue; if (s?.status !== "open" || !head || typeof s.branch !== "string" || !s.branch
-  || [head, `heads/${head}`].includes(s.branch)) return true; if (typeof s.session !== "string" || (s.sessions !== undefined && !Array.isArray(s.sessions)))
-  return true; caller ??= await chain(session); for (const id of [s.session, ...(s.sessions ?? [])]) if (!id || [...await chain(id)].some(m => caller.has(m)))
-  return true; } return false; } catch { return true; } }; const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new Map(), notices =
-  new Set(), nonces = []; const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]),
+  return dir; }; const openRun = () => { try { if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true; let dir =
+  realpathSync(cwd), dot = join(dir, ".git"); while (!present(dot)) { const up = dirname(dir); if (up === dir) return false; dir = up; dot = join(dir,
+  ".git"); } const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]), common = join(git, "commondir"), runs =
+  join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs"); return present(runs) && readdirSync(runs).some(n =>
+  /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(n)); } catch { return true; } }; const calls = new Map(), parents = new Map(), wakes = new Map(), requests = new
+  Map(), notices = new Set(),
+  nonces = []; const isRead = tool => ["read", "glob", "grep", "list"].includes(tool), scope = e => JSON.stringify([e.sessionID, e.messageID]),
   callID=e=>JSON.stringify([e.sessionID,e.messageID,e.id,e.tool]), tracked=e=>!["adlc_next", "execute"].includes(e.tool); const prune = () => { for (const [id,
   c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); }; const finish = e => { if (!tracked(e)) return; const id = callID(e), c =
   calls.get(id); if (c && --c.count === 0) calls.delete(id); }; const abort = new AbortController(); let serial = 0, core; const start = () => { const pending
@@ -55,7 +48,7 @@ import { spawn } from "node:child_process"; import { lstatSync, readFileSync, re
   if (!parents.has(sessionID)) parents.set(sessionID, (await ctx.session.get({ sessionID })).parentID ?? null); const r = await ask(sessionID, "tool-before", {
   tool, args: e.input, parentSession: parents.get(sessionID) }, c); if (r.ok !== true || r.decision !== "allow") throw new Error([r.reason ??
   r.refusal?.message ?? "The core did not allow this call.", r.next ?? r.refusal?.next ?? "Call adlc_next with action next."].join(" ")); } catch (error) {
-  const read=isRead(tool); if (!((c?.failure && error === c.failure) || error?.late) || (!read && (tool === "adlc_next" || await openRun(sessionID)))) {
+  const read=isRead(tool); if (!((c?.failure && error === c.failure) || error?.late) || (!read && (tool === "adlc_next" || openRun()))) {
   finish(e); throw error;}if(!read&&!notices.has(sessionID)){notices.add(sessionID);
   const text=`${error.message} Tools still work because no adlc-next run is open here.`; void Promise.resolve().then(() => ctx.session.synthetic({ sessionID,
   text, resume: false })).catch(() => {}); } } if (tracked(e)) { entry.admitted = true;

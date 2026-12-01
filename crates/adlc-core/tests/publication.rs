@@ -536,3 +536,95 @@ fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
         "the probe leaves no ref on origin"
     );
 }
+
+/// Moves origin's `main` two commits ahead from `HEAD` of branch `try`, then
+/// sets the local `origin/main` back to the old tip, as a clone that did not
+/// fetch would have it. Returns the new remote tip.
+fn stale_origin_main(repo: &Repo) -> String {
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    let old = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(&repo.0, &["switch", "--quiet", "-c", "try"]);
+    repo.commit("merged-one.md", "One\n");
+    let tip = repo.commit("merged-two.md", "Two\n");
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&repo.0, &["update-ref", "refs/remotes/origin/main", &old]);
+    tip
+}
+
+#[test]
+fn start_refuses_a_stale_origin_default_branch_that_head_already_holds() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    let tip = stale_origin_main(&repo);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["refusal"]["code"], "stale-base", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("refs/remotes/origin/main"), "{reply}");
+    assert!(message.contains(&tip[..12]), "{reply}");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Run `git fetch origin`, then call start again."),
+        "{reply}"
+    );
+    assert!(reply.get("step").is_none(), "{reply}");
+    assert_eq!(git(&repo.0, &["for-each-ref", "refs/adlc/"]), "");
+    assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), "");
+
+    git(&repo.0, &["fetch", "--quiet", "origin"]);
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let run = reply["run"].as_str().unwrap();
+    let state = std::fs::read_to_string(
+        repo.0
+            .join(".git/adlc-next/runs")
+            .join(run)
+            .join("state.json"),
+    )
+    .unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    assert_eq!(state["signal_base"]["base"], tip, "{state}");
+}
+
+#[test]
+fn start_does_not_refuse_a_stale_base_when_origin_cannot_be_read() {
+    let repo = signal_start_repo();
+    repo.bare();
+    stale_origin_main(&repo);
+    let old = git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]);
+    missing_origin(&repo);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    // Publication still reports the unreadable origin, as before the check.
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]),
+        old
+    );
+}
+
+#[test]
+fn start_accepts_a_branch_ahead_of_a_current_origin_default_branch() {
+    let repo = signal_start_repo();
+    repo.bare();
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&repo.0, &["switch", "--quiet", "-c", "try"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        !reply["notice"].to_string().contains("may be stale"),
+        "{reply}"
+    );
+}

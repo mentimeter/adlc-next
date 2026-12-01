@@ -386,6 +386,41 @@ fn owner_approval_freezes_the_appendix_checks_contract() {
 }
 
 #[test]
+fn owner_approval_records_the_approved_checks_contract() {
+    let (_engine, repo, run, _) = setup();
+    let discovered = git::discover(&repo).unwrap();
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    let chain = read_chain(&repo, &run).unwrap();
+    let (_, bytes) = chain.iter().find(|(c, _)| *c == commit).unwrap();
+    let st: Statement = serde_json::from_slice(bytes).unwrap();
+    let head = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    let spec = git_cmd(
+        &repo,
+        &[
+            "show",
+            &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
+        ],
+    );
+    let spec = adlc_ticket::spec::parse(&spec).unwrap();
+    let names: Vec<_> = st
+        .predicate
+        .evidence
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(names, ["approved-plan", "approved-checks"]);
+    let evidence = adlc_evidence::approval_evidence(&st.predicate.evidence).unwrap();
+    assert_eq!(
+        evidence.plan,
+        planning::covered_plan(&repo, &run).unwrap().hash()
+    );
+    assert_eq!(
+        evidence.checks,
+        Some(adlc_ticket::approval::checks_hash(&spec).as_str())
+    );
+}
+
+#[test]
 fn approval_retries_brief_lock_contention() {
     use std::{sync::mpsc, time::Duration};
     let (_, repo, run, _) = setup();

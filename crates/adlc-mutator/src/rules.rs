@@ -114,7 +114,7 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, M
         }
         if let Some(scope) = &rule.grammars {
             for name in scope {
-                if !grammars.iter().any(|g| &g.name == name) {
+                if !grammars.iter().any(|g| &g.grammar.name == name) {
                     return Err(error(format!("unknown grammar `{name}`.")));
                 }
             }
@@ -130,13 +130,17 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, M
             if rule
                 .grammars
                 .as_ref()
-                .is_some_and(|scope| !scope.contains(&grammar.name))
+                .is_some_and(|scope| !scope.contains(&grammar.grammar.name))
             {
                 queries.push(None);
                 continue;
             }
-            let query = Query::new(&grammar.language, &rule.query)
-                .map_err(|e| error(format!("query does not compile on {}: {e}", grammar.name)))?;
+            let query = Query::new(&grammar.grammar.language, &rule.query).map_err(|e| {
+                error(format!(
+                    "query does not compile on {}: {e}",
+                    grammar.grammar.name
+                ))
+            })?;
             if query.capture_index_for_name("target").is_none() {
                 return Err(error("query needs @target.".into()));
             }

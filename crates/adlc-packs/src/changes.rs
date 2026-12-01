@@ -158,17 +158,31 @@ fn success(out: Output) -> Result<Vec<u8>, PackError> {
     }
 }
 
+/// List tracked and untracked paths. The reader blanks clone filters and config-defined
+/// hooks, and clone config cannot name an excludes file that hides paths.
 pub(crate) fn visible_paths(top: &Path) -> Result<Vec<u8>, PackError> {
-    success(git(
-        top,
-        &[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ],
-    )?)
+    let reader = adlc_evidence::GitReader::open(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?;
+    let mut command = reader.command();
+    command.stdin(Stdio::null()).args([
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        if cfg!(windows) {
+            "core.excludesFile=NUL"
+        } else {
+            "core.excludesFile=/dev/null"
+        },
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ]);
+    success(
+        adlc_evidence::git_output(&mut command, &[])
+            .map_err(|e| error(format!("Cannot run git: {e}.")))?,
+    )
 }
 pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     let head = git(top, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?;
@@ -303,17 +317,27 @@ fn command_input(mut command: Command, input: &[u8]) -> Result<Vec<u8>, PackErro
     })
 }
 
+/// Read attributes from the base's own attribute files through a temporary index.
+/// Writing that index can start index hooks, so both steps carry the reader's
+/// pins that turn off config-defined hooks.
 fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, PackError> {
+    let reader = adlc_evidence::GitReader::open(top).map_err(|e| {
+        PackError::new(
+            format!("Cannot read base attributes: {}", e.message),
+            e.next,
+        )
+    })?;
     let temp = LineDiffDir::new()?;
     let index = temp.0.join("index");
-    let out = trusted_git(top)?
+    let out = reader
+        .command()
         .env("GIT_INDEX_FILE", &index)
         .args(["read-tree", base])
         .stdin(Stdio::null())
         .output()
         .map_err(|e| error(format!("Cannot read base attributes: {e}.")))?;
     success(out)?;
-    let mut command = trusted_git(top)?;
+    let mut command = reader.command();
     command.env("GIT_INDEX_FILE", index).args([
         "check-attr",
         "--cached",

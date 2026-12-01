@@ -362,17 +362,16 @@ struct ChainChecks {
     review_recorded: bool,
 }
 fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
-    let ids = adlc_evidence::chain_signals(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?;
+    let evidence = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
+    // One checked snapshot: a ref swapped after the check is never read.
+    let entries = adlc_evidence::checked_chain(top, run).map_err(evidence)?;
+    let ids = adlc_evidence::entry_signals(&entries).map_err(evidence)?;
     let mut checks = ChainChecks {
         existing_work: ids.iter().any(|id| id == "existing-work"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
         ..Default::default()
     };
-    // chain_signals validates the chain, including this run's ticket id.
-    for (_, bytes) in adlc_evidence::read_chain(top, run)
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    {
+    for (_, bytes) in entries {
         let statement: adlc_evidence::Statement =
             serde_json::from_slice(&bytes).map_err(failure)?;
         let predicate = statement.predicate;
@@ -728,19 +727,29 @@ pub(crate) fn git_stderr(command: &str, stderr: &[u8]) -> String {
         .collect();
     format!("git {command} said: {line}")
 }
+/// `None` only for an unborn HEAD: with `--quiet`, git exits 1 when HEAD names
+/// no commit yet. Any other failure is a broken repository, not an empty one.
 fn head(top: &Path) -> Result<Option<String>, Refusal> {
-    let out = adlc_evidence::git_output(reader(top)?.args(["rev-parse", "--verify", "HEAD"]), &[])
-        .map_err(start_read_failure)?;
+    let out = adlc_evidence::git_output(
+        reader(top)?.args(["rev-parse", "--verify", "--quiet", "HEAD"]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
     let signaled = cfg!(unix) && out.status.code().is_none();
     if adlc_evidence::git_deadline().is_some()
         && (adlc_evidence::git_deadline_expired() || signaled)
     {
         return Err(start_read_failure("the HEAD read was interrupted"));
     }
-    Ok(out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().into()))
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().into())),
+        Some(1) => Ok(None),
+        _ => Err(start_read_failure(format!(
+            "git rev-parse exited with {}. {}",
+            out.status,
+            git_stderr("rev-parse", &out.stderr)
+        ))),
+    }
 }
 fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     for (reference, label) in [
@@ -1182,10 +1191,10 @@ pub(crate) fn start(
     mode: Option<&crate::eval::EvalMode>,
     announce: &mut dyn FnMut(ReplyBudget),
     before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)) -> Result<(), Refusal>,
-) -> Result<(), Refusal> {
+) -> Result<Option<String>, Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
     if !table.signal_driven() {
-        return Ok(());
+        return Ok(None);
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
@@ -1312,12 +1321,107 @@ pub(crate) fn start(
     }
     // Without origin, publication needs no network time. With origin, the probe
     // pushes before planning starts, even when the run has no refs yet.
+    let mut notice = None;
     if crate::publication::has_origin(repo)? {
         before_publish(announce)?;
-        crate::publication::probe(repo)?;
+        let default = match (&run.base_ref, &run.start_head) {
+            (Some(base_ref), Some(head)) => default_branch(&repo.top, base_ref)?
+                .map(|(tracking, remote)| (tracking, remote, head.clone())),
+            _ => None,
+        };
+        let tips = crate::publication::probe(
+            repo,
+            default.as_ref().map(|(_, remote, _)| remote.as_str()),
+        )?;
+        if let Some((tracking, remote, head)) = default {
+            notice = fresh_base(&repo.top, &tracking, &remote, &head, tips)?;
+        }
     }
     crate::publication::publish(repo, st)?;
-    Ok(())
+    Ok(notice)
+}
+
+/// Names the local tracking ref of origin's default branch that `base_ref`
+/// reads, and origin's own name for that branch. `None` when the run base
+/// does not come from such a ref.
+fn default_branch(top: &Path, base_ref: &str) -> Result<Option<(String, String)>, Refusal> {
+    let tracking = if base_ref == "refs/remotes/origin/HEAD" {
+        let out = adlc_evidence::git_output(
+            reader(top)?.args(["symbolic-ref", "--quiet", base_ref]),
+            &[],
+        )
+        .map_err(start_read_failure)?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        String::from_utf8(out.stdout)
+            .map_err(start_read_failure)?
+            .trim()
+            .to_owned()
+    } else if let Some(branch) = base_ref.strip_prefix("origin/") {
+        format!("refs/remotes/origin/{branch}")
+    } else {
+        return Ok(None);
+    };
+    Ok(tracking
+        .strip_prefix("refs/remotes/origin/")
+        .filter(|branch| !branch.is_empty() && *branch != "HEAD")
+        .map(|branch| (tracking.clone(), format!("refs/heads/{branch}"))))
+}
+
+/// Refuses `start` when origin's default branch has a commit that `HEAD`
+/// holds but the local tracking ref does not. The run base would then count
+/// merged commits as part of this change. When the probe did not read origin,
+/// the result is a notice that the base may be stale.
+fn fresh_base(
+    top: &Path,
+    tracking: &str,
+    remote: &str,
+    head: &str,
+    tips: Option<Vec<String>>,
+) -> Result<Option<String>, Refusal> {
+    let Some(tips) = tips else {
+        return Ok(Some(format!(
+            "Start did not read origin, so it did not check that {tracking} is current. The run base may be stale; `git fetch origin` before the next run updates it."
+        )));
+    };
+    let local = adlc_evidence::git_output(
+        reader(top)?.args([
+            "rev-parse",
+            "--verify",
+            "-q",
+            &format!("{tracking}^{{commit}}"),
+        ]),
+        &[],
+    )
+    .map_err(start_read_failure)?;
+    let local = String::from_utf8(local.stdout).map_err(start_read_failure)?;
+    let local = local.trim();
+    let ancestor = |tip: &str, of: &str| -> Result<bool, Refusal> {
+        Ok(adlc_evidence::git_output(
+            reader(top)?.args(["merge-base", "--is-ancestor", tip, of]),
+            &[],
+        )
+        .map_err(start_read_failure)?
+        .status
+        .success())
+    };
+    for tip in &tips {
+        if tip == local || local.is_empty() || !ancestor(tip, head)? || ancestor(tip, local)? {
+            continue;
+        }
+        let short = |oid: &str| oid.chars().take(12).collect::<String>();
+        return Err(Refusal::new(
+            "stale-base",
+            format!(
+                "The local ref {tracking} is at {}, but origin has {remote} at {}. HEAD already holds that commit, so the run base would count merged commits as part of this change.",
+                short(local),
+                short(tip),
+            ),
+            "Run `git fetch origin`, then call start again.",
+        ));
+    }
+    Ok(None)
 }
 fn missing(
     repo: &Repo,
@@ -2094,6 +2198,45 @@ mod planted_tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn fresh_base_reads_the_default_branch_and_checks_origin_tips() {
+        let repo = fixture::Repo::new();
+        let old = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        let tracking = "refs/remotes/origin/main";
+        fixture::git(&repo.0, &["update-ref", tracking, &old]);
+        fixture::git(
+            &repo.0,
+            &["symbolic-ref", "refs/remotes/origin/HEAD", tracking],
+        );
+        let pair = Some((tracking.to_owned(), "refs/heads/main".to_owned()));
+        assert_eq!(default_branch(&repo.0, "origin/main").unwrap(), pair);
+        assert_eq!(
+            default_branch(&repo.0, "refs/remotes/origin/HEAD").unwrap(),
+            pair
+        );
+        assert_eq!(default_branch(&repo.0, "HEAD").unwrap(), None);
+
+        let head = repo.commit("merged.md", "Merged\n");
+        let fresh = |tips: Option<Vec<String>>| {
+            fresh_base(&repo.0, tracking, "refs/heads/main", &head, tips)
+        };
+        // Origin was not read: keep the base and say that it may be stale.
+        let notice = fresh(None).unwrap().unwrap();
+        assert!(notice.contains(tracking) && notice.contains("`git fetch origin`"));
+        // Origin matches the local ref, or has a commit that HEAD lacks.
+        assert_eq!(fresh(Some(vec![old.clone()])).unwrap(), None);
+        assert_eq!(fresh(Some(vec!["1".repeat(40)])).unwrap(), None);
+        assert_eq!(fresh(Some(Vec::new())).unwrap(), None);
+        // Origin has a commit that HEAD holds but the local ref lacks.
+        let refusal = fresh(Some(vec![head.clone()])).unwrap_err();
+        assert_eq!(refusal.code, "stale-base");
+        assert!(refusal.message.contains(tracking), "{refusal:?}");
+        assert_eq!(
+            refusal.next,
+            "Run `git fetch origin`, then call start again."
+        );
+    }
+
+    #[test]
     fn committed_test_diff_skips_unrelated_blobs_but_keeps_renamed_away_tests() {
         let repo = fixture::Repo::new();
         repo.commit("before.test.js", "// The original test.\n");
@@ -2269,6 +2412,25 @@ mod planted_tests {
         assert!(error.message.contains("git merge-base said:"), "{error:?}");
         assert!(error.message.contains(&middle), "{error:?}");
         assert_base_history_refusal(error, "Fix the git error above, then call start again.");
+    }
+
+    #[test]
+    fn head_is_none_only_for_an_unborn_head() {
+        let unborn = fixture::Repo::empty();
+        assert_eq!(head(&unborn.0).unwrap(), None);
+        let repo = fixture::Repo::new();
+        let commit = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        assert_eq!(head(&repo.0).unwrap(), Some(commit));
+    }
+
+    #[test]
+    fn broken_head_is_refused_not_read_as_unborn() {
+        let repo = fixture::Repo::new();
+        std::fs::write(repo.0.join(".git/HEAD"), "not a ref\n").unwrap();
+        let error = head(&repo.0).unwrap_err();
+        assert_eq!(error.code, "signals-diff");
+        assert!(error.message.contains("git rev-parse said:"), "{error:?}");
+        assert!(error.next.ends_with("then call start again."), "{error:?}");
     }
 
     #[test]

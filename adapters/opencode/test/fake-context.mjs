@@ -108,6 +108,7 @@ export function fakeContext(directory, options = {}) {
       const { mkdir, writeFile } = await import("node:fs/promises"), { dirname } = await import("node:path");
       await mkdir(dirname(action.path), { recursive: true }); await writeFile(action.path, action.content); return null;
     }
+    if (action.kind === "remove-path") { const { rm } = await import("node:fs/promises"); await rm(action.path, { recursive: true, force: true }); return null; }
     if (action.kind === "tool-options") return tools.get("adlc_next").options ?? {};
     if (action.kind === "parallel") return Promise.all(action.actions.map(a => call(a).catch(error => ({ decision: "deny", message: error.message }))));
     if (action.kind === "command") { await commands.get(action.name ?? "adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text ?? "" }, delivery: "queue" }); return prompts.splice(0); }

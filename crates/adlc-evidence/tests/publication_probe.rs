@@ -294,3 +294,37 @@ fn pre_receive_hook_refusal_is_found_by_the_probe_and_named_by_publication() {
     drop(daemon);
     assert_eq!(remote_adlc_refs(&remote), "");
 }
+
+#[test]
+fn probe_reads_one_more_ref_in_its_ls_remote() {
+    let repo = Repo::new();
+    let missing = repo.0.join(".git/missing.git");
+    git(
+        &repo.0,
+        &["remote", "add", "origin", missing.to_str().unwrap()],
+    );
+    let (probe, tips) = probe_publication_reading(&repo.0, true, Some("refs/heads/main")).unwrap();
+    assert!(
+        matches!(probe, PublicationProbe::Unreachable(_)),
+        "{probe:?}"
+    );
+    assert!(tips.is_empty());
+
+    git(&repo.0, &["remote", "remove", "origin"]);
+    let remote = repo.bare();
+    let head = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/other/main"],
+    );
+    let (probe, tips) = probe_publication_reading(&repo.0, true, Some("refs/heads/main")).unwrap();
+    assert!(matches!(probe, PublicationProbe::Accepted), "{probe:?}");
+    assert_eq!(tips, [head]);
+    let (_, tips) = probe_publication_reading(&repo.0, true, Some("refs/heads/absent")).unwrap();
+    assert!(tips.is_empty());
+    assert_eq!(remote_adlc_refs(&remote), "");
+}

@@ -1110,6 +1110,9 @@ impl Engine {
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        } else if obj.get("parentSession") == Some(&Value::Null) {
+            state::record_root(&repo.common_dir, session)
+                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
         if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool, args) {
             let governing = runs.governing_runs();
@@ -1883,7 +1886,7 @@ impl Engine {
                 }
                 st.named_issue = Some(issue);
             }
-            crate::signals::start(
+            let base_notice = crate::signals::start(
                 repo,
                 &mut st,
                 &self.table,
@@ -1927,7 +1930,7 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
-            if let Some(notice) = issue_notice {
+            for notice in [base_notice, issue_notice].into_iter().flatten() {
                 let combined = reply["notice"]
                     .as_str()
                     .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));

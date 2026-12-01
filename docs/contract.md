@@ -412,8 +412,10 @@ The approval prompt for existing work also shows the base, head, commit count, o
 - A run approved before `planCommit` existed has none in its log. `build` then compares nothing.
 - When `planCommit` names a missing commit, or a commit without the run's `spec.md`, `build` refuses. It never skips the
   comparison then.
-- `build` enforces the freeze. The pull request gate does not verify it yet.
-- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
+- Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
+  compares it with the checks in the head `spec.md` (§10).
+- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` and
+  `owner_approval_records_the_approved_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
   `build_refuses_a_check_changed_after_approval_contract`,
   `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
@@ -1858,28 +1860,55 @@ When git does not ignore run documents, `init` leaves the root ignore file alone
 
 #### Check the setup: `adlc-next doctor`
 
-`adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and
-`gh auth status`. It never shows the key or the authentication output. Each prerequisite prints one of two lines:
+`adlc-next doctor` checks these prerequisites: the git signing configuration, `AI_GATEWAY_API_KEY` and GitHub
+access. It never shows a key, a token or the authentication output. Each prerequisite prints one of two lines:
 
 - `<name>: ok`
 - `<name>: missing: <what>. Fix: <command>`
 
-`gh auth status` gets five seconds. When it stalls, doctor prints `gh-auth: missing`.
+**GitHub access.** The `gh-auth` line checks GitHub the way the core reads it (§7.2, Owner read: repository and
+API). In a repository, doctor uses the same origin binding, `GITHUB_API_URL`, `GITHUB_REPOSITORY` and token lookup.
+It reads the repository with one REST request.
 
-When authentication fails, the line names the folder that `gh` reads:
+| Line | When |
+|---|---|
+| `gh-auth: ok (reads <owner/name>)` | The token read the repository. |
+| `gh-auth: ok (token found; <why>)` | A token exists, but there is no GitHub repository to read: no origin, an origin that names no single GitHub repository, or no repository at all. |
+| `gh-auth: missing: …, and gh is not on PATH. …` | No `GH_TOKEN` or `GITHUB_TOKEN`, and no `gh`. |
+| `gh-auth: missing: …, and gh gave no token for <host> (<reason>) …` | `gh auth token` failed. |
+| `gh-auth: missing: …, and gh auth token did not answer within 3 seconds. …` | `gh auth token` stalled. |
+| `gh-auth: missing: GitHub refused the token (HTTP 401). …` | GitHub refused the token. |
+| `gh-auth: missing: the token cannot read <owner/name> (HTTP <403 or 404>). …` | The token cannot read the repository. |
+| `gh-auth: missing: GitHub did not answer within 10 seconds when doctor read <owner/name>. …` | The read stalled. |
+| `gh-auth: missing: the read of <API> failed: …` | Any other failure of the read. |
+| `gh-auth: missing: <what>` | Doctor cannot read origin, or `GITHUB_API_URL` or the repository name is invalid. |
 
-- When `GH_CONFIG_DIR` is set, the line names that folder. It suggests pointing `GH_CONFIG_DIR` at the login or
-  running `gh auth login`.
-- Otherwise, when `XDG_CONFIG_HOME` is set, the line names `$XDG_CONFIG_HOME/gh`. It suggests setting `GH_CONFIG_DIR`
-  or signing in.
-- Doctor treats an empty variable as unset.
+- Doctor does not read `/user`. A token that can read the repository but not the user is enough.
+- Outside a repository, doctor only looks for a token: a token variable, or `gh auth token` on PATH.
+- When `gh` gave no token, the line names the folder that `gh` reads. With `GH_CONFIG_DIR` set, it names that folder.
+  Otherwise, with `XDG_CONFIG_HOME` set, it names `$XDG_CONFIG_HOME/gh`. Doctor treats an empty variable as unset.
 
 Exit codes and line order:
 
 - Missing prerequisites exit zero.
 - Plugin, config-folder and PATH failures exit one.
+- A PATH failure does not stop the other checks. Doctor prints its `doctor:` line last, and no `OK`.
 - New checks appear before the signing-key limit note.
 - `OK`, when printed, is always the last line.
+
+When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
+lines. It still installs the plugin. The line does not fail doctor.
+
+**Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
+config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
+
+| Line | When |
+|---|---|
+| `eval: ok (<config>; signing key <key>, read by ssh-keygen)` | The config and its key are valid. |
+| `eval: ok (<config>; no signing key)` | The config is valid and sets no key. |
+| `eval: missing: <what> Fix: <fix>` | The config, the key or `ssh-keygen` fails a check, or doctor runs outside a repository. |
+
+A bad eval config does not stop doctor and does not fail it.
 
 The `run-documents` line reports whether `.adlc/changes/` can be committed in the current repository. It uses git's own
 ignore sources. These include `.git/info/exclude` and `core.excludesFile`.
@@ -1899,6 +1928,22 @@ the probe ref.
 The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
+
+**Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
+names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
+`See docs/signing-keys.md.`
+
+| Key | The line adds |
+|---|---|
+| None | `Git has no signing key.` |
+| SSH, type `sk-…` | `Git signs with <key> (<type>). It is a security key: …` |
+| SSH, other type | `Git signs with <key> (<type>); doctor cannot tell whether it needs a touch or a passphrase for each signature.` |
+| SSH, public key unreadable | `Git signs with <key> (ssh; doctor cannot read the public key); doctor cannot tell …` |
+| OpenPGP | `Git signs with openpgp key <key>; doctor cannot tell …` |
+
+- For a path, doctor reads the public key. A private key path falls back to `<path>.pub`.
+- A `key::` value prints as `a literal key`. Doctor never prints key material.
+- The line does not fail doctor.
 
 When doctor's own environment sets `ADLC_NEXT_CARGO_TEST_WRAPPER` (§11.1), doctor prints a `cargo-test-wrapper:` line
 after the prerequisite checks. An absent or empty setting prints no line.
@@ -2791,10 +2836,17 @@ The core still refuses `answer` with `approve`. Its next action names the chat a
 #### `why`
 
 `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps that the signal adds. Each step has
-`step`, `state` (`in-run` or `not-run`) and the saved reason when not run.
+`step`, `state` (`in-run`, `not-run` or `would-add`) and the reason when not run.
 
 - A present signal uses the run's recorded steps and `notRun`. The core does not derive them again.
-- An absent signal returns `present: false` and the steps it would add, each with state `would-add`.
+- An absent signal returns `present: false` and the steps it would add. Each step gets the first state that applies:
+
+  | State | When | Reason |
+  | --- | --- | --- |
+  | `not-run` | The run's `notRun` lists the step. | The saved reason. |
+  | `in-run` | The run's recorded steps hold the step. | None. |
+  | `not-run` | This version lacks the step. | `<step> is not built in this version of adlc-next` |
+  | `would-add` | Otherwise. | None. |
 - When the signal selects any reviewers, `reviewers` lists their IDs. This holds even if the signal is absent or
   adds no steps. For example, `why outside-dependency` lists `tests` with an empty `steps` list.
 - The core omits `reviewers` when the signal selects no reviewers.
@@ -3062,6 +3114,9 @@ Known limits:
 Who can confirm:
 
 - Only a strict ancestor can confirm a child's request.
+- A request without a run requires known ancestry. The adapter reports it in `parentSession` on `tool-before`: a
+  parent id, or null for a root session. The core refuses the confirmation when the requesting session never reported
+  either. A recorded parent wins over a recorded null.
 - Run-bound actions require the holder or an ancestor. The holder is the session that holds the run. A blocked resume
   instead requires the blocked session, or a strict ancestor when that session has a parent.
 - An unreadable run state has no verifiable holder. Archive then refuses and tells the owner to move the run folder
@@ -4369,17 +4424,43 @@ A broken shared-folder link names `git worktree repair` or `git worktree prune`.
 
 #### Clone config in working-tree readers
 
-The core's clean check, signal diff and evidence readers blank every filter driver named by clone config. Clone config
-includes included files and worktree config. For each driver, `clean`, `smudge` and `process` become empty, and
-`required` becomes false.
+A working-tree reader runs git on the files in the working tree. Each one uses trusted git and blanks every filter
+driver named by clone config. Clone config includes included files and worktree config.
 
+| Reader | Code | What it reads |
+|---|---|---|
+| Clean check | [`statements.rs`](../crates/adlc-core/src/statements.rs) | The working-tree status before a statement |
+| Ignore baseline | [`ignore_baseline.rs`](../crates/adlc-core/src/ignore_baseline.rs) | Files that ignore rules hide |
+| Signal diff | [`diff.rs`](../crates/adlc-signals/src/diff.rs) | The change since the run base |
+| Evidence readers | [`git.rs`](../crates/adlc-evidence/src/git.rs), [`flagged.rs`](../crates/adlc-evidence/src/flagged.rs) | Untracked files and flagged paths |
+| Review snapshot | [`snapshot.rs`](../crates/adlc-review/src/snapshot.rs) | All working-tree files, through `git add -A` into a temporary index |
+| Change pack | [`changes.rs`](../crates/adlc-packs/src/changes.rs) | Changed files, visible paths and the checkout fingerprint |
+
+The readers apply these rules:
+
+- For each filter driver, `clean`, `smudge` and `process` become empty, and `required` becomes false.
 - Each working-tree reader scans the driver names once and reuses its commands.
 - The scan uses trusted git and runs no clone program.
-- Working-tree readers also disable config-defined hooks (`hook.<name>`).
+- Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
+- The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
+  global config, not from clone config.
+- The signal diff, the review snapshot and the change pack's visible paths ignore a `core.excludesFile` from clone
+  config. `.git/info/exclude` still applies.
 - A failed config scan refuses with a config repair action.
 - Object and ref reads run no filter programs, so they do not scan. Building their command never executes git. Spawn
   errors surface when the caller runs the command.
+- The review snapshot's commit and retention ref use trusted git for evidence writes (§9.3).
 - Publication also uses trusted git and its filtered PATH. Its separate rules keep the owner's credentials (§9.3).
+
+#### Repository discovery
+
+Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/git.rs):
+
+- The top folder is the nearest folder, from the working folder upward, that has a `.git` entry.
+- Git comes from the trusted lookup. It runs with `GIT_WORK_TREE` set to the top folder, so a `core.worktree` in clone
+  config does not move it.
+- Git then reads the shared git folder and the current branch.
+- A working folder outside a clone, or inside the git folder, refuses `no-repo`.
 
 #### Known limits
 
@@ -4401,14 +4482,7 @@ includes included files and worktree config. For each driver, `clean`, `smudge` 
   `SupplementaryGroups=`. The lookup trusts root, so it trusts that choice too.
 - Account sources other than `files` and `systemd`, such as `sss`, `ldap` or `compat`, make the Linux check refuse.
   Those users set `ADLC_NEXT_GH` or install `gh` in a folder only they or root can write.
-- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read the working tree with PATH git and
-  clone config.
-- Repository discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`. The clean check
-  refuses a redirect itself. But a run started at the top of a submodule checkout trusts that submodule's
-  `core.worktree`.
-
-Not built yet: exclusion of sibling worktrees and git-new-workdir checkouts. Not built yet: trusted git and filtered
-clone config for review snapshots, change packs and repository discovery.
+Not built yet: exclusion of sibling worktrees and git-new-workdir checkouts.
 
 #### Requests and replies
 
@@ -5254,32 +5328,34 @@ comparison, not a judgment of the requests' meaning.
 
 #### When the core cannot start
 
-When the core cannot start or fails, known reads still pass. Other tools pass or block by the check below. The adapter
-holds this logic because the core is down.
+When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
+by the check below. The adapter holds this logic because the core is down.
 
-The OpenCode adapter reads only these facts:
+The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
+entry exists, whatever that run's status or branch. It reads only these facts:
 
 - The Git common directory. It starts at the real path of `ctx.location.directory`, the core's working directory. It
   does not start at each session's folder.
-- The status in `state.json` for each ticket-id run entry there. A status is `open`, `finished` or `stopped`.
-- The checkout's branch from `HEAD`.
-- Each run's branch and session members, and its recorded parent links.
-- The harness's session parents.
+- The names of the entries in the `adlc-next/runs` folder there. A **run entry** is an entry whose name is a ticket id.
 
 The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
 
-- a run with a status other than `finished` or `stopped` is on this branch;
-- such a run is on another branch, and the caller's session chain intersects a run member's chain;
+- a run entry exists, as a folder or as any other kind of entry;
 - `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- a ticket-id entry or its state is unreadable, or the state is invalid;
-- the project path or the `.git` entry does not resolve, or the runs directory is unreadable;
-- `HEAD` is detached or unreadable;
-- a branch or a session is missing;
-- a parent is unreadable, or the recorded and harness parents disagree;
-- a session chain is invalid or loops.
+- the project path or the `.git` entry does not resolve, or the runs folder is unreadable.
 
-A run proven unrelated does not block. Otherwise other tools pass. The adapter shows one repair notice per session per
-outage.
+Otherwise other tools pass. This trades availability for safety:
+
+| Case during an outage | Other tools |
+|---|---|
+| No Git checkout, no runs folder, or only entries that are not ticket ids | Pass |
+| An open run, on any branch, for any session | Blocked |
+| Only finished or stopped runs | Blocked |
+| A run that belongs to another worktree of the same repository | Blocked |
+| A run entry or state that is unreadable or invalid | Blocked |
+
+The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
+notice per session per outage when it lets other tools pass.
 
 - The `adlc_next` tool and the `/adlc-next` commands still need the core.
 - The adapter retries the core on a later call, at least five seconds after the failure.
@@ -5389,6 +5465,20 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - It reads config values with reserved text or glob refspec destinations.
   - Notes and unknown git subcommands that name `refs/adlc` are denied.
   - Read-only git commands and ordinary commit messages may name the refs.
+  - A persistent `git config` write of a program key is denied. The program keys are `gpg.program`,
+    `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`, `core.sshCommand`, `credential.helper` and
+    `credential.<url>.helper`. Trusted git for evidence writes runs the signing program that a `gpg` key names. The
+    core refuses the other keys in clone-local config before publication (§9.3).
+  - The check compares the whole key without case. It covers every scope and file option, `--add`, `--replace-all`,
+    the `set` form and long option prefixes, such as `--ed`.
+  - A key that the check cannot read, such as `"$KEY"`, is denied in a write.
+  - `--edit`, `-e` and `git config edit` are denied, because the editor writes text that the check cannot read.
+  - `--rename-section` to a `gpg`, `core` or `credential` section is denied.
+  - Reads (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`) stay allowed. Unset and remove-section forms
+    stay allowed, because they cannot add a value.
+  - `-c`, `--config-env` and `GIT_CONFIG_*` set a program key for one git process only. The core never inherits them,
+    so the check allows them for program keys. Steps that allow only reads still deny them ("`git -c` display keys").
+  - `gpg.ssh.allowedSignersFile` stays allowed. Core verification sets its own allowed signers file and SSH program.
 - **Harness replies:**
   - The check denies text that names a form or permission reply. That is `/form/` or `/permission/` followed later by
     `/reply`, `form.reply` or `permission.reply`.
@@ -5603,7 +5693,8 @@ commit forms are the exception.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
-- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
+- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C .` or `-C ''`, and `-c` with a
+  display key ("`git -c` display keys").
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
   later argument that looks like an option can be denied when the core cannot prove that it is data.
 - No leading `NAME=value` assignments.
@@ -5677,7 +5768,8 @@ when approval opens.
 - It can also answer the harness's prompt.
 
 Only a signing key that requires the owner's touch or passphrase for each signature stops that attack. The host cannot
-report whether a signature had that. `adlc-next doctor` says so too. Tool-call checks cannot close the runtime limits
+report whether a signature had that, so the gate cannot require it. `adlc-next doctor` names the key and recommends
+such a key. [Signing keys](signing-keys.md) shows how to set one up. Tool-call checks cannot close the runtime limits
 below.
 
 #### Accepted signing limits
@@ -6139,13 +6231,33 @@ Git commands may use a literal `-C <folder>` before the subcommand, repeated `-C
 - A relative folder is resolved from the previous one. An absolute folder replaces it. An empty folder changes
   nothing.
 - The core also recognizes `-P`, `--no-pager` and `--no-optional-locks` before the subcommand.
-- Attached `-Cfolder`, `-c` and other global options stay unknown, apart from the scoped commit forms.
+- Attached `-Cfolder`, `-c` with any other key, `--config-env` and other global options stay unknown, apart from the
+  scoped commit forms.
 - The shell opens redirects in its own folder, not in Git's `-C` folder.
 - Known read-only Git commands can read from another directory, outside the worktree too. Their redirects still get
   the normal write checks.
 - Git can run programs from its configuration. So this read classification is not a sandbox.
 - On Windows roots, a `-C` folder that begins with `/` or `\` without a drive is denied. Use a drive-qualified or
   relative path.
+
+#### `git -c` display keys
+
+Git commands may use `-c <key>=<value>` or `-c <key>` before the subcommand when the key is a display key. A display
+key only changes how git shows its output. Git runs no program for it.
+
+- The display keys are every `color.*` key, `core.quotePath`, `log.abbrevCommit`, `log.date`, `log.decorate` and
+  `log.showRoot`.
+- The core compares the key without case. The `-c` value must be a separate literal word.
+- This is an allow-list. Many keys make git run a program, such as `core.pager`, `core.fsmonitor`, `gpg.program`,
+  `diff.<driver>.textconv` and `alias.*`. An allow-list stays closed when git adds such a key.
+- Any other key stays unknown. So steps that allow only reads deny it, such as `plan`, `questions` and
+  `plan-approval`.
+- `--config-env` stays unknown, because the core cannot read the value. `GIT_CONFIG_*` assignments are denied, like all
+  Git environment assignments before a command.
+- The read-only substitution proof runs no git, so a substitution cannot reach these forms.
+
+The `tool-before.*-git-c-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
 
 For `git rm`, `mv`, `restore` and `checkout`, every `-C` folder must resolve inside the worktree. It must be outside
 the worktree's `.git` folder and outside any nested or bare repository. When the root exists on disk, each folder must
@@ -6857,12 +6969,19 @@ committer email is in the organisation's email domain. The project stores no key
 - An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
-- When the same owner already approved the same plan, the existing statement and its first source stay.
+- When the same owner already approved the same plan with the same checks, the existing statement and its first source
+  stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
-- Approval binds the ticket, the preceding statement, and `{name: "approved-plan", digest: Covered::hash()}`. Changed
+- Approval binds the ticket, the preceding statement, and two evidence entries, in this order:
+  `{name: "approved-plan", digest: Covered::hash()}` and `{name: "approved-checks", digest: <checks digest>}`. Changed
   covered text voids the approval.
+- The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
+  over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
+  is prefixed with its length.
+- An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
+  plan approval of the current text.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
 
@@ -6944,6 +7063,21 @@ Limits:
 - A remote with several push URLs gets one push per URL, one after another. A failure at one URL does not undo the
   push to an earlier URL.
 
+#### A stale default branch at `start`
+
+The run base comes from the local ref of origin's default branch, for example `refs/remotes/origin/main`. That ref can
+be behind origin when the clone did not fetch. The run base would then count merged commits as part of the change.
+
+- The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. `start` makes
+  no other network read for this check.
+- When origin's tip differs from the local ref, `HEAD` contains it, and the local ref does not, `start` refuses with
+  `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
+  `start` again.
+- `start` never moves the run base to origin's tip by itself.
+- When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
+  `notice` says that the base may be stale and names `git fetch origin`.
+- When the run base does not come from a ref of origin, `start` does not check it.
+
 #### The run branch
 
 At close, the push also sets `refs/heads/<run branch>` to the certified commit. The exception is when origin's default
@@ -6988,6 +7122,32 @@ Rules:
   empty, `receive.denyCurrentBranch=refuse` and `receive.autogc=false`.
 - The core resolves all push URLs first. A remote that mixes local and network URLs refuses. The next action names
   using one kind of push URL before retrying.
+
+#### Trusted git for evidence writes
+
+Local evidence writes use trusted git with its filtered PATH (§7.3, trusted programs). They do not use git from the
+clone. These writes are `hash-object -w`, `mktree`, `commit-tree`, `update-ref` and the other evidence commands that are
+not object reads or publication.
+
+Each write runs with the object-reader pins (§7.3). Examples are `core.hooksPath` and `core.fsmonitor`. It also
+disables config-defined hooks (`hook.<name>`) from every config scope. It clears the environment, then keeps only what
+identity and signing need, such as `HOME`, `GNUPGHOME`, `SSH_AUTH_SOCK` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
+identity.
+
+Before each write, trusted git reads these keys from every config scope, including included files:
+
+- `user.name`, `user.email`, `user.signingKey` and `user.useConfigOnly`.
+- `author.name`, `author.email`, `committer.name` and `committer.email`.
+- `gpg.format`, `gpg.program`, `gpg.<format>.program` and `gpg.ssh.defaultKeyCommand`.
+
+The write gets them in the same order, so clone config still overrides global config. No other key from system or
+global config reaches the write.
+
+Limits:
+
+- A signed write runs the signing program that config names, also when clone-local config names it. This keeps the
+  owner's per-clone signing setup. A bare program name resolves on the filtered PATH.
+- Eval signing pins its own `ssh-keygen` and key, so clone config cannot change the eval signer.
 
 #### Clone-local config
 
@@ -7116,9 +7276,6 @@ URL credentials:
 - Scrub does not recognise call-wrapped values such as `Some("…")`, or types containing quotes.
 - Scrub misses unspaced typed assignments such as `password:string=value`. Telling a type from a padded value needs
   language knowledge.
-- Local evidence writes in `git.rs` and `sign.rs` still use git from PATH with clone hooks. These writes are
-  `update-ref`, `mktree`, `hash-object -w` and commit.
-- Not built yet: trusted git for those local evidence writes, without a change to the owner's signing setup.
 
 ### 9.5 Protection
 
@@ -7140,6 +7297,7 @@ steps:
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
    - Frozen tests were not edited after `test-first` or `base-proof`.
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -7208,6 +7366,43 @@ Plan approved by the express lane; no person approved the plan.
 ```
 
 A chain with an owner approval gets neither message.
+
+#### Approved checks
+
+Plan approval freezes the Appendix checks (§4). The gate reads the latest passing `plan-approval` statement and its
+`approved-checks` digest (§9.3).
+
+| Approval | Result |
+|---|---|
+| `approved-checks` equals the digest of the head `spec.md` checks | Pass |
+| `approved-checks` differs | A finding. The checks changed, were added or were removed since approval. |
+| No `approved-checks`, statement `time` before `2026-12-02T00:00:00Z` | Pass, with a note |
+| No `approved-checks`, any other `time` | A finding |
+
+- The cutoff is `APPROVED_CHECKS_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). The tool writes
+  `approved-checks` in every approval from that time on.
+- The cutoff is a time because nothing else tells an older approval from a new one. No statement field marks the
+  change, and the tool version is the same on both sides of it. The statement `time` is signed with the approval.
+- Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
+- A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
+- The same rules apply to the plan approval that a config-only exception reads (§6).
+
+The finding for changed checks is:
+
+```text
+The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.
+```
+
+The note for an older approval is:
+
+```text
+Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.
+```
+
+The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
+`a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
+`an_older_approval_without_approved_checks_passes_with_a_note_contract` and
+`approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 #### Re-frozen tests
 

@@ -1,14 +1,10 @@
-use adlc_core::doctor::prerequisite_checks;
+use adlc_core::doctor::{GitHubAccess, prerequisite_checks};
 
 #[test]
 fn ready_checks_and_commit_signing_note() {
     let lines = prerequisite_checks(
         |name| (name == "AI_GATEWAY_API_KEY").then(|| ["synthetic", "value"].join("-")),
         |program, args| {
-            if program == "gh" {
-                assert_eq!(args, ["auth", "status"]);
-                return Some(String::new());
-            }
             assert_eq!(program, "git");
             match args.last().copied().unwrap() {
                 "user.signingkey" => Some("fixture@example.test".into()),
@@ -17,13 +13,20 @@ fn ready_checks_and_commit_signing_note() {
                 other => panic!("unexpected {other}"),
             }
         },
+        &GitHubAccess::Reads("acme/widget".into()),
     );
-    for name in ["git-signing", "gateway", "gh-auth"] {
+    for name in ["git-signing", "gateway"] {
         assert!(
             lines.iter().any(|line| line == &format!("{name}: ok")),
             "{lines:?}"
         );
     }
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh-auth: ok (reads acme/widget)"),
+        "{lines:?}"
+    );
     assert!(
         lines
             .iter()
@@ -38,27 +41,27 @@ fn gh_auth_reports_the_config_folder_and_fix() {
         (
             Some("/isolated"),
             None,
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
         ),
         (
             Some("/isolated"),
             Some("/login"),
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
         ),
         (
             None,
             Some("/login"),
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds; gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from GH_CONFIG_DIR (/login) and is not signed in there. Fix: point GH_CONFIG_DIR at the folder that holds your gh login, or run gh auth login",
         ),
         (
             Some(""),
             Some(""),
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds. Fix: gh auth login",
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication). Fix: gh auth login, or set GH_TOKEN",
         ),
         (
             None,
             None,
-            "gh-auth: missing: gh is missing, not signed in or did not answer within 5 seconds. Fix: gh auth login",
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication). Fix: gh auth login, or set GH_TOKEN",
         ),
     ];
     for (xdg, gh, expected) in cases {
@@ -67,16 +70,26 @@ fn gh_auth_reports_the_config_folder_and_fix() {
             "GH_CONFIG_DIR" => gh.map(str::to_owned),
             _ => None,
         };
-        let lines = prerequisite_checks(env, |_, _| None);
+        let no_token = GitHubAccess::NoToken {
+            host: "github.com".into(),
+            reason: "gh auth token failed; check gh authentication".into(),
+        };
+        let lines = prerequisite_checks(env, |_, _| None, &no_token);
         assert!(lines.iter().any(|line| line == expected), "{lines:?}");
-        let lines = prerequisite_checks(env, |program, _| (program == "gh").then(String::new));
-        assert!(lines.iter().any(|line| line == "gh-auth: ok"), "{lines:?}");
+        let reads = GitHubAccess::Reads("acme/widget".into());
+        let lines = prerequisite_checks(env, |_, _| None, &reads);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "gh-auth: ok (reads acme/widget)"),
+            "{lines:?}"
+        );
     }
 }
 
 #[test]
 fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
-    let lines = prerequisite_checks(|_| None, |_, _| None);
+    let lines = prerequisite_checks(|_| None, |_, _| None, &GitHubAccess::NoGh);
     for (name, fix) in [
         ("git-signing", "user.signingkey"),
         ("gateway", "AI_GATEWAY_API_KEY"),
@@ -104,6 +117,7 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
                     _ => None,
                 }
             },
+            &GitHubAccess::NoGh,
         );
         assert_eq!(
             lines[0] == "git-signing: ok",
@@ -111,4 +125,123 @@ fn missing_checks_name_fixes_and_default_gpg_format_is_supported() {
             "{lines:?}"
         );
     }
+}
+
+#[test]
+fn gh_auth_names_each_cause() {
+    let repository = "acme/widget".to_owned();
+    let cases = [
+        (
+            GitHubAccess::NoGh,
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh is not on PATH. Fix: install gh and run gh auth login, or set GH_TOKEN to a token that can read the repository",
+        ),
+        (
+            GitHubAccess::TokenTimeout,
+            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh auth token did not answer within 3 seconds. Fix: check gh with gh auth status, or set GH_TOKEN",
+        ),
+        (
+            GitHubAccess::Rejected { status: 401 },
+            "gh-auth: missing: GitHub refused the token (HTTP 401). Fix: renew the token in GH_TOKEN or GITHUB_TOKEN, or run gh auth login",
+        ),
+        (
+            GitHubAccess::CannotRead {
+                repository: repository.clone(),
+                status: 404,
+            },
+            "gh-auth: missing: the token cannot read acme/widget (HTTP 404). Fix: use a token with read access to acme/widget, in GH_TOKEN or through gh auth login",
+        ),
+        (
+            GitHubAccess::Timeout {
+                repository: repository.clone(),
+            },
+            "gh-auth: missing: GitHub did not answer within 10 seconds when doctor read acme/widget. Fix: check the network and the proxy, then run doctor again",
+        ),
+        (
+            GitHubAccess::Unreachable {
+                api: "https://api.example.test".into(),
+                reason: "GitHub request failed; check access and retry.".into(),
+            },
+            "gh-auth: missing: the read of https://api.example.test failed: GitHub request failed; check access and retry. Fix: check the network, the proxy and GITHUB_API_URL, then run doctor again",
+        ),
+        (
+            GitHubAccess::TokenOnly("no origin"),
+            "gh-auth: ok (token found; no origin)",
+        ),
+    ];
+    for (access, expected) in cases {
+        let lines = prerequisite_checks(|_| None, |_, _| None, &access);
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+    }
+}
+
+#[test]
+fn signing_note_names_the_key_and_what_doctor_can_tell() {
+    use adlc_core::doctor::{SIGNING_KEY_NOTE, signing_key_note};
+    use std::path::{Path, PathBuf};
+    // Synthetic public key text, built at run time.
+    let body = ["AAAA", "fixture", "body"].join("");
+    let plain = format!("ssh-ed25519 {body} fixture");
+    let security = format!("{}-ssh-ed25519@openssh.com {body} fixture", "sk");
+    let private = ["-----BEGIN", "FIXTURE", "KEY-----"].join(" ");
+    let files = |path: &Path| -> Option<String> {
+        match path.to_str().unwrap() {
+            "/home/fixture/.ssh/plain.pub" => Some(plain.clone()),
+            "/keys/security.pub" => Some(security.clone()),
+            "/keys/private" => Some(private.clone()),
+            "/keys/private.pub" => Some(plain.clone()),
+            _ => None,
+        }
+    };
+    let home = PathBuf::from("/home/fixture");
+    let note = |key: Option<&str>, format: Option<&str>| {
+        let line = signing_key_note(key, format, Some(&home), files);
+        assert!(line.starts_with(SIGNING_KEY_NOTE), "{line}");
+        assert!(line.ends_with(" See docs/signing-keys.md."), "{line}");
+        assert!(!line.contains(&body), "{line}");
+        line
+    };
+    let unknown = "doctor cannot tell whether it needs a touch or a passphrase for each signature";
+
+    assert!(note(None, None).contains("Git has no signing key."));
+    assert!(note(Some("  "), Some("ssh")).contains("Git has no signing key."));
+
+    let line = note(Some("~/.ssh/plain.pub"), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with ~/.ssh/plain.pub (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/private"), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with /keys/private (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/security.pub"), Some("ssh"));
+    assert!(line.contains("It is a security key: it needs a touch for each signature, unless it was made with no-touch-required."), "{line}");
+    assert!(!line.contains(unknown), "{line}");
+
+    let line = note(Some(&format!("key::{plain}")), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with a literal key (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/missing.pub"), Some("ssh"));
+    assert!(
+        line.contains("(ssh; doctor cannot read the public key)"),
+        "{line}"
+    );
+
+    let line = note(Some("0FIXTURE"), None);
+    assert!(
+        line.contains(&format!("Git signs with openpgp key 0FIXTURE; {unknown}.")),
+        "{line}"
+    );
 }
