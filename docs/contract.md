@@ -500,6 +500,20 @@ The planner predicts these changes instead of leaving them for `build` to find:
   removed client, a changed default.
 - The planner brief says so.
 
+At `plan` and `questions`, the core searches for existing tests that use a name in the spec. The search is in
+[`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs). Its result is a hint, not proof.
+
+- The names come from the spec's inline code spans of one word, outside fenced blocks and `Check N:` lines.
+  - A file path gives its file stem. A path that is a test file gives no name.
+  - A flag such as `--legacy-rows` gives the name without its dashes.
+  - Other names must look like code: they hold `_`, `-`, a digit, or a capital letter after the first character.
+  - A name has at least 4 characters. The search uses the first 32 names.
+- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan` as
+  ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
+- The refusal names at most 20 files, each with one name that it uses. When the search stops early, the next
+  action says so and asks the planner to read the other tests too.
+
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.
 

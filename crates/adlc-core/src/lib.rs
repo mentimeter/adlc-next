@@ -3,6 +3,7 @@
 mod adoption;
 mod advisories;
 mod advisory_step;
+mod affected_tests;
 mod answer_choice;
 pub mod approve;
 pub mod away;

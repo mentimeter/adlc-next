@@ -865,3 +865,14 @@ fn test_plan_paths_are_refused_outside_the_test_globs() {
     assert!(problems[0].message.contains("`src/lib.rs`"), "{problems:?}");
     assert!(problems[0].next.contains("`**/tests.rs`"), "{problems:?}");
 }
+
+#[test]
+fn changed_and_unchanged_test_paths_are_read() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n## Changed tests\n- `tests/rows.rs`: The flag is gone.\n  - It keeps the other cases.\n\n---\n\n## Appendix\n### Changes\nUnchanged: `src/ignored.rs`: not in the test plan.\n### Test plan\n- Unchanged: `tests/other.rs`: It does not set the flag.\n- Unchanged: `tests/bare.rs`\n- Unchanged: `tests/colon.rs`:\n- Unchanged: `<test file>`: <reason>\n- Unchanged: `tests/a.rs`: Kept. Unchanged: `tests/b.rs`: Kept too.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(spec.changed_test_paths(), ["tests/rows.rs"]);
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        ["tests/other.rs", "tests/a.rs", "tests/b.rs"]
+    );
+}
