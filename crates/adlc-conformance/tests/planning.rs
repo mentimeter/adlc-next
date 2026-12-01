@@ -991,7 +991,7 @@ fn question_page_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([
