@@ -5,15 +5,57 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-pub(crate) fn command(top: &Path) -> Command {
-    let mut command = Command::new("git");
-    command
-        .current_dir(top)
-        .stdin(Stdio::null())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
-    command
+fn trusted_error(error: adlc_evidence::Error) -> String {
+    format!("Cannot locate trusted git for review: {error}")
+}
+
+/// Trusted git for object and ref reads. These never read working-tree content.
+pub(crate) fn command(top: &Path) -> Result<Command> {
+    let mut command = adlc_evidence::git_read_command(top).map_err(trusted_error)?;
+    command.stdin(Stdio::null());
+    Ok(command)
+}
+
+/// Trusted git for the snapshot commit and its retention ref.
+pub(crate) fn write_command(top: &Path) -> Result<Command> {
+    let mut command = adlc_evidence::git_write_command(top).map_err(trusted_error)?;
+    command.stdin(Stdio::null());
+    Ok(command)
+}
+
+/// Trusted git for the working-tree read. Clone filters and config-defined hooks are
+/// blank, and the stat, line-ending and exclude settings do not come from clone config.
+fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
+    let reader = adlc_evidence::GitReader::open(top).map_err(trusted_error)?;
+    let autocrlf = reader.checkout_autocrlf().map_err(trusted_error)?;
+    Ok(move || {
+        let mut command = reader.command();
+        command.stdin(Stdio::null()).args([
+            "-c",
+            "core.checkStat=default",
+            "-c",
+            "core.trustctime=true",
+            "-c",
+            "core.ignoreStat=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            if cfg!(windows) {
+                "core.excludesFile=NUL"
+            } else {
+                "core.excludesFile=/dev/null"
+            },
+            "-c",
+            if autocrlf {
+                "core.autocrlf=true"
+            } else {
+                "core.autocrlf=false"
+            },
+        ]);
+        #[cfg(unix)]
+        command.args(["-c", "core.fileMode=true", "-c", "core.symlinks=true"]);
+        command
+    })
 }
 pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
     let output = command
@@ -25,7 +67,7 @@ pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
     Ok(output.stdout)
 }
 pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
-    String::from_utf8(output(command(top).args(args))?)
+    String::from_utf8(output(command(top)?.args(args))?)
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub(crate) fn object(id: &str) -> Result<()> {
@@ -49,7 +91,7 @@ pub fn tree(top: &Path) -> Result<String> {
         }
     }
     let _remove = Remove(index.clone());
-    let head = command(top)
+    let head = command(top)?
         .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
         .output()
         .map_err(|_| "Cannot inspect HEAD for review. Check git and retry done.".to_string())?;
@@ -60,20 +102,19 @@ pub fn tree(top: &Path) -> Result<String> {
     } else {
         return Err("Cannot inspect HEAD for review. Check git and retry done.".into());
     };
+    let git = tree_command(top)?;
     output(
-        command(top)
+        git()
             .env("GIT_INDEX_FILE", &index)
             .args(["read-tree", start]),
     )?;
     output(
-        command(top)
+        git()
             .env("GIT_INDEX_FILE", &index)
             .args(["add", "-A", "--", "."]),
     )?;
     let tree = String::from_utf8(output(
-        command(top)
-            .env("GIT_INDEX_FILE", &index)
-            .args(["write-tree"]),
+        git().env("GIT_INDEX_FILE", &index).args(["write-tree"]),
     )?)
     .map_err(|_| "Cannot read review tree. Check git and retry done.".to_string())?;
     Ok(tree.trim().into())
@@ -111,7 +152,7 @@ pub(crate) fn present_paths(top: &Path, tree: &str, paths: &[String]) -> Result<
         return Ok(vec![]);
     }
     let bytes = output(
-        command(top)
+        command(top)?
             .args([
                 "--literal-pathspecs",
                 "ls-tree",
@@ -137,7 +178,7 @@ fn diff_paths(top: &Path, from: &str, to: &str, options: &[&str]) -> Result<Vec<
     object(from)?;
     object(to)?;
     let bytes = output(
-        command(top)
+        command(top)?
             .args(["diff", "--name-only", "--no-renames", "-z"])
             .args(options)
             .args([from, to, "--"]),

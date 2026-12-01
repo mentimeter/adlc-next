@@ -4424,17 +4424,43 @@ A broken shared-folder link names `git worktree repair` or `git worktree prune`.
 
 #### Clone config in working-tree readers
 
-The core's clean check, signal diff and evidence readers blank every filter driver named by clone config. Clone config
-includes included files and worktree config. For each driver, `clean`, `smudge` and `process` become empty, and
-`required` becomes false.
+A working-tree reader runs git on the files in the working tree. Each one uses trusted git and blanks every filter
+driver named by clone config. Clone config includes included files and worktree config.
 
+| Reader | Code | What it reads |
+|---|---|---|
+| Clean check | [`statements.rs`](../crates/adlc-core/src/statements.rs) | The working-tree status before a statement |
+| Ignore baseline | [`ignore_baseline.rs`](../crates/adlc-core/src/ignore_baseline.rs) | Files that ignore rules hide |
+| Signal diff | [`diff.rs`](../crates/adlc-signals/src/diff.rs) | The change since the run base |
+| Evidence readers | [`git.rs`](../crates/adlc-evidence/src/git.rs), [`flagged.rs`](../crates/adlc-evidence/src/flagged.rs) | Untracked files and flagged paths |
+| Review snapshot | [`snapshot.rs`](../crates/adlc-review/src/snapshot.rs) | All working-tree files, through `git add -A` into a temporary index |
+| Change pack | [`changes.rs`](../crates/adlc-packs/src/changes.rs) | Changed files, visible paths and the checkout fingerprint |
+
+The readers apply these rules:
+
+- For each filter driver, `clean`, `smudge` and `process` become empty, and `required` becomes false.
 - Each working-tree reader scans the driver names once and reuses its commands.
 - The scan uses trusted git and runs no clone program.
-- Working-tree readers also disable config-defined hooks (`hook.<name>`).
+- Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
+- The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
+  global config, not from clone config.
+- The signal diff, the review snapshot and the change pack's visible paths ignore a `core.excludesFile` from clone
+  config. `.git/info/exclude` still applies.
 - A failed config scan refuses with a config repair action.
 - Object and ref reads run no filter programs, so they do not scan. Building their command never executes git. Spawn
   errors surface when the caller runs the command.
+- The review snapshot's commit and retention ref use trusted git for evidence writes (§9.3).
 - Publication also uses trusted git and its filtered PATH. Its separate rules keep the owner's credentials (§9.3).
+
+#### Repository discovery
+
+Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/git.rs):
+
+- The top folder is the nearest folder, from the working folder upward, that has a `.git` entry.
+- Git comes from the trusted lookup. It runs with `GIT_WORK_TREE` set to the top folder, so a `core.worktree` in clone
+  config does not move it.
+- Git then reads the shared git folder and the current branch.
+- A working folder outside a clone, or inside the git folder, refuses `no-repo`.
 
 #### Known limits
 
@@ -4456,14 +4482,7 @@ includes included files and worktree config. For each driver, `clean`, `smudge` 
   `SupplementaryGroups=`. The lookup trusts root, so it trusts that choice too.
 - Account sources other than `files` and `systemd`, such as `sss`, `ldap` or `compat`, make the Linux check refuse.
   Those users set `ADLC_NEXT_GH` or install `gh` in a folder only they or root can write.
-- Review snapshots (`adlc-review`) and change packs (`adlc-packs`) still read the working tree with PATH git and
-  clone config.
-- Repository discovery in `adlc-core/src/git.rs` also uses PATH git and follows `core.worktree`. The clean check
-  refuses a redirect itself. But a run started at the top of a submodule checkout trusts that submodule's
-  `core.worktree`.
-
-Not built yet: exclusion of sibling worktrees and git-new-workdir checkouts. Not built yet: trusted git and filtered
-clone config for review snapshots, change packs and repository discovery.
+Not built yet: exclusion of sibling worktrees and git-new-workdir checkouts.
 
 #### Requests and replies
 

@@ -17,29 +17,76 @@ pub struct Repo {
 }
 
 /// Finds the repository that holds `cwd`. Refuses `no-repo` outside one.
+///
+/// The top folder is the nearest folder with a `.git` entry. A `core.worktree` in clone
+/// config does not move it. Git comes from the trusted lookup and runs with clone
+/// programs turned off.
 pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
-    let out = git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let here = cwd
+        .canonicalize()
+        .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;
+    let Some(top) = here.ancestors().find(|p| p.join(".git").exists()) else {
+        return Err(no_repo(cwd, "no folder above it holds a .git entry"));
+    };
+    if here.strip_prefix(top).is_ok_and(|rest| {
+        rest.components().next() == Some(std::path::Component::Normal(".git".as_ref()))
+    }) {
+        return Err(no_repo(cwd, "it is inside the git folder"));
+    }
+    let top = plain_path(top.to_path_buf());
+    let out = trusted(
+        &top,
+        cwd,
+        &["rev-parse", "--show-toplevel", "--git-common-dir"],
+    )?;
     let mut lines = out.lines();
-    let (Some(top), Some(common)) = (lines.next(), lines.next()) else {
+    let (Some(shown), Some(common)) = (lines.next(), lines.next()) else {
         return Err(no_repo(cwd, "git printed an unexpected answer"));
     };
+    // `GIT_WORK_TREE` pins the top, so git must report the same folder.
+    if Path::new(shown).canonicalize().ok() != top.canonicalize().ok() {
+        return Err(no_repo(cwd, "git reported a different top folder"));
+    }
     // The shared git folder may be relative to where git ran.
     // Capture a stable path before a step can move the caller's directory.
     let common_dir = plain_path(
-        cwd.join(common)
+        top.join(common)
             .canonicalize()
             .map_err(|e| no_repo(cwd, &format!("cannot resolve the shared git folder: {e}")))?,
     );
     // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
-    let branch = git(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+    let branch = trusted(&top, cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .ok()
         .map(|b| b.trim().to_string())
         .filter(|b| !b.is_empty());
     Ok(Repo {
-        top: PathBuf::from(top),
+        top,
         common_dir,
         branch,
     })
+}
+
+/// Run trusted git at `top`. `GIT_WORK_TREE` names the top, so clone config cannot
+/// redirect the working tree.
+fn trusted(top: &Path, cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
+    let mut command = adlc_evidence::git_read_command(top).map_err(|e| {
+        Refusal::new(
+            "no-repo",
+            format!("{} has no trusted git: {}", cwd.display(), e.message),
+            e.next,
+        )
+    })?;
+    command
+        .env("GIT_WORK_TREE", top)
+        .args(args)
+        .stdin(Stdio::null());
+    let out = adlc_evidence::git_output(&mut command, &[])
+        .map_err(|e| no_repo(cwd, &format!("cannot run git: {e}")))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        return Err(no_repo(cwd, why.trim()));
+    }
+    String::from_utf8(out.stdout).map_err(|_| no_repo(cwd, "git printed a non-UTF-8 path"))
 }
 
 /// Git accepts normal Windows drive and UNC paths, not canonicalize's verbatim
@@ -163,6 +210,70 @@ mod tests {
         let refusal = discover(&dir).unwrap_err();
         assert_eq!(refusal.code, "no-repo");
         assert!(!refusal.next.is_empty());
+    }
+
+    /// A `git` on PATH inside the checkout, a clone-set `core.worktree` and a clone
+    /// fsmonitor neither run nor move the top folder.
+    #[cfg(unix)]
+    #[test]
+    fn discover_ignores_planted_git_and_clone_worktree() {
+        use std::os::unix::fs::PermissionsExt;
+        let name = "git::tests::discover_ignores_planted_git_and_clone_worktree";
+        if let Some(top) = std::env::var_os("ADLC_DISCOVER_PLANTED") {
+            let top = PathBuf::from(top);
+            let found = discover(&top.join("sub")).unwrap();
+            assert_eq!(found.top, top.canonicalize().unwrap());
+            assert_eq!(found.common_dir, top.join(".git").canonicalize().unwrap());
+            assert_eq!(found.branch.as_deref(), Some("master"));
+            assert!(!top.join("planted-git-ran").exists());
+            assert!(!top.join("fsmonitor-ran").exists());
+            return;
+        }
+        let repo = temp_repo("git-discover-planted");
+        let decoy = temp_dir("git-discover-decoy");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        for (file, marker) in [
+            ("bin/git", "planted-git-ran"),
+            ("fsmonitor", "fsmonitor-ran"),
+        ] {
+            let path = repo.join(file);
+            std::fs::write(
+                &path,
+                format!("#!/bin/sh\n: > '{}'\n", repo.join(marker).display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (key, value) in [
+            ("core.worktree", decoy.to_str().unwrap()),
+            ("core.fsmonitor", repo.join("fsmonitor").to_str().unwrap()),
+        ] {
+            let status = std::process::Command::new("git")
+                .args(["config", "--local", key, value])
+                .current_dir(&repo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let path = std::env::join_paths(
+            std::iter::once(repo.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .current_dir(repo.join("sub"))
+            .env("ADLC_DISCOVER_PLANTED", &repo)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[cfg(windows)]

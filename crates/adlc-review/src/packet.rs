@@ -163,7 +163,7 @@ fn check_path(path: &str) -> Result<()> {
 fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
     let listed =
-        snapshot::output(snapshot::command(top).args(["ls-tree", "-z", base, "--", path]))?;
+        snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", path]))?;
     if listed.is_empty() {
         return Ok(None);
     }
@@ -421,7 +421,7 @@ impl Packet {
             let lint_lines = if !diff.lines().any(|line| line.starts_with("@@ "))
                 && diff.lines().any(|line| line.starts_with("Binary files "))
             {
-                let raw = snapshot::output(snapshot::command(top).args([
+                let raw = snapshot::output(snapshot::command(top)?.args([
                     "-c",
                     "core.quotePath=false",
                     "--literal-pathspecs",
