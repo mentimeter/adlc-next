@@ -113,6 +113,8 @@ fn mutation_rebuild_contract(
         200,
         json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
     )];
+    // The behavior change runs one premortem call after planning.
+    responses.push(Response::json(200, core::premortem_completion()));
     if test_review || not_run_second_opinion {
         responses.extend((0..2).map(|_| Response::json(
             200,
@@ -161,6 +163,8 @@ fn mutation_rebuild_contract(
         scheduling_repo::git(&repo.0, &["commit", "-qm", "Run fields", "--", &folder]);
         planned = ask("done", json!({}));
     }
+    assert_eq!(planned["step"], "premortem", "{planned}");
+    let planned = ask("done", json!({}));
     assert_eq!(planned["step"], "test-first", "{planned}");
     repo.commit(
         "tests/expected.rs",

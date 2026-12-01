@@ -43,6 +43,8 @@ pub enum Role {
     Fixer,
     Judge,
     SecondOpinion,
+    /// The packet-only spec check of the `premortem` step.
+    Premortem,
     /// Process-owned eval role. Deliberately absent from `parse`.
     EvalOwner,
 }
@@ -56,6 +58,7 @@ impl Role {
             "fixer" => Ok(Self::Fixer),
             "judge" => Ok(Self::Judge),
             "second-opinion" => Ok(Self::SecondOpinion),
+            "premortem" => Ok(Self::Premortem),
             _ => {
                 if let Some(id) = text.strip_prefix("reviewer.")
                     && !id.is_empty()
@@ -65,7 +68,7 @@ impl Role {
                 {
                     return Ok(Self::Reviewer(id.into()));
                 }
-                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge or second-opinion.".into())
+                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion or premortem.".into())
             }
         }
     }
@@ -79,6 +82,7 @@ impl Role {
             Self::Fixer => "fixer".into(),
             Self::Judge => "judge".into(),
             Self::SecondOpinion => "second-opinion".into(),
+            Self::Premortem => "premortem".into(),
             Self::EvalOwner => "eval-owner".into(),
         }
     }
@@ -86,7 +90,7 @@ impl Role {
     pub fn default_strength(&self) -> Strength {
         match self {
             Self::Planner | Self::SecondOpinion => Strength::Frontier,
-            Self::Judge => Strength::Cheap,
+            Self::Judge | Self::Premortem => Strength::Cheap,
             _ => Strength::Mid,
         }
     }

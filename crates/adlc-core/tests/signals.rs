@@ -87,6 +87,14 @@ impl Run {
     fn call(&self, args: &[&str]) -> Value {
         self.call_with_path(args, None)
     }
+    /// Call done, and once more when it opens premortem, which needs no agent work here.
+    fn done_past_premortem(&self) -> Value {
+        let reply = self.call(&["done"]);
+        if reply["step"] == "premortem" {
+            return self.call(&["done"]);
+        }
+        reply
+    }
     fn call_with_path(&self, args: &[&str], path: Option<&std::ffi::OsStr>) -> Value {
         if args.first() == Some(&"answer") && args.get(2) == Some(&"approve") {
             let repo = adlc_core::git::discover(&self.repo).unwrap();
@@ -1598,8 +1606,8 @@ fn commit_workflow(r: &Run) -> String {
 }
 
 #[test]
-fn premortem_not_run_asks_a_person() {
-    if signing_fixture::isolated("premortem_not_run_asks_a_person") {
+fn premortem_not_run_is_recorded_without_asking_a_person() {
+    if signing_fixture::isolated("premortem_not_run_is_recorded_without_asking_a_person") {
         return;
     }
     let r = Run::new("signals-premortem");
@@ -1612,13 +1620,14 @@ fn premortem_not_run_asks_a_person() {
     r.commit_all();
     let p = r.call(&["start", "Edit auth/README.md"]);
     let id = p["run"].as_str().unwrap();
-    assert_eq!(p["waitingFor"], "owner", "{p}");
+    // Premortem only advises: a missing one never asks a person or stops the run.
     assert!(
-        p["questions"]
+        !p["questions"]
             .as_array()
-            .unwrap()
-            .iter()
-            .any(|q| q["id"] == "not-run-premortem")
+            .into_iter()
+            .flatten()
+            .any(|q| q["id"] == "not-run-premortem"),
+        "{p}"
     );
     assert!(r.chain(id).iter().any(|s| {
         s["predicate"]["step"] == "premortem"
@@ -1796,17 +1805,16 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
         position("plan-approval") < position("second-opinion"),
         "{saved}"
     );
-    // The signal also asks about the unavailable premortem before approval.
-    // The core's ticket update must be committed before this step can finish.
-    assert_eq!(packet["refusal"]["code"], "waiting-for-owner", "{packet}");
-    let waiting = r.call(&["next"]);
-    assert_eq!(
-        waiting["questions"][0]["id"], "not-run-premortem",
-        "{waiting}"
+    // Premortem runs after approval and asks no person before it.
+    assert!(position("plan-approval") < position("premortem"), "{saved}");
+    assert!(
+        !packet["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|q| q["id"] == "not-run-premortem"),
+        "{packet}"
     );
-    let continued = r.call(&["answer", "not-run-premortem", "continue"]);
-    assert_eq!(continued["ok"], true, "{continued}");
-    let packet = r.call(&["done"]);
     let next_step = if after_questions {
         "plan-approval"
     } else {
@@ -2313,6 +2321,7 @@ fn why_uses_saved_step_states_for_present_and_absent_signals() {
         states,
         [
             ("plan", "in-run"),
+            ("premortem", "not-run"),
             ("test-first", "not-run"),
             ("build", "not-run"),
             ("mutation", "not-run"),
@@ -2859,7 +2868,7 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval", "{approval}");
     support::signing::approve_signal_plan(&r.repo, run);
-    let test_first = r.call(&["done"]);
+    let test_first = r.done_past_premortem();
     assert_eq!(test_first["step"], "test-first", "{test_first}");
     let refused = r.call(&["done"]);
     assert_eq!(refused["refusal"]["code"], "outside-states", "{refused}");
@@ -2914,6 +2923,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
             "plan",
             "questions",
             "plan-approval",
+            "premortem",
             "test-first",
             "build",
             "static-checks",
@@ -2939,7 +2949,7 @@ fn builtin_behavior_run_uses_real_build_steps_and_checks_test_first() {
         approval["questions"][0]["id"].as_str().unwrap(),
         "approve",
     ]);
-    let test_first = r.call(&["done"]);
+    let test_first = r.done_past_premortem();
     assert_eq!(test_first["step"], "test-first", "{test_first}");
     assert_eq!(
         test_first["questions"],
@@ -3427,6 +3437,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
             "minimal",
             "static-checks",
             "plan",
+            "premortem",
             "test-first",
             "build",
             "static-checks",
@@ -3447,7 +3458,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
         support::planning::SPEC.replace("cargo test", "git --version"),
     )
     .unwrap();
-    assert_eq!(r.call(&["done"])["step"], "test-first");
+    assert_eq!(r.done_past_premortem()["step"], "test-first");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
     std::fs::write(r.repo.join("tests/behavior.test.ts"), "const assert = require('node:assert/strict');\nconst fs = require('node:fs');\nassert.match(fs.readFileSync('src/app.ts', 'utf8'), /value = 42;/);\n").unwrap();
     r.commit_all();
@@ -3662,7 +3673,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         support::planning::SPEC.replace("cargo test", "git --version"),
     )
     .unwrap();
-    let opened = r.call(&["done"]);
+    let opened = r.done_past_premortem();
     assert_eq!(opened["step"], "test-first", "{opened}");
     assert_eq!(opened["questions"], Value::Null, "{opened}");
     std::fs::create_dir_all(r.repo.join("tests")).unwrap();
@@ -3682,6 +3693,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         saved["steps"],
         json!([
             "plan",
+            "premortem",
             "test-first",
             "build",
             "plan-approval",
@@ -3701,12 +3713,13 @@ fn late_sensitive_build_fixture() -> (Run, String) {
             .count(),
         1
     );
+    // The built premortem joins the steps that sensitive code adds.
     assert!(
-        saved["notRun"]
+        saved["steps"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|step| step["step"] == "premortem")
+            .any(|step| *step == "premortem")
     );
     assert!(
         saved["signals"]
@@ -3715,9 +3728,16 @@ fn late_sensitive_build_fixture() -> (Run, String) {
             .iter()
             .any(|signal| signal["id"] == "sensitive-code")
     );
+    // The built premortem asks nothing; only an approval or a not-run question can wait.
     for question in late["questions"].as_array().unwrap() {
-        assert!(question["id"].as_str().unwrap().starts_with("not-run-"));
-        r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
+        let id = question["id"].as_str().unwrap();
+        assert!(
+            id.starts_with("not-run-") || id.starts_with("approval-"),
+            "{late}"
+        );
+        if id.starts_with("not-run-") {
+            r.call(&["answer", id, "continue"]);
+        }
     }
     let approval = r.call(&["next"]);
     r.call(&[
