@@ -116,6 +116,7 @@ fn verify_scoped(
         config_only_no_test,
         refrozen,
         checks_not_frozen,
+        waived,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -151,6 +152,18 @@ fn verify_scoped(
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
+    }
+    for waiver in &waived {
+        text.push_str(&format!(
+            "Step {} did not run; {} waived it. Reason: {}\n",
+            report::name(&waiver.step),
+            if eval_seen {
+                "the eval policy"
+            } else {
+                "a person"
+            },
+            report::quoted(&input.secret.scrub(&waiver.reason), 200)
+        ));
     }
     if checks_not_frozen {
         text.push_str("Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.\n");
