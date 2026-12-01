@@ -17,7 +17,7 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
             String::from_utf8_lossy(&result.stderr)
         );
     };
-    let lines = || super::static_check_lines(&top).unwrap();
+    let lines = || super::static_check_lines(&top, false).unwrap();
     assert!(lines().is_empty());
     git(&["init", "-q"]);
     write(
@@ -65,6 +65,63 @@ fn doctor_static_checks_explain_script_override_and_default_without_running() {
     assert_eq!(
         lines()[0],
         "static-check typescript/typecheck: node --version (.adlc/config.json staticChecks)"
+    );
+}
+
+#[test]
+fn doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract() {
+    let top = crate::testutil::temp_dir("doctor-static-dry-run");
+    let write = |path: &str, text: &str| std::fs::write(top.join(path), text).unwrap();
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&top)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    write("package.json", "{}");
+    std::fs::create_dir(top.join(".adlc")).unwrap();
+    // Plain `git` prints its usage text and exits 1, like `tsc` without its project flags.
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git","typescript/security-lint":"git --version"}}"#,
+    );
+    let lines = super::static_check_lines(&top, false).unwrap();
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("static-check-run")),
+        "{lines:?}"
+    );
+    let lines = super::static_check_lines(&top, true).unwrap();
+    let broken = lines
+        .iter()
+        .find(|line| line.starts_with("static-check-run typescript/typecheck: broken:"))
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    for text in [
+        "exit code 1",
+        "test-first refuses it",
+        "`git`",
+        "`.adlc/config.json` `staticChecks` entry `typescript/typecheck`",
+    ] {
+        assert!(broken.contains(text), "{broken}");
+    }
+    assert!(
+        lines.contains(&"static-check-run typescript/security-lint: ok".to_owned()),
+        "{lines:?}"
+    );
+    write(
+        ".adlc/config.json",
+        r#"{"staticChecks":{"typescript/typecheck":"git --version"}}"#,
+    );
+    let lines = super::static_check_lines(&top, true).unwrap();
+    let runs: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("static-check-run"))
+        .collect();
+    assert_eq!(
+        runs,
+        ["static-check-run typescript/typecheck: ok"],
+        "{lines:?}"
     );
 }
 

@@ -520,6 +520,52 @@ pub const SPECS: &[Spec] = &[
         check: existing_work::owner,
     },
     Spec {
+        file: "feedback/items.jsonl",
+        id_prefix: "feedback.",
+        fields: &[
+            req("host", Ty::Obj),
+            req("recordedHead", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let host = &v["host"];
+            check_type(&host["repository"], Ty::NonEmptyStr)?;
+            check_type(&host["pullRequest"], Ty::Obj)?;
+            check_type(&host["incomplete"], Ty::StrList)?;
+            // Invalid host lists are vectors too, so a list may hold any JSON value.
+            for list in [
+                "reviewComments",
+                "comments",
+                "reviews",
+                "checkRuns",
+                "statuses",
+            ] {
+                if host.get(list).is_none() {
+                    return Err(format!("host needs {list}"));
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("ids", Ty::StrList),
+                    opt("counts", Ty::Obj),
+                    opt("headMoved", Ty::Bool),
+                    opt("state", Ty::NonEmptyStr),
+                    opt("merged", Ty::Bool),
+                    opt("incomplete", Ty::StrList),
+                    opt("omitted", Ty::Count),
+                    opt("items", Ty::Obj),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("ids").is_some() {
+                return Err("expect needs exactly one of ids and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "existing-work/intent.jsonl",
         id_prefix: "intent.",
         fields: &[
@@ -949,6 +995,31 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/gates.jsonl",
+        id_prefix: "gates.",
+        fields: &[
+            opt("repository", Ty::Obj),
+            opt("organisation", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("configured", Ty::Bool),
+                    opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
+                    opt("values", Ty::Obj),
+                    opt("error", Ty::OneOf(&["config-invalid"])),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("values").is_some() {
+                return Err("expect either error or values".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signals/approval.jsonl",
         id_prefix: "approval.",
         fields: &[
@@ -1274,6 +1345,7 @@ const SIGNAL_IDS: &[&str] = &[
     "dependency-change",
     "wide-change",
     "lint-ignore",
+    "gate-policy-change",
 ];
 
 fn check_signal_ids(value: &Value) -> Result<(), String> {
@@ -1464,6 +1536,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
+            opt("existingTests", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
@@ -1472,6 +1545,28 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         ],
         "context",
     )?;
+    if let Some(tests) = v["context"].get("existingTests") {
+        check_fields(
+            tests,
+            &[
+                req("files", Ty::List),
+                req("reason", Ty::NonEmptyStr),
+                req("next", Ty::NonEmptyStr),
+            ],
+            "context.existingTests",
+        )?;
+        for file in tests["files"].as_array().into_iter().flatten() {
+            check_fields(
+                file,
+                &[
+                    req("path", Ty::NonEmptyStr),
+                    req("markers", Ty::StrList),
+                    opt("text", Ty::Str),
+                ],
+                "context.existingTests.files[]",
+            )?;
+        }
+    }
     check_request(&v["request"])?;
     check_fields(
         &v["expect"],

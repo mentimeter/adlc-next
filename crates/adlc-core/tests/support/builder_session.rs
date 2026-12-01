@@ -932,3 +932,56 @@ fn builder_returns_for_open_questions_and_non_agent_waits() {
         hand_back(&f.ask("b", "next", json!({})));
     }
 }
+
+fn guard_write(f: &mut BuilderRun, path: &str, content: &str) -> Value {
+    let file = f.top.join(path);
+    f.ask(
+        "b",
+        "tool-before",
+        json!({"parentSession":"s","tool":"write","args":{"filePath":file,"content":content}}),
+    )
+}
+
+#[test]
+fn build_guard_denies_an_unlisted_test_change_with_the_done_refusal() {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    commit(&f.top);
+    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
+
+    let appended = guard_write(&mut f, "tests/ready.rs", &format!("{BASE_TEST}{NEW_TEST}"));
+    assert_eq!(appended["decision"], "allow", "{appended}");
+    let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
+    let denied = guard_write(&mut f, "tests/ready.rs", &rewritten);
+    assert_eq!(denied["decision"], "deny", "{denied}");
+    let marked = guard_write(
+        &mut f,
+        "tests/ready.rs",
+        &format!("{BASE_TEST}\n#[ignore]\n#[test]\nfn later() {{}}\n"),
+    );
+    assert_eq!(marked["decision"], "deny", "{marked}");
+    assert!(
+        marked["next"]
+            .as_str()
+            .unwrap()
+            .ends_with(adlc_paths::existing_tests::MARKER_NEXT),
+        "{marked}"
+    );
+
+    std::fs::write(f.top.join("tests/ready.rs"), &rewritten).unwrap();
+    let refused = f.green("s");
+    assert_test_change_refused(&refused);
+    assert_eq!(denied["reason"], refused["refusal"]["message"], "{refused}");
+    assert_eq!(denied["next"], refused["refusal"]["next"], "{refused}");
+}
+
+#[test]
+fn build_guard_allows_an_approved_changed_test() {
+    let (mut f, _) = BuilderRun::prepare(false, true, true, CHANGED_TESTS);
+    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
+    commit(&f.top);
+    assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
+    let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
+    let allowed = guard_write(&mut f, "tests/ready.rs", &rewritten);
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+}

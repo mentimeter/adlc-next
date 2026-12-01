@@ -363,10 +363,12 @@ fn run_inner(
             mutant.tests = Some(tests);
         }
         let ran = runner.run_mutant(mutant, allowed);
+        let killing_file = runner.take_killing_file();
         restore.restore()?;
         let ran = ran?;
         let cut = ran == RunResult::TimedOut && allowed < timeout;
         if !cut {
+            mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
             mutant.outcome = match ran {
                 RunResult::Passed => "survived",
                 RunResult::Failed => "killed",

@@ -668,6 +668,43 @@ pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusa
     })
 }
 
+/// The `humanGates` section of a config or policy object (contract §12).
+pub(crate) fn repository_human_gates(
+    value: &Value,
+) -> Result<Option<adlc_signals::gates::HumanGates>, Refusal> {
+    adlc_signals::gates::HumanGates::from_config(value)
+        .map_err(|error| Refusal::new("config", error.message, "Fix humanGates, then retry."))
+}
+
+/// The effective human gate table of the working tree at `top`, for `doctor`.
+/// `None` when neither `.adlc/config.json` nor its policy file holds the section.
+pub(crate) fn human_gate_table(
+    top: &Path,
+) -> Result<Option<adlc_signals::gates::Effective>, Refusal> {
+    let config_path = top.join(".adlc/config.json");
+    let config = read_sections(&config_path, true, &[adlc_signals::gates::KEY])?;
+    let repository = repository_human_gates(&config)?;
+    let organisation = match config.get("policy").and_then(Value::as_str) {
+        Some(path)
+            if !path.is_empty()
+                && !path.contains(['\\', ':'])
+                && Path::new(path)
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_))) =>
+        {
+            let path = top.join(path);
+            if fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                repository_human_gates(&read_sections(&path, false, &[adlc_signals::gates::KEY])?)?
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok((repository.is_some() || organisation.is_some())
+        .then(|| adlc_signals::gates::effective(repository.as_ref(), organisation.as_ref())))
+}
+
 fn approval_lock_value(key: &str) -> Option<bool> {
     match key {
         "approval.express" => Some(false),
@@ -687,6 +724,7 @@ struct Resolved {
 struct Context {
     file: Option<PathBuf>,
     values: Vec<Resolved>,
+    human_gates: adlc_signals::gates::Effective,
 }
 impl Context {
     fn load(cwd: &Path) -> Result<Self, Refusal> {
@@ -700,10 +738,17 @@ impl Context {
         let config_path = repo.as_ref().map(|repo| repo.top.join(".adlc/config.json"));
         let config = config_path
             .as_deref()
-            .map(|path| read_sections(path, true, &["pullRequest", "worktree", "owner"]))
+            .map(|path| {
+                read_sections(
+                    path,
+                    true,
+                    &["pullRequest", "worktree", "owner", adlc_signals::gates::KEY],
+                )
+            })
             .transpose()?
             .unwrap_or(json!({}));
         let review = repository_plan_review(&config)?;
+        let repository_gates = repository_human_gates(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
         let policy_path = config
@@ -745,13 +790,16 @@ impl Context {
                     return Err(Refusal::new("settings-invalid", format!("Cannot read policy at {}.", path.display()),
                         "Replace the policy path with a regular, non-symlink file inside the repository, then retry."));
                 }
-                read_sections(path, false, &["lock"])
+                read_sections(path, false, &["lock", adlc_signals::gates::KEY])
             })
             .transpose()?
             .unwrap_or(json!({}));
         if policy.get("lock").is_some_and(|lock| !lock.is_object()) {
             return Err(invalid(policy_path.as_deref().unwrap(), "lock"));
         }
+        let organisation_gates = repository_human_gates(&policy)?;
+        let human_gates =
+            adlc_signals::gates::effective(repository_gates.as_ref(), organisation_gates.as_ref());
         let mut values = Vec::new();
         for definition in definitions() {
             let mut current = definition.default.clone();
@@ -827,7 +875,11 @@ impl Context {
                 note,
             });
         }
-        Ok(Self { file, values })
+        Ok(Self {
+            file,
+            values,
+            human_gates,
+        })
     }
     fn json(&self, exe: &str) -> Value {
         let settings: Vec<_> = self
@@ -909,7 +961,7 @@ impl Context {
         if !options.is_empty() {
             questions["select"] = json!({"questions":[{"header":"Settings","question":"Which settings do you want to change?","multiple":true,"options":options}]});
         }
-        json!({"ok":true,"file":self.file,"settings":settings,"questions":questions})
+        json!({"ok":true,"file":self.file,"settings":settings,"questions":questions,"humanGates":self.human_gates})
     }
 }
 fn apply(exe: &str, key: &str, answer: &str) -> Value {

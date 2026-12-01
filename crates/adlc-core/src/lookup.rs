@@ -30,6 +30,8 @@ pub struct StoreLookup<'a> {
     table: &'a StepTable,
     session: &'a str,
     runs: Result<Vec<state::RunState>, Decision>,
+    /// The eval mode of the process, which decides how approvals verify.
+    eval: Option<&'a crate::eval::EvalMode>,
 }
 
 impl<'a> StoreLookup<'a> {
@@ -121,7 +123,14 @@ impl<'a> StoreLookup<'a> {
             table,
             session,
             runs,
+            eval: None,
         }
+    }
+
+    /// Verify approvals with the process's eval mode.
+    pub fn with_eval(mut self, eval: Option<&'a crate::eval::EvalMode>) -> Self {
+        self.eval = eval;
+        self
     }
 
     /// A wrong table must refuse, not look like a missing run (which allows writes).
@@ -193,6 +202,7 @@ impl RunLookup for StoreLookup<'_> {
     ) -> Result<Vec<(String, GuardedStep)>, Decision> {
         if session != self.session {
             return StoreLookup::new(self.repo, self.table, session, None)
+                .with_eval(self.eval)
                 .guarded_runs_for_session(session);
         }
         self.runs.as_ref().map_err(Clone::clone)?
@@ -496,9 +506,16 @@ impl StoreLookup<'_> {
             frozen: frozen.into_iter().collect(),
             harness_owned,
         };
+        // An eval run's approval verifies only with the eval mode. Without it, list nothing.
+        let existing_tests = if run.eval == self.eval.is_some() && self.table.signal_driven() {
+            crate::signals::guarded_existing_tests(self.repo, run, self.table, step.id, self.eval)
+        } else {
+            Default::default()
+        };
         Some(GuardedStep {
             context,
             test_config_repair,
+            existing_tests,
         })
     }
 }

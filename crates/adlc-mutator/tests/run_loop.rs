@@ -1,6 +1,6 @@
 mod support;
 use adlc_conformance::fixture::Scratch;
-use adlc_mutator::{MutatorError, RunResult, Runner};
+use adlc_mutator::{MutatorError, RunResult, Runner, TestFile};
 use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime},
@@ -14,8 +14,12 @@ struct Fake {
     panic: bool,
     timeouts: Vec<Duration>,
     exhaust_deadline: Option<Instant>,
+    killing_file: Option<TestFile>,
 }
 impl Runner for Fake {
+    fn take_killing_file(&mut self) -> Option<TestFile> {
+        self.killing_file.clone()
+    }
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
         use sha2::{Digest, Sha256};
         self.timeouts.push(timeout);
@@ -64,6 +68,7 @@ fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
         panic: false,
         timeouts: Vec::new(),
         exhaust_deadline: None,
+        killing_file: None,
     };
     (scratch, mutants, source, runner)
 }
@@ -286,6 +291,49 @@ fn unviable_is_not_killed() {
     )
     .unwrap();
     assert_eq!(mutants[0].outcome, "unviable");
+}
+
+#[test]
+fn killing_file_is_recorded_only_for_a_kill() {
+    let file = TestFile {
+        file: "tests/strong.test.ts".into(),
+        project: Some("unit".into()),
+    };
+    for (result, outcome, recorded) in [
+        (RunResult::Failed, "killed", true),
+        (RunResult::Passed, "survived", false),
+        (RunResult::Unviable, "unviable", false),
+        (RunResult::TimedOut, "timeout", false),
+    ] {
+        let (s, mut mutants, _, mut runner) = setup(&format!("killing-file-{outcome}"));
+        mutants.truncate(1);
+        runner.result = result;
+        runner.killing_file = Some(file.clone());
+        adlc_mutator::run(
+            &s.path,
+            &s.path.join("state"),
+            &mut mutants,
+            Instant::now() + Duration::from_secs(3600),
+            Duration::from_secs(1),
+            &mut runner,
+        )
+        .unwrap();
+        assert_eq!(mutants[0].outcome, outcome);
+        assert_eq!(
+            mutants[0].killing_file,
+            recorded.then(|| file.clone()),
+            "{outcome}"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(s.path.join("state/result.json")).unwrap())
+                .unwrap();
+        let expected = if recorded {
+            serde_json::json!({"file":"tests/strong.test.ts","project":"unit"})
+        } else {
+            serde_json::Value::Null
+        };
+        assert_eq!(saved["mutants"][0]["killingFile"], expected, "{outcome}");
+    }
 }
 
 #[test]

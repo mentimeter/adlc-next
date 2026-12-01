@@ -100,6 +100,7 @@ struct CommandRunner<'a> {
     packs: &'a [Pack],
     log: Option<PathBuf>,
     setup_error: Option<PackError>,
+    killing_file: Option<adlc_mutator::TestFile>,
 }
 pub(crate) mod carry;
 pub mod lint_worker;
@@ -180,9 +181,32 @@ fn run_syntax(
     files: &[String],
     limits: &Limits,
 ) -> Result<command::Ran, PackError> {
-    crate::setup::preflight(top, pack, label, syntax, false, limits)?;
-    command::run_args(top, syntax, files, limits)
-        .map_err(|error| crate::setup::program(error, Some(pack), label, false))
+    let started = Instant::now();
+    let mut ran = None;
+    for run in crate::setup::syntax_runs(top, pack, label, syntax, files, limits)? {
+        let left = limits.timeout.saturating_sub(started.elapsed());
+        if ran.is_some() && left.is_zero() {
+            return Ok(command::Ran {
+                exit: Exit::TimedOut,
+                tail: String::new(),
+                took: started.elapsed(),
+            });
+        }
+        let limits = Limits {
+            kind: limits.kind,
+            id: limits.id.clone(),
+            timeout: left,
+            tail_bytes: limits.tail_bytes,
+            log: limits.log.clone(),
+        };
+        let next = command::run_args(&top.join(&run.dir), syntax, &run.files, &limits)
+            .map_err(|error| crate::setup::program(error, Some(pack), label, false))?;
+        if !next.passed() {
+            return Ok(next);
+        }
+        ran = Some(next);
+    }
+    Ok(ran.expect("syntax_runs plans at least one run"))
 }
 
 impl CommandRunner<'_> {
@@ -226,6 +250,10 @@ impl Runner for CommandRunner<'_> {
         time_left(deadline)
     }
 
+    fn take_killing_file(&mut self) -> Option<adlc_mutator::TestFile> {
+        self.killing_file.take()
+    }
+
     fn test_command(&self, file: &str) -> Option<(&str, TestSelection)> {
         Some(
             self.related
@@ -256,11 +284,14 @@ impl CommandRunner<'_> {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         let start = Instant::now();
+        self.killing_file = None;
         let ran = self.run_tests(command, timeout)?;
         match ran.exit {
             Exit::Code(0) => return Ok(RunResult::Passed),
             Exit::TimedOut => return Ok(RunResult::TimedOut),
             Exit::Code(_) if test_report::reports_failed_test(&ran.tail) => {
+                // Provenance only: the outcome does not depend on it.
+                self.killing_file = test_report::killing_file(&ran.tail);
                 return Ok(RunResult::Failed);
             }
             _ => {}
@@ -534,6 +565,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             packs,
             log: None,
             setup_error: None,
+            killing_file: None,
         };
         adlc_mutator::run(
             top,
@@ -676,6 +708,7 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
         mutant.command = old["command"].as_str().map(str::to_owned);
         mutant.tests = serde_json::from_value(old["tests"].clone()).ok();
         mutant.carried = old["carried"] == true;
+        mutant.killing_file = serde_json::from_value(old["killingFile"].clone()).ok();
     }
     Ok(())
 }
@@ -752,6 +785,24 @@ fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     // The existing verdict has no success payload. Keep stdout JSON-only.
     eprintln!("{message}");
     Ok(())
+}
+
+/// Keeps the saved result of an earlier cache key in `previous.json` before a new
+/// key replaces `result.json`. Without a saved result, no earlier evidence is kept.
+fn keep_previous(state: &Path, cached: Option<&Value>) -> Result<(), PackError> {
+    let path = state.join("previous.json");
+    let Some(cached) = cached else {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(error(format!(
+                "Cannot clear the earlier mutation result: {e}."
+            ))),
+            _ => Ok(()),
+        };
+    };
+    fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
+    fs::write(state.join("previous.json.tmp"), format!("{cached}\n"))
+        .and_then(|()| fs::rename(state.join("previous.json.tmp"), &path))
+        .map_err(|e| error(format!("Cannot keep the earlier mutation result: {e}.")))
 }
 
 fn save_totals(state: &Path, totals: &Value) -> Result<(), PackError> {
@@ -1455,8 +1506,11 @@ fn check_inner(
             },
             verify_related,
         )?;
+        if !reuse {
+            keep_previous(&state, cached.as_ref())?;
+        }
         let value = json!({
-            "schema":"adlc.mutation-result/1","key":key,"binaryVersion":crate::BINARY_VERSION,
+            "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::BINARY_VERSION,
             "baselineMs":baseline.as_millis(),"testCommand":command,"relatedBaselines":related_baselines,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched
@@ -1474,6 +1528,7 @@ fn check_inner(
             packs,
             log: Some(ctx.run_dir.join("output/mutation/test.log")),
             setup_error: None,
+            killing_file: None,
         };
         let ran = adlc_mutator::run(
             ctx.top,

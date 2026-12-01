@@ -15,3 +15,10 @@ licence notice are kept with it.
   [`packs/typescript/LICENSE`](packs/typescript/LICENSE).
 - The Rust WebAssembly grammar comes from tree-sitter-rust v0.24.2. Its MIT notice is in
   [`packs/rust/LICENSE`](packs/rust/LICENSE).
+
+## Runtime
+
+The grammar sandbox runs WebAssembly with [wasmtime](https://github.com/bytecodealliance/wasmtime) and compiles it with
+[cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift). The Bytecode Alliance develops both
+projects. They are licensed under `Apache-2.0 WITH LLVM-exception`. The
+[licence text](https://github.com/bytecodealliance/wasmtime/blob/main/LICENSE) is in the upstream repository.

@@ -187,6 +187,13 @@ pub const VERBS: &[Verb] = &[
         help: "  report [--run ID]       print a scrubbed diagnostic bundle",
     },
     Verb {
+        name: "feedback",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  feedback [--run ID]     list CI failures, review comments and bot findings on the run's pull request, with reply drafts",
+    },
+    Verb {
         name: "verify",
         aliases: &[],
         flags: &[
@@ -223,9 +230,10 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "doctor",
         aliases: &[],
-        flags: &[],
+        flags: &[flag("--run-static-checks")],
         args: &[],
-        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh",
+        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh
+  doctor --run-static-checks  also run the repository's own static check commands once and check their output",
     },
     Verb {
         name: "enable",

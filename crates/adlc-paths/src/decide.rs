@@ -41,6 +41,8 @@ pub struct StepContext {
 pub struct GuardedStep {
     pub context: StepContext,
     pub test_config_repair: TestConfigRepair,
+    /// Existing tests that `done` refuses to see changed in this step.
+    pub existing_tests: crate::existing_tests::ExistingTests,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1945,6 +1947,7 @@ pub trait RunLookup {
                         GuardedStep {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
+                            existing_tests: Default::default(),
                         },
                     )
                 })
@@ -2013,6 +2016,7 @@ pub fn decide_for_session(
         GuardedStep {
             context,
             test_config_repair,
+            existing_tests,
         },
     ) in steps
     {
@@ -2040,6 +2044,13 @@ pub fn decide_for_session(
             test_config_repair,
             hooks_confirmed,
         );
+        let decision = match decision {
+            Decision::Allow => {
+                crate::existing_tests::check(&context.root, &existing_tests, tool, args)
+                    .unwrap_or(Decision::Allow)
+            }
+            denial => denial,
+        };
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");

@@ -67,3 +67,10 @@ fn why_vectors_pass() {
         adlc_signals::conformance::reply,
     );
 }
+#[test]
+fn human_gate_vectors_pass() {
+    check(
+        include_str!("../../../conformance/vectors/signals/gates.jsonl"),
+        adlc_signals::conformance::gates_reply,
+    );
+}
