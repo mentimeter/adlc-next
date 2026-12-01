@@ -121,7 +121,9 @@ pub struct EvalMode {
     digest: String,
     pub config: Config,
     key: Option<Arc<EvalKey>>,
-    gateway_digest: Option<String>,
+    /// Unsalted digest of the gateway inputs at process start. It stays in memory and
+    /// only detects a change inside this process; records use [`EvalMode::gateway_digest`].
+    gateway_snapshot: Option<String>,
 }
 #[derive(Debug)]
 struct EvalKey {
@@ -148,8 +150,8 @@ pub struct Record {
 
 /// Bind the service and credential/transport selection, never their raw values.
 /// This is not a fingerprint of the executable, proxy, TLS roots or remote service.
-fn gateway_digest() -> String {
-    let inputs: Vec<_> = [
+fn gateway_inputs() -> Vec<(&'static str, Option<Vec<u8>>)> {
+    [
         (
             adlc_models::GatewayProvider::BASE_ENV,
             Some(adlc_models::GatewayProvider::DEFAULT_BASE),
@@ -168,8 +170,20 @@ fn gateway_digest() -> String {
                 .map(|value| value.as_encoded_bytes().to_vec()),
         )
     })
-    .collect();
-    adlc_evidence::sha256(&serde_json::to_vec(&inputs).expect("gateway inputs"))
+    .collect()
+}
+
+fn gateway_snapshot() -> String {
+    adlc_evidence::sha256(&serde_json::to_vec(&gateway_inputs()).expect("gateway inputs"))
+}
+
+/// The run id salts the pin and the config digest binds it to one config, so equal
+/// credentials give different pins in different runs.
+fn salted_gateway_digest(run: &str, config: &str) -> String {
+    adlc_evidence::sha256(
+        &serde_json::to_vec(&("adlc.eval-gateway/2", run, config, gateway_inputs()))
+            .expect("gateway inputs"),
+    )
 }
 
 pub(crate) fn process_env() -> Option<std::ffi::OsString> {
@@ -247,16 +261,25 @@ impl EvalMode {
         } else {
             None
         };
-        let gateway_digest =
-            matches!(config.questions, Some(Questions::OwnerModel { .. })).then(gateway_digest);
+        let gateway_snapshot =
+            matches!(config.questions, Some(Questions::OwnerModel { .. })).then(gateway_snapshot);
         Ok(Self {
             path,
             digest: adlc_evidence::sha256(&bytes),
             config,
             key,
-            gateway_digest,
+            gateway_snapshot,
         })
     }
+    /// The gateway pin that `eval.json` holds for `run`. None unless the questions
+    /// policy is `owner-model`.
+    pub fn gateway_digest(&self, run: &str) -> Option<String> {
+        self.gateway_snapshot
+            .as_ref()
+            .map(|_| salted_gateway_digest(run, &self.digest))
+    }
+    /// The process-independent part of the record. `gateway_digest` is left out; see
+    /// [`EvalMode::run_record`].
     pub fn record(&self) -> Record {
         Record {
             digest: self.digest.clone(),
@@ -271,21 +294,29 @@ impl EvalMode {
             key: self.config.signing.as_ref().and_then(|s| s.key.clone()),
             key_digest: self.key.as_ref().map(|k| k.digest.clone()),
             public_key: self.key.as_ref().map(|k| k.public_key.clone()),
-            gateway_digest: self.gateway_digest.clone(),
+            gateway_digest: None,
         }
     }
-    pub fn write_record(&self, dir: &Path) -> Result<(), Refusal> {
+    /// The record that `eval.json` holds for `run`, with its gateway pin.
+    pub fn run_record(&self, run: &str) -> Record {
+        Record {
+            gateway_digest: self.gateway_digest(run),
+            ..self.record()
+        }
+    }
+    pub fn write_record(&self, dir: &Path, run: &str) -> Result<(), Refusal> {
+        self.check_gateway_process()?;
         std::fs::write(
             dir.join("eval.json"),
-            serde_json::to_vec(&self.record()).expect("record"),
+            serde_json::to_vec(&self.run_record(run)).expect("record"),
         )
         .map_err(|_| invalid("Cannot write eval.json; make the run folder writable."))
     }
-    pub fn check(&self, repo: &Repo) -> Result<(), Refusal> {
+    fn check_gateway_process(&self) -> Result<(), Refusal> {
         if self
-            .gateway_digest
+            .gateway_snapshot
             .as_ref()
-            .is_some_and(|saved| *saved != gateway_digest())
+            .is_some_and(|saved| *saved != gateway_snapshot())
         {
             return Err(Refusal::new(
                 "eval-config-changed",
@@ -293,6 +324,26 @@ impl EvalMode {
                 "Restore the original gateway address, credential and curl selection, then restart.",
             ));
         }
+        Ok(())
+    }
+    /// Only operations that can call the owner model check the gateway pin. Other
+    /// operations, `verify` included, work without the model credential.
+    pub(crate) fn check_gateway(&self, repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+        if self.gateway_snapshot.is_none() {
+            return Ok(());
+        }
+        self.check_gateway_process()?;
+        let saved = read_record(repo, st)?;
+        if saved.gateway_digest != self.gateway_digest(&st.run) {
+            return Err(Refusal::new(
+                "eval-config-changed",
+                "The eval owner's gateway inputs differ from run start.",
+                "Resume with the original gateway address, credential and curl selection. Restart older owner-model runs whose record has no gateway digest or an unsalted one.",
+            ));
+        }
+        Ok(())
+    }
+    pub fn check(&self, repo: &Repo) -> Result<(), Refusal> {
         checked_file(repo, &self.path)?;
         let bytes =
             std::fs::read(&self.path).map_err(|_| invalid("Cannot read the eval config."))?;
@@ -407,17 +458,11 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
     }
     if let Some(mode) = mode {
         mode.check(repo)?;
-        let saved: Record = std::fs::read(dir.join("eval.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .ok_or_else(|| invalid("Restore the original eval.json."))?;
-        if saved.gateway_digest != mode.gateway_digest {
-            return Err(Refusal::new(
-                "eval-config-changed",
-                "The eval owner's gateway inputs differ from run start.",
-                "Resume with the original gateway address, credential and curl selection. Restart older owner-model runs whose record has no gateway digest.",
-            ));
-        }
+        // The gateway pin is checked only before a model call; see `check_gateway`.
+        let saved = Record {
+            gateway_digest: None,
+            ..read_record(repo, st)?
+        };
         if saved != mode.record() {
             return Err(Refusal::new(
                 "eval-config-changed",
@@ -427,6 +472,13 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
         }
     }
     Ok(())
+}
+
+fn read_record(repo: &Repo, st: &RunState) -> Result<Record, Refusal> {
+    std::fs::read(state::run_dir(&repo.common_dir, &st.run).join("eval.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or_else(|| invalid("Restore the original eval.json."))
 }
 
 pub fn check_run(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Result<(), Refusal> {
@@ -802,10 +854,14 @@ impl crate::engine::Engine {
                     return true;
                 };
                 let remaining = deadline.saturating_duration_since(Instant::now());
+                if failed_call.is_none() && remaining.is_zero() {
+                    // The lock wait or the step check used the whole deadline, so no
+                    // call was tried. Defer like any other operation; the next done
+                    // gets a fresh deadline.
+                    return true;
+                }
                 let result = if let Some(cause) = failed_call {
                     Err(cause)
-                } else if remaining.is_zero() {
-                    Err("provider-call-failed")
                 } else {
                     provider.ok_or("provider-unavailable").and_then(|provider| {
                         mode.owner_model_answer(
@@ -1281,20 +1337,77 @@ mod tests {
     }
 
     #[test]
-    fn owner_model_expired_deadline_uses_otherwise_without_sending() {
-        let (mode, q, spend) = owner_fixture(Some("recommended"));
-        let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
-        let provider = adlc_models::ScriptedProvider::new(vec![]);
-        engine.settle_eval_with_provider(
-            &repo,
-            &mut st,
-            &mode,
-            Some(Instant::now()),
-            Some(&provider),
+    fn owner_model_deadline_spent_before_any_call_defers_the_question() {
+        for otherwise in [None, Some("recommended")] {
+            let (mode, q, spend) = owner_fixture(otherwise);
+            let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
+            let provider = adlc_models::ScriptedProvider::new(vec![]);
+            engine.settle_eval_with_provider(
+                &repo,
+                &mut st,
+                &mode,
+                Some(Instant::now()),
+                Some(&provider),
+            );
+            assert!(provider.requests().is_empty());
+            assert_eq!(st.status, RunStatus::Open);
+            assert!(st.answers.is_empty());
+            assert_eq!(st.questions.len(), 1);
+            assert_eq!(st.questions[0].id, "D1");
+            assert!(mode.owner_model_pending(&st));
+            let interventions = serde_json::to_value(&st.interventions).unwrap();
+            assert!(interventions.get("questions").is_none(), "{interventions}");
+            let log = std::fs::read_to_string(
+                state::run_dir(&repo.common_dir, &st.run).join("log.jsonl"),
+            )
+            .unwrap();
+            assert!(!log.contains("eval-answer"), "{log}");
+            assert!(!log.contains("provider-call-failed"), "{log}");
+            // The next done gets a fresh deadline and asks the model.
+            let provider =
+                adlc_models::ScriptedProvider::new(vec![Ok(model_reply(json!({"answer":"TSV"})))]);
+            engine.settle_eval_with_provider(
+                &repo,
+                &mut st,
+                &mode,
+                Some(Instant::now() + OWNER_SETTLE_LIMIT),
+                Some(&provider),
+            );
+            assert_eq!(provider.requests().len(), 1);
+            assert_eq!(st.answers[0].text, "TSV");
+            assert!(st.questions.is_empty());
+        }
+    }
+
+    #[test]
+    fn owner_model_gateway_pin_is_salted_per_run_and_config() {
+        let (mode, _, spend) = owner_fixture(None);
+        let first = mode.gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH").unwrap();
+        assert!(first.starts_with("sha256:"));
+        assert_eq!(
+            mode.gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH").unwrap(),
+            first
         );
-        assert!(provider.requests().is_empty());
-        assert_eq!(st.answers[0].text, "CSV");
-        assert!(st.questions.is_empty());
+        assert_ne!(
+            mode.gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YJ").unwrap(),
+            first
+        );
+        // The unsalted digest of the same inputs never appears in a record.
+        assert_ne!(first, gateway_snapshot());
+        let config = spend.with_file_name("config.json");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        value["questions"]["brief"] = json!("Another synthetic brief.");
+        std::fs::write(&config, value.to_string()).unwrap();
+        let top = spend.parent().unwrap().with_extension("");
+        let other = EvalMode::load(&top, &config).unwrap();
+        assert_ne!(
+            other
+                .gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH")
+                .unwrap(),
+            first
+        );
+        assert!(mode.record().gateway_digest.is_none());
     }
 
     fn fixture() -> (PathBuf, PathBuf) {

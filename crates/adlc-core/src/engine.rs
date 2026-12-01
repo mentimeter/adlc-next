@@ -738,6 +738,12 @@ impl Engine {
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         let mut st = state::load(&repo.common_dir, &st.run)?;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        if op == "done"
+            && let Some(mode) = &self.eval
+        {
+            // Only done may call the eval owner's model.
+            mode.check_gateway(&repo, &st)?;
+        }
         if matches!(op, "next" | "done" | "answer") {
             let policy = crate::adoption::Policy::load(&dir)?;
             if policy.blocks_session(&repo.common_dir, &st, &session)? {
@@ -1807,7 +1813,7 @@ impl Engine {
                 published_refs: vec![],
             };
             if let Some(mode) = &self.eval {
-                mode.write_record(&dir)?;
+                mode.write_record(&dir, &st.run)?;
             }
             st.include_session(&repo.common_dir, session);
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {

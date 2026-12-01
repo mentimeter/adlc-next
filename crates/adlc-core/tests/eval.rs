@@ -2131,6 +2131,130 @@ fn owner_model_refuses_changed_gateway_inputs_before_sending() {
 }
 
 #[test]
+fn owner_model_operations_that_cannot_send_skip_the_gateway_pin() {
+    use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
+    let repo = support::scratch_repo("eval-owner-pin-only-on-send");
+    let (_, path) = config(
+        &repo,
+        json!({
+            "schema":"adlc.eval/1",
+            "questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}
+        }),
+    );
+    let service = Stub::start(vec![]);
+    let command = |key: Option<String>| {
+        let mut command = support::command();
+        command
+            .current_dir(&repo)
+            .env("ADLC_NEXT_EVAL", &path)
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .env(GatewayProvider::BASE_ENV, service.url())
+            .env_remove(GatewayProvider::CURL_ENV);
+        match key {
+            Some(key) => command.env(ApiKey::ENV, key),
+            None => command.env_remove(ApiKey::ENV),
+        };
+        command
+    };
+    let original = ["synthetic", "original", "credential"].join("-");
+    let output = command(Some(original.clone()))
+        .args(["start", "Synthetic change"])
+        .output()
+        .unwrap();
+    let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap();
+    inject(&repo, run, "D1", &["CSV"], Some("CSV"));
+    for key in [None, Some(["synthetic", "other", "credential"].join("-"))] {
+        for op in ["status", "next"] {
+            let output = command(key.clone())
+                .args(["--run", run, op])
+                .output()
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_ne!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
+            assert!(saved(&repo, run).answers.is_empty());
+        }
+        let output = command(key).args(["--run", run, "done"]).output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
+    }
+    assert!(service.requests().is_empty());
+}
+
+#[test]
+fn owner_model_chain_verifies_without_the_model_credential() {
+    let repo = support::scratch_repo("eval-owner-verify");
+    let (mode, path) = config(
+        &repo,
+        json!({
+            "schema":"adlc.eval/1",
+            "planApproval":{"policy":"approve"},
+            "questions":{"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}
+        }),
+    );
+    let e = Engine::new(repo.clone(), adlc_core::planning::table()).with_eval(Some(mode));
+    let r = start(&e);
+    let run = r["run"].as_str().unwrap();
+    git_text(
+        &repo,
+        &[
+            "commit",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    support::planning::write_plan(&repo, run);
+    for _ in 0..8 {
+        let r = ask(&e, "done", json!({}));
+        if support::planning::commit_after_refusal(&repo, &r) {
+            continue;
+        }
+        assert_eq!(r["ok"], true, "{r}");
+        if adlc_evidence::read_chain(&repo, run)
+            .unwrap()
+            .iter()
+            .any(|(_, b)| {
+                serde_json::from_slice::<Value>(b).unwrap()["predicate"]["step"] == "plan-approval"
+            })
+        {
+            break;
+        }
+    }
+    for key in [
+        None,
+        Some(["synthetic", "verifier", "credential"].join("-")),
+    ] {
+        let mut command = support::command();
+        command
+            .current_dir(&repo)
+            .env("ADLC_NEXT_EVAL", &path)
+            .env_remove(adlc_models::GatewayProvider::CURL_ENV)
+            .args([
+                "verify",
+                "--chain",
+                run,
+                "--mode",
+                "enforce",
+                "--allow-eval",
+            ]);
+        match key {
+            Some(key) => command.env(adlc_models::ApiKey::ENV, key),
+            None => command.env_remove(adlc_models::ApiKey::ENV),
+        };
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn pull_request_open_overrides_the_personal_setting() {
     let repo = support::scratch_repo("eval-open");
     git_text(
