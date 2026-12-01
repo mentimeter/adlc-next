@@ -594,7 +594,7 @@ The starting list of signals:
 | `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `plan` and `build`. No `test-first`. Not built yet: `advisory-check` joins once built |
+| `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
@@ -827,6 +827,53 @@ Other rules:
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
   versions.
 
+#### `advisory-check`
+
+`advisory-check` looks up known advisories for the dependency versions that a change adds. It runs after
+`static-checks`, and again after each new `build`. The agent does nothing in this step and may write no file.
+
+What the core reads:
+
+- Each lockfile from the list above that changed between the run base and `HEAD`.
+- From each lockfile, the registry packages with a plain version. Path, git, link and workspace entries do not count.
+- Only the versions at `HEAD` that the same lockfile at the run base did not have. A version that the base already had
+  is never looked up.
+
+What the core sends:
+
+- One query for each added version to the public [OSV.dev](https://osv.dev) API: the ecosystem (`crates.io` or
+  `npm`), the package name and the version.
+- Then one read for each advisory id that the database returns.
+- Never file contents, paths, repository names or branch names.
+
+The core uses system curl, so the proxy settings of curl apply. curl's personal config file is not read.
+
+How the core rates an advisory, in this order:
+
+1. A withdrawn advisory does not count.
+2. An informational advisory, such as an unmaintained crate, is `low`.
+3. A severity name in the advisory is used as it is: `critical`, `high`, `moderate` or `low`.
+4. Otherwise the highest CVSS 3 base score: 9.0 or more is `critical`, 7.0 or more `high`, 4.0 or more `moderate`,
+   less than 4.0 `low`.
+5. An advisory with no severity counts as `high`.
+
+The outcome:
+
+| Found | Result |
+|---|---|
+| No added version, or no advisory | The step passes |
+| Only `moderate` and `low` advisories | The step passes. The advisories are advice |
+| A `critical` or `high` advisory that no one accepted | `done` refuses with `advisory`. The message names each package, version, level and advisory id |
+| The database cannot be reached, or its reply is not valid | A `not-run` statement with the reason. The step passes and the run goes on |
+| The run base turns the check off | A `not-run` statement with the reason. The step passes and the run goes on |
+
+- A network problem never stops a run, and the step asks nobody.
+- A pass writes no statement. The gate does not repeat the check, because the check needs the network.
+- The core writes the last result to `advisories.json` in the run folder: the checked versions and the blocking,
+  advice and accepted advisories.
+- The `advisory` refusal tells the agent to ask the owner. The owner can start a new run that moves the package to a
+  version without the advisory, or that accepts the advisory in `advisories.accept` (§12).
+
 #### `wide-change`
 
 The core and the gate raise `wide-change` from the diff when it has:
@@ -996,6 +1043,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
@@ -1003,7 +1051,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
 #### The core's checks and the agent's own runs
 
@@ -7396,6 +7444,9 @@ The chain has one statement for each checked step that the gate needs:
 
 A change with no signal gets one statement of step `minimal`.
 
+The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
+it.
+
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
 - Its result is `pass`. It never makes the waived step pass.
@@ -9229,6 +9280,23 @@ working tree. Other keys under `pullRequest` refuse `config` with the key and it
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+#### Repository `advisories`
+
+`.adlc/config.json` may hold
+`"advisories": {"enabled": true, "accept": [{"id": "<advisory id>", "reason": "<why it is safe>"}]}`. Both keys are
+optional.
+
+- `enabled` is `true` by default. Set it to `false` to turn `advisory-check` off, for example when the packages come
+  from a private registry. Only the config of the run base can turn the check off. A change to it in the run does not
+  apply to that run.
+- `accept` lists the advisories that a person accepted. Each entry holds exactly `id` and `reason`. Each is one line of
+  at most 300 characters.
+- An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory does not refuse.
+  `advisories.json` lists it with its reason.
+- The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
+  `trust-root-change`, so a person approves a new entry in the plan.
+- Unknown keys and invalid entries refuse `config` with the key and its fix.
 
 #### Reading the config of the run base
 

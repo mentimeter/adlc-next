@@ -293,6 +293,7 @@ fn done_reply_budget(
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
             adlc_packs::steps::STEP_BUDGET
         }
+        "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
     // A passing step may then judge the diff. The eval owner deadline starts at

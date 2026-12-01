@@ -25,6 +25,7 @@ fn phase_numbers_are_stable() {
         ("minimal", 4),
         ("build", 4),
         ("static-checks", 5),
+        ("advisory-check", 5),
         ("mutation", 5),
         ("review", 5),
         ("second-opinion", 5),
