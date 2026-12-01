@@ -5221,9 +5221,22 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Dashed `git-<sub>` names.
   - The check compares ref names without case.
 - **Prefixes and wrappers:**
-  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p` and zsh's `-`.
-  - Wrappers: `env`, `command`, `exec`, `sudo`, `nice`, `timeout`, `nohup`, `xargs`, `script`, `stdbuf`, `arch`,
-    `caffeinate` and `busybox`.
+  - Prefixes: shell control words, `coproc`, `builtin`, `noglob`, `nocorrect`, `time -p`, zsh's `-` and
+    `function NAME`. So the check reads a function body where it is defined.
+  - Wrappers: `env`, `command`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `setsid`, `chronic`,
+    `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`
+    and `bunx`.
+  - Flock skips its lock-file operand. Its `-c` and `--command` forms supply shell code.
+  - Watch runs its words as shell code, so the check reads them that way. With `-x`, it reads them as a program.
+  - Npx and bunx read the package name without its scope or version. Npx's `-c` and `--call` forms supply shell
+    code.
+  - Find's `-exec`, `-execdir`, `-ok` and `-okdir` actions are programs. Each action ends at `;` or `+`.
+  - Parallel runs its command through a shell. With no command, each input after `:::` is a shell command. A
+    command that is `adlc-next`, `git` or a code runner gets its arguments from the inputs, so it is denied as
+    hidden code. Parallel with no command and no inputs, in a pipe, is denied as hidden code too.
+  - `cargo run` and `cargo r` run `adlc-next` unless `--bin` names another literal program, or `--example` is
+    given. The check reads the arguments after `--` as `adlc-next` arguments.
+  - The check reads each `alias` body as shell code.
   - The check reads env's attached and grouped `-S` and `-P`. It reads sudo's role, type, timeout and chroot options.
     It reads xargs' BSD `-J`/`-R`/`-S`, and both readings of script's `-t`.
   - Wrapper option groups use that wrapper's valued letters. A value takes the rest of the word. When its letter is
@@ -5241,7 +5254,9 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
     case and simple string joins.
   - It denies PowerShell encoded code.
   - The runners are POSIX shells, fish, csh/tcsh, PowerShell, cmd, Python/PyPy, node/nodejs/bun, deno eval, perl,
-    ruby, lua/luajit, osascript, php and awk/gawk/mawk/nawk.
+    ruby, lua/luajit, osascript, php, awk/gawk/mawk/nawk and expect.
+  - Expect's `-c` forms supply code. Expect without a script file reads code from stdin. In a pipe, with a read
+    redirect or with `-`, it is denied as hidden code.
   - Shell options can begin with `+` as well as `-`.
   - Windows PowerShell (`powershell`, with its Windows suffixes) treats the first positional operand onward as command
     text by default. Explicit `-File` mode and pwsh's default positional operand stay script files.
@@ -5605,13 +5620,11 @@ The signing check accepts these limits. The limit vectors live in
   - Vectors `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
     `tool-before.limit-sign-substitution-name` pin these limits.
 - **L6 — unlisted wrappers:**
-  - `find -exec`, `watch`, `setsid`, `flock`, `npx`/`bunx`, `ssh localhost`, `su -c`, `git rebase -x` and
-    `cargo run -- approve` can run other programs.
-  - Unlisted interpreters include `tclsh`, `expect`, `julia`, `irb`, `py`, and version-suffixed names such as
-    `bash5`.
+  - `ssh localhost`, `su -c` and `git rebase -x` can run other programs.
+  - Unlisted interpreters include `tclsh`, `julia`, `irb`, `py`, and version-suffixed names such as `bash5`.
   - Not built yet: checks for these wrappers and interpreters.
-  - Vector `tool-before.limit-sign-unlisted-wrapper` pins setsid. The `tool-before.limit-sign-unlisted-<name>`
-    vectors pin the six interpreters.
+  - Vector `tool-before.limit-sign-unlisted-wrapper` pins `su -c`. The `tool-before.limit-sign-unlisted-<name>`
+    vectors pin the five interpreters.
   - **External time options:** options beyond `-p` and `--` can hide the wrapped program, such as
     `\time -o log adlc-next approve`. Vector `tool-before.limit-sign-time-output-option` pins this limit.
   - **Unmapped inline forms:** these stay outside the flag map:
