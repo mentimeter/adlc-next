@@ -284,7 +284,7 @@ fn the_judge_gets_one_try_per_packet() {
 }
 
 /// A run that started with a provider judge, then a `serve` without a provider key for `done`.
-fn minimal_run(label: &str) -> (std::path::PathBuf, Serve, Stub) {
+fn minimal_run(label: &str) -> (adlc_conformance::fixture::Scratch, Serve, Stub) {
     let repo = support::scratch_repo(label);
     let answer = json!({"verdicts": [
         {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
