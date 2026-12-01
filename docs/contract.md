@@ -395,12 +395,15 @@ The approval prompt for existing work also shows the base, head, commit count, o
   this before it runs any command.
 - A check that changed, was added or was removed since approval stops `build`. No check runs. The next action names
   the approved check to restore.
-- A run log without `planCommit` compares nothing. When `spec.md` at that commit cannot be read, `build` refuses.
+- A run approved before `planCommit` existed has none in its log. `build` then compares nothing.
+- When `planCommit` names a missing commit, or a commit without the run's `spec.md`, `build` refuses. It never skips the
+  comparison then.
 - `build` enforces the freeze. The pull request gate does not verify it yet.
 - The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` in
-  [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) and
-  `build_refuses_a_check_changed_after_approval_contract` in
-  [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
+  [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
+  `build_refuses_a_check_changed_after_approval_contract`,
+  `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
+  `build_refuses_an_unreadable_plan_commit_contract` in [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
 
 #### Changed tests
 
