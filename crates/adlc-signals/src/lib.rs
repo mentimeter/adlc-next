@@ -76,6 +76,7 @@ pub enum Source {
     Request,
     Diff,
     RepoConfig,
+    Ci,
     Chain,
     Branch,
 }
