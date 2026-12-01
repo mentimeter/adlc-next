@@ -4481,7 +4481,12 @@ The readers apply these rules:
 - The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
   global config, not from clone config.
 - The signal diff, the review snapshot and the change pack's visible paths ignore a `core.excludesFile` from clone
-  config. `.git/info/exclude` still applies.
+  config.
+- The signal diff also ignores `.git/info/exclude`. Only committed `.gitignore` files in the base hide its untracked
+  files. For the review snapshot and the change pack, `.git/info/exclude` still applies.
+- The signal diff keeps the raw hash of each settled tracked file in memory, keyed by the file's stat fields. A
+  settled file has change and modified times at least two seconds before the read. On Windows it hashes every file.
+- The signal diff reads a symlink target as raw bytes.
 - A failed config scan refuses with a config repair action.
 - Object and ref reads run no filter programs, so they do not scan. Building their command never executes git. Spawn
   errors surface when the caller runs the command.

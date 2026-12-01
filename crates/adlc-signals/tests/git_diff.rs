@@ -1539,7 +1539,7 @@ fn split_index_is_read_only_and_does_not_hide_changes() {
 }
 
 #[test]
-fn info_exclude_is_still_honored_but_working_ignore_rules_do_not_hide_content() {
+fn info_exclude_and_working_ignore_rules_do_not_hide_content() {
     for local in ["info", "untracked", "modified"] {
         let top = repo("signals-local-ignore");
         std::fs::create_dir(top.join("n")).unwrap();
@@ -1558,9 +1558,11 @@ fn info_exclude_is_still_honored_but_working_ignore_rules_do_not_hide_content() 
         std::fs::create_dir(top.join("build")).unwrap();
         std::fs::write(top.join("build/new.rs"), "ignored\n").unwrap();
         let diff = read_diff(&top, Some("HEAD")).unwrap();
-        // Limitation outside #61: the user's local info/exclude is still honored.
+        // An agent can write info/exclude, so it never hides a change.
         assert!(
-            diff.files.iter().any(|f| f.path == "n/new.rs") != (local == "info"),
+            diff.files
+                .iter()
+                .any(|f| f.path == "n/new.rs" && f.new.as_deref() == Some("fn new() {}\n")),
             "{local}: {diff:?}"
         );
         assert!(diff.files.iter().any(|f| f.path == "keep.log"));
@@ -1732,6 +1734,58 @@ fn raw_hash_scan_does_not_follow_symlinks() {
     let diff = read_diff(&top, Some("HEAD")).unwrap();
     assert_eq!(diff.files.len(), 1);
     assert_eq!(diff.files[0].new.as_deref(), Some("other-target"));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_targets_compare_as_raw_bytes() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    let top = repo("signals-symlink-bytes");
+    // A lossy decode of the new target gives exactly the committed target.
+    symlink("t-\u{FFFD}", top.join("link.rs")).unwrap();
+    commit(&top);
+    std::fs::remove_file(top.join("link.rs")).unwrap();
+    symlink(std::ffi::OsStr::from_bytes(b"t-\xff"), top.join("link.rs")).unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1, "{diff:?}");
+    assert!(diff.files[0].binary && diff.files[0].new_link, "{diff:?}");
+    assert_eq!(diff.files[0].new, None, "{diff:?}");
+}
+
+/// A large synthetic repository: the second read reuses the stat cache, and a
+/// same-size edit with its modified time put back still shows.
+#[test]
+fn large_repository_reads_stay_fast_and_complete() {
+    const FILES: usize = 5000;
+    // Stated bound for one warm read of 5000 files, debug build included.
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+    let top = repo("signals-large");
+    for i in 0..FILES {
+        let dir = top.join(format!("d{}", i % 50));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("f{i}.rs")), format!("fn f{i:05}() {{}}\n")).unwrap();
+    }
+    commit(&top);
+    // Files written in the last two seconds are hashed again on every read.
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    let started = std::time::Instant::now();
+    assert!(read_diff(&top, Some("HEAD")).unwrap().files.is_empty());
+    let warm = started.elapsed();
+    assert!(warm < BOUND, "warm read took {warm:?}");
+    let path = top.join("d7/f7.rs");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "fn g00007() {}\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let diff = read_diff(&top, Some("HEAD")).unwrap();
+    assert_eq!(diff.files.len(), 1, "{diff:?}");
+    assert_eq!(diff.files[0].path, "d7/f7.rs");
+    assert_eq!(diff.files[0].new.as_deref(), Some("fn g00007() {}\n"));
 }
 
 #[test]
