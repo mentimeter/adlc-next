@@ -7488,6 +7488,98 @@ mod gh_tests {
             ShellTargets::Unknown { .. }
         ));
     }
+
+    #[test]
+    fn gh_api_reads_of_one_issue_or_pull_request_have_no_writes() {
+        for shell in [
+            "gh api repos/o/r/issues/7",
+            "gh api repos/o/r/pulls/7",
+            "gh api repos/o/r/issues/7/comments",
+            "gh api repos/o/r/pulls/7/comments",
+            "gh api /repos/o/r/issues/7",
+            "gh api 'repos/{owner}/{repo}/issues/7'",
+            "gh api repos/my-org/my.repo_2/pulls/12",
+            "gh api -X GET repos/o/r/issues/7",
+            "gh api --method GET repos/o/r/issues/7",
+            "gh api --method=GET repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7/comments --paginate",
+            "gh api repos/o/r/issues/7 --jq .title",
+            "gh api repos/o/r/issues/7 -q '.title,.body'",
+            "gh api repos/o/r/issues/7 --jq='.[].body'",
+            "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
+            "gh api --header='accept: application/json' repos/o/r/pulls/7",
+        ] {
+            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
+        }
+        assert!(
+            matches!(targets("gh api repos/o/r/issues/7 > x.json", None), ShellTargets::Known(paths) if !paths.is_empty())
+        );
+    }
+
+    #[test]
+    fn other_gh_api_forms_have_unknown_writes() {
+        for shell in [
+            "gh api",
+            "gh api -X POST repos/o/r/issues/7/comments",
+            "gh api -X get repos/o/r/issues/7",
+            "gh api --method PATCH repos/o/r/issues/7",
+            "gh api --method=DELETE repos/o/r/issues/7",
+            "gh api -XPOST repos/o/r/issues/7",
+            "gh api -X",
+            "gh api repos/o/r/issues/7 -f x=y",
+            "gh api repos/o/r/issues/7 -F x=y",
+            "gh api repos/o/r/issues/7 --field x=y",
+            "gh api repos/o/r/issues/7 --raw-field x=y",
+            "gh api repos/o/r/issues/7 --input body.json",
+            "gh api repos/o/r/issues/7 --input=body.json",
+            "gh api graphql -f query=q",
+            "gh api graphql",
+            "gh api --hostname example.com repos/o/r/issues/7",
+            "gh --hostname example.com api repos/o/r/issues/7",
+            "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
+            "gh api -H 'Accept' repos/o/r/issues/7",
+            "gh api --cache 1h repos/o/r/issues/7",
+            "gh api -t '{{.title}}' repos/o/r/issues/7",
+            "gh api -i repos/o/r/issues/7",
+            "gh api -p squirrel-girl repos/o/r/issues/7",
+            "gh api --verbose repos/o/r/issues/7",
+            "gh api -- repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
+            "gh api repos/o/r/issues",
+            "gh api repos/o/r/issues/7/labels",
+            "gh api repos/o/r/issues/7/comments/9",
+            "gh api repos/o/r/issues/comments/9",
+            "gh api repos/o/r/pulls/7/merge",
+            "gh api repos/o/r/pulls/7/reviews",
+            "gh api repos/o/r/issues/x",
+            "gh api repos/o/r/issues/",
+            "gh api repos/o/r/issues/7/",
+            "gh api repos/o/r/issues/7?state=all",
+            "gh api 'repos/o/r/issues/7#x'",
+            "gh api repos/o/r/issues/7%2Fcomments",
+            "gh api repos/o/r%2Fx/issues/7",
+            "gh api repos/../r/issues/7",
+            "gh api repos/o/./issues/7",
+            "gh api repos/o/r/issues/../pulls/7/merge",
+            "gh api repos//r/issues/7",
+            "gh api //repos/o/r/issues/7",
+            "gh api https://api.github.com/repos/o/r/issues/7",
+            "gh api user",
+            "gh api repos/o/r",
+            "gh api 'repos/{owner}/{other}/issues/7'",
+            "gh api repos/$OWNER/r/issues/7",
+            "gh api repos/o/r/issues/$N",
+            "gh api repos/o/r/issues/7 --jq $FILTER",
+            "gh api repos/o/r/issues/7 --jq",
+            "GH_HOST=example.com gh api repos/o/r/issues/7",
+            "gh api repos/o/r/issues/7 --web",
+        ] {
+            assert!(
+                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
+                "{shell}"
+            );
+        }
+    }
 }
 
 fn adlc_command_help(args: &[Word]) -> bool {
@@ -7718,6 +7810,9 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     }) {
         return Err(unknown());
     }
+    if args.first().is_some_and(|group| group.text == "api") {
+        return gh_api_read(&args[1..]).ok_or_else(unknown);
+    }
     let [group, command, rest @ ..] = args else {
         return Err(unknown());
     };
@@ -7822,6 +7917,78 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
             Ok(Vec::new())
         }
         _ => Err(unknown()),
+    }
+}
+
+/// `gh api` arguments that only read one issue or pull request, or its
+/// comments, with a `GET`. Any other argument, a field or input option, another
+/// method, `graphql` and any other endpoint give `None`. The output options
+/// change only what is printed.
+fn gh_api_read(args: &[Word]) -> Option<Vec<String>> {
+    let mut endpoint = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.literal().ok()?;
+        if !text.starts_with('-') {
+            if endpoint.replace(text).is_some() {
+                return None;
+            }
+            continue;
+        }
+        if text == "--paginate" {
+            continue;
+        }
+        let (option, value) = match text.split_once('=') {
+            Some((option, value)) if option.starts_with("--") => (option, value),
+            Some(_) => return None,
+            None if matches!(text, "-X" | "--method" | "-H" | "--header" | "-q" | "--jq") => {
+                (text, words.next()?.literal().ok()?)
+            }
+            None => return None,
+        };
+        let allowed = match option {
+            "-X" | "--method" => value == "GET",
+            "-H" | "--header" => accept_header(value),
+            "-q" | "--jq" => true,
+            _ => false,
+        };
+        if !allowed {
+            return None;
+        }
+    }
+    gh_api_read_endpoint(endpoint?).then(Vec::new)
+}
+
+/// An `Accept` header on one line. Other headers, such as a method override,
+/// could change what the request does.
+fn accept_header(value: &str) -> bool {
+    value.split_once(':').is_some_and(|(name, rest)| {
+        name.eq_ignore_ascii_case("accept") && !rest.contains(['\r', '\n'])
+    })
+}
+
+/// `repos/OWNER/REPO/issues/N`, `.../pulls/N`, or either with `/comments`.
+/// The owner and repository are plain names or the `{owner}` and `{repo}`
+/// placeholders. No query, fragment, escape or dot segment is accepted.
+fn gh_api_read_endpoint(endpoint: &str) -> bool {
+    let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
+    let name = |part: &str, placeholder: &str| {
+        part == placeholder
+            || (!part.is_empty()
+                && !part.bytes().all(|b| b == b'.')
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+    };
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["repos", owner, repo, "issues" | "pulls", n, tail @ ..] => {
+            name(owner, "{owner}")
+                && name(repo, "{repo}")
+                && number(n)
+                && matches!(tail, [] | ["comments"])
+        }
+        _ => false,
     }
 }
 

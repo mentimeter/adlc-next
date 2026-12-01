@@ -5714,7 +5714,25 @@ The signing check accepts these limits. The limit vectors live in
 #### `gh` read commands and `gh pr`
 
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
-and `status` have none either.
+and `status` have none either. A `gh api` read of one issue or pull request has none either.
+
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N`, `repos/OWNER/REPO/pulls/N`, or one of
+  them followed by `/comments`.
+  - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
+    placeholders. `N` is digits. One leading `/` is accepted.
+  - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.
+- A `gh api` read accepts only these options:
+
+  | Option | Accepted value |
+  | --- | --- |
+  | `-X`, `--method` | `GET` |
+  | `-H`, `--header` | an `Accept` header |
+  | `-q`, `--jq` | any literal filter |
+  | `--paginate` | none |
+
+  - Any other option stays unknown. This includes the field and input options `-f`, `-F`, `--field`,
+    `--raw-field` and `--input`, because `gh api` sends a `POST` when a field is given.
+  - It also includes `--hostname`, `--cache`, `--template`, `--include`, `--preview` and `--verbose`.
 
 - Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
   description.
@@ -5722,13 +5740,13 @@ and `status` have none either.
 - `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
   `-R`, `--repo` and the reviewer options stay unknown.
 - `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
-- `pr` or `issue` must be the first argument.
+- `pr`, `issue` or `api` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
 - `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
   alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `api`, `close` and
-  every other `gh issue` command.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, every other
+  `gh api` form and every other `gh issue` command.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
   rule stays the same.
 - Redirects still get the normal path checks.
