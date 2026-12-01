@@ -117,6 +117,7 @@ impl Mutator {
                     command: None,
                     carried: false,
                     killing_file: None,
+                    syntax_check: None,
                     start,
                     end,
                 };
