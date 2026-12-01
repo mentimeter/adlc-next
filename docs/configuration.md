@@ -167,6 +167,7 @@ each change.
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
 | `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository allows it. |
+| `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
 
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
 off.
