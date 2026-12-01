@@ -205,8 +205,10 @@ pub(crate) fn kill(child: &mut Child) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         // CommandExt starts a fresh group; kill cargo and its children together.
+        // Without `--`, procps-ng 4.0.4 reads the negative group id as an option and
+        // exits 0 without sending a signal.
         let status = Command::new("/bin/kill")
-            .args(["-KILL", &format!("-{}", child.id())])
+            .args(["-s", "KILL", "--", &format!("-{}", child.id())])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

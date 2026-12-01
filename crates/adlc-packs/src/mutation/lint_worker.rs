@@ -429,6 +429,8 @@ struct Running(Child);
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = crate::command::kill(&mut self.0);
+        // The worker itself, in case the group kill did not reach it.
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }

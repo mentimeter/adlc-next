@@ -1353,6 +1353,9 @@ const LINT_WORKER_ENV: &str = "ADLC_TEST_LINT_WORKER";
 #[test]
 fn lint_worker_entry() {
     if std::env::var_os(LINT_WORKER_ENV).is_some() {
+        // The harness has printed the test name without a line end.
+        use std::io::Write;
+        std::io::stdout().write_all(b"\n").unwrap();
         std::process::exit(crate::mutation::lint_worker::lint_worker_main());
     }
 }
