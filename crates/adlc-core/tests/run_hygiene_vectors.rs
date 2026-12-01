@@ -328,6 +328,16 @@ fn spec_readability_vectors_run_at_planning_stages() {
             fs::write(path, ticket.to_string()).unwrap();
             spec = spec.replace("\n---", "\n## Known gaps\nNone.\n\n---");
         }
+        // A vector with more outcomes names one check per outcome.
+        if let Some(count) = case.value.get("checks").and_then(Value::as_u64) {
+            let checks: Vec<_> = (1..=count)
+                .map(|n| format!("Check {n}: `cargo test`"))
+                .collect();
+            spec = spec.replace(
+                "Check 1: `cargo test`\nCheck 2: `cargo test`",
+                &checks.join("\n"),
+            );
+        }
         fs::write(dir.join("spec.md"), spec).unwrap();
         for (name, stage) in [
             ("plan", Stage::Plan),
@@ -347,11 +357,14 @@ fn spec_readability_vectors_run_at_planning_stages() {
                 ("accept", Ok(_)) => {}
                 (expected, Err(CheckError::Problems(problems)))
                     if expected != "accept"
-                        && problems.iter().any(|problem| {
-                            problem.line.is_some()
-                                && problem.message.contains(&format!("## {section}"))
-                                && problem.next.to_lowercase().contains(expected)
-                        }) => {}
+                        && problems.iter().any(|problem| match case.value.get("message").and_then(Value::as_str) {
+                            // A whole-text limit names no section and no line.
+                            Some(message) => problem.message.starts_with(message),
+                            None => {
+                                problem.line.is_some()
+                                    && problem.message.contains(&format!("## {section}"))
+                            }
+                        } && problem.next.to_lowercase().contains(expected)) => {}
                 (expected, _) => {
                     failures.push(format!("{} {name}: expected {expected}", case.at()))
                 }
