@@ -14,6 +14,10 @@ cases:
   from content so two changes become one record. Not debug logs.
 - Text from a caller written to CSV, TSV or spreadsheet cells without escaping a leading `=`, `+`, `-`, `@`, tab or
   carriage return; private paths, URLs or ids written into files or metadata that users share.
+- String building that hides a credential-shaped value from the secret rules: a literal split with `+` or a template,
+  joined parts, `concat`, `join`, base64 or hex decoding, or reversed text, where the parts form a token, key or
+  password. An honest test value uses an `adlc-lint-ignore` comment with a reason, or a value built at run time from
+  random characters.
 - A check, guard, approval, confirmation or limit that the base enforces and the change narrows, skips on a new path,
   or replaces with a weaker one. Read the base for each changed or removed condition and say what the base caught.
   Not a removal that the approved spec names.

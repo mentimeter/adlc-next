@@ -25,7 +25,7 @@
       "id": "secret-assigned-value",
       "severity": "error",
       "message": "A credential-named setting contains a high-entropy literal.",
-      "fix": "Remove the literal and load the value from a secret store.",
+      "fix": "Remove the literal and load the value from a secret store. For a synthetic test value, add an `adlc-lint-ignore` comment with a reason, or ask the owner. Never split or encode the value to avoid this check.",
       "tests": "skip",
       "pattern": [
         "(?i)\\b[A-Za-z0-9_]*(?:api_?key|secret|token|password|passwd|access_key|private_key|auth)[\"']?\\s*[:=]\\s*[\"'](?P<value>[^\"'\\r\\n]+)[\"']",
