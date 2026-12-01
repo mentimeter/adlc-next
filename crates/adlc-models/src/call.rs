@@ -74,7 +74,7 @@ fn judge_source_until(
         return (
             model,
             JudgeSource::Jev,
-            Some(format!("Jev via ADLC_JUDGE_URL ({host}).")),
+            Some(format!("The judge endpoint at ADLC_JUDGE_URL ({host}).")),
         );
     }
     let jev = crate::ModelId::parse(crate::JEV).expect("built-in judge id");
@@ -84,8 +84,14 @@ fn judge_source_until(
     };
     let reason = match listed {
         Some(true) => return (jev, JudgeSource::Jev, None),
-        Some(false) => "Jev is not listed by the gateway",
-        None => "Jev availability is unknown (no key or catalogue unavailable)",
+        Some(false) => format!(
+            "The default judge model ({}) is not listed by the gateway",
+            jev.as_str()
+        ),
+        None => format!(
+            "Whether the gateway lists the default judge model ({}) is unknown (no key or catalogue unavailable)",
+            jev.as_str()
+        ),
     };
     let note = format!("{reason}; fallback {} answers.", fallback.model.as_str());
     (fallback.model, JudgeSource::Fallback, Some(note))
@@ -192,7 +198,7 @@ pub fn call_judge_with(
         .note
         .as_deref()
         .map(|note| note.trim_end_matches('.'))
-        .unwrap_or("Jev");
+        .unwrap_or("The default judge model");
     let (reason, switch_reason) = match first.reply {
         Ok(_) => (
             format!("{label} returned an unusable reply"),

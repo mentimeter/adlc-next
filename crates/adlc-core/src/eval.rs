@@ -206,7 +206,7 @@ impl EvalMode {
     }
     pub fn load(top: &Path, path: &Path) -> Result<Self, Refusal> {
         let repo = crate::git::discover(top)?;
-        let path = checked_file(&repo, path)?;
+        let path = checked_file(&repo, path, EvalFile::Config)?;
         let bytes = std::fs::read(&path).map_err(|_| invalid("Cannot read the eval config."))?;
         let mut config: Config = serde_json::from_slice(&bytes)
             .map_err(|e| invalid(format!("Invalid eval config: {e}.")))?;
@@ -225,7 +225,7 @@ impl EvalMode {
             }
         }
         let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
-            *key = checked_file(&repo, key)?;
+            *key = checked_file(&repo, key, EvalFile::Key)?;
             let public_key = adlc_evidence::eval_public_key(&repo.top, key)
                 .map_err(|e| invalid(format!("{} {}", e.message, e.next)))?;
             let digest = adlc_evidence::sha256(
@@ -345,7 +345,7 @@ impl EvalMode {
         Ok(())
     }
     pub fn check(&self, repo: &Repo) -> Result<(), Refusal> {
-        checked_file(repo, &self.path)?;
+        checked_file(repo, &self.path, EvalFile::Config)?;
         let bytes =
             std::fs::read(&self.path).map_err(|_| invalid("Cannot read the eval config."))?;
         if adlc_evidence::sha256(&bytes) != self.digest {
@@ -356,7 +356,7 @@ impl EvalMode {
             ));
         }
         if let Some(key) = &self.record().key {
-            checked_file(repo, key)?;
+            checked_file(repo, key, EvalFile::Key)?;
             if Some(adlc_evidence::sha256(
                 &std::fs::read(key).map_err(|_| invalid("Cannot read the eval key."))?,
             )) != self.record().key_digest
@@ -404,24 +404,73 @@ impl EvalMode {
     }
 }
 
-fn checked_file(repo: &Repo, path: &Path) -> Result<PathBuf, Refusal> {
-    if !path.is_absolute()
-        || !std::fs::symlink_metadata(path)
-            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-    {
-        return Err(invalid(
-            "Eval config and key must be absolute paths to regular files, not symlinks.",
-        ));
+/// The eval file that a path check reads. A bad key points the fix at `signing.key`.
+#[derive(Clone, Copy)]
+enum EvalFile {
+    Config,
+    Key,
+}
+
+impl EvalFile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Config => "eval config",
+            Self::Key => "eval key",
+        }
     }
-    let canonical = path
-        .canonicalize()
-        .map_err(|_| invalid("Cannot resolve eval file."))?;
+    fn refusal(self, message: impl Into<String>) -> Refusal {
+        match self {
+            Self::Config => invalid(message),
+            Self::Key => Refusal::new(
+                "eval-config",
+                message,
+                "Fix signing.key in the eval config to name an absolute path to a regular key file in a dedicated folder outside the repository, then restart the process.",
+            ),
+        }
+    }
+}
+
+/// Why a path is not an absolute path to a regular file, or `None` when it is one.
+fn file_problem(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return Some("is not an absolute path".into());
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some("does not exist".into()),
+        Err(error) => Some(format!("cannot be read ({error})")),
+        Ok(meta) if meta.file_type().is_symlink() => Some("is a symlink".into()),
+        Ok(meta) if meta.is_dir() => Some("is a folder, not a regular file".into()),
+        Ok(meta) if !meta.is_file() => Some("is not a regular file".into()),
+        Ok(_) => None,
+    }
+}
+
+fn checked_file(repo: &Repo, path: &Path, file: EvalFile) -> Result<PathBuf, Refusal> {
+    if let Some(problem) = file_problem(path) {
+        return Err(file.refusal(format!(
+            "The {} {} {problem}. Eval config and key must be absolute paths to regular files, not symlinks.",
+            file.name(),
+            path.display()
+        )));
+    }
+    let canonical = path.canonicalize().map_err(|_| {
+        file.refusal(format!(
+            "Cannot resolve the {} {}.",
+            file.name(),
+            path.display()
+        ))
+    })?;
     // Refuse symlinks in parent components too.
-    if path
+    if let Some(link) = path
         .ancestors()
-        .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
     {
-        return Err(invalid("Eval file paths must not traverse symlinks."));
+        return Err(file.refusal(format!(
+            "The {} path {} traverses the symlink {}.",
+            file.name(),
+            path.display(),
+            link.display()
+        )));
     }
     let folder = canonical.parent().expect("file parent");
     let worktrees = crate::git::git(&repo.top, &["worktree", "list", "--porcelain", "-z"])?;
@@ -432,7 +481,7 @@ fn checked_file(repo: &Repo, path: &Path) -> Result<PathBuf, Refusal> {
         if let Ok(top) = Path::new(top).canonicalize()
             && (folder.starts_with(&top) || top.starts_with(folder))
         {
-            return Err(invalid(
+            return Err(file.refusal(
                 "Eval files must be outside every repository worktree and their ancestors.",
             ));
         }
@@ -444,7 +493,7 @@ fn checked_file(repo: &Repo, path: &Path) -> Result<PathBuf, Refusal> {
             .canonicalize()
             .map_err(|_| invalid("Cannot resolve repository folders."))?;
         if folder.starts_with(&protected) || protected.starts_with(folder) {
-            return Err(invalid(
+            return Err(file.refusal(
                 "Eval files must be outside the repository, its git folder and their ancestors.",
             ));
         }

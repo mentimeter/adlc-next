@@ -508,7 +508,7 @@ fn system_one_probability_threshold_edges() {
         assert_eq!(started["ok"], true, "{started}");
         assert_eq!(endpoint.requests()[0].path, "/v1/systemone");
         let saved = evidence(&root, &started);
-        let reason = format!("judge: Jev p={probability:.2} ({verdict})");
+        let reason = format!("judge: judge endpoint p={probability:.2} ({verdict})");
         assert_eq!(saved.contains(&reason), included, "{saved}");
         assert!(gateway.requests().is_empty());
     }
