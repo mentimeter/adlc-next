@@ -16,8 +16,15 @@ pub fn closing(step: &str) -> bool {
     matches!(step, "minimal" | "certificate")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CHAIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Reads root first. Each commit must have one file and at most one parent.
 pub fn read_chain(repo: &Path, ticket: &str) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    #[cfg(test)]
+    CHAIN_READS.set(CHAIN_READS.get() + 1);
     let reference = git::reference("cert", ticket)?;
     let mut tip = git::resolve(repo, &reference)?;
     let mut entries = Vec::new();

@@ -228,3 +228,31 @@ fn report(
 fn failed(e: Error) -> CloseReport {
     report("certificate-failed", None, false, &e.message, &e.next)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::fixtures::{Repo, git};
+
+    #[test]
+    fn close_reads_one_chain_snapshot() {
+        let repo = Repo::new();
+        let ticket = "T-00000000000000000000000001";
+        let req = CloseRun {
+            repo: &repo.0,
+            ticket,
+            branch: None,
+            signals: &[],
+            signer: &crate::Signer::Unsigned,
+        };
+        assert_eq!(close_run(&req).event, "certificate");
+        let head = git(&repo.0, &["rev-parse", "HEAD"]);
+        crate::chain::CHAIN_READS.set(0);
+        close(&req, &head, &[], None).unwrap();
+        assert_eq!(
+            crate::chain::CHAIN_READS.get(),
+            1,
+            "check and reuse one chain snapshot"
+        );
+    }
+}
