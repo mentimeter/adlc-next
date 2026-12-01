@@ -904,9 +904,13 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
                 // submodule HEAD inherited from the enclosing repository.
                 continue;
             }
+            // A symlink at the gitlink's own path is a type change, as in git.
+            // Report its target and never open what it points to.
             let new =
                 if status == Status::Deleted {
                     None
+                } else if !absent && is_symlink(&directory)? {
+                    String::from_utf8(read_working(top, &path)?).ok()
                 } else {
                     Some(submodule_heads.get(&path).cloned().unwrap_or_else(|| {
                         gitlink_head(&directory).unwrap_or_else(|| parts[3].into())
@@ -1142,7 +1146,7 @@ fn complete_raw_diff(
             }
         };
         if parts[0] == "160000" {
-            if meta.is_some() && disk_path.join(".git").exists() {
+            if meta.as_ref().is_some_and(|m| m.is_dir()) && disk_path.join(".git").exists() {
                 let module = Git::new(&disk_path)?;
                 let head = String::from_utf8(module.run(&["rev-parse", "--verify", "HEAD"])?)
                     .map_err(io::Error::other)?;
@@ -1277,6 +1281,14 @@ fn list_plain_files(top: &Path, directory: &Path, paths: &mut Vec<u8>) -> io::Re
         }
     }
     Ok(())
+}
+
+fn is_symlink(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(meta.file_type().is_symlink()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 fn plain_directory(path: &Path) -> io::Result<bool> {
