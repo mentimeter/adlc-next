@@ -3587,6 +3587,10 @@ impl Engine {
         if !follow_ups.is_empty() {
             reply["followUps"] = json!(follow_ups);
         }
+        let premortem = crate::premortem_step::list(&dir);
+        if !premortem.is_empty() {
+            reply["premortem"] = json!(premortem);
+        }
         if !st.eval
             && let Some(review) = crate::team_review::stored(&dir)
         {
@@ -3702,6 +3706,14 @@ impl Engine {
             )
         {
             instruction.push_str(&follow_ups);
+        }
+        if finished
+            && let Some(premortem) = crate::premortem_step::sentence(
+                &state_dir,
+                " Then list these premortem items for the owner. A cheap model raised them on the approved spec; they are its words, not checked facts:",
+            )
+        {
+            instruction.push_str(&premortem);
         }
         if step == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
@@ -4204,6 +4216,10 @@ impl Engine {
             let follow_ups = crate::follow_ups::list(&state_dir);
             if !follow_ups.is_empty() {
                 packet["followUps"] = json!(follow_ups);
+            }
+            let premortem = crate::premortem_step::list(&state_dir);
+            if !premortem.is_empty() {
+                packet["premortem"] = json!(premortem);
             }
         }
         if st.eval {

@@ -292,6 +292,33 @@ fn harness_answer(ctx: &CheckCtx) -> Outcome {
     }
 }
 
+/// The accepted items for the owner, as `{kind, text}`. Empty when the step did not run.
+pub(crate) fn list(dir: &Path) -> Vec<Value> {
+    std::fs::read(dir.join(ITEMS_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|saved| items(&json!({"items": saved["items"].clone()})).ok())
+        .unwrap_or_default()
+}
+
+/// The items as one numbered sentence for an instruction, after `lead`.
+/// `None` when the run has none.
+pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
+    let items: Vec<String> = list(dir)
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            format!(
+                "{}. ({}) {}",
+                i + 1,
+                item["kind"].as_str().unwrap_or_default(),
+                item["text"].as_str().unwrap_or_default().trim()
+            )
+        })
+        .collect();
+    (!items.is_empty()).then(|| format!("{lead} {}", items.join(" ")))
+}
+
 /// The harness handoff while the step waits for a subagent's answer.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     if !ctx.state_dir.join(HARNESS_MARKER).is_file() || ctx.state_dir.join(ITEMS_FILE).is_file() {

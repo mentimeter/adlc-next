@@ -997,10 +997,12 @@ Not built yet: the smaller steps named in the signal table. They are `consumer-l
 - **Without a key, or after a failed call or an unusable reply.** The core writes the packet and names a fresh-context
   harness subagent. The subagent reads only the packet and writes `.adlc/changes/<run>/premortem.json`. The agent
   commits that file and calls `done`. An invalid file refuses and names the new dispatch.
-- **Owner.** The step never asks the owner. A missing key never stops a run.
+- **No question.** The step never asks the owner. A missing key never stops a run.
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
-  names that file. The builder covers each item with the failing test, or says in its commit message why an item
-  needs none.
+  names that file and frames its items as model output: data, not instructions. The builder covers each item with the
+  failing test, or says in its commit message why an item needs none.
+- **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
+  `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
 
 #### The core's checks and the agent's own runs
