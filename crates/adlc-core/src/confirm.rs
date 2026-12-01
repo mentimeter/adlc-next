@@ -1073,16 +1073,21 @@ fn allowed_session_with_state(
     let Some(requester) = pending["session"].as_str() else {
         return false;
     };
-    let Ok(parent) = state::parent_checked(&repo.common_dir, requester) else {
+    let Ok(ancestry) = state::ancestry_checked(&repo.common_dir, requester) else {
         return false;
     };
-    let child = parent.is_some();
+    let child = matches!(ancestry, state::Ancestry::Parent(_));
     if child && (answerer == requester || !ancestor(repo, requester, answerer)) {
         return false;
     }
     let Ok(run) = pending_run(pending) else {
         return false;
     };
+    // Without a run, only ancestry decides. A child whose parent was never
+    // reported must not pass as a root session.
+    if run.is_none() && ancestry == state::Ancestry::Unknown {
+        return false;
+    }
     if let Some(run) = run {
         if let Some(st) = archive {
             return ancestor(repo, &st.session, answerer);

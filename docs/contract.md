@@ -3114,6 +3114,9 @@ Known limits:
 Who can confirm:
 
 - Only a strict ancestor can confirm a child's request.
+- A request without a run requires known ancestry. The adapter reports it in `parentSession` on `tool-before`: a
+  parent id, or null for a root session. The core refuses the confirmation when the requesting session never reported
+  either. A recorded parent wins over a recorded null.
 - Run-bound actions require the holder or an ancestor. The holder is the session that holds the run. A blocked resume
   instead requires the blocked session, or a strict ancestor when that session has a parent.
 - An unreadable run state has no verifiable holder. Archive then refuses and tells the owner to move the run folder

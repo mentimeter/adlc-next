@@ -1110,6 +1110,9 @@ impl Engine {
         if let Some(parent) = parent {
             state::record_parent(&repo.common_dir, session, parent)
                 .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
+        } else if obj.get("parentSession") == Some(&Value::Null) {
+            state::record_root(&repo.common_dir, session)
+                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
         }
         if let Some(Decision::Deny { mut reason, next }) = eval_question_denial(tool, args) {
             let governing = runs.governing_runs();

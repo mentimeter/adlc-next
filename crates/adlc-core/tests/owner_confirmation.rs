@@ -1205,6 +1205,10 @@ fn child_setting_confirmation_requires_its_ancestor() {
 #[test]
 fn setting_confirmation_works_without_a_run() {
     let mut model = Model::new("owner-confirm-setting").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    ));
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Use express"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let input = &prompt["confirmPage"];
@@ -1319,6 +1323,10 @@ fn simultaneous_confirmations_act_at_most_once() {
 #[test]
 fn changed_setting_invalidates_the_confirmation() {
     let mut model = Model::new("owner-confirm-setting-stale").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    ));
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
     model.replay(vec![Call::write(
@@ -1342,6 +1350,10 @@ fn locked_settings_cannot_be_changed_by_confirmation() {
         r#"{"lock":{"approval.express":false}}"#,
     )
     .unwrap();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    ));
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let reply = page(&model, &prompt["confirmPage"], "Yes, change this setting");
