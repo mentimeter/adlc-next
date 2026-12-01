@@ -1321,3 +1321,93 @@ fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
     );
     assert_pending_review_can_finish_after_commit(&mut run, 3);
 }
+
+#[test]
+fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
+    let run = Run::new(unavailable, false);
+    run.call("done");
+    // The review saved as not run, as when no review provider key is configured.
+    let path = run.dir().join("review.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["phase"] = json!("notrun");
+    saved["not_run_reason"] = json!("Synthetic: no review provider key.");
+    std::fs::write(path, saved.to_string()).unwrap();
+    let reply = run.call("done");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let reviews = run.reviews();
+    let [(_, not_run)] = reviews.as_slice() else {
+        panic!("one not-run review statement");
+    };
+    let StepResult::NotRun { reason } = &not_run.predicate.result else {
+        panic!("the review did not run");
+    };
+    // The agent's own continue adds no statement.
+    let reply = run.engine.handle(&json!({"session":"review-statement", "op":"answer", "question":"not-run-review", "text":"continue"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let length = adlc_evidence::read_chain(&run.repo.top, &run.id)
+        .unwrap()
+        .len();
+    let repo = adlc_core::git::discover(&run.repo.top).unwrap();
+    // Steps outside the waivable set, and steps with no not-run statement, are refused.
+    for (step, code) in [
+        ("plan-approval", "bad-request"),
+        ("certificate", "bad-request"),
+        ("mutation", "nothing-to-waive"),
+    ] {
+        let refusal = adlc_core::waive::waive(&repo, &run.id, step, &mut |_| true).unwrap_err();
+        assert_eq!(refusal.code, code, "{step}: {}", refusal.message);
+    }
+    // A cancelled waiver signs nothing.
+    let mut shown = String::new();
+    let refusal = adlc_core::waive::waive(&repo, &run.id, "review", &mut |text| {
+        shown = text.into();
+        false
+    })
+    .unwrap_err();
+    assert_eq!(refusal.code, "waiver-cancelled");
+    assert!(shown.contains(reason.as_str()), "{shown}");
+    assert_eq!(
+        adlc_evidence::read_chain(&run.repo.top, &run.id)
+            .unwrap()
+            .len(),
+        length
+    );
+    let commit = adlc_core::waive::waive(&repo, &run.id, "review", &mut |_| true).unwrap();
+    assert_eq!(
+        adlc_evidence::actor(&run.repo.top, &commit).unwrap(),
+        "person"
+    );
+    let entries = adlc_evidence::read_chain(&run.repo.top, &run.id).unwrap();
+    assert_eq!(entries.len(), length + 1);
+    let (last, bytes) = entries.last().unwrap();
+    assert_eq!(*last, commit);
+    let waiver: Statement = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(waiver.predicate.step, adlc_evidence::WAIVER_STEP);
+    assert!(!waiver.predicate.eval);
+    let not_run_bytes = &entries
+        .iter()
+        .find(|(sha, _)| *sha == reviews[0].0)
+        .unwrap()
+        .1;
+    assert_eq!(
+        adlc_evidence::waived(&waiver.predicate.evidence),
+        Some(("review", adlc_evidence::sha256(not_run_bytes).as_str()))
+    );
+    // The review stays not-run; the waiver never promotes it to pass.
+    assert_eq!(run.reviews(), reviews);
+    // A second waiver of the same statement returns the first.
+    let again = adlc_core::waive::waive(&repo, &run.id, "review", &mut |_| {
+        panic!("an existing waiver needs no new confirmation")
+    })
+    .unwrap();
+    assert_eq!(again, commit);
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let event = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "not-run-waived")
+        .expect("a not-run-waived event");
+    assert_eq!(event["by"], "person");
+    assert_eq!(event["step"], "review");
+    assert_eq!(event["commit"], json!(commit));
+}

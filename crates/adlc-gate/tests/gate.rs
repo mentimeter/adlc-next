@@ -3332,3 +3332,83 @@ fn a_waiver_does_not_hide_a_later_failure() {
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
 }
+
+#[test]
+fn an_eval_waiver_passes_only_an_eval_gate() {
+    let mut f = Fixture::new(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
+    );
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let mut steps = vec!["plan-approval"];
+    steps.extend(not_run_review_steps(&[WAIVER_STEP]));
+    let eval = Signer::Eval { key: None };
+    for step in steps {
+        let head = if step == "test-first" {
+            &f.first
+        } else {
+            &f.head
+        };
+        let mut st = Statement {
+            _type: STATEMENT_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: subject(&f.repo.0, head, Some(&f.base)).unwrap(),
+            }],
+            predicate_type: PREDICATE_TYPE.into(),
+            predicate: Predicate {
+                eval: false,
+                ticket: ID.into(),
+                step: step.into(),
+                result: StepResult::Pass,
+                signals: vec!["behavior-change".into()],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-11-12T00:00:00Z".into(),
+            },
+        };
+        if step == "plan-approval" {
+            st.predicate.evidence = vec![EvidenceRef {
+                name: "approved-plan".into(),
+                digest: covered.hash(),
+            }];
+        }
+        not_run_review(&f, &mut st);
+        append_local(&f.repo.0, ID, st, &eval).unwrap();
+    }
+    let verify_eval = |allow_eval| {
+        verify_with_eval(
+            Input {
+                base: &f.base,
+                head: &f.head,
+                pr: 7,
+                mode: Some(Mode::Enforce),
+                secret: &Secret::new(String::new()),
+            },
+            &SafeGit(f.repo.0.clone()),
+            &Host("author@example.org"),
+            &f.comments,
+            allow_eval,
+        )
+    };
+    let report = verify_eval(true);
+    assert_eq!(report.verdict, Verdict::Eval, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Step `review` did not run; the eval policy waived it."),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("a person waived"), "{}", report.text);
+    // The real gate never accepts an eval waiver.
+    let report = verify_eval(false);
+    assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
+}

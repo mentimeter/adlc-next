@@ -26,6 +26,8 @@ Verbs:
   serve                   JSON Lines on stdin and stdout, for harness plugins
   approve [--run ID] [--without-team-review]
                           approve the covered plan in a person's terminal
+  approve [--run ID] --waive STEP
+                          waive a step that did not run, in a person's terminal
   stop [--run ID] [--json]  stop an open run in a person's terminal
   report [--run ID]       print a scrubbed diagnostic bundle
   approve --chat          for harness plugins: sign a plan the person approved in the chat prompt
@@ -385,6 +387,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Ok(1);
             }
             let mut skip = false;
+            let mut waive: Option<String> = None;
             let mut options = rest.iter();
             while let Some(flag) = options.next() {
                 match flag.as_str() {
@@ -396,10 +399,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                                 .clone(),
                         )
                     }
-                    "--without-team-review" if !skip => skip = true,
+                    "--without-team-review" if !skip && waive.is_none() => skip = true,
+                    "--waive" if !skip && waive.is_none() => {
+                        waive = Some(
+                            options
+                                .next()
+                                .ok_or_else(|| usage("approve --waive needs a step."))?
+                                .clone(),
+                        )
+                    }
                     _ => {
                         return Err(usage(
-                            "Use approve [--run ID] [--without-team-review], or approve --chat.",
+                            "Use approve [--run ID] [--without-team-review], approve [--run ID] --waive STEP, or approve --chat.",
                         ));
                     }
                 }
@@ -424,7 +435,9 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         .run
                     }
                 };
-                if skip {
+                if let Some(step) = &waive {
+                    crate::waive::waive(&repo, &run, step, &mut confirm_waiver)
+                } else if skip {
                     crate::approve::approve_without_team_review(&repo, &run, &mut TerminalConfirm)
                 } else {
                     crate::approve::approve(&repo, &run, &mut TerminalConfirm)
@@ -599,6 +612,18 @@ impl crate::stop::Confirm for TerminalConfirm {
         );
         self.confirm(text.trim_end())
     }
+}
+
+fn confirm_waiver(text: &str) -> bool {
+    println!(
+        "{text}\n\nType {} to sign this waiver:",
+        crate::waive::CONFIRM_WORD
+    );
+    if io::stdout().flush().is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::waive::CONFIRM_WORD
 }
 
 impl crate::approve::Confirm for TerminalConfirm {

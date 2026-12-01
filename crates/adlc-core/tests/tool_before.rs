@@ -415,7 +415,11 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
         frozen: vec![],
         harness_owned: vec![],
     };
-    for command in ["adlc-next approve --without-team-review", "gh pr ready 7"] {
+    for command in [
+        "adlc-next approve --without-team-review",
+        "adlc-next approve --waive review",
+        "gh pr ready 7",
+    ] {
         assert!(matches!(
             decide(&ctx, "bash", &serde_json::json!({"command":command})),
             Decision::Deny { .. }

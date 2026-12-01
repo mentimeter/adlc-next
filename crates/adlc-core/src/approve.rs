@@ -595,7 +595,7 @@ fn check_team_review(
     Ok(())
 }
 
-fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
+pub(crate) fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match state::try_lock(dir) {
