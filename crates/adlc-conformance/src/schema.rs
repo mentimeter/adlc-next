@@ -837,6 +837,21 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/approval.jsonl",
+        id_prefix: "approval.",
+        fields: &[
+            req("signals", Ty::StrList),
+            req("approved", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_signal_ids(&v["signals"])?;
+            check_signal_ids(&v["approved"])?;
+            check_fields(&v["expect"], &[req("notApproved", Ty::StrList)], "expect")?;
+            check_signal_ids(&v["expect"]["notApproved"])
+        },
+    },
+    Spec {
         file: "signals/steps.jsonl",
         id_prefix: "steps.",
         fields: &[

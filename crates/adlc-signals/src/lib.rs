@@ -20,8 +20,8 @@ pub use diff::{
     mark_generated,
 };
 pub use rules::{
-    config_unavailable, diff_rules, ignored, manifest_dirs, plan_rules, planner_signals,
-    request_rules, spec_path_signals, wide_change,
+    config_unavailable, diff_rules, ignored, manifest_dirs, paths_raising, plan_rules,
+    planner_signals, request_rules, spec_path_signals, wide_change,
 };
 use serde::{Deserialize, Serialize};
 

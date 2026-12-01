@@ -419,6 +419,8 @@ pub fn append_person_from(
             // The same plan and the same checks: approved-checks binds them too.
             && statement::approval_evidence(&st.predicate.evidence).is_some()
             && last.predicate.evidence == st.predicate.evidence
+            // The same signals: an approval records the signals it covered.
+            && last.predicate.signals == st.predicate.signals
             && sign::actor(repo, commit)? == "person"
             && same_person(repo, commit)?
             && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)

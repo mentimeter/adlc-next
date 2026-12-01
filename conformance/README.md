@@ -41,6 +41,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test step_table_vectors` |
+| Signals that an approval covers | `cargo test -p adlc-signals --test vectors approval_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |
 | Fixture marker | `cargo test -p adlc-packs --test steps fixture_marker_vectors_pass` |

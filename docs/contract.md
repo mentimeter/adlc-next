@@ -591,6 +591,11 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
+- A plan approval covers `trust-root-change` and `sensitive-code` only when its statement records them (§9.3).
+- When the run has such a signal that the latest passing plan approval does not record, the core reopens
+  `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
+- The reopened approval request names each such signal and the changed paths that raised it, under
+  `Raised after the last approval`. The owner approves again. The new approval records the signal.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
@@ -7422,8 +7427,8 @@ committer email is in the organisation's email domain. The project stores no key
 - An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
-- When the same owner already approved the same plan with the same checks, the existing statement and its first source
-  stay.
+- When the same owner already approved the same plan with the same checks and the same signals, the existing statement
+  and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
@@ -7435,6 +7440,10 @@ committer email is in the organisation's email domain. The project stores no key
   is prefixed with its length.
 - An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
   plan approval of the current text.
+- The approval's `signals` field records the run's signals at approval. These are the signals that the approval
+  covers. An existing-work approval always records `existing-work`.
+- An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
+  `sensitive-code` signal (§10, "Signals after approval").
 
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
@@ -7792,6 +7801,8 @@ steps:
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - The latest plan approval records each `trust-root-change` and `sensitive-code` signal of the chain (see
+     "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -7918,6 +7929,34 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
+#### Signals after approval
+
+The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
+statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change` and
+`sensitive-code` signal among them in its `signals` field (§9.3).
+
+- For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
+- The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
+  and an older approval fails. The owner approves the plan again in a run of the current tool.
+- A chain without these signals is not affected.
+- Other signals that add `plan-approval` do not need to be recorded. The approved plan text covers them.
+
+The finding is:
+
+```text
+The latest plan approval does not record the <signal> signal; ask the owner to approve the plan again in the run, so that the approval covers it.
+```
+
+The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vectors in
+`conformance/vectors/signals/approval.jsonl` pin it. The pinning tests are
+`a_trust_root_change_after_approval_fails_the_gate_contract`,
+`an_approval_that_records_the_trust_root_change_passes_contract`,
+`a_sensitive_change_after_approval_fails_the_gate_contract`,
+`an_older_approval_does_not_cover_a_trust_root_change_contract` and
+`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+`late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### Frozen files
 

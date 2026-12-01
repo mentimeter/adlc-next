@@ -2188,8 +2188,10 @@ fn check_that_changes_head_writes_no_statement() {
 }
 
 #[test]
-fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
-    if fixture::isolated("late_signal_does_not_dirty_committed_ticket_and_run_passes_verify") {
+fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify() {
+    if fixture::isolated(
+        "late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify",
+    ) {
         return;
     }
     let run = Run::build_open();
@@ -2204,14 +2206,39 @@ fn late_signal_does_not_dirty_committed_ticket_and_run_passes_verify() {
         .join(format!(".adlc/changes/{}/ticket.json", run.id));
     let original = std::fs::read(&ticket).unwrap();
     let late = run.call(&["done"]);
-    assert_eq!(late["step"], "static-checks", "{late}");
+    // The earlier approval did not cover the trust-root change, so it reopens.
+    assert_eq!(late["step"], "plan-approval", "{late}");
+    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        question.contains("Raised after the last approval")
+            && question.contains("`trust-root-change`: `.github/workflows/README.md`"),
+        "{late}"
+    );
     assert_eq!(
         std::fs::read(&ticket).unwrap(),
         original,
         "execution must not refresh the committed ticket"
     );
     assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
-    assert!(late["questions"].is_null(), "{late}");
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    let approvals: Vec<_> = run
+        .chain()
+        .into_iter()
+        .filter(|(_, st)| st.predicate.step == "plan-approval")
+        .map(|(_, st)| st.predicate.signals)
+        .collect();
+    assert_eq!(approvals.len(), 2, "{approvals:?}");
+    assert!(
+        !approvals[0].iter().any(|id| id == "trust-root-change"),
+        "{approvals:?}"
+    );
+    assert!(
+        approvals[1].iter().any(|id| id == "trust-root-change"),
+        "{approvals:?}"
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(packet["questions"].is_null(), "{packet}");
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "second-opinion", "{packet}");
     let packet = run.call(&["done"]);
