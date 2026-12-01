@@ -203,7 +203,7 @@ impl Sources for Disk<'_> {
     fn values(&self, values: Values, previous: Option<&str>) -> Vec<String> {
         if values == Values::DashboardRows {
             let list = crate::dashboard::repos::configured_path();
-            return crate::dashboard::collect(self.cwd, list.as_deref(), false, 0)
+            return crate::dashboard::collect(self.cwd, list.as_deref(), false, now_millis())
                 .map(|view| view.runs.iter().map(|row| row.n.to_string()).collect())
                 .unwrap_or_default();
         }
@@ -264,6 +264,12 @@ impl Sources for Disk<'_> {
             _ => vec![],
         }
     }
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as u64)
 }
 
 /// What `doctor` did with the completion script for the person's shell.

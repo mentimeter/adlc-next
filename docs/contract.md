@@ -2159,6 +2159,52 @@ not change the separate check of the PATH that doctor inherited.
 
 When the integration is disabled, doctor respects that state and does not reinstall the plugin or skills.
 
+**Shell completion.** Doctor installs the completion script (see Shell completion below) for the shell that `SHELL`
+names. It prints one `completion:` line before the signing-key limit note. The line does not fail doctor.
+
+| Line | When |
+|---|---|
+| `completion: ok (<path>)` | The file holds this binary's script. |
+| `completion: installed (<path>)` | Doctor wrote the file: it was missing or held another version's script. |
+| `completion: missing (<why>). Fix: <fix>` | `SHELL` is unset or names another shell, `HOME` is unset, the write failed, or zsh has no folder of the person's on `fpath`. |
+
+| Shell | File |
+|---|---|
+| fish | `$XDG_CONFIG_HOME/fish/completions/adlc-next.fish`, else `~/.config/fish/completions/adlc-next.fish` |
+| bash | `$BASH_COMPLETION_USER_DIR/completions/adlc-next`, else `$XDG_DATA_HOME/bash-completion/completions/adlc-next`, else `~/.local/share/bash-completion/completions/adlc-next` |
+| zsh | `_adlc-next` in the first folder under `HOME` on the `fpath` of the person's interactive zsh |
+
+- Doctor writes only this file. It never edits a shell startup file.
+- For zsh, doctor reads `fpath` from `zsh -i -c`, with a limit of 3 seconds. When no folder under `HOME` is on
+  `fpath`, doctor writes `~/.zfunc/_adlc-next` and the `missing` line names the one line to add to `~/.zshrc`.
+
+#### Shell completion
+
+`adlc-next completion zsh|bash|fish` prints a completion script for that shell. Another shell, a missing shell or an
+extra argument is a usage error. `--session` and `--run` are usage errors.
+
+The script holds no candidates. On Tab, it runs `adlc-next __complete <words…>`. The words are the words after
+`adlc-next`, up to and including the word under the cursor. The binary prints one candidate per line.
+
+- **The verb table.** One table in [`verbs.rs`](../crates/adlc-core/src/verbs.rs) lists every verb, its flags and
+  its arguments. `--help` and completion read it. A test fails when the parser and the table disagree.
+- **Static candidates.** The verbs, the options before the verb, each verb's flags and fixed values.
+- **Dynamic candidates.** These come from the run state in the shared git folder, the settings and the dashboard rows:
+
+  | Where | Candidates |
+  |---|---|
+  | `--run` | The runs in this repository, newest first |
+  | `done --step`, `approve --waive` | The steps of this branch's run |
+  | `answer` | The open question ids of this branch's run, then the options of that question |
+  | `why` | The signals, the steps of this branch's run and `reviewer.<id>` |
+  | `settings set` | The setting keys, then the key's fixed values |
+  | `conformance` | The areas |
+  | `dashboard --open` | The dashboard row numbers |
+  | `completion` | `zsh`, `bash` and `fish` |
+
+`__complete` is hidden from `--help`. It reads no eval settings. It never writes or locks a file and never calls the
+network or a model. When its answer is not ready within 50 ms, it prints nothing. It always exits zero.
+
 #### Disable, enable or uninstall
 
 These commands take no arguments, `--session` or `--run`. Extra arguments are a usage error.
@@ -2972,6 +3018,9 @@ The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-ne
 that session. It keeps the relay rule for owner questions and refusals.
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
+
+`__complete` is not an agent verb or a serve op. The shell guard denies an agent command that runs it. A serve request
+for it refuses `unknown-op`.
 
 The `approve` action, also a `serve` op, can write a `plan-approval` statement for the owner's relayed approval (§7.1).
 The core still refuses `answer` with `approve`. Its next action names the chat approval path.
