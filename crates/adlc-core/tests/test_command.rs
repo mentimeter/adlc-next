@@ -785,3 +785,12 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     let next = run.done();
     assert_eq!(next["step"], "build", "{next}");
 }
+
+#[test]
+fn runs_without_test_first_do_not_ask_for_a_test_command() {
+    // The fixture table has no test-first or base-proof step.
+    let run = Run::new(steps::signals_fixture(), None);
+    let plan = run.done();
+    assert!(plan["questions"].is_null(), "{plan}");
+    assert_ne!(plan["step"], "plan", "{plan}");
+}
