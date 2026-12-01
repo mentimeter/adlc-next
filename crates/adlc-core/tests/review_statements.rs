@@ -1410,4 +1410,17 @@ fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
     assert_eq!(event["by"], "person");
     assert_eq!(event["step"], "review");
     assert_eq!(event["commit"], json!(commit));
+    // Later calls neither record the not-run review again nor promote it.
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(run.reviews(), reviews);
+    let after = adlc_evidence::read_chain(&run.repo.top, &run.id).unwrap();
+    assert_eq!(after[..entries.len()], entries[..]);
+    assert!(
+        after[entries.len()..].iter().all(|(_, bytes)| {
+            let st: Statement = serde_json::from_slice(bytes).unwrap();
+            st.predicate.step != "review" && st.predicate.step != adlc_evidence::WAIVER_STEP
+        }),
+        "{after:?}"
+    );
 }

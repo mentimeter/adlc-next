@@ -1122,14 +1122,23 @@ pub(crate) fn record(
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
-    if let Some((_, bytes)) = entries.last() {
-        let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
+    // A person's waiver can follow the statement it waives. Look past it, so a
+    // retry does not record the waived statement again and void the waiver.
+    let mut last = None;
+    for (_, bytes) in entries.iter().rev() {
+        let statement: Statement = serde_json::from_slice(bytes).map_err(|error| {
             Refusal::new(
                 "evidence",
                 format!("Cannot read the last statement: {error}."),
                 "Restore the certificate ref, then retry done.",
             )
         })?;
+        if statement.predicate.step != adlc_evidence::WAIVER_STEP {
+            last = Some(statement);
+            break;
+        }
+    }
+    if let Some(last) = last {
         if last.predicate.step == step
             && last.predicate.result == result
             && last.predicate.reviewers == reviewers
