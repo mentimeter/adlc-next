@@ -1170,7 +1170,16 @@ impl Engine {
             }
             None => {}
         }
-        let setting = match crate::settings::literal_command(tool, args) {
+        let main_tree = repo
+            .common_dir
+            .file_name()
+            .is_some_and(|name| name == ".git")
+            .then(|| repo.common_dir.parent())
+            .flatten();
+        let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
+            .chain(main_tree)
+            .collect();
+        let setting = match crate::settings::literal_command(tool, args, &roots) {
             Some(crate::settings::LiteralCommand::List) => {
                 return Ok(json!({"ok":true,"decision":"allow"}));
             }

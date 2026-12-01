@@ -670,6 +670,54 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
 mod tests {
     use super::*;
     use crate::git::git;
+
+    #[test]
+    fn a_policy_lock_on_hold_leaves_the_step_on_the_personal_value() {
+        for (locked, personal) in [(true, false), (false, true)] {
+            let repo = crate::testutil::temp_repo("pull-request-hold-lock");
+            std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+            std::fs::write(
+                repo.join(".adlc/config.json"),
+                r#"{"policy":".adlc/policy.json"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                repo.join(".adlc/policy.json"),
+                serde_json::json!({"lock":{"pullRequest.hold":locked}}).to_string(),
+            )
+            .unwrap();
+            let file = repo.join(".git/personal-settings.json");
+            std::fs::write(
+                &file,
+                serde_json::json!({"pullRequest":{"hold":personal}}).to_string(),
+            )
+            .unwrap();
+            let _settings = crate::settings::test_settings(&file);
+            // The listing shows the lock ...
+            let listing = crate::settings::list(&repo).unwrap();
+            let hold = &listing["settings"][0];
+            assert_eq!(hold["key"], "pullRequest.hold");
+            assert_eq!(hold["current"], locked, "{listing}");
+            assert_eq!(hold["source"], "organisation", "{listing}");
+            assert!(hold["lockedBy"].is_object(), "{listing}");
+            // ... but the step reads only the personal file.
+            let ctx = CheckCtx {
+                eval: None,
+                top: &repo,
+                run: "unused",
+                state_dir: &repo.join(".git/no-run"),
+                answers: &[],
+                on_done: true,
+            };
+            let outcome = check(&ctx);
+            assert_eq!(
+                outcome == Outcome::PullRequestHeld,
+                personal,
+                "lock {locked}, personal {personal}: {outcome:?}"
+            );
+            let _ = std::fs::remove_dir_all(&repo);
+        }
+    }
     #[test]
     fn token_host_follows_origin_and_explicit_api() {
         for origin in [
