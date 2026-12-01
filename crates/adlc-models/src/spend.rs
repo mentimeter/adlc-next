@@ -74,6 +74,7 @@ pub(crate) fn record_with(
         usage,
         scrub,
         resolution.model.as_str(),
+        None,
     )
 }
 
@@ -84,6 +85,7 @@ pub(crate) fn record_with_model(
     usage: &Usage,
     scrub: &dyn Fn(&Value) -> Value,
     model: &str,
+    check: Option<(&str, Option<u64>)>,
 ) -> io::Result<()> {
     if usage
         .cost_usd
@@ -91,7 +93,12 @@ pub(crate) fn record_with_model(
     {
         return Err(invalid());
     }
-    let entry = json!({"step":step,"role":resolution.role.as_str(),"model":model,"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
+    let mut entry = json!({"step":step,"role":resolution.role.as_str(),"model":model,"family":resolution.family,"tokens_in":usage.tokens_in,"tokens_out":usage.tokens_out,"cost_usd":usage.cost_usd});
+    // A judgment check adds exactly two fields: its id and how many items it raised.
+    if let Some((id, items)) = check {
+        entry["check"] = json!(id);
+        entry["items"] = json!(items);
+    }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     let entry = scrub(&entry);
     let line = format!("{entry}\n");

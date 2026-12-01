@@ -73,6 +73,10 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
             b.get(id).map_or("", String::as_str),
         );
     }
+    if before.tests.is_some() || after.tests.is_some() {
+        let text = |c: &Covered| c.tests.as_ref().map_or(String::new(), |t| t.text());
+        field("## Tests".into(), &text(&before), &text(&after));
+    }
     if before.existing_work.is_some() || after.existing_work.is_some() {
         field(
             "## Existing work".into(),

@@ -17,6 +17,11 @@ use std::{
 };
 
 pub const COMMON_RULES: &str = include_str!("../rules/common.json");
+/// Whether a reason passes the reason rule of ignore comments (§11.3).
+pub fn reason_valid(reason: &str) -> bool {
+    reason::valid(reason)
+}
+
 pub const ENGINE_IDS: &[&str] = &["ignore-needs-reason", "ignore-unused", "lint-incomplete"];
 
 #[derive(Clone)]

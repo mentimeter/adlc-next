@@ -75,6 +75,7 @@ pub fn chain_report_entries(
         let mut allow_policy = false;
         let mut signals: Vec<adlc_signals::SignalId> = Vec::new();
         let mut approvals = Vec::new();
+        let mut approved_at = None;
         for (commit, bytes) in entries {
             let Ok(statement) = serde_json::from_slice::<Statement>(bytes) else {
                 continue;
@@ -91,6 +92,7 @@ pub fn chain_report_entries(
             }
             if !statement.predicate.eval && statement.predicate.step == "plan-approval" {
                 approvals.push(adlc_evidence::actor(&repo.top, commit).map_err(failure)?);
+                approved_at = Some(statement.predicate.time.clone());
             }
         }
         if approvals
@@ -109,9 +111,14 @@ pub fn chain_report_entries(
                         {
                             let changed: Vec<String> =
                                 diff.files.into_iter().map(|f| f.path).collect();
-                            allow_policy = table.allows_approval(
+                            // A grant that held at the approval opens its `grant` gates.
+                            let grant = approved_at
+                                .as_deref()
+                                .and_then(|at| crate::grant::held_at(repo, &st, at));
+                            allow_policy = table.allows_approval_with(
                                 &adlc_signals::gates::approval_gates(&signals),
                                 &changed,
+                                grant.as_ref().map(|held| held.grant.scope.as_slice()),
                             );
                         }
                     }

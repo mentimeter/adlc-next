@@ -825,6 +825,7 @@ fn git_environment_denial() -> Decision {
 fn signing_denial(denial: shell::SigningDenial) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
+        shell::SigningDenial::Grant => grant_denial(),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
@@ -2071,6 +2072,14 @@ pub fn decide_for_session(
 const EVAL_VARIABLE_NEXT: &str =
     "Run the command without ADLC_NEXT_EVAL; only the eval harness sets it.";
 
+fn grant_denial() -> Decision {
+    deny(
+        "A launch grant is set only by the process that starts the core.".into(),
+        "Run the command without ADLC_NEXT_GRANT; ask the person who starts the harness to set it."
+            .into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -2153,6 +2162,9 @@ pub fn eval_boundary_at(
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial(EVAL_VARIABLE_NEXT));
     }
+    if commands.iter().any(|s| shell::names_grant_variable(s)) {
+        return Some(grant_denial());
+    }
     if folders.is_empty() {
         return None;
     }
@@ -2170,10 +2182,38 @@ pub fn eval_boundary_at(
         tool.to_ascii_lowercase().as_str(),
         "write" | "edit" | "multiedit"
     );
-    let reached = scan
-        .folders
-        .iter()
-        .any(|cwd| names(args, cwd, folders, unknown, 0, file_content));
+    // Compare the shell parser's quote-removed words too, so that quotes and
+    // escapes around whole path segments do not hide a folder.
+    let (simple, overflow) = crate::eval_folders::simple_commands(&commands);
+    let quote_removed = Value::Array(
+        simple
+            .iter()
+            .flatten()
+            .map(|(word, _)| Value::String(word.clone()))
+            .collect(),
+    );
+    // A recursive reader, or the grep, glob or list tool, reads every eval
+    // folder under its root. A root that the scan cannot name fails closed.
+    let mut roots = crate::eval_folders::command_roots(&simple);
+    let tool_roots = crate::eval_folders::tool_roots(tool, args);
+    roots.unknown |= tool_roots.unknown;
+    roots.roots.extend(tool_roots.roots);
+    let walks_a_folder = roots.unknown
+        || roots.roots.iter().any(|root| {
+            (unknown && !std::path::Path::new(root).has_root())
+                || scan.folders.iter().any(|cwd| {
+                    let root = crate::eval_folders::fold(&cwd.join(root));
+                    folders
+                        .iter()
+                        .any(|folder| crate::eval_folders::holds(&root, folder))
+                })
+        });
+    let reached = overflow
+        || walks_a_folder
+        || scan.folders.iter().any(|cwd| {
+            names(args, cwd, folders, unknown, 0, file_content)
+                || names(&quote_removed, cwd, folders, unknown, 0, false)
+        });
     reached.then(|| {
         eval_denial("Leave the eval folders unchanged and continue the step without them.")
     })
