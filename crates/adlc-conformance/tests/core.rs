@@ -710,6 +710,22 @@ fn adapter_phased_start() {
 }
 
 #[test]
+fn adapter_claude_code() {
+    let Some(bin) = core::bin_or_skip("adapter_claude_code") else {
+        return;
+    };
+    let base = scratch_base();
+    adlc_conformance::claude_code::run_vectors(&bin, &base, |v| v.get("binary").is_none());
+}
+
+#[test]
+fn adapter_claude_code_binary_missing() {
+    let base = scratch_base();
+    let bin = std::path::Path::new("adlc-next");
+    adlc_conformance::claude_code::run_vectors(bin, &base, |v| v["binary"] == "missing");
+}
+
+#[test]
 fn adapter_binary_missing() {
     let base = scratch_base();
     adlc_conformance::shim::binary_missing(&base, "open-run");

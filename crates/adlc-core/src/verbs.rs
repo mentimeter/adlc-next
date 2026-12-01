@@ -150,6 +150,13 @@ pub const VERBS: &[Verb] = &[
         help: "  serve                   JSON Lines on stdin and stdout, for harness plugins",
     },
     Verb {
+        name: "hook",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Fixed(&["session-start", "pre-tool-use", "stop"])],
+        help: "  hook <event>            one Claude Code hook, JSON on stdin: session-start, pre-tool-use or stop",
+    },
+    Verb {
         name: "approve",
         aliases: &[],
         flags: &[
@@ -299,7 +306,7 @@ pub fn help() -> String {
         text.push_str(verb.help);
         text.push('\n');
     }
-    text.push_str("\nThe session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.");
+    text.push_str("\nThe session defaults to `cli`, or to ADLC_NEXT_SESSION under the Claude Code hooks. Exit codes: 0 ok, 1 refused, 2 usage.");
     text
 }
 

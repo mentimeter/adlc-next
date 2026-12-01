@@ -8,6 +8,8 @@ pub struct Harness {
     pub model_naming: ModelNaming,
     pub agents: Vec<String>,
     pub default_agent: Option<String>,
+    /// The model the harness runs dispatches on when it cannot pick one per dispatch.
+    pub session_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,11 +31,12 @@ impl Harness {
                 "modelNaming",
                 "agents",
                 "defaultAgent",
+                "sessionModel",
             ]
             .contains(&field.as_str())
             {
                 return Err(invalid(format!(
-                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`"
+                    "unknown field `{field}`, expected one of `modelProvider`, `modelBaseURL`, `modelNaming`, `agents`, `defaultAgent`, `sessionModel`"
                 )));
             }
         }
@@ -74,6 +77,7 @@ impl Harness {
             model_naming,
             agents,
             default_agent: optional_text("defaultAgent")?,
+            session_model: optional_text("sessionModel")?,
         };
         let name = |s: &str| !s.is_empty() && !s.chars().any(char::is_whitespace);
         if report
@@ -81,6 +85,7 @@ impl Harness {
             .as_deref()
             .is_some_and(|s| !name(s) || s.contains('/'))
             || report.agents.iter().any(|s| !name(s))
+            || report.session_model.as_deref().is_some_and(|s| !name(s))
             || report
                 .default_agent
                 .as_ref()
@@ -103,6 +108,9 @@ impl Harness {
         }
         if let Some(agent) = &self.default_agent {
             value["defaultAgent"] = json!(agent);
+        }
+        if let Some(model) = &self.session_model {
+            value["sessionModel"] = json!(model);
         }
         value
     }
@@ -134,6 +142,9 @@ fn normalize_base(base: &str) -> Option<String> {
     ))
 }
 
+/// The next action of the unmapped model without `modelPerDispatch`. It is not a repair.
+pub const MODEL_PER_DISPATCH_NEXT: &str = "No repair is needed. Dispatch without a model: the harness uses its own model, and the run records it when the adapter reports it.";
+
 /// Build a harness-ready packet. Missing naming facts always name a repair action.
 pub fn harness_dispatch(
     harness: Option<&Harness>,
@@ -143,16 +154,19 @@ pub fn harness_dispatch(
     brief: &str,
 ) -> Value {
     let mut unmapped = Vec::new();
-    let mut missing = |field, reason, next| {
+    let mut missing = |field: &str, reason: &str, next: &str| {
         unmapped.push(json!({"field":field,"reason":reason,"next":next}));
     };
     let model = match (gateway_model, harness) {
         (None, _) => {
-            missing(
-                "model",
-                "The harness does not support a model per dispatch.",
-                "Use an adapter with modelPerDispatch support, then start a new run.",
-            );
+            // Not a blocker: the harness runs the dispatch on its own model.
+            let reason = match harness.and_then(|h| h.session_model.as_deref()) {
+                Some(model) => format!(
+                    "The harness does not support a model per dispatch. It runs the dispatch on its session model `{model}`."
+                ),
+                None => "The harness does not support a model per dispatch.".to_string(),
+            };
+            missing("model", reason.as_str(), MODEL_PER_DISPATCH_NEXT);
             None
         }
         (Some(_), None) => {
@@ -254,5 +268,39 @@ mod tests {
         );
         assert_eq!(dispatch["model"], "acme/builder");
         assert_eq!(dispatch["effort"], "high");
+    }
+
+    #[test]
+    fn without_a_model_per_dispatch_the_model_entry_names_the_session_model_and_no_repair() {
+        let harness = Harness::parse(&json!({
+            "modelNaming":"gateway", "agents":["general-purpose"],
+            "defaultAgent":"general-purpose", "sessionModel":"synthetic-model"
+        }))
+        .unwrap();
+        assert_eq!(harness.to_value()["sessionModel"], "synthetic-model");
+        let dispatch = harness_dispatch(Some(&harness), "planner", None, None, "Plan.");
+        assert_eq!(dispatch["model"], Value::Null);
+        assert_eq!(dispatch["agent"], "general-purpose");
+        let unmapped = dispatch["unmapped"].as_array().unwrap();
+        assert_eq!(unmapped.len(), 1, "{dispatch}");
+        assert_eq!(unmapped[0]["field"], "model");
+        assert!(
+            unmapped[0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("session model `synthetic-model`")
+        );
+        assert_eq!(unmapped[0]["next"], MODEL_PER_DISPATCH_NEXT);
+        assert!(!MODEL_PER_DISPATCH_NEXT.contains("start a new run"));
+    }
+
+    #[test]
+    fn a_session_model_with_whitespace_is_refused() {
+        for model in ["", "two words"] {
+            let report = json!({"modelNaming":"gateway","agents":["a"],"sessionModel":model});
+            assert!(Harness::parse(&report).is_err(), "{model:?}");
+        }
+        let report = json!({"modelNaming":"gateway","agents":["a"],"sessionModel":7});
+        assert!(Harness::parse(&report).is_err());
     }
 }

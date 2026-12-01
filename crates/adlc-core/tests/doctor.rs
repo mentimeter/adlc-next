@@ -1510,6 +1510,46 @@ fn doctor_outside_a_repository_checks_only_for_a_token() {
     assert!(!text.contains(&token), "{text}");
 }
 
+#[test]
+fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
+    let root = support::tool_dir("doctor-cc-settings");
+    let run = || {
+        let output = support::command()
+            .arg("doctor")
+            .current_dir(&root.path)
+            .env("HOME", &root.path)
+            .env("XDG_CONFIG_HOME", root.path.join("config"))
+            .env("PATH", binary_dir())
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let text = run();
+    assert!(!text.contains("claude-code-hooks"), "{text}");
+    let settings = root.path.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let only_guard = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}]}}"#;
+    std::fs::write(&settings, only_guard).unwrap();
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:")
+            .starts_with("claude-code-hooks: missing: SessionStart, Stop in "),
+        "{text}"
+    );
+    std::fs::write(
+        &settings,
+        include_str!("../../../adapters/claude-code/settings.json"),
+    )
+    .unwrap();
+    let text = run();
+    assert!(
+        line_with(&text, "claude-code-hooks:").starts_with("claude-code-hooks: ok ("),
+        "{text}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {

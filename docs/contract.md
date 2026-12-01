@@ -4203,9 +4203,12 @@ name.
 - The brief still fits 300 words.
 - An unmappable field is `null`.
 - `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`. When both map, `unmapped` is `null`.
-- The agent repairs the named mapping before it dispatches.
-- Without `modelPerDispatch`, `gatewayModel` and `model` are `null`, with an explicit unmapped-model action. There is
+- The agent repairs the named mapping before it dispatches. The one exception is the model entry without
+  `modelPerDispatch`, below.
+- Without `modelPerDispatch`, `gatewayModel` and `model` are `null`, with an explicit unmapped-model entry. There is
   no silent default.
+  - The entry's next action is not a repair. The agent dispatches without a model, and the harness uses its own model.
+  - When the `harness` report has `sessionModel`, the entry's reason names that model. The run state keeps the report.
 
 #### Running planners and builders
 
@@ -4805,7 +4808,7 @@ Local excludes still do not hide untracked paths. This rule does not change the 
 | Mode | Use |
 |---|---|
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
-| `adlc-next hook <event>` | Not built yet. One shot, JSON on stdin, for harnesses that run hooks as shell commands |
+| `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (Claude Code, §8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor` (§7.1) |
@@ -5647,6 +5650,8 @@ capabilities.
 - `modelProvider` is optional text or null. A provider has no slash.
 - `modelBaseURL` is optional text or null.
 - `defaultAgent` is optional text or null. A reported default must appear in `agents`.
+- `sessionModel` is optional text or null. It is the model that the harness session runs on. An adapter without
+  `modelPerDispatch` reports it, so the run records the model that the harness used.
 
 - Names must be non-empty and contain no whitespace.
 - An effort value must be a single word without whitespace, `#` or `/`.
@@ -5945,6 +5950,87 @@ notice per session per outage when it lets other tools pass.
 
 - The `adlc_next` tool and the `/adlc-next` commands still need the core.
 - The adapter retries the core on a later call, at least five seconds after the failure.
+
+#### The Claude Code adapter
+
+Claude Code runs hooks as shell commands. Its adapter is a hook config and a small Node file,
+[hook.mjs](../adapters/claude-code/hook.mjs). The file runs `adlc-next hook <event>` with the hook JSON on stdin and
+prints the core's output unchanged. The core holds the mapping:
+
+| Hook event | Claude Code event | Request to the core | Hook output |
+|---|---|---|---|
+| `session-start` | `SessionStart` | None | Context for the agent, and lines in `CLAUDE_ENV_FILE` |
+| `pre-tool-use` | `PreToolUse` | `tool-before` | Nothing for `allow`; a `deny` decision with the reason and the next action |
+| `stop` | `Stop` | `turn-ended` | Nothing, or a `block` decision whose reason is the nudge |
+
+- The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
+  `session_id` as its parent. A stop with `agent_id` sends nothing.
+- `allow` prints nothing, so Claude Code still applies its own permission rules.
+- On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
+  refusal all deny the call.
+- An unknown event exits 1 with a message. Claude Code passes over it. Exit 2 would block a call or a stop.
+- The core reads `CLAUDE_PROJECT_DIR` as its working folder, and the current folder when it is unset.
+- A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
+
+Before the check, the core maps Claude Code tools to the tool names of "How `tool-before` reads a call":
+
+| Claude Code tool | Tool name |
+|---|---|
+| `Read`, `Write`, `Edit`, `MultiEdit`, `Bash`, `Glob`, `Grep` | The same name in lower case |
+| `LS` | `list` |
+| `NotebookEdit` | `edit` |
+| `WebFetch`, `WebSearch`, `TodoWrite`, `Skill` | The same name in lower case |
+| `Task`, `Agent` | `task` |
+| `AskUserQuestion` | `question` |
+
+- `file_path` and `notebook_path` become `filePath`. Other argument names stay.
+- A tool not in the table keeps its name and arguments. The guard then reads it by argument names.
+
+The `session-start` hook appends these lines to the file that `CLAUDE_ENV_FILE` names. Claude Code applies them to
+later shell commands of the session.
+
+- `ADLC_NEXT_HARNESS=claude-code`, `ADLC_NEXT_SESSION=<session_id>`, and `ADLC_NEXT_HARNESS_MODEL=<model>` when the
+  hook input has `model`.
+- With `ADLC_NEXT_HARNESS=claude-code`, the command line uses `ADLC_NEXT_SESSION` when `--session` is absent.
+- `start` then reports the Claude Code capabilities. `start` and `next` report the `harness` object.
+- Any other value of `ADLC_NEXT_HARNESS` is a usage error.
+- Without `CLAUDE_ENV_FILE`, the context tells the agent to pass `--session` with its session id.
+
+The Claude Code capabilities are `toolHook`, `subagents` and `turnEnded`. All others are `false`:
+
+- `modelPerDispatch`: Claude Code picks a model family per subagent, not an exact gateway model.
+- `approvalPrompt`, `approvalPage`, `confirmPrompt`: a hook cannot replace a tool result. The owner approves in a
+  terminal (§7.1).
+- `usage`, `judgeDispatch`, `questions`, `notifications`, `commandExpansion`: not built for this adapter.
+
+The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
+with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
+
+The agent has no `adlc_next` tool in Claude Code. It runs the agent verbs in the shell, and the context says so.
+The core sends such a `Bash` call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when:
+
+- the command is one simple command whose first word is `adlc-next`;
+- every word is plain text or single-quoted text, with no `$`, double quote, backslash, redirect, pipe, `;`, `&`,
+  glob, `~`, `#` or line break outside single quotes;
+- optional `--session` and `--run` values come before the verb, and a `--session` value names the calling session;
+- the verb is `start`, `next`, `done`, `answer`, `status` or `why`.
+
+Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
+
+When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
+
+- It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
+- `Read`, `Glob`, `Grep` and `LS` pass. Other tools pass or are denied by the run-entry check.
+- The core cannot start when the binary is missing, when it is killed, or when it exits with a code other than 0 or 1.
+- For other events, the file prints the install message and exits 1.
+- It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
+
+`adlc-next doctor` reads the Claude Code settings files: `settings.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`, and
+`.claude/settings.json` and `.claude/settings.local.json` in the repository. When none of them names `adlc-next`, it
+prints nothing for Claude Code. Otherwise it prints one line, and the line does not fail doctor:
+
+- `claude-code-hooks: ok (<files>)` when the files together run all three events.
+- `claude-code-hooks: missing: <Claude Code events> in <files>. Fix: …` otherwise.
 
 #### Chat approval
 

@@ -1059,6 +1059,21 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
             "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."
         )?;
     }
+    let project = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| repo.top);
+    let claude_files: Vec<_> =
+        crate::claude_code::settings_files(|name| std::env::var(name).ok(), project.as_deref())
+            .into_iter()
+            .map(|path| {
+                let text = std::fs::read_to_string(&path).ok();
+                (path, text)
+            })
+            .collect();
+    if let Some(line) = crate::claude_code::doctor_line(&claude_files) {
+        writeln!(out, "{line}")?;
+    }
     // A PATH failure fails doctor, but only after the other checks ran.
     let path_failure = match path_check {
         BinaryCheck::Found(path) => {

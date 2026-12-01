@@ -1,0 +1,188 @@
+//! Drive the Claude Code adapter: each hook step runs `node adapters/claude-code/hook.mjs`,
+//! which runs `adlc-next hook`, as Claude Code would. Command line steps run the binary.
+use crate::core;
+use serde_json::Value;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+const RUN_STATE: &str = ".git/adlc-next/runs/T-01J0000000000000000000000A/state.json";
+
+/// Runs every vector of `adapter/claude-code.jsonl` that `select` keeps.
+pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> bool) {
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
+        core::say("skipped: node not found (adapter_claude_code)");
+        return;
+    }
+    let shim = crate::vectors::repo_root().join("adapters/claude-code/hook.mjs");
+    let cases: Vec<_> = crate::vectors::load("adapter/claude-code.jsonl")
+        .unwrap()
+        .into_iter()
+        .filter(|case| select(&case.value))
+        .collect();
+    assert!(!cases.is_empty(), "no Claude Code vectors selected");
+    let mut errors = Vec::new();
+    for case in &cases {
+        let scratch = crate::fixture::Scratch::new(scratch_base, "claude-code").unwrap();
+        let cwd = &scratch.path;
+        git(cwd, &["init", "--quiet", "--initial-branch=master"]);
+        let missing = case.value["binary"] == "missing";
+        if missing && case.value["setup"] == "open-run" {
+            let state = cwd.join(RUN_STATE);
+            std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+            std::fs::write(state, r#"{"status":"open"}"#).unwrap();
+        }
+        let core_bin = if missing {
+            cwd.join("no-such-binary")
+        } else {
+            bin.to_path_buf()
+        };
+        // Outside the work tree, so the start finds a clean tree.
+        let env_file = cwd.join(".git/claude-env.sh");
+        for (index, step) in case
+            .get("steps")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let at = format!("{} step {index}", case.at());
+            let problem = if let Some(event) = step["hook"].as_str() {
+                hook_step(&shim, &core_bin, cwd, &env_file, event, step)
+            } else {
+                cli_step(bin, cwd, step)
+            };
+            if let Err(problem) = problem {
+                errors.push(format!("{at}: {problem}"));
+                break;
+            }
+        }
+    }
+    assert!(
+        errors.is_empty(),
+        "{} problems in {} vectors:\n{}",
+        errors.len(),
+        cases.len(),
+        errors.join("\n")
+    );
+}
+
+fn git(cwd: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git is needed for the Claude Code checks");
+    assert!(output.status.success(), "{output:?}");
+}
+
+fn includes(text: &str, expect: &Value, field: &str) -> Result<(), String> {
+    for part in expect[field].as_array().into_iter().flatten() {
+        let part = part.as_str().unwrap();
+        if !text.contains(part) {
+            return Err(format!("{field}: {part:?} is not in {text:?}"));
+        }
+    }
+    Ok(())
+}
+
+fn hook_step(
+    shim: &Path,
+    core_bin: &Path,
+    cwd: &Path,
+    env_file: &Path,
+    event: &str,
+    step: &Value,
+) -> Result<(), String> {
+    let mut child = core::isolated_command("node")
+        .arg(shim)
+        .arg(event)
+        .current_dir(cwd)
+        .env("ADLC_NEXT_BIN", core_bin)
+        .env("CLAUDE_PROJECT_DIR", cwd)
+        .env("CLAUDE_ENV_FILE", env_file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start node: {e}"))?;
+    let input = step["input"].to_string();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "the hook exited with {}; stderr: {stderr}",
+            output.status
+        ));
+    }
+    let expect = &step["expect"];
+    let reply = || {
+        serde_json::from_str::<Value>(&stdout)
+            .map_err(|e| format!("stdout is not JSON ({e}): {stdout:?}"))
+    };
+    match expect["output"].as_str().unwrap() {
+        "silent" if stdout.is_empty() => {}
+        "silent" => return Err(format!("expected no output, got {stdout:?}")),
+        "deny" => {
+            if reply()?["hookSpecificOutput"]["permissionDecision"] != "deny" {
+                return Err(format!("expected a deny decision, got {stdout:?}"));
+            }
+        }
+        "block" => {
+            if reply()?["decision"] != "block" {
+                return Err(format!("expected a block decision, got {stdout:?}"));
+            }
+        }
+        _ => {
+            if !reply()?["hookSpecificOutput"]["additionalContext"].is_string() {
+                return Err(format!("expected session context, got {stdout:?}"));
+            }
+        }
+    }
+    includes(&stdout, expect, "includes")?;
+    let env = std::fs::read_to_string(env_file).unwrap_or_default();
+    includes(&env, expect, "envIncludes")
+}
+
+fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
+    let session = step["session"].as_str().unwrap();
+    let mut command = core::isolated_command(bin);
+    command.current_dir(cwd).stdin(Stdio::null());
+    if step["claude"] == true {
+        // What the session-start hook leaves for later shell commands.
+        command
+            .env("ADLC_NEXT_HARNESS", "claude-code")
+            .env("ADLC_NEXT_SESSION", session);
+    } else {
+        command.args(["--session", session]);
+    }
+    let args: Vec<&str> = step["cli"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let output = command
+        .args(&args)
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", bin.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let reply: Value = serde_json::from_str(&stdout).map_err(|e| {
+        format!(
+            "the reply is not JSON ({e}): {stdout:?}; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let expect = &step["expect"];
+    if reply["ok"] != expect["ok"] {
+        return Err(format!("ok should be {}: {reply}", expect["ok"]));
+    }
+    includes(&stdout, expect, "includes")
+}
