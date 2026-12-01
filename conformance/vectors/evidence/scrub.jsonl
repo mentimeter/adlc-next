@@ -38,3 +38,15 @@
 {"id":"scrub.url-service-users","section":"9.4","issue":126,"input":["postgres://postgres@localhost ssh://ubuntu@host"],"output":["postgres://postgres@localhost ssh://ubuntu@host"]}
 {"id":"scrub.assignment-separators","section":"9.4","issue":126,"input":["password := \"","synthetic-value","\"; PASSWORD ?= ","synthetic-value","; password += ","synthetic-value"],"output":["password := \"[redacted]\"; PASSWORD ?= [redacted]; password += [redacted]"]}
 {"id":"scrub.parenthesis-terminator","section":"9.4","issue":126,"input":["if (token===undefined); f(password=","synthetic-value",")"],"output":["if (token===[redacted]); f(password=[redacted])"]}
+{"id":"scrub.gitlab","section":"9.4","issue":133,"input":["before gl","pat-","AAAAAAAAAAAAAAAAAAAA"," after"],"output":["before [redacted] after"]}
+{"id":"scrub.aws-session","section":"9.4","issue":133,"input":["AS","IA","ABCDEFGHIJKLMNOP"],"output":["[redacted]"]}
+{"id":"scrub.google","section":"9.4","issue":133,"input":["AI","za","SyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],"output":["[redacted]"]}
+{"id":"scrub.npm","section":"9.4","issue":133,"input":["see np","m_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","."],"output":["see [redacted]."]}
+{"id":"scrub.provider-key","section":"9.4","issue":133,"input":["s","k-","proj-AAAAAAAAAAAAAAAAAAAA"],"output":["[redacted]"]}
+{"id":"scrub.token-escaped-boundary","section":"9.4","issue":133,"input":["{\"a\":\"x\\n","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","\",\"b\":\"x%3D","xox","b-","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","\"}"],"output":["{\"a\":\"x\\n[redacted]\",\"b\":\"x%3D[redacted]\"}"]}
+{"id":"scrub.token-inside-word","section":"9.4","issue":133,"input":["x","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"," EURASIA_CODE task-a gh","p_","cache_key"],"output":["x","gh","p_","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"," EURASIA_CODE task-a gh","p_","cache_key"]}
+{"id":"scrub.token-minimum","section":"9.4","issue":133,"input":["gh","p_","AAAAAAAAAAAAAAA"," gh","p_","AAAAAAAAAAAAAAAA"],"output":["gh","p_","AAAAAAAAAAAAAAA"," [redacted]"]}
+{"id":"scrub.more-key-names","section":"9.4","issue":133,"input":["passwd","=hidden; X-Api-Key",": hidden, private_key","='hidden' credentials","=hidden"],"output":["passwd=[redacted]; X-Api-Key: [redacted], private_key='[redacted]' credentials=[redacted]"]}
+{"id":"scrub.type-shapes","section":"9.4","issue":133,"input":["token: string; api_key: u128) let password: &Secret = x; \"password\": ","string"],"output":["token: string; api_key: u128) let password: &Secret = x; \"password\": [redacted]"]}
+{"id":"scrub.match-arm","section":"9.4","issue":133,"input":["password => action; token => ","synthetic-value"],"output":["password => action; token => [redacted]"]}
+{"id":"scrub.private-key-label","section":"9.4","issue":133,"input":["before\n-----BEGIN ","PRIVATE KEY 2","-----\nsynthetic-body\n-----END ","PRIVATE KEY 2","-----\nafter"],"output":["before\n[redacted]\nafter"]}

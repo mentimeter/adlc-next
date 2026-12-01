@@ -253,3 +253,130 @@ fn escaped_and_percent_encoded_boundaries_do_not_hide_tokens() {
         assert_eq!(adlc_review::scrub::scrub(input), input);
     }
 }
+
+#[test]
+fn every_formerly_review_only_form_is_scrubbed_by_the_shared_rules() {
+    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
+    for prefix in [
+        ["gh", "p_"],
+        ["github", "_pat_"],
+        ["gh", "o_"],
+        ["gh", "u_"],
+        ["gh", "s_"],
+        ["gh", "r_"],
+        ["s", "k-"],
+        ["xox", "b-"],
+        ["xox", "p-"],
+        ["xox", "a-"],
+        ["xox", "r-"],
+        ["xox", "s-"],
+        ["AK", "IA"],
+        ["AS", "IA"],
+        ["AI", "za"],
+        ["np", "m_"],
+        ["gl", "pat-"],
+    ] {
+        // Review tokens took `_`, `-` and `.` inside the payload.
+        let token = [prefix.concat(), payload.clone(), "-x.y_z".into()].concat();
+        let input = format!("value {token} after");
+        let scrubbed = adlc_review::scrub::scrub(&input);
+        assert_eq!(scrubbed, "value <redacted:token> after", "{token}");
+        assert_eq!(adlc_review::scrub::scrub(&scrubbed), scrubbed);
+    }
+    let value = ["synthetic", "private", "value"].join("-");
+    for key in [
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "private_key",
+        "credential",
+        "credentials",
+        "X-Api-Key",
+        "CLIENT_SECRET",
+    ] {
+        for separator in ["=", ": ", " = "] {
+            let input = format!("{key}{separator}{value}\n");
+            assert_eq!(
+                adlc_review::scrub::scrub(&input),
+                format!("{key}{separator}<redacted:assignment>\n"),
+            );
+        }
+    }
+    for label in [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ] {
+        let block = [
+            "-----BEGIN ",
+            label,
+            "-----\nsynthetic body\n-----END ",
+            label,
+            "-----",
+        ]
+        .concat();
+        assert_eq!(
+            adlc_review::scrub::scrub(&format!("a\n{block}\nb")),
+            "a\n<redacted:private-key>\nb"
+        );
+    }
+    let bearer = ["synthetic", "bearer", "value"].join("-");
+    assert_eq!(
+        adlc_review::scrub::scrub(&format!("curl -H 'Bearer {bearer}'")),
+        "curl -H 'Bearer <redacted:bearer>'"
+    );
+}
+
+#[test]
+fn every_credential_value_in_the_environment_is_scrubbed() {
+    const CHILD: &str = "ADLC_REVIEW_SCRUB_KNOWN_CHILD";
+    let names = [
+        ("AI_GATEWAY_API_KEY", "gateway-key"),
+        ("ADLC_JUDGE_API_KEY", "gateway-key"),
+        ("GITHUB_TOKEN", "github-token"),
+        ("GH_TOKEN", "github-token"),
+    ];
+    if std::env::var_os(CHILD).is_some() {
+        for (name, label) in names {
+            let value = std::env::var(name).unwrap();
+            assert_eq!(
+                adlc_review::scrub::scrub(&format!("echo {value}")),
+                format!("echo <redacted:{label}>")
+            );
+            // A value read with outer whitespace also scrubs in trimmed form.
+            assert_eq!(
+                adlc_review::scrub::scrub(&format!("echo {}", value.trim())),
+                format!("echo <redacted:{label}>")
+            );
+        }
+        return;
+    }
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "every_credential_value_in_the_environment_is_scrubbed",
+        ])
+        .env(CHILD, "1");
+    for (index, (name, _)) in names.into_iter().enumerate() {
+        let value = ["synthetic", "known", &index.to_string(), "value"].join("-");
+        let value = if index == 0 {
+            format!(" {value} ")
+        } else {
+            value
+        };
+        command.env(name, value);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}

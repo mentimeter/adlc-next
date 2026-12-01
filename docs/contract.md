@@ -7152,22 +7152,43 @@ cannot leave a fragment of a known value.
 
 Then the core redacts:
 
-- PEM private-key and PGP private-key blocks, including an unterminated block.
+- Private-key blocks: a `-----BEGIN` line whose label contains `PRIVATE KEY`, such as PEM and PGP keys, including an
+  unterminated block.
 - `Authorization:` header values.
 - `Bearer` values.
-- GitHub token prefixes with a value: `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_`.
-- `AKIA` followed by at least 16 alphanumeric characters.
-- Slack tokens with a value, beginning `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-` or `xoxs-`.
+- Prefixed tokens, by the rules below.
 - JWTs: three non-empty base64url segments, with the header starting `eyJ`.
 - key values and URL credentials, by the rules below.
 
+Prefixed tokens:
+
+| Source | Prefixes |
+| --- | --- |
+| GitHub | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` |
+| GitLab | `glpat-` |
+| AWS | `AKIA`, `ASIA` |
+| Google | `AIza` |
+| npm | `npm_` |
+| Model providers | `sk-` |
+| Slack | `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-` |
+
+- At least 16 letters, digits, `_`, `-` or `.` follow the prefix. A full stop at the end is not part of the token.
+- The prefix starts at a boundary: the start of the text, or after a character that is not a letter, a digit, `_` or
+  `-`. An escape such as `\n` and a percent-encoded byte such as `%3D` also count as a boundary.
+- So a bare prefix, a short name such as `ghp_cache`, and a prefix inside a longer word stay.
+
 Key values:
 
-- The core redacts quoted or unquoted values after `token`, `secret`, `password`, `api_key` or `apikey`.
+- The core redacts quoted or unquoted values after `token`, `secret`, `password`, `passwd`, `api_key`, `api-key`,
+  `apikey`, `private_key`, `credential` or `credentials`.
 - `key=value` and `key: value` forms match. `=>`, `:=`, `?=` and `+=` also separate a key and value.
 - `==` and `===` count as comparisons only when whitespace follows them. Unspaced values redact under the usual value
   rules.
-- `::` and type annotations without assignment do not match.
+- `::` and type annotations without assignment do not match. After an unquoted key and `:`, a type is `&str`,
+  `String`, `Option<…>`, a primitive name such as `u128`, `bool` or `string`, or a name with a capital first letter.
+  A type ends the text or comes before one of `<,)>;|[&` or a spaced `=`. So `token: string;`, `api_key: u128)` and
+  `password: &Secret = x` stay. A quoted key, as in `"password": string`, has a value, not a type.
+- After `=>` and whitespace, a plain name of letters and underscores is code, as in `password => action`.
 - An underscore before a key name also starts a match. So names such as `OPENAI_API_KEY`, `client_secret`,
   `GITHUB_TOKEN` and `DB_PASSWORD` count.
 - Longer, unrelated key names without a matching underscore-separated suffix are not secrets.
@@ -7202,6 +7223,9 @@ URL credentials:
 - Scrubbing happens before the diff-copy check and before hashing. The content address names the scrubbed bytes,
   never the original text.
 - Existing `[redacted]` markers stay unchanged.
+- Review packets use the same rules. Their markers name what they replaced, for example `<redacted:token>`,
+  `<redacted:assignment>`, `<redacted:bearer>`, `<redacted:private-key>` or `<redacted:gateway-key>`. Markers of both
+  forms stay unchanged.
 - Scrubbing is repeatable. The same text and known values produce the same scrubbed bytes. Scrubbing those bytes again
   with the same known values leaves them unchanged.
 
