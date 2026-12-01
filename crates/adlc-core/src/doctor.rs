@@ -1110,6 +1110,7 @@ fn checks(out: &mut impl Write, run_static_checks: bool) -> io::Result<()> {
     if let Some(line) = crate::claude_code::doctor_line(&claude_files) {
         writeln!(out, "{line}")?;
     }
+    // scratch: allow: doctor reads the real temporary folder and makes no folder
     if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
         writeln!(out, "{line}")?;
     }
