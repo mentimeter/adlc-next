@@ -47,6 +47,13 @@ pub struct Mutant {
     pub line: usize,
     pub column: usize,
     pub rule: String,
+    /// SHA-256 of the mutant's line without its line ending, so a later run can match a moved line.
+    #[serde(
+        default,
+        rename = "lineSha256",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub line_sha256: String,
     pub original: String,
     pub replacement: String,
     pub outcome: String,
@@ -59,6 +66,13 @@ pub struct Mutant {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried: bool,
+    /// The one test file whose reported assertion failure killed this mutant.
+    #[serde(
+        default,
+        rename = "killingFile",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub killing_file: Option<TestFile>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -101,6 +115,13 @@ pub enum RunResult {
     TimedOut,
     Unviable,
 }
+/// A test file as the test runner reports it, with the runner's project when it names one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TestFile {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TestSelection {
@@ -118,6 +139,11 @@ pub trait Runner {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         self.run(timeout)
+    }
+    /// The test file that the last `run_mutant` call proved killed the mutant, if any.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_killing_file(&mut self) -> Option<TestFile> {
+        None
     }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {

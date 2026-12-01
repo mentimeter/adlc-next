@@ -47,6 +47,7 @@ fn mutation_records_baseline_mutant_and_syntax_kinds() {
             packs: &packs,
             log: None,
             setup_error: None,
+            killing_file: None,
         };
         adlc_mutator::run(
             top,
@@ -110,6 +111,7 @@ fn mutant_missing_tool_diagnostic_does_not_change_classification() {
             packs: std::slice::from_ref(&pack),
             log: None,
             setup_error: None,
+            killing_file: None,
         };
         adlc_mutator::run(
             top,
@@ -267,6 +269,7 @@ fn main() {
             packs: &packs,
             log: Some(top.join("test.log")),
             setup_error: None,
+            killing_file: None,
         };
         assert_eq!(
             runner
@@ -280,6 +283,16 @@ fn main() {
             "{report}"
         );
         assert_eq!(marker.exists(), !proves_assertion, "{report}");
+        // Only a verified vitest assertion names the killing file.
+        assert_eq!(
+            runner.take_killing_file(),
+            (proves_assertion && report.starts_with("vitest")).then(|| adlc_mutator::TestFile {
+                file: "example.test.ts".into(),
+                project: None,
+            }),
+            "{report}"
+        );
+        assert_eq!(runner.take_killing_file(), None, "{report}");
     }
 }
 
@@ -321,6 +334,14 @@ fn vitest_captured_reports_are_classified() {
         ),
     ] {
         assert_eq!(test_report::reports_failed_test(report), failed, "{name}");
+        assert_eq!(
+            test_report::killing_file(report),
+            failed.then(|| adlc_mutator::TestFile {
+                file: "source.test.ts".into(),
+                project: None,
+            }),
+            "{name}"
+        );
     }
 }
 
@@ -382,6 +403,7 @@ fn main() {
         packs: &packs,
         log: None,
         setup_error: None,
+        killing_file: None,
     };
     adlc_mutator::run(
         top,

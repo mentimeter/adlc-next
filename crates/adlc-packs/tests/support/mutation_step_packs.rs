@@ -1157,6 +1157,41 @@ fn carry_requires_unchanged_inputs_and_an_added_test_file() {
 }
 
 #[test]
+fn a_new_key_keeps_the_earlier_result_and_records_the_base() {
+    let fixture = DeadlineScenario::new();
+    let top = &fixture.scenario.scratch.path;
+    let state = &fixture.scenario.state;
+    let previous = state.join("mutation/previous.json");
+    fs::remove_file(top.join(".git/mutant-wait")).unwrap();
+    // Resuming the same key keeps no earlier result.
+    assert_eq!(fixture.check(crate::steps::STEP_BUDGET), Verdict::Pass);
+    assert!(!previous.exists());
+    let mut first = fixture.scenario.report();
+    assert_eq!(first["base"], changes::base(state).unwrap());
+    let killing = json!({"file":"tests/strong.test.ts","project":"unit"});
+    first["mutants"][0]["killingFile"] = killing.clone();
+    fs::write(state.join("mutation/result.json"), first.to_string()).unwrap();
+    let new_key = |name: &str| {
+        fs::write(top.join("tests").join(name), "// freshly added\n").unwrap();
+        changes::save_built(state, &changes::snapshot(top, state).unwrap()).unwrap();
+        assert_eq!(fixture.check(crate::steps::STEP_BUDGET), Verdict::Pass);
+    };
+    new_key("added.rs");
+    let saved: Value = serde_json::from_slice(&fs::read(&previous).unwrap()).unwrap();
+    assert_eq!(saved, first);
+    let second = fixture.scenario.report();
+    assert_ne!(second["key"], first["key"]);
+    assert_eq!(second["base"], first["base"]);
+    // A carried kill keeps the file that made it.
+    assert_eq!(second["mutants"][0]["carried"], true, "{second}");
+    assert_eq!(second["mutants"][0]["killingFile"], killing);
+    // Without a saved result, no earlier evidence is kept.
+    fs::remove_file(state.join("mutation/result.json")).unwrap();
+    new_key("another.rs");
+    assert!(!previous.exists());
+}
+
+#[test]
 fn rust_helper_in_typescript_test_directory_is_mutated_and_part_of_code_hash() {
     let scenario = Scenario::new(false);
     let top = &scenario.scratch.path;
