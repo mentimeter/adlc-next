@@ -1053,10 +1053,22 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
 }
 
 fn gitlink_head(directory: &Path) -> Option<String> {
+    if !own_repository(directory) {
+        return None;
+    }
+    git_line(directory, &["rev-parse", "--verify", "HEAD"])
+}
+
+/// Git run in a folder without its own repository, such as an uninitialised
+/// submodule, finds the enclosing repository. Its HEAD is not the folder's.
+fn own_repository(directory: &Path) -> bool {
+    // `--show-cdup` prints nothing only at the top level of a working tree.
+    git_line(directory, &["rev-parse", "--show-cdup"]).is_some_and(|up| up.is_empty())
+}
+
+fn git_line(directory: &Path, args: &[&str]) -> Option<String> {
     let output = adlc_evidence::git_output(
-        adlc_evidence::git_read_command(directory)
-            .ok()?
-            .args(["rev-parse", "--verify", "HEAD"]),
+        adlc_evidence::git_read_command(directory).ok()?.args(args),
         &[],
     )
     .ok()?;
@@ -1146,7 +1158,10 @@ fn complete_raw_diff(
             }
         };
         if parts[0] == "160000" {
-            if meta.as_ref().is_some_and(|m| m.is_dir()) && disk_path.join(".git").exists() {
+            if meta.as_ref().is_some_and(|m| m.is_dir())
+                && disk_path.join(".git").exists()
+                && own_repository(&disk_path)
+            {
                 let module = Git::new(&disk_path)?;
                 let head = String::from_utf8(module.run(&["rev-parse", "--verify", "HEAD"])?)
                     .map_err(io::Error::other)?;

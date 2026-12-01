@@ -2836,10 +2836,17 @@ The core still refuses `answer` with `approve`. Its next action names the chat a
 #### `why`
 
 `why <signal>` returns `signal`, `present`, `from`, `reason` and the steps that the signal adds. Each step has
-`step`, `state` (`in-run` or `not-run`) and the saved reason when not run.
+`step`, `state` (`in-run`, `not-run` or `would-add`) and the reason when not run.
 
 - A present signal uses the run's recorded steps and `notRun`. The core does not derive them again.
-- An absent signal returns `present: false` and the steps it would add, each with state `would-add`.
+- An absent signal returns `present: false` and the steps it would add. Each step gets the first state that applies:
+
+  | State | When | Reason |
+  | --- | --- | --- |
+  | `not-run` | The run's `notRun` lists the step. | The saved reason. |
+  | `in-run` | The run's recorded steps hold the step. | None. |
+  | `not-run` | This version lacks the step. | `<step> is not built in this version of adlc-next` |
+  | `would-add` | Otherwise. | None. |
 - When the signal selects any reviewers, `reviewers` lists their IDs. This holds even if the signal is absent or
   adds no steps. For example, `why outside-dependency` lists `tests` with an empty `steps` list.
 - The core omits `reviewers` when the signal selects no reviewers.
