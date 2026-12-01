@@ -869,7 +869,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
                 Some(
                     !statement.predicate.eval
                         && statement.predicate.result == adlc_evidence::StepResult::Pass
-                        && matches!(statement.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
+                        && adlc_evidence::approval_evidence(&statement.predicate.evidence).is_some_and(|e| e.plan == digest)
                         && adlc_evidence::actor(ctx.top, commit).ok()? == "person"
                         && (matches!(signer, adlc_evidence::Signer::Unsigned)
                             || adlc_evidence::signature_shaped(ctx.top, commit).ok()?),

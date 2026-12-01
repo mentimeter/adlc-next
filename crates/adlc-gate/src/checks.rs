@@ -30,6 +30,26 @@ pub(crate) struct Checked {
     pub config_only_no_test: bool,
     /// The owner's reasons for each valid re-freeze of the tests at build.
     pub refrozen: Vec<String>,
+    /// The plan approval predates `approved-checks`, so the gate did not
+    /// compare the Appendix checks with the approved ones.
+    pub checks_not_frozen: bool,
+}
+
+/// Plan approvals from this time on must carry `approved-checks`. The tool
+/// writes the entry from this time on; an approval without it is older.
+pub(crate) const APPROVED_CHECKS_SINCE: &str = "2026-12-02T00:00:00Z";
+
+/// Whether an approval without `approved-checks` is from before the entry
+/// existed. A time in any other format is not, so the entry stays required.
+fn approved_before_checks(statement: &Statement) -> bool {
+    let time = statement.predicate.time.as_bytes();
+    let shape = b"0000-00-00T00:00:00Z";
+    time.len() == shape.len()
+        && time.iter().zip(shape).all(|(t, s)| match s {
+            b'0' => t.is_ascii_digit(),
+            _ => t == s,
+        })
+        && statement.predicate.time.as_str() < APPROVED_CHECKS_SINCE
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -254,6 +274,7 @@ pub(crate) fn check(
     let mut express_approved = false;
     let mut approved_config_reason = false;
     let mut proof_subject = None;
+    let mut checks_not_frozen = false;
     for statement in latest.values() {
         let changes: Vec<_> = statement
             .subject
@@ -359,16 +380,26 @@ pub(crate) fn check(
                 );
             }
             let covered = adlc_ticket::approval::covered_ticket(&spec, ticket);
-            if statement.predicate.evidence
-                != [adlc_evidence::EvidenceRef {
-                    name: "approved-plan".into(),
-                    digest: covered.hash(),
-                }]
-            {
+            let approval = adlc_evidence::approval_evidence(&statement.predicate.evidence);
+            let checks = adlc_ticket::approval::checks_hash(&spec);
+            if approval.is_none_or(|approval| approval.plan != covered.hash()) {
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
+            } else if approval.is_some_and(|approval| {
+                approval.checks.is_some_and(|approved| approved != checks)
+            }) {
+                findings.push(
+                    "The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.".into(),
+                );
+            } else if approval.is_some_and(|approval| approval.checks.is_none())
+                && !approved_before_checks(statement)
+            {
+                findings.push(
+                    "Plan approval does not record the approved Appendix checks (approved-checks); ask the owner to approve the plan again with a current adlc-next.".into(),
+                );
             } else {
+                checks_not_frozen = approval.is_some_and(|approval| approval.checks.is_none());
                 express_approved = express_signed;
                 if existing
                     && spec
@@ -409,7 +440,7 @@ pub(crate) fn check(
         if approved_config_reason
             && signals.contains(SignalId::BehaviorChange)
             && let Some(work) = &summary
-            && let Some(plan) = preceding_approval_digest(&statements)
+            && let Some(plan) = preceding_approval(&statements)
             && statements
                 .iter()
                 .zip(&report.signatures.commits)
@@ -460,6 +491,7 @@ pub(crate) fn check(
         express_approved,
         config_only_no_test,
         refrozen,
+        checks_not_frozen,
     })
 }
 
@@ -610,7 +642,7 @@ fn matching_subject_with_plan(
     digest: &adlc_evidence::Digest,
     allow_base: bool,
     frozen_ticket: Option<&str>,
-    approved_plan: Option<&str>,
+    approved_plan: Option<adlc_evidence::ApprovalEvidence<'_>>,
 ) -> Result<Option<String>, Error> {
     let base = change.base;
     // Resolve before invoking merge-base so a subject can never become an option.
@@ -690,7 +722,12 @@ fn matching_subject_with_plan(
     Ok(None)
 }
 
-fn config_plan_at(top: &Path, run: &str, commit: &str, digest: &str) -> Result<bool, Error> {
+fn config_plan_at(
+    top: &Path,
+    run: &str,
+    commit: &str,
+    approval: adlc_evidence::ApprovalEvidence<'_>,
+) -> Result<bool, Error> {
     let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/spec.md"))? else {
         return Ok(false);
     };
@@ -709,10 +746,17 @@ fn config_plan_at(top: &Path, run: &str, commit: &str, digest: &str) -> Result<b
     let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, run) else {
         return Ok(false);
     };
-    Ok(adlc_ticket::approval::covered_ticket(&spec, &ticket).hash() == digest)
+    Ok(
+        adlc_ticket::approval::covered_ticket(&spec, &ticket).hash() == approval.plan
+            && approval
+                .checks
+                .is_none_or(|checks| adlc_ticket::approval::checks_hash(&spec) == checks),
+    )
 }
 
-fn preceding_approval_digest(statements: &[Statement]) -> Option<&str> {
+/// The evidence of the last plan approval before the last `base-proof`. An
+/// approval without `approved-checks` counts only when it predates the entry.
+fn preceding_approval(statements: &[Statement]) -> Option<adlc_evidence::ApprovalEvidence<'_>> {
     let proof = statements
         .iter()
         .rposition(|s| s.predicate.step == "base-proof")?;
@@ -722,10 +766,8 @@ fn preceding_approval_digest(statements: &[Statement]) -> Option<&str> {
     if approval.predicate.result != StepResult::Pass {
         return None;
     }
-    let [entry] = approval.predicate.evidence.as_slice() else {
-        return None;
-    };
-    (entry.name == "approved-plan").then_some(entry.digest.as_str())
+    let evidence = adlc_evidence::approval_evidence(&approval.predicate.evidence)?;
+    (evidence.checks.is_some() || approved_before_checks(approval)).then_some(evidence)
 }
 
 #[derive(serde::Deserialize)]
@@ -896,11 +938,14 @@ fn approved_config_at_proof(
         return Ok(false);
     };
     let digest = adlc_ticket::approval::covered_ticket(&spec, &ticket).hash();
-    Ok(approval.predicate.evidence
-        == [adlc_evidence::EvidenceRef {
-            name: "approved-plan".into(),
-            digest,
-        }])
+    let Some(evidence) = adlc_evidence::approval_evidence(&approval.predicate.evidence) else {
+        return Ok(false);
+    };
+    Ok(evidence.plan == digest
+        && match evidence.checks {
+            Some(checks) => adlc_ticket::approval::checks_hash(&spec) == checks,
+            None => approved_before_checks(approval),
+        })
 }
 
 // Evaluate only committed objects, not the pack's base-proof evidence or the

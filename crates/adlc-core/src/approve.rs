@@ -1549,7 +1549,7 @@ pub(crate) fn express_status(repo: &Repo, st: &state::RunState) -> Option<Value>
         let predicate = statement.predicate;
         if predicate.step == "plan-approval"
             && predicate.result == StepResult::Pass
-            && matches!(predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == digest)
+            && adlc_evidence::approval_evidence(&predicate.evidence).is_some_and(|e| e.plan == digest)
         {
             return (actor(&repo.top, &commit).ok()? == "express")
                 .then(|| json!({"by":"express","commit":commit,"digest":digest}));

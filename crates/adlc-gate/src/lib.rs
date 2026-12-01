@@ -115,6 +115,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         refrozen,
+        checks_not_frozen,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -150,6 +151,9 @@ fn verify_scoped(
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
+    }
+    if checks_not_frozen {
+        text.push_str("Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.\n");
     }
     for reason in &refrozen {
         text.push_str(&format!(

@@ -653,6 +653,8 @@ pub fn approval_statement(
     covered: &adlc_ticket::approval::Covered,
 ) -> Result<adlc_evidence::Statement, crate::refusal::Refusal> {
     use adlc_evidence::*;
+    // `build` runs these checks only while they match the approved ones (contract §4).
+    let checks = adlc_ticket::approval::checks_hash(&checked_plan(top, run)?.spec);
     Ok(Statement {
         _type: STATEMENT_TYPE.into(),
         predicate_type: PREDICATE_TYPE.into(),
@@ -672,10 +674,16 @@ pub fn approval_statement(
             },
             reviewers: vec![],
             missing_capabilities: vec![],
-            evidence: vec![EvidenceRef {
-                name: "approved-plan".into(),
-                digest: covered.hash(),
-            }],
+            evidence: vec![
+                EvidenceRef {
+                    name: "approved-plan".into(),
+                    digest: covered.hash(),
+                },
+                EvidenceRef {
+                    name: "approved-checks".into(),
+                    digest: checks,
+                },
+            ],
             tool: Tool {
                 version: crate::version().into(),
                 policy: None,
@@ -758,7 +766,7 @@ pub(crate) fn approval_coverage(
             Some(digest) => digest,
             None => current_digest.insert(covered_plan(top, run)?.hash()),
         };
-        if !matches!(st.predicate.evidence.as_slice(), [e] if e.name == "approved-plan" && e.digest == expected)
+        if adlc_evidence::approval_evidence(&st.predicate.evidence).is_none_or(|e| e.plan != expected)
         {
             coverage = ApprovalCoverage::OtherText;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
