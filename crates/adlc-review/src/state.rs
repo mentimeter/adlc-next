@@ -132,3 +132,18 @@ pub fn save(dir: &Path, state: &State) -> Result<()> {
 pub fn save_kind(dir: &Path, state: &State, kind: crate::step::Kind) -> Result<()> {
     write(dir, &kind.file(".json"), state)
 }
+/// The follow-ups that `review` and then `second-opinion` saved in a run
+/// folder, each with its step id. A missing or unreadable file gives none.
+pub fn follow_ups(dir: &Path) -> Vec<(&'static str, Finding)> {
+    [crate::step::Kind::Review, crate::step::Kind::SecondOpinion]
+        .into_iter()
+        .flat_map(|kind| {
+            std::fs::read(dir.join(kind.file("-follow-ups.json")))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Vec<Finding>>(&bytes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(move |finding| (kind.id(), finding))
+        })
+        .collect()
+}

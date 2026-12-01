@@ -68,6 +68,14 @@ pub struct Reviewer {
     pub confirmed: u32,
     pub dismissed: u32,
     pub needs_person: u32,
+    /// Low findings kept as follow-ups. Omitted when zero, so statements
+    /// written before the field existed keep their exact bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub follow_ups: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

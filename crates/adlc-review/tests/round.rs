@@ -1188,6 +1188,43 @@ fn oversized_packets_fail_every_reviewer_without_a_provider_call() {
 }
 
 #[test]
+fn the_review_statement_counts_follow_ups_per_reviewer() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "changed\n");
+    let low = support::FixedReply(serde_json::json!({"findings":[
+        {"severity":"low","path":"src/a.rs","line":1,"text":"Follow up later"},
+        {"severity":"low","path":"src/a.rs","line":1,"text":"And this too"},
+    ]}));
+    let context = Context {
+        top: &repo.top,
+        run_dir: &repo.dir,
+        run: RUN,
+        base: &repo.base,
+        reviewers: vec!["correctness".into()],
+        may_write: vec!["src/**".into()],
+        frozen: vec![],
+        signals: vec![],
+        config: &ModelsConfig::builtin(),
+        provider: Some(&low),
+    };
+    assert_eq!(step::advance(&context).unwrap(), Action::Pass);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    let counts = terminal
+        .reviewers
+        .iter()
+        .map(|r| (r.id.as_str(), r.confirmed, r.dismissed, r.follow_ups))
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [("correctness", 0, 0, 2)]);
+    let listed = adlc_review::state::follow_ups(&repo.dir);
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .all(|(step, f)| *step == "review" && f.reviewer == "correctness")
+    );
+}
+
+#[test]
 fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");

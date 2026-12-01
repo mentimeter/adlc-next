@@ -16,6 +16,17 @@ mod team_host;
 pub(crate) use team_host::{PlanPull, team_host_error};
 
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+    let mut text = brief(dir, fallback, draft);
+    if let Some(follow_ups) = crate::follow_ups::sentence(
+        dir,
+        " In the description, add a follow-ups section that lists each of these low review findings, which the run did not fix:",
+    ) {
+        text.push_str(&follow_ups);
+    }
+    text
+}
+
+fn brief(dir: &Path, fallback: String, draft: bool) -> String {
     let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.draft) else {
         return if draft {
             fallback.replacen("`gh pr create ", "`gh pr create --draft ", 1)
@@ -1123,5 +1134,20 @@ mod tests {
     #[test]
     fn instruction_asks_before_editing_owner_text_with_a_marker() {
         assert!(step().instruction.contains("If the owner wrote"));
+    }
+
+    #[test]
+    fn instruction_lists_review_follow_ups_for_the_description() {
+        let dir = crate::testutil::temp_dir("pull-request-follow-ups");
+        assert_eq!(instruction(&dir, "Open it.".into(), false), "Open it.");
+        std::fs::write(
+            dir.join("review-follow-ups.json"),
+            json!([{"id":"R1-tests-1","reviewer":"tests","severity":"low","path":"tests/a.rs","line":4,"text":"Name the case."}]).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            instruction(&dir, "Open it.".into(), false),
+            "Open it. In the description, add a follow-ups section that lists each of these low review findings, which the run did not fix: 1. `tests/a.rs:4` (review, tests): Name the case."
+        );
     }
 }
