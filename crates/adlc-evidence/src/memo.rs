@@ -173,7 +173,7 @@ pub(crate) fn key(repo: &Path, args: &[&str], input: &[u8]) -> Option<Key> {
     ))
 }
 
-fn full_oid(oid: &str) -> bool {
+pub(crate) fn full_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64)
         && oid
             .bytes()

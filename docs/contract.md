@@ -6944,6 +6944,21 @@ Limits:
 - A remote with several push URLs gets one push per URL, one after another. A failure at one URL does not undo the
   push to an earlier URL.
 
+#### A stale default branch at `start`
+
+The run base comes from the local ref of origin's default branch, for example `refs/remotes/origin/main`. That ref can
+be behind origin when the clone did not fetch. The run base would then count merged commits as part of the change.
+
+- The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. `start` makes
+  no other network read for this check.
+- When origin's tip differs from the local ref, `HEAD` contains it, and the local ref does not, `start` refuses with
+  `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
+  `start` again.
+- `start` never moves the run base to origin's tip by itself.
+- When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
+  `notice` says that the base may be stale and names `git fetch origin`.
+- When the run base does not come from a ref of origin, `start` does not check it.
+
 #### The run branch
 
 At close, the push also sets `refs/heads/<run branch>` to the certified commit. The exception is when origin's default
