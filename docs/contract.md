@@ -1151,6 +1151,9 @@ The next action after this refusal:
 3. Retry the refused check.
 4. Finish the remaining steps. These include any mid-run `plan-approval` that the signal scheduled.
 
+Before the commit, the guard denies a write that would cause this refusal, with the same message and next action
+(§8, "Existing tests").
+
 Restoring the tests does not drop the signal. At the mid-run approval, the owner can choose Change to revise the spec.
 The ticket and the frozen tests stay locked.
 
@@ -6048,7 +6051,8 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 #### How `tool-before` reads a call
 
 - The core, not the adapter, knows which argument of which tool is a path.
-- The core checks paths, not content. A content match gives false blocks.
+- The core checks paths, not content. A content match gives false blocks. The one exception is a write to an existing
+  test (see "Existing tests", below).
 - The core parses shell commands and patches.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
@@ -6737,6 +6741,25 @@ The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
 `tool-before.write-tool-frozen-folder-denied` in
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
 [`held_frozen.rs`](../crates/adlc-paths/tests/held_frozen.rs).
+
+#### Existing tests
+
+In a step whose `done` checks existing tests (§6, "Changes to existing tests"), the guard denies the same changes
+early. The agent then does not spend a try on a change that `done` refuses.
+
+- The core lists each file of the run's base that a pack's `testFiles` globs match. It leaves out the files that the
+  approved `## Changed tests` names. Those stay writable.
+- `write`, `edit` and `multiedit` may append to a listed file. The rule is the rule of `existing-test-change` (§5):
+  the old lines stay an exact prefix, and the appended lines hold no focus or skip marker.
+- The guard compares with the file in the worktree.
+- Every other write to a listed file is denied. This includes a patch, a shell write, a removal, a move and a write to
+  a folder that holds the file.
+- The denial has the message and next action of the `existing-test-change` refusal at `done`, for that one file.
+  With an appended marker, it also names the marker.
+- When the core cannot read the run, its plan or its approval, it lists no file. `done` still refuses.
+
+The vectors are the `tool-before.existing-test-*` entries in
+[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl).
 
 #### Known runners
 

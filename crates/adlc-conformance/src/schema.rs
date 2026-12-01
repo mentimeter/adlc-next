@@ -1464,6 +1464,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("harness", Ty::NonEmptyStr),
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
+            opt("existingTests", Ty::Obj),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
@@ -1472,6 +1473,28 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
         ],
         "context",
     )?;
+    if let Some(tests) = v["context"].get("existingTests") {
+        check_fields(
+            tests,
+            &[
+                req("files", Ty::List),
+                req("reason", Ty::NonEmptyStr),
+                req("next", Ty::NonEmptyStr),
+            ],
+            "context.existingTests",
+        )?;
+        for file in tests["files"].as_array().into_iter().flatten() {
+            check_fields(
+                file,
+                &[
+                    req("path", Ty::NonEmptyStr),
+                    req("markers", Ty::StrList),
+                    opt("text", Ty::Str),
+                ],
+                "context.existingTests.files[]",
+            )?;
+        }
+    }
     check_request(&v["request"])?;
     check_fields(
         &v["expect"],
