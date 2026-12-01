@@ -3,6 +3,12 @@
   "id": "rust",
   "files": ["**/*.rs"],
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
+  "testModules": {
+    "files": ["**/*.rs"],
+    "item": "mod_item",
+    "attributeItem": "attribute_item",
+    "attribute": "#[cfg(test)]"
+  },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {
     "related": [

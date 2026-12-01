@@ -449,11 +449,34 @@ fn owned_input(
         return Ok(None);
     }
     let bytes = fs::read(safe_file(top, file)?).map_err(|e| error(e.to_string()))?;
+    let lines = without_test_modules(file, &bytes, lines);
     Ok(Some(Input {
         file: file.into(),
         bytes,
         lines,
     }))
+}
+/// Leave out the 1-based lines of inline test modules: they are tests, not code to mutate.
+fn without_test_modules(
+    file: &str,
+    bytes: &[u8],
+    lines: Option<std::collections::BTreeSet<usize>>,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let Some(crate::test_modules::Modules::Parsed { spans, .. }) =
+        crate::test_modules::find(file, bytes)
+    else {
+        return lines;
+    };
+    if spans.is_empty() {
+        return lines;
+    }
+    let line_of = |offset: usize| 1 + bytes[..offset].iter().filter(|b| **b == b'\n').count();
+    let tests: std::collections::BTreeSet<usize> = spans
+        .iter()
+        .flat_map(|span| line_of(span.start)..=line_of(span.end))
+        .collect();
+    let all = lines.unwrap_or_else(|| (1..=line_of(bytes.len())).collect());
+    Some(all.difference(&tests).copied().collect())
 }
 fn reply(input: &Value, work: impl FnOnce() -> Result<Value, PackError>) -> Value {
     match work() {

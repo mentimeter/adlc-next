@@ -1,4 +1,5 @@
-//! Whole-file hashes, kept in the run directory, not the ticket.
+//! Whole-file hashes, kept in the run directory, not the ticket. A file with inline test modules
+//! also keeps the digest of those modules; only they are frozen (see [`crate::test_modules`]).
 use crate::PackError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -8,6 +9,8 @@ use std::path::Path;
 pub struct FrozenFile {
     pub path: String,
     pub sha256: String,
+    /// The digest of the file's inline test modules. When set, only the modules are frozen.
+    pub modules: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frozen {
@@ -47,14 +50,19 @@ pub(crate) fn no_symlink(top: &Path, path: &str) -> Result<(), PackError> {
     }
     Ok(())
 }
+/// Freeze each path. A file that a pack's `testModules` rule covers freezes only its test
+/// modules. When the core cannot parse it, the whole file is frozen.
 pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
     Ok(Frozen {
         files: paths
             .iter()
             .map(|path| {
+                let bytes = read(top, path)?;
                 Ok(FrozenFile {
                     path: path.clone(),
-                    sha256: hash(top, path)?,
+                    sha256: adlc_evidence::lower_hex(&Sha256::digest(&bytes)),
+                    modules: crate::test_modules::find(path, &bytes)
+                        .and_then(|modules| modules.digest(&bytes)),
                 })
             })
             .collect::<Result<_, PackError>>()?,
@@ -71,6 +79,7 @@ pub(crate) fn freeze_with_deletions(top: &Path, paths: &[String]) -> Result<Froz
         files.push(FrozenFile {
             path: path.clone(),
             sha256,
+            modules: None,
         });
     }
     Ok(Frozen { files })
@@ -120,7 +129,13 @@ impl Frozen {
                 }
             }
         }
-        let value = json!({"files":self.files.iter().map(|f| json!({"path":f.path,"sha256":f.sha256})).collect::<Vec<_>>()});
+        let value = json!({"files":self.files.iter().map(|f| {
+            let mut entry = json!({"path":f.path,"sha256":f.sha256});
+            if let Some(modules) = &f.modules {
+                entry["testModules"] = json!(modules);
+            }
+            entry
+        }).collect::<Vec<_>>()});
         let temp = run_dir.join("frozen.json.tmp");
         std::fs::write(&temp, format!("{value}\n"))
             .and_then(|()| std::fs::rename(temp, run_dir.join("frozen.json")))
@@ -161,9 +176,23 @@ impl Frozen {
                     *s == "deleted" || s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
                 })
                 .ok_or_else(|| error("frozen.json has an invalid sha256."))?;
+            let modules = match entry.get("testModules") {
+                None => None,
+                Some(digest) => Some(
+                    digest
+                        .as_str()
+                        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .ok_or_else(|| error("frozen.json has an invalid testModules digest."))?
+                        .to_owned(),
+                ),
+            };
+            if modules.is_some() && sha256 == "deleted" {
+                return Err(error("frozen.json has test modules for a deleted file."));
+            }
             files.push(FrozenFile {
                 path: path.into(),
                 sha256: sha256.into(),
+                modules,
             });
         }
         Ok(Self { files })
@@ -214,12 +243,13 @@ impl Record {
             }
             return Err(PackError::new(
                 format!(
-                    "Frozen test or config {} changed after {step}.",
+                    "Frozen test or config {} changed after {step}.{}",
                     changed
                         .iter()
                         .map(|p| format!("`{p}`"))
                         .collect::<Vec<_>>()
                         .join(", "),
+                    unparsed_note(top, &self.frozen, &changed),
                 ),
                 next,
             )
@@ -300,6 +330,20 @@ impl Record {
                 })
                 .map(|file| file.path.clone())
                 .collect();
+            // A file with frozen test modules counts as a test that test-first changed.
+            paths.extend(
+                diff.files
+                    .iter()
+                    .filter(|file| {
+                        file.status != adlc_signals::Status::Deleted
+                            && self
+                                .frozen
+                                .files
+                                .iter()
+                                .any(|f| f.path == file.path && f.modules.is_some())
+                    })
+                    .map(|file| file.path.clone()),
+            );
             if base_proof {
                 paths.extend(diff.files.iter().filter_map(|file| {
                     if let adlc_signals::Status::Renamed { from } = &file.status
@@ -362,7 +406,7 @@ impl Record {
                     continue;
                 }
                 let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
-                if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != cached.sha256 {
+                if !cached.matches(&bytes) {
                     // Statement blobs use Git's canonical bytes. Keep the same
                     // personal CRLF checkout exception as clean statements.
                     let (_, autocrlf) =
@@ -709,16 +753,59 @@ pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {
                 !std::fs::symlink_metadata(top.join(&f.path))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             } else {
-                !hash(top, &f.path).is_ok_and(|sha| sha == f.sha256)
+                !read(top, &f.path).is_ok_and(|bytes| f.matches(&bytes))
             }
         })
         .map(|f| f.path.clone())
         .collect()
 }
+impl FrozenFile {
+    /// Whether `bytes` keep what this entry froze. With test modules, only the modules count.
+    /// When the core cannot parse the file, it falls back to the whole file.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        if let Some(frozen) = &self.modules
+            && let Some(digest) = crate::test_modules::find(&self.path, bytes)
+                .and_then(|modules| modules.digest(bytes))
+        {
+            return digest == *frozen;
+        }
+        adlc_evidence::lower_hex(&Sha256::digest(bytes)) == self.sha256
+    }
+}
+/// Why a changed file with frozen test modules was checked as a whole file, if it was.
+fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
+    let mut notes = String::new();
+    for file in frozen
+        .files
+        .iter()
+        .filter(|file| file.modules.is_some() && changed.contains(&file.path))
+    {
+        if let Ok(bytes) = read(top, &file.path)
+            && let Some(crate::test_modules::Modules::Unparsed(reason)) =
+                crate::test_modules::find(&file.path, &bytes)
+        {
+            notes.push_str(&format!(
+                " The core cannot parse `{}` ({reason}), so it cannot find the test module and treats the whole file as frozen.",
+                file.path
+            ));
+        }
+    }
+    notes
+}
 pub fn frozen_paths(run_dir: &Path) -> Result<Vec<String>, PackError> {
     Ok(Frozen::load(run_dir)?
         .into_iter()
         .flat_map(|f| f.files)
+        .map(|f| f.path)
+        .collect())
+}
+/// The frozen paths that no edit may touch. A file with frozen test modules is left out: an
+/// edit outside the modules stays allowed, and the core checks the modules at each step.
+pub fn whole_frozen_paths(run_dir: &Path) -> Result<Vec<String>, PackError> {
+    Ok(Frozen::load(run_dir)?
+        .into_iter()
+        .flat_map(|f| f.files)
+        .filter(|f| f.modules.is_none())
         .map(|f| f.path)
         .collect())
 }

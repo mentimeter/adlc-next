@@ -739,7 +739,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     );
     assert_eq!(
         handover["mayWrite"],
-        json!(adlc_packs::steps::may_write_test_first())
+        json!(adlc_packs::steps::may_write_test_first_step())
     );
     assert_eq!(
         run.guard("write", json!({"filePath":CONFIG}))["decision"],

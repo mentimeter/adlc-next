@@ -33,7 +33,15 @@ fn a_rust_only_repository_uses_only_rust_globs_and_its_formatter() {
     let scratch = support::scratch("test-first-rust");
     support::fixture(&scratch.path);
     let globs = steps::may_write_test_first_in_use(&scratch.path);
-    assert_eq!(globs, ["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]);
+    assert_eq!(
+        globs,
+        [
+            "**/*.rs",
+            "**/tests.rs",
+            "**/tests/**/*.rs",
+            "tests/**/*.rs"
+        ]
+    );
     assert!(steps::formatter_in_use(&scratch.path));
 }
 
@@ -42,7 +50,7 @@ fn a_repository_without_pack_files_keeps_every_pack() {
     let scratch = support::scratch("test-first-no-pack");
     std::fs::write(scratch.path.join("README.md"), "Synthetic notes\n").unwrap();
     support::commit(&scratch.path);
-    let all: Vec<String> = steps::may_write_test_first()
+    let all: Vec<String> = steps::may_write_test_first_step()
         .iter()
         .map(|glob| glob.to_string())
         .collect();

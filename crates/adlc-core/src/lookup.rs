@@ -424,9 +424,11 @@ impl StoreLookup<'_> {
         } else {
             config::load_harness_owned(&self.repo.top).unwrap_or_default()
         };
-        let mut frozen =
-            adlc_packs::freeze::frozen_paths(&state::run_dir(&self.repo.common_dir, &run.run))
-                .unwrap_or_else(|_| vec!["**".into()]);
+        let mut frozen = adlc_packs::freeze::whole_frozen_paths(&state::run_dir(
+            &self.repo.common_dir,
+            &run.run,
+        ))
+        .unwrap_or_else(|_| vec!["**".into()]);
         // The owner confirmed a change to these frozen tests at build.
         let unlocked = crate::refreeze::unlocked(run, step.id);
         frozen.retain(|path| !unlocked.contains(path));
@@ -654,7 +656,7 @@ mod tests {
         state.open = 1;
         crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, first_run), &state)
             .unwrap();
-        let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.ts", "content":"x"}}));
         assert_eq!(alone["decision"], "allow", "{alone}");
         crate::state::record_parent(&repo.common_dir, "child", "parent").unwrap();
         crate::git::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
@@ -663,7 +665,7 @@ mod tests {
         assert_eq!(second["ok"], true, "{second}");
         let second_run = second["run"].as_str().unwrap();
         for session in ["parent", "sibling", "child"] {
-            let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("parent"), "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+            let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("parent"), "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.ts", "content":"x"}}));
             assert_eq!(reply["decision"], "deny", "{session}: {reply}");
             assert!(
                 reply["reason"]
@@ -694,7 +696,7 @@ mod tests {
             &lookup,
             "child",
             "write",
-            &json!({"filePath":"src/lib.rs", "content":"x"}),
+            &json!({"filePath":"src/lib.ts", "content":"x"}),
         )
         .to_json();
         assert_eq!(reply["decision"], "deny", "{reply}");
@@ -711,7 +713,7 @@ mod tests {
         let repo = crate::git::discover(&top).unwrap();
         let table = steps::build_steps();
         let lookup = super::StoreLookup::new(&repo, &table, "child", None);
-        let args = json!({"filePath":"src/lib.rs", "content":"x"});
+        let args = json!({"filePath":"src/lib.ts", "content":"x"});
         let expected =
             adlc_paths::decide::decide(&lookup.step_of("child").unwrap(), "write", &args).to_json();
         let reply = engine

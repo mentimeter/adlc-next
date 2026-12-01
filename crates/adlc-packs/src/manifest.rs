@@ -66,11 +66,23 @@ pub(crate) struct Mutation {
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
 }
+/// Items inside implementation files that count as tests (contract 11.1).
+#[derive(Debug, Clone)]
+pub struct TestModules {
+    pub files: Vec<String>,
+    /// The grammar node kind of the item, such as `mod_item`.
+    pub item: String,
+    /// The grammar node kind of one attribute before the item, such as `attribute_item`.
+    pub attribute_item: String,
+    /// The attribute text, without whitespace, that marks the item as a test.
+    pub attribute: String,
+}
 #[derive(Debug, Clone)]
 pub struct Pack {
     pub id: String,
     pub files: Vec<String>,
     pub test_files: Vec<String>,
+    pub test_modules: Option<TestModules>,
     pub test_focus_skip_markers: Vec<String>,
     pub(crate) mutation: Mutation,
     pub test: TestSpec,
@@ -86,6 +98,12 @@ impl Pack {
     }
     pub fn is_test(&self, path: &str) -> bool {
         adlc_paths::glob::any_match(&self.test_files, path)
+    }
+    /// Whether the pack's `testModules` rule covers `path`.
+    pub fn has_test_modules(&self, path: &str) -> bool {
+        self.test_modules
+            .as_ref()
+            .is_some_and(|rule| adlc_paths::glob::any_match(&rule.files, path))
     }
     pub fn has_test_focus_skip_marker(&self, text: &str) -> bool {
         self.find_test_focus_skip_marker(text).is_some()
@@ -373,6 +391,17 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         id: source.into(),
         files: globs("files", &value["files"])?,
         test_files: globs("testFiles", &value["testFiles"])?,
+        test_modules: value
+            .get("testModules")
+            .map(|rule| {
+                Ok::<_, PackError>(TestModules {
+                    files: globs("testModules/files", &rule["files"])?,
+                    item: rule["item"].as_str().unwrap().into(),
+                    attribute_item: rule["attributeItem"].as_str().unwrap().into(),
+                    attribute: rule["attribute"].as_str().unwrap().into(),
+                })
+            })
+            .transpose()?,
         test_focus_skip_markers: value
             .get("testFocusSkipMarkers")
             .map(strings)

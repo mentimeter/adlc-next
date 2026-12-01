@@ -31,3 +31,61 @@ fn frozen_hashes_round_trip_and_detect_edits_deletion_and_config_drift() {
     assert!(Frozen::load(&run_dir).is_err());
     assert!(frozen_paths(&run_dir).is_err());
 }
+
+#[test]
+fn a_file_with_a_test_module_freezes_only_the_module() {
+    let top = support::scratch("freeze-module");
+    std::fs::create_dir_all(top.join("src")).unwrap();
+    let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {}\n}\n";
+    std::fs::write(
+        top.join("src/lib.rs"),
+        format!("pub fn one() {{}}\n{module}"),
+    )
+    .unwrap();
+    let run_dir = top.join(".git/run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let frozen = freeze(&top, &["src/lib.rs".into()]).unwrap();
+    assert!(frozen.files[0].modules.is_some());
+    frozen.save(&top, &run_dir).unwrap();
+    assert_eq!(Frozen::load(&run_dir).unwrap().unwrap(), frozen);
+    assert!(
+        adlc_packs::freeze::whole_frozen_paths(&run_dir)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(frozen_paths(&run_dir).unwrap(), ["src/lib.rs"]);
+
+    std::fs::write(
+        top.join("src/lib.rs"),
+        format!("pub fn one() {{\n    two();\n}}\n{module}"),
+    )
+    .unwrap();
+    assert!(drift(&top, &frozen).is_empty());
+    std::fs::write(top.join("src/lib.rs"), "pub fn one() {}\n").unwrap();
+    assert_eq!(drift(&top, &frozen), ["src/lib.rs"]);
+
+    let text = std::fs::read_to_string(run_dir.join("frozen.json")).unwrap();
+    let bad = text.replace(frozen.files[0].modules.as_deref().unwrap(), "not-hex");
+    std::fs::write(run_dir.join("frozen.json"), bad).unwrap();
+    assert!(Frozen::load(&run_dir).is_err());
+}
+
+#[test]
+fn a_file_with_a_test_module_that_cannot_be_parsed_freezes_whole() {
+    let top = support::scratch("freeze-module-unparsed");
+    std::fs::create_dir_all(top.join("src")).unwrap();
+    std::fs::write(
+        top.join("src/lib.rs"),
+        "pub fn one( {}\n#[cfg(test)]\nmod tests {}\n",
+    )
+    .unwrap();
+    let frozen = freeze(&top, &["src/lib.rs".into()]).unwrap();
+    assert_eq!(frozen.files[0].modules, None);
+    let run_dir = top.join(".git/run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    frozen.save(&top, &run_dir).unwrap();
+    assert_eq!(
+        adlc_packs::freeze::whole_frozen_paths(&run_dir).unwrap(),
+        ["src/lib.rs"]
+    );
+}
