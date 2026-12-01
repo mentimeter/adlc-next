@@ -174,14 +174,10 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             let errors = load(ctx.state_dir, "second-opinion")
                 .ok()
                 .flatten()
-                .map(|s| {
-                    s.results
-                        .into_iter()
-                        .filter_map(|r| r.error)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                })
-                .unwrap_or_default();
+                .map_or_else(
+                    || "The second-opinion state cannot be read to name the reviewer.".into(),
+                    |s| crate::review_step::failed_reviewers(&s.results),
+                );
             not_ready(format!(
                 "Second-opinion failed: {errors} Call done to retry second-opinion."
             ))

@@ -55,7 +55,7 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior"}))
+        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     let changes = repo.top.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&changes).unwrap();
@@ -1533,9 +1533,13 @@ fn continue_with_failing_push_adds_no_try() {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let publication = failing_origin(&repo, &run);
-    let refused = ask(&engine, "done");
-    assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
-    assert_eq!(refused["refusal"]["message"], publication.0, "{refused}");
+    // The push failure must not hide the verifier dispatch.
+    let moved = ask(&engine, "done");
+    assert_eq!(moved["dispatch"]["role"], "verifier", "{moved}");
+    let notice = moved["notice"].as_str().unwrap();
+    assert!(notice.starts_with("Publication failed:"), "{moved}");
+    assert!(notice.contains(&publication.0), "{moved}");
+    assert!(notice.contains(&publication.1), "{moved}");
     let state = adlc_core::state::load(&repo.top.join(".git"), &run).unwrap();
     assert_eq!(state.flail.get("review"), None);
     let review = adlc_review::state::load(&repo.top.join(format!(".git/adlc-next/runs/{run}")))
@@ -1668,10 +1672,12 @@ fn failed_review_publication_counts_tries_and_hands_over() {
     for count in 1..=3 {
         let refused = ask(&engine, "done");
         assert_eq!(refused["refusal"]["code"], "evidence", "{refused}");
-        assert_eq!(
-            refused["refusal"]["message"], publication.message,
-            "{refused}"
-        );
+        // The refusal keeps the review's own message after the push failure.
+        let message = refused["refusal"]["message"].as_str().unwrap();
+        let review = message
+            .strip_prefix(&format!("{} ", publication.message))
+            .unwrap_or_else(|| panic!("{refused}"));
+        assert!(!review.trim().is_empty(), "{refused}");
         assert!(
             refused["refusal"]["next"]
                 .as_str()

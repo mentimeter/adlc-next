@@ -1684,6 +1684,23 @@ After the last round, the run hands over to a person. The person answers `anothe
 Other handovers, such as a dismissed high finding, offer only `stop`. These rules hold for `review` and
 `second-opinion`.
 
+#### Review: verifier verdicts
+
+The verifier writes one verdict for each finding in `review-verdicts.json` (`second-opinion-verdicts.json` for
+`second-opinion`). Each verdict has these fields:
+
+| Field | Value |
+| --- | --- |
+| `id` | The finding's id. |
+| `verdict` | `confirmed` or `dismissed`. |
+| `reason` | What the verifier read and ran, and the result. Not empty. |
+| `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
+| `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
+
+The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The pinning test is
+`verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
+
 #### Review: choosing reviewers
 
 The core chooses rule reviewers once, when review starts. It saves the union of these with the reviewers that a signal
@@ -4182,8 +4199,10 @@ Rules:
 
 - The try counts as it would if publication had succeeded.
 - The refusal keeps the publication failure's code, message and next action.
+- After a review-like `not-ready` result, the refusal message continues with the review's own message.
 - A pass clears its try count only after publication succeeds.
 - A review step that moves on and then fails to publish adds no try. The core keeps its new state.
+- That answer is the step packet with the next dispatch. Its `notice` names the publication failure.
 - The next review result publishes again and counts as above. So a lasting push failure still reaches the owner.
 
 #### Rules for `done`: waiting for the verifier

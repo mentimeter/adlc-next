@@ -117,7 +117,7 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior"}))
+        .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     repo.write(
         &format!(".adlc/changes/{run}/second-opinion-verdicts.json"),
@@ -394,7 +394,10 @@ fn missing_terminal_result_names_second_opinion() {
         reply.contains("Second-opinion has no terminal result"),
         "{reply}"
     );
-    assert!(reply.contains("Finish the second-opinion"), "{reply}");
+    assert!(
+        reply.contains("Call next to see what second-opinion still needs"),
+        "{reply}"
+    );
 }
 
 #[test]

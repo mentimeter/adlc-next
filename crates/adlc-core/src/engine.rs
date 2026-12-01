@@ -2429,11 +2429,23 @@ impl Engine {
                 ))
             }
             Outcome::Continue => {
-                if crate::second_opinion_step::review_like(open.id) {
-                    publish(st)?;
-                }
+                // A failed push must not hide the review's next dispatch. The
+                // core keeps the new state, and the next review result
+                // publishes again.
+                let publication = if crate::second_opinion_step::review_like(open.id) {
+                    publish(st).err()
+                } else {
+                    None
+                };
                 st.flail.remove(open.id);
-                self.packet(st, repo)
+                let mut packet = self.packet(st, repo)?;
+                if let Some(refusal) = publication {
+                    packet["notice"] = json!(format!(
+                        "Publication failed: {} {} The next review result publishes again.",
+                        refusal.message, refusal.next
+                    ));
+                }
+                Ok(packet)
             }
             Outcome::Waiting { message } => {
                 let mut packet = self.packet(st, repo)?;
@@ -2490,20 +2502,26 @@ impl Engine {
                 Err(Refusal::new("not-ready", message, next))
             }
             Outcome::NotReady { message, next } | Outcome::Progressed { message, next } => {
+                // A pending review's notice already says that HEAD moved and
+                // how to restore the reviewed tree. Do not say it twice.
+                let message = match review_notice {
+                    Some(notice) if review_record.review_pending => notice,
+                    Some(notice) => format!("{message} {notice}"),
+                    None => message,
+                };
                 if crate::second_opinion_step::review_like(open.id)
                     && let Err(refusal) = publish(st)
                 {
+                    // Keep the review's message after the push failure.
                     return Err(self.flail(
                         st,
                         repo,
                         open.id,
                         refusal.code,
-                        refusal.message,
+                        format!("{} {message}", refusal.message),
                         refusal.next,
                     ));
                 }
-                let message = review_notice
-                    .map_or_else(|| message.clone(), |notice| format!("{message} {notice}"));
                 if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &next) {
                     return Err(Refusal::new("not-ready", message, next));
                 }
@@ -2538,6 +2556,8 @@ impl Engine {
                 if review_record.review_pending {
                     // A clean but different HEAD cannot use the cached pass.
                     // The notice names how to restore the reviewed snapshot.
+                    // The review check refuses a moved tree before it returns
+                    // Pass, so this guards other checks of a review-like step.
                     if let Err(refusal) = publish(st) {
                         return Err(self.flail(
                             st,

@@ -126,7 +126,7 @@ pub fn confirm(repo: &Repo, verdict: &str) {
         .unwrap()
         .iter()
         .flat_map(|r| r["findings"].as_array().unwrap())
-        .map(|f| json!({"id":f["id"],"verdict":verdict,"reason":"Checked the synthetic behavior."}))
+        .map(|f| json!({"id":f["id"],"verdict":verdict,"reason":"Checked the synthetic behavior.","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     std::fs::write(
         repo.top

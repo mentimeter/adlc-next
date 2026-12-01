@@ -401,7 +401,7 @@ fn scenario_with_usage(
         assert_eq!(reviewed["dispatch"]["role"], "verifier", "{reviewed}");
         let state: Value =
             serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
-        let verdicts: Vec<_> = state["results"].as_array().unwrap().iter().flat_map(|r| r["findings"].as_array().unwrap()).map(|f| json!({"id":f["id"],"verdict":"dismissed","reason":"Checked synthetic boundary with strong tests"})).collect();
+        let verdicts: Vec<_> = state["results"].as_array().unwrap().iter().flat_map(|r| r["findings"].as_array().unwrap()).map(|f| json!({"id":f["id"],"verdict":"dismissed","reason":"Checked synthetic boundary with strong tests","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}})).collect();
         std::fs::write(
             changes.join("review-verdicts.json"),
             json!({"verdicts":verdicts}).to_string(),

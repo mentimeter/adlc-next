@@ -3623,7 +3623,7 @@ fn review_verdict(run: &Run, verdict: &str) {
         .results
         .iter()
         .flat_map(|result| &result.findings)
-        .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change"}))
+        .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}}))
         .collect();
     run.repo.commit(
         &format!(".adlc/changes/{}/review-verdicts.json", run.id),
@@ -3678,7 +3678,7 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
     let finding = &state.results[0].findings[0];
     run.repo.commit(
         &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
-        &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation"}]}).to_string(),
+        &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation","checked":{"paths":[finding.path],"commands":[]}}]}).to_string(),
     );
     let packet = run.call(&["done"]);
     assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
@@ -3836,7 +3836,7 @@ fn second_opinion_fix_breaking_static_check_is_refused() {
         .unwrap();
     run.repo.commit(
         &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
-        &json!({"verdicts":[{"id":state.results[0].findings[0].id,"verdict":"confirmed","reason":"Checked the workflow"}]}).to_string(),
+        &json!({"verdicts":[{"id":state.results[0].findings[0].id,"verdict":"confirmed","reason":"Checked the workflow","checked":{"paths":[state.results[0].findings[0].path],"commands":[]}}]}).to_string(),
     );
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
     run.repo.commit(
