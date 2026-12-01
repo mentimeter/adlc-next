@@ -625,6 +625,8 @@ impl Fixture {
                 append_express(&self.repo.0, ID, st, &Signer::Unsigned)
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+            } else if *step == WAIVER_STEP {
+                append_waiver(&self.repo.0, ID, st, &Signer::Unsigned)
             } else {
                 append(&self.repo.0, ID, st, &Signer::Unsigned)
             }
@@ -3155,4 +3157,258 @@ fn test_after_build_fails_verify_when_build_follows_mutation() {
         "{}",
         report.text
     );
+}
+
+const NOT_RUN_REASON: &str = "Synthetic review provider is missing";
+
+/// The standard steps with `review` not run, then `extra` before the certificate.
+fn not_run_review_steps(extra: &[&'static str]) -> Vec<&'static str> {
+    let mut steps: Vec<_> = STEPS.to_vec();
+    steps.pop();
+    steps.extend_from_slice(extra);
+    steps.push("certificate");
+    steps
+}
+
+/// Marks the review not run and points each waiver at the latest review statement.
+fn not_run_review(f: &Fixture, st: &mut Statement) {
+    if st.predicate.step == "review" {
+        st.predicate.result = StepResult::NotRun {
+            reason: NOT_RUN_REASON.into(),
+        };
+    }
+    if st.predicate.step == WAIVER_STEP {
+        st.predicate.evidence = vec![
+            waiver_target(&f.repo.0, ID, "review")
+                .unwrap()
+                .expect("a not-run review to waive")
+                .evidence,
+        ];
+    }
+}
+
+#[test]
+fn person_waiver_of_a_not_run_step_passes_enforce() {
+    let f = Fixture::standard();
+    f.chain_steps(&not_run_review_steps(&[WAIVER_STEP]), true, |_, st| {
+        not_run_review(&f, st)
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains(&format!(
+            "Step `review` did not run; a person waived it. Reason: `{NOT_RUN_REASON}`"
+        )),
+        "{}",
+        r.text
+    );
+}
+
+#[test]
+fn not_run_step_without_a_waiver_fails_enforce_and_warns() {
+    let f = Fixture::standard();
+    f.chain_steps(&not_run_review_steps(&[]), true, |_, st| {
+        not_run_review(&f, st)
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Step `review` did not run and no person waived it")
+            && r.text.contains("adlc-next approve --waive review"),
+        "{}",
+        r.text
+    );
+    let r = f.report(Mode::Warn);
+    assert_eq!(r.verdict, Verdict::Warn, "{}", r.text);
+    assert!(r.text.contains("no person waived it"), "{}", r.text);
+}
+
+/// Rewrites the actor trailer of the waiver commit and rebuilds the ref above it.
+fn forge_waiver_actor(f: &Fixture, actor: &str) {
+    let entries = read_chain(&f.repo.0, ID).unwrap();
+    let mut parent: Option<String> = None;
+    for (commit, bytes) in entries {
+        let st: Statement = serde_json::from_slice(&bytes).unwrap();
+        let raw =
+            String::from_utf8(git_bytes(&f.repo.0, &["cat-file", "commit", &commit], &[])).unwrap();
+        let mut raw = if st.predicate.step == WAIVER_STEP {
+            raw.replace("Adlc-Actor: person\n", &format!("Adlc-Actor: {actor}\n"))
+                .replace("Adlc-Approval-Source: terminal\n", "")
+        } else {
+            raw
+        };
+        if let Some(parent) = &parent {
+            let old = raw
+                .lines()
+                .find(|line| line.starts_with("parent "))
+                .unwrap()
+                .to_string();
+            raw = raw.replacen(&old, &format!("parent {parent}"), 1);
+        }
+        let rewritten = String::from_utf8(git_bytes(
+            &f.repo.0,
+            &["hash-object", "-t", "commit", "-w", "--stdin"],
+            raw.as_bytes(),
+        ))
+        .unwrap();
+        parent = Some(rewritten.trim().to_string());
+    }
+    git(
+        &f.repo.0,
+        &[
+            "update-ref",
+            &format!("refs/adlc/cert/{ID}"),
+            parent.as_deref().unwrap(),
+        ],
+    );
+}
+
+#[test]
+fn a_waiver_not_written_by_a_person_waives_nothing() {
+    for actor in ["run", "express"] {
+        let f = Fixture::standard();
+        f.chain_steps(&not_run_review_steps(&[WAIVER_STEP]), true, |_, st| {
+            not_run_review(&f, st)
+        });
+        forge_waiver_actor(&f, actor);
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{actor}: {}", r.text);
+        assert!(
+            r.text.contains("no person waived it") && r.text.contains("evidence-only"),
+            "{actor}: {}",
+            r.text
+        );
+        assert!(!r.text.contains("a person waived it"), "{}", r.text);
+    }
+}
+
+#[test]
+fn an_unsigned_waiver_waives_nothing() {
+    let f = Fixture::standard();
+    // Sign every statement except the waiver.
+    let steps = not_run_review_steps(&[WAIVER_STEP]);
+    let waiver_at = steps.iter().position(|s| *s == WAIVER_STEP).unwrap();
+    f.chain_steps(&steps[..waiver_at], true, |_, st| not_run_review(&f, st));
+    f.chain_steps(&steps[waiver_at..=waiver_at], false, |_, st| {
+        not_run_review(&f, st)
+    });
+    f.chain_steps(&steps[waiver_at + 1..], true, |_, st| {
+        not_run_review(&f, st)
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains("no person waived it"), "{}", r.text);
+}
+
+#[test]
+fn a_waiver_of_an_earlier_not_run_statement_does_not_waive_a_later_one() {
+    let f = Fixture::standard();
+    let steps = not_run_review_steps(&[WAIVER_STEP, "review"]);
+    f.chain_steps(&steps, true, |index, st| {
+        not_run_review(&f, st);
+        if st.predicate.step == "review" && index > steps.len() / 2 {
+            st.predicate.result = StepResult::NotRun {
+                reason: "Synthetic second skip".into(),
+            };
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains("no person waived it"), "{}", r.text);
+}
+
+#[test]
+fn a_waiver_does_not_hide_a_later_failure() {
+    let f = Fixture::standard();
+    let steps = not_run_review_steps(&[WAIVER_STEP, "review"]);
+    f.chain_steps(&steps, true, |index, st| {
+        not_run_review(&f, st);
+        if st.predicate.step == "review" && index > steps.len() / 2 {
+            st.predicate.result = StepResult::Fail;
+        }
+    });
+    let r = f.report(Mode::Enforce);
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
+}
+
+#[test]
+fn an_eval_waiver_passes_only_an_eval_gate() {
+    let mut f = Fixture::new(
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
+    );
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let mut steps = vec!["plan-approval"];
+    steps.extend(not_run_review_steps(&[WAIVER_STEP]));
+    let eval = Signer::Eval { key: None };
+    for step in steps {
+        let head = if step == "test-first" {
+            &f.first
+        } else {
+            &f.head
+        };
+        let mut st = Statement {
+            _type: STATEMENT_TYPE.into(),
+            subject: vec![Subject {
+                name: "change".into(),
+                digest: subject(&f.repo.0, head, Some(&f.base)).unwrap(),
+            }],
+            predicate_type: PREDICATE_TYPE.into(),
+            predicate: Predicate {
+                eval: false,
+                ticket: ID.into(),
+                step: step.into(),
+                result: StepResult::Pass,
+                signals: vec!["behavior-change".into()],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: Tool {
+                    version: "0.0.0".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: "2026-11-12T00:00:00Z".into(),
+            },
+        };
+        if step == "plan-approval" {
+            st.predicate.evidence = vec![EvidenceRef {
+                name: "approved-plan".into(),
+                digest: covered.hash(),
+            }];
+        }
+        not_run_review(&f, &mut st);
+        append_local(&f.repo.0, ID, st, &eval).unwrap();
+    }
+    let verify_eval = |allow_eval| {
+        verify_with_eval(
+            Input {
+                base: &f.base,
+                head: &f.head,
+                pr: 7,
+                mode: Some(Mode::Enforce),
+                secret: &Secret::new(String::new()),
+            },
+            &SafeGit(f.repo.0.clone()),
+            &Host("author@example.org"),
+            &f.comments,
+            allow_eval,
+        )
+    };
+    let report = verify_eval(true);
+    assert_eq!(report.verdict, Verdict::Eval, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Step `review` did not run; the eval policy waived it."),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("a person waived"), "{}", report.text);
+    // The real gate never accepts an eval waiver.
+    let report = verify_eval(false);
+    assert_eq!(report.verdict, Verdict::Refused, "{}", report.text);
 }

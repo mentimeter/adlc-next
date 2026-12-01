@@ -19,7 +19,15 @@ const CHECKED_STEPS: &[&str] = &[
     "second-opinion",
 ];
 fn statement_kind(step: &str) -> bool {
-    CHECKED_STEPS.contains(&step) || matches!(step, "minimal" | "certificate")
+    CHECKED_STEPS.contains(&step)
+        || matches!(step, "minimal" | "certificate" | adlc_evidence::WAIVER_STEP)
+}
+
+/// A required step that did not run and that a person waived.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waived {
+    pub step: String,
+    pub reason: String,
 }
 
 #[derive(Default)]
@@ -33,6 +41,8 @@ pub(crate) struct Checked {
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
+    /// Required steps that did not run, each with a valid person waiver.
+    pub waived: Vec<Waived>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -227,6 +237,17 @@ pub(crate) fn check(
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
+    let change_context = adlc_evidence::Change { base, run: id };
+    let waived = waivers(
+        top,
+        change_context,
+        head,
+        &entries,
+        &statements,
+        &report,
+        eval,
+        &mut findings,
+    )?;
     if existing && let Some(work) = ticket.get("existingWork") {
         let expected = adlc_evidence::existing_work_digest(work)
             .map_err(|_| error("Cannot encode existingWork; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
@@ -258,24 +279,37 @@ pub(crate) fn check(
                 .into(),
         );
     }
-    for step in required {
-        if !latest
-            .get(step.as_str())
-            .is_some_and(|s| s.predicate.result == StepResult::Pass)
-        {
-            findings.push(format!(
+    for step in &required {
+        match latest.get(step.as_str()).map(|s| &s.predicate.result) {
+            Some(StepResult::Pass) => {}
+            Some(StepResult::NotRun { .. }) if waived.iter().any(|w| w.step == *step) => {}
+            Some(StepResult::NotRun { .. }) => findings.push(format!(
+                "Step {} did not run and no person waived it; run this step, or ask the owner to run adlc-next approve --waive {} before the run closes.",
+                report_name(step),
+                step,
+            )),
+            _ => findings.push(format!(
                 "Missing passing {} statement; run this step and publish its certificate.",
-                report_name(&step)
-            ));
+                report_name(step)
+            )),
         }
     }
-    let change_context = adlc_evidence::Change { base, run: id };
+    let waived: Vec<_> = waived
+        .into_iter()
+        .filter(|w| required.contains(&w.step))
+        .collect();
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
     let mut approved_config_reason = false;
     let mut proof_subject = None;
     let mut checks_not_frozen = false;
     for statement in latest.values() {
+        // Waivers and the statements they waive were checked with their waiver.
+        if statement.predicate.step == adlc_evidence::WAIVER_STEP
+            || waived.iter().any(|w| w.step == statement.predicate.step)
+        {
+            continue;
+        }
         let changes: Vec<_> = statement
             .subject
             .iter()
@@ -492,7 +526,85 @@ pub(crate) fn check(
         config_only_no_test,
         refrozen,
         checks_not_frozen,
+        waived,
     })
+}
+
+/// The steps whose latest statement is `not-run` and that a valid waiver binds.
+///
+/// A waiver counts only when all of these hold. Any doubt leaves the step
+/// unwaived, so the gate reports it as not run.
+/// - Its signature outcome is `certified`, or `eval` in an eval chain.
+/// - A real waiver carries `Adlc-Actor: person`.
+/// - It binds the stored bytes of the step's latest statement, which is `not-run`.
+/// - The waiver and the waived statement name a commit in this pull request's
+///   history. The base counts, as for plan approval.
+#[allow(clippy::too_many_arguments)]
+fn waivers(
+    top: &Path,
+    change: adlc_evidence::Change<'_>,
+    head: &str,
+    entries: &[(String, Vec<u8>)],
+    statements: &[Statement],
+    report: &adlc_evidence::ChainReport,
+    eval: bool,
+    findings: &mut Vec<String>,
+) -> Result<Vec<Waived>, Error> {
+    let mut latest: BTreeMap<&str, (&Statement, &[u8])> = BTreeMap::new();
+    for (statement, (_, bytes)) in statements.iter().zip(entries) {
+        latest.insert(&statement.predicate.step, (statement, bytes));
+    }
+    let in_history = |statement: &Statement| -> Result<bool, Error> {
+        let [change_subject] = statement.subject.as_slice() else {
+            return Ok(false);
+        };
+        Ok(change_subject.name == "change"
+            && matching_subject(top, change, head, &change_subject.digest, true, None)?.is_some())
+    };
+    let mut waived = Vec::new();
+    for ((statement, entry), signature) in statements
+        .iter()
+        .zip(entries)
+        .zip(&report.signatures.commits)
+    {
+        if statement.predicate.step != adlc_evidence::WAIVER_STEP {
+            continue;
+        }
+        let Some((step, digest)) = adlc_evidence::waived(&statement.predicate.evidence) else {
+            continue;
+        };
+        let Some((target, bytes)) = latest.get(step) else {
+            continue;
+        };
+        let StepResult::NotRun { reason } = &target.predicate.result else {
+            continue;
+        };
+        if adlc_evidence::sha256(bytes) != digest || waived.iter().any(|w: &Waived| w.step == step)
+        {
+            continue;
+        }
+        let signed = if eval {
+            signature.outcome == adlc_evidence::Outcome::Eval
+        } else {
+            signature.outcome == adlc_evidence::Outcome::Certified
+                && adlc_evidence::actor(top, &entry.0)? == "person"
+        };
+        if !signed {
+            continue;
+        }
+        if !in_history(statement)? || !in_history(target)? {
+            findings.push(format!(
+                "Wrong subject for the waiver of {}; waive the step again in a run on this pull request's history.",
+                crate::report::name(step)
+            ));
+            continue;
+        }
+        waived.push(Waived {
+            step: step.into(),
+            reason: reason.clone(),
+        });
+    }
+    Ok(waived)
 }
 
 /// Whether mutation already checked the final change that a stale `build` or

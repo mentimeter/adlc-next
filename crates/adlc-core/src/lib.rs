@@ -50,6 +50,7 @@ mod team_review;
 mod timing;
 mod uninstall_binary;
 pub mod update;
+pub mod waive;
 
 mod statements;
 

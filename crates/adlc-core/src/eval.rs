@@ -911,6 +911,12 @@ impl crate::engine::Engine {
                         st.count_intervention(moment(&q), policy);
                     }
                     recorded?;
+                    // A `continue` past a not-run step is an eval waiver, never a person's.
+                    let waiver = if moment(&q) == "not-run" && answer == "continue" {
+                        crate::waive::waive_eval(repo, st, mode, &q.id)?
+                    } else {
+                        None
+                    };
                     if st.status == RunStatus::Stopped {
                         stop(
                             repo,
@@ -921,9 +927,13 @@ impl crate::engine::Engine {
                         );
                     }
                     let at = st.answers.last().expect("recorded eval answer").at;
-                    state::append_log(&state::run_dir(&repo.common_dir, &st.run),
-                        &serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(&q),"policy":policy,"question":q.id,"answer":answer,"cause":cause,"interventions":st.interventions}))
-                        .map_err(|_| invalid("Cannot write eval-answer; make the run log writable."))?;
+                    let mut event = serde_json::json!({"ts":at,"event":"eval-answer","moment":moment(&q),"policy":policy,"question":q.id,"answer":answer,"cause":cause,"interventions":st.interventions});
+                    if let Some(commit) = waiver {
+                        event["waiver"] = serde_json::json!(commit);
+                    }
+                    state::append_log(&state::run_dir(&repo.common_dir, &st.run), &event).map_err(
+                        |_| invalid("Cannot write eval-answer; make the run log writable."),
+                    )?;
                 } else {
                     let reason = if let Some(cause) = cause {
                         cause

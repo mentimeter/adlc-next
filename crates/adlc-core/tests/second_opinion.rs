@@ -376,12 +376,35 @@ fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
     let chain =
         adlc_evidence::check_chain(&repo.top, &run, &adlc_evidence::Verify::Unsigned).unwrap();
     assert!(chain.eval);
-    assert_eq!(chain.commits.len(), 1);
+    // The eval policy's `continue` adds one eval-marked waiver of that statement.
+    assert_eq!(chain.commits.len(), 2);
+    assert_eq!(chain.signatures.summary, "eval");
+    let entries = adlc_evidence::read_chain(&repo.top, &run).unwrap();
+    let waiver: adlc_evidence::Statement = serde_json::from_slice(&entries[1].1).unwrap();
+    assert_eq!(waiver.predicate.step, adlc_evidence::WAIVER_STEP);
+    assert!(waiver.predicate.eval);
+    assert_eq!(
+        adlc_evidence::waived(&waiver.predicate.evidence),
+        Some((
+            "second-opinion",
+            adlc_evidence::sha256(&entries[0].1).as_str()
+        ))
+    );
+    assert_eq!(
+        adlc_evidence::actor(&repo.top, &entries[1].0).unwrap(),
+        "eval"
+    );
     let log = std::fs::read_to_string(
         repo.top
             .join(format!(".git/adlc-next/runs/{run}/log.jsonl")),
     )
     .unwrap();
+    let answered = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|event| event["event"] == "eval-answer")
+        .unwrap();
+    assert_eq!(answered["waiver"], json!(entries[1].0), "{answered}");
     let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(last["reply"], reply);
 }

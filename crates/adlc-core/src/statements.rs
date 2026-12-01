@@ -1126,34 +1126,42 @@ pub(crate) fn record(
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
-    if let Some((_, bytes)) = entries.last() {
-        let last: Statement = serde_json::from_slice(bytes).map_err(|error| {
+    // A person's waiver can follow the statement it waives. Look past it, so a
+    // retry does not record the waived statement again and void the waiver.
+    let mut last = None;
+    for (_, bytes) in entries.iter().rev() {
+        let statement: Statement = serde_json::from_slice(bytes).map_err(|error| {
             Refusal::new(
                 "evidence",
                 format!("Cannot read the last statement: {error}."),
                 "Restore the certificate ref, then retry done.",
             )
         })?;
-        if last.predicate.step == step
-            && last.predicate.result == result
-            && last.predicate.reviewers == reviewers
-            && (last.predicate.evidence == evidence
+        if statement.predicate.step != adlc_evidence::WAIVER_STEP {
+            last = Some(statement);
+            break;
+        }
+    }
+    if let Some(last) = last
+        && last.predicate.step == step
+        && last.predicate.result == result
+        && last.predicate.reviewers == reviewers
+        && (last.predicate.evidence == evidence
                 // A retry after writing this statement can reuse the mutation
                 // result. Keep the totals for the call that wrote the pass.
                 || (mutation.is_some()
                     && matches!(last.predicate.evidence.as_slice(), [entry] if entry.name == "mutation")))
-            && last.predicate.missing_capabilities == missing_capabilities
-            && last
-                .subject
-                .iter()
-                .any(|s| s.name == "change" && s.digest == digest)
-        {
-            crate::signing::chain_report(repo, &st.run, &adlc_evidence::Verify::Unsigned)?;
-            return Ok(Recorded {
-                notice,
-                review_pending,
-            });
-        }
+        && last.predicate.missing_capabilities == missing_capabilities
+        && last
+            .subject
+            .iter()
+            .any(|s| s.name == "change" && s.digest == digest)
+    {
+        crate::signing::chain_report(repo, &st.run, &adlc_evidence::Verify::Unsigned)?;
+        return Ok(Recorded {
+            notice,
+            review_pending,
+        });
     }
     if let Some(mutation) = mutation {
         evidence.push(structured_evidence(

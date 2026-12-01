@@ -65,6 +65,8 @@ pub(crate) fn approval_refusal(step: &str, actor: &str, allow_express: bool) -> 
         ("plan-approval", "express") if !allow_express => "approval-by-express",
         ("plan-approval", "person" | "express") => return None,
         ("plan-approval", _) => "approval-by-run",
+        (crate::WAIVER_STEP, "person") => return None,
+        (crate::WAIVER_STEP, _) => "waiver-not-by-person",
         _ => return None,
     };
     Some(Outcome::EvidenceOnly {
