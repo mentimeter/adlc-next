@@ -1,6 +1,6 @@
 //! The `humanGates` section of `.adlc/config.json` and of the organisation policy
-//! (contract §12, "Repository humanGates"). This version reads and shows the policy.
-//! A person still settles every gate.
+//! (contract §12, "Repository humanGates"). The rules settle a gate whose value is
+//! `policy`. A `grant` gate behaves as `person` until runs hold grants.
 use adlc_paths::config::{ConfigError, relative_pattern};
 use serde::Serialize;
 use serde_json::Value;
@@ -326,6 +326,25 @@ impl HumanGates {
     }
 }
 
+/// Who settles a gate of this value in this version. Grants do not exist yet, so a
+/// `grant` gate needs a person.
+pub fn decider(value: GateValue) -> &'static str {
+    match value {
+        GateValue::Policy => "rules",
+        GateValue::Person | GateValue::Grant => "person",
+    }
+}
+
+/// The plan-approval gate of a signal that adds `plan-approval`. `gate-policy-change`
+/// maps to the fixed gate `policyChange`.
+pub fn approval_gate(signal: &str) -> String {
+    if signal == "gate-policy-change" {
+        POLICY_CHANGE.into()
+    } else {
+        format!("planApproval.{signal}")
+    }
+}
+
 /// Where a value in the effective table comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -341,7 +360,7 @@ pub enum Origin {
 pub struct Row {
     pub gate: String,
     pub value: GateValue,
-    /// Who settles the gate in this version. A person settles every gate.
+    /// Who settles the gate in this version: `rules` for `policy`, else `person`.
     pub decider: &'static str,
     pub source: Origin,
 }
@@ -415,7 +434,7 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             Row {
                 gate,
                 value,
-                decider: "person",
+                decider: decider(value),
                 source,
             }
         })
@@ -438,10 +457,35 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
 }
 
 impl Effective {
+    /// The value of `gate` for a change to `changed`: the table value, capped by the
+    /// gate of every `paths` entry that a changed path matches. An unknown gate is `person`.
+    pub fn value(&self, gate: &str, changed: &[String]) -> GateValue {
+        let mut value = self
+            .gates
+            .iter()
+            .find(|row| row.gate == gate)
+            .map_or(GateValue::Person, |row| row.value);
+        for rule in &self.paths {
+            if changed.iter().any(|path| {
+                rule.paths
+                    .iter()
+                    .any(|pattern| adlc_paths::glob::matches(pattern, path))
+            }) {
+                value = value.min(rule.gate);
+            }
+        }
+        value
+    }
+
+    /// Whether the rules settle `gate` for a change to `changed` in this version.
+    pub fn by_policy(&self, gate: &str, changed: &[String]) -> bool {
+        gate != POLICY_CHANGE && self.value(gate, changed) == GateValue::Policy
+    }
+
     /// The lines that `doctor` prints for the table.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![format!(
-            "human-gates: level {} ({}), max {} ({}); a person settles every human gate in this version",
+            "human-gates: level {} ({}), max {} ({}); the rules settle policy gates and a person settles the others",
             self.level.as_str(),
             origin(self.level_source),
             self.max.as_str(),
@@ -614,6 +658,62 @@ mod tests {
             row("planApproval.trust-root-change").value,
             GateValue::Person
         );
+    }
+
+    #[test]
+    fn standard_lets_the_rules_settle_the_low_risk_gates() {
+        let repository = parse(json!({"level": "standard"})).unwrap().unwrap();
+        let table = effective(Some(&repository), None);
+        let deciders: Vec<_> = table
+            .gates
+            .iter()
+            .filter(|row| row.decider == "rules")
+            .map(|row| row.gate.as_str())
+            .collect();
+        assert_eq!(deciders, LOW_RISK);
+        assert!(table.by_policy("planApproval.unclear-request", &[]));
+        assert!(!table.by_policy("planApproval.sensitive-code", &[]));
+        assert!(!table.by_policy(POLICY_CHANGE, &[]));
+        assert!(!table.by_policy("unknown", &[]));
+    }
+
+    #[test]
+    fn grant_gates_need_a_person_in_this_version() {
+        let repository = parse(json!({"level": "autonomous"})).unwrap().unwrap();
+        let table = effective(Some(&repository), None);
+        let row = |name: &str| table.gates.iter().find(|row| row.gate == name).unwrap();
+        assert_eq!(row("waiverNotBuilt").value, GateValue::Grant);
+        assert_eq!(row("waiverNotBuilt").decider, "person");
+        assert!(!table.by_policy("waiverNotBuilt", &[]));
+    }
+
+    #[test]
+    fn a_paths_entry_caps_a_change_under_it() {
+        let repository = parse(json!({
+            "level": "standard",
+            "paths": [{"paths": ["payments/**"], "gate": "person"}]
+        }))
+        .unwrap()
+        .unwrap();
+        let table = effective(Some(&repository), None);
+        assert!(table.by_policy("questions", &["src/lib.rs".into()]));
+        assert!(!table.by_policy(
+            "questions",
+            &["src/lib.rs".into(), "payments/card.rs".into()]
+        ));
+        assert_eq!(
+            table.value("questions", &["payments/card.rs".into()]),
+            GateValue::Person
+        );
+    }
+
+    #[test]
+    fn approval_gates_name_the_signal() {
+        assert_eq!(
+            approval_gate("unclear-request"),
+            "planApproval.unclear-request"
+        );
+        assert_eq!(approval_gate("gate-policy-change"), POLICY_CHANGE);
     }
 
     #[test]

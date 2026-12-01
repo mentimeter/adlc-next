@@ -63,6 +63,8 @@ pub fn judge(v: &HostVerification, domain: &Domain, step: &str, actor: &str) -> 
 pub(crate) fn approval_refusal(step: &str, actor: &str, allow_express: bool) -> Option<Outcome> {
     let reason = match (step, actor) {
         ("plan-approval", "express") if !allow_express => "approval-by-express",
+        // The gate judges a policy approval against the base policy (contract §10).
+        ("plan-approval", "policy") => "approval-by-policy",
         ("plan-approval", "person" | "express") => return None,
         ("plan-approval", _) => "approval-by-run",
         (crate::WAIVER_STEP, "person") => return None,
