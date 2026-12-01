@@ -26,7 +26,31 @@
             "properties": {
               "endsWith": { "$ref": "#/$defs/words" },
               "args": { "$ref": "#/$defs/words" },
-              "requireTest": { "type": "boolean" }
+              "requireTest": { "type": "boolean" },
+              "package": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["manifest", "table", "key"],
+                "properties": {
+                  "manifest": { "type": "string", "minLength": 1 },
+                  "table": { "type": "string", "minLength": 1 },
+                  "key": { "type": "string", "minLength": 1 }
+                }
+              },
+              "sameBuild": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["selected", "related"],
+                  "properties": {
+                    "selected": { "$ref": "#/$defs/words" },
+                    "related": { "$ref": "#/$defs/words" },
+                    "ignoreLinesEndingWith": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
             }
           }
         }

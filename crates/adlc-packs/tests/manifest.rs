@@ -291,6 +291,78 @@ fn mutation_related_prefix_dir_placeholder_is_one_noninitial_word() {
 }
 
 #[test]
+fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["mutation"] = json!({"related":[{
+        "endsWith":["runner","check"],
+        "args":["check","--unit","{package}"],
+        "requireTest":false,
+        "package":{"manifest":"unit.conf","table":"unit","key":"name"},
+        "sameBuild":[
+            {"selected":["graph"],"related":["graph","--unit","{package}"],"ignoreLinesEndingWith":" (seen)"},
+            {"selected":["roots"],"related":["roots"]}
+        ]
+    }]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for (pointer, invalid) in [
+        ("/mutation/related/0/package/unknown", json!(true)),
+        ("/mutation/related/0/package/manifest", json!("a/unit.conf")),
+        ("/mutation/related/0/package/manifest", json!("..")),
+        ("/mutation/related/0/package/table", json!("unit]")),
+        ("/mutation/related/0/package/key", json!("")),
+        ("/mutation/related/0/args", json!(["check", "{file}"])),
+        (
+            "/mutation/related/0/args",
+            json!(["check", "{package}", "{package}"]),
+        ),
+        (
+            "/mutation/related/0/args",
+            json!(["check", "--unit={package}"]),
+        ),
+        ("/mutation/related/0/sameBuild", json!([])),
+        ("/mutation/related/0/sameBuild/0/unknown", json!(true)),
+        (
+            "/mutation/related/0/sameBuild/0/selected",
+            json!(["graph", "{package}"]),
+        ),
+        (
+            "/mutation/related/0/sameBuild/0/related",
+            json!(["graph", "{package}", "{package}"]),
+        ),
+        (
+            "/mutation/related/0/sameBuild/0/related",
+            json!(["graph", "{file}"]),
+        ),
+        (
+            "/mutation/related/0/sameBuild/0/ignoreLinesEndingWith",
+            json!(""),
+        ),
+    ] {
+        let mut changed = value.clone();
+        if pointer.ends_with("/unknown") {
+            let (parent, _) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()["unknown"] = invalid;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = invalid;
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/mutation/related/0"),
+            "{pointer}: {error}"
+        );
+    }
+    // A form without a package keeps {file}, and cannot name {package}.
+    value["mutation"] = json!({"related":[{
+        "endsWith":["suite"],"args":["--include","{file}","{package}"],"requireTest":false
+    }]});
+    let error = parse("rust", &value.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("/mutation/related/0/args"),
+        "{error}"
+    );
+}
+
+#[test]
 fn focus_and_skip_markers_match_at_identifier_boundaries() {
     let packs = builtin().unwrap();
     let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();

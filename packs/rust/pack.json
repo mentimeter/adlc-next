@@ -4,6 +4,27 @@
   "files": ["**/*.rs"],
   "testFiles": ["tests/**/*.rs", "**/tests/**/*.rs", "**/tests.rs"],
   "testFocusSkipMarkers": ["#[ignore"],
+  "mutation": {
+    "related": [
+      {
+        "endsWith": ["cargo", "test"],
+        "args": ["test", "-p", "{package}"],
+        "requireTest": false,
+        "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },
+        "sameBuild": [
+          {
+            "selected": ["tree", "-q", "--prefix", "none", "-f", "{p} {f}"],
+            "related": ["tree", "-q", "--prefix", "none", "-f", "{p} {f}", "-p", "{package}"],
+            "ignoreLinesEndingWith": " (*)"
+          },
+          {
+            "selected": ["tree", "-q", "--depth", "0", "--prefix", "none", "-f", "{p} {f}"],
+            "related": ["tree", "-q", "--depth", "0", "--prefix", "none", "-f", "{p} {f}", "-p", "{package}"]
+          }
+        ]
+      }
+    ]
+  },
   "test": { "command": null, "results": null },
   "staticChecks": [
     { "id": "format", "command": "cargo fmt --check", "kind": "format" },
