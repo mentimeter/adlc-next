@@ -387,7 +387,7 @@ mod unix {
                             Some(infos) => known.extend(infos),
                             None => known.clear(),
                         }
-                        opencode::apply(&mut view.dashboard.runs, &opencode::costs(&known));
+                        opencode::apply(&mut view.dashboard.runs, &known);
                         view.set_titles(opencode::titles(&known));
                         loading = None;
                         redraw = true;
@@ -433,7 +433,7 @@ mod unix {
             if old_all != view.all || last_refresh.elapsed() >= Duration::from_secs(2) {
                 match super::super::collect(cwd, list, view.all, now()) {
                     Ok(mut snapshot) => {
-                        opencode::apply(&mut snapshot.runs, &opencode::costs(&known));
+                        opencode::apply(&mut snapshot.runs, &known);
                         view.refresh(snapshot);
                         loading = loading.or_else(|| start_loading(&view.dashboard.runs));
                     }

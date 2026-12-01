@@ -1308,7 +1308,8 @@ mod opencode_data {
         let costs = opencode::load_at(&file, &ids).unwrap();
         assert_eq!(costs, [("s1".to_owned(), 1200.43)].into());
         let heads = heads.lock().unwrap();
-        assert_eq!(heads.len(), 3);
+        // The info request, one request per session and one status request.
+        assert_eq!(heads.len(), 4);
         assert!(
             heads
                 .iter()
@@ -1446,7 +1447,9 @@ mod opencode_data {
             infos["s1"],
             opencode::Info {
                 cost: Some(1.5),
-                title: Some("Fix [2J the rows".into())
+                title: Some("Fix [2J the rows".into()),
+                gone: Some(false),
+                busy: None,
             }
         );
         assert_eq!(infos["s2"].title.as_deref(), Some("Only a name"));
@@ -1454,8 +1457,16 @@ mod opencode_data {
         // An empty or non-text title leaves the name unknown.
         assert_eq!(infos["s3"].title, None);
         assert_eq!(infos["s4"].title, None);
-        // A reply without cost or title, or a failed reply, gives nothing.
-        assert!(!infos.contains_key("s5") && !infos.contains_key("s6"));
+        // A reply without cost or title gives only that the session exists.
+        assert_eq!(
+            infos["s5"],
+            opencode::Info {
+                gone: Some(false),
+                ..Default::default()
+            }
+        );
+        // A failed reply gives nothing.
+        assert!(!infos.contains_key("s6"));
         assert_eq!(
             opencode::titles(&infos).keys().collect::<Vec<_>>(),
             ["s1", "s2"]
@@ -1464,8 +1475,196 @@ mod opencode_data {
             opencode::costs(&infos).keys().collect::<Vec<_>>(),
             ["s1", "s3", "s4"]
         );
-        // One info request, then one request per session.
-        assert_eq!(heads.lock().unwrap().len(), 1 + ids.len());
+        // One info request, one request per session, then one status request.
+        assert_eq!(heads.lock().unwrap().len(), 2 + ids.len());
+    }
+
+    #[test]
+    fn activity_comes_from_the_session_reply_and_the_status_list() {
+        let (port, heads) = fake(|path| {
+            Some(match path {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                "/api/session/busy" | "/api/session/retry" | "/api/session/idle"
+                | "/api/session/unlisted" | "/api/session/odd" => {
+                    reply("200 OK", &json!({"data":{"cost":1.0}}))
+                }
+                "/api/session/gone" => {
+                    reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"}))
+                }
+                "/api/session/gone-classic" => reply(
+                    "404 Not Found",
+                    &json!({"name":"NotFoundError","data":{"message":"not found"}}),
+                ),
+                // A 404 that does not name a missing session says nothing.
+                "/api/session/route" => reply("404 Not Found", &json!({"error":"no route"})),
+                "/api/session/plain" => {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found"
+                        .to_owned()
+                }
+                "/api/session/broken" => reply("500 Internal Server Error", &json!({})),
+                "/session/status" => reply(
+                    "200 OK",
+                    &json!({
+                        "busy":{"type":"busy"},
+                        "retry":{"type":"retry","attempt":2,"message":"rate limit","next":1},
+                        "idle":{"type":"idle"},
+                        "odd":{"type":"sleeping"},
+                        "broken":{"type":"busy"},
+                        "other":{"type":"busy"}
+                    }),
+                ),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let dir = support::scratch_repo("dashboard-opencode-activity");
+        let file = register(&dir, port, pid(), None);
+        let ids: Vec<String> = [
+            "busy",
+            "retry",
+            "idle",
+            "unlisted",
+            "odd",
+            "gone",
+            "gone-classic",
+            "route",
+            "plain",
+            "broken",
+        ]
+        .map(String::from)
+        .into();
+        let infos = opencode::load_info_at(&file, &ids).unwrap();
+        let activity = |id: &str| infos.get(id).map(|info| (info.gone, info.busy));
+        assert_eq!(activity("busy"), Some((Some(false), Some(true))));
+        // A session that retries a failed model call is still at work.
+        assert_eq!(activity("retry"), Some((Some(false), Some(true))));
+        assert_eq!(activity("idle"), Some((Some(false), Some(false))));
+        // A session that the status list leaves out, or gives an unknown type, is unknown.
+        assert_eq!(activity("unlisted"), Some((Some(false), None)));
+        assert_eq!(activity("odd"), Some((Some(false), None)));
+        assert_eq!(
+            infos["gone"],
+            opencode::Info {
+                gone: Some(true),
+                ..Default::default()
+            }
+        );
+        assert_eq!(activity("gone-classic"), Some((Some(true), None)));
+        assert_eq!(activity("route"), None);
+        assert_eq!(activity("plain"), None);
+        // A failed session reply leaves `gone` unknown, but the status list still counts.
+        assert_eq!(activity("broken"), Some((None, Some(true))));
+        // Sessions that the dashboard did not ask for do not appear.
+        assert!(!infos.contains_key("other"));
+        // One status request serves all sessions.
+        let heads = heads.lock().unwrap();
+        let status = heads
+            .iter()
+            .filter(|h| h.starts_with("GET /session/status "))
+            .count();
+        assert_eq!(status, 1);
+        assert_eq!(heads.len(), 2 + ids.len());
+    }
+
+    #[test]
+    fn activity_is_unknown_when_the_status_list_fails_or_is_not_a_map() {
+        for status in [
+            reply("500 Internal Server Error", &json!({})),
+            reply("200 OK", &json!(["busy"])),
+            reply("200 OK", &json!({"s1":"busy"})),
+        ] {
+            let (port, _) = fake(move |path| {
+                Some(match path {
+                    "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                    "/api/session/s1" => reply("200 OK", &json!({"data":{"cost":2.0}})),
+                    "/session/status" => status.clone(),
+                    _ => reply("500 Internal Server Error", &json!({})),
+                })
+            });
+            let dir = support::scratch_repo("dashboard-opencode-activity-fail");
+            let file = register(&dir, port, pid(), None);
+            let infos = opencode::load_info_at(&file, &["s1".to_owned()]).unwrap();
+            assert_eq!(infos["s1"].busy, None);
+            assert_eq!(infos["s1"].cost, Some(2.0));
+        }
+        // No session to ask about sends no status request.
+        let (port, heads) = fake(healthy(1.0));
+        let dir = support::scratch_repo("dashboard-opencode-activity-none");
+        let file = register(&dir, port, pid(), None);
+        assert_eq!(opencode::load_info_at(&file, &[]), Some(Default::default()));
+        assert_eq!(heads.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cli_shows_activity_from_a_running_server_and_null_without_one() {
+        let (path, _, _) = fixture("dashboard-opencode-activity-cli");
+        let open = snapshot(&path, false).runs[0].session.open.clone();
+        let wanted = format!("/api/session/{open}");
+        let busy = json!({ open.clone(): {"type":"busy"} });
+        let (port, _) = fake(move |p| {
+            Some(match p {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p == wanted => reply("200 OK", &json!({"data":{"cost":3.0}})),
+                "/session/status" => reply("200 OK", &busy),
+                _ => reply("500 Internal Server Error", &json!({})),
+            })
+        });
+        let dashboard = |state: &str| {
+            let output = support::command()
+                .current_dir(&path)
+                .args(["dashboard", "--json"])
+                .env("ADLC_NEXT_REPOS", "")
+                .env("HOME", &path)
+                .env("XDG_STATE_HOME", path.join(state))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["runs"][0]["session"].clone()
+        };
+        let none = dashboard("no-state");
+        assert_eq!((&none["gone"], &none["busy"]), (&json!(null), &json!(null)));
+
+        register(&path.join("state"), port, pid(), None);
+        let session = dashboard("state");
+        assert_eq!(session["gone"], json!(false));
+        assert_eq!(session["busy"], json!(true));
+        assert_eq!(session["cost"], json!(3.0));
+    }
+
+    #[test]
+    fn cli_shows_a_gone_session() {
+        let (path, _, _) = fixture("dashboard-opencode-gone-cli");
+        let (port, _) = fake(|p| {
+            Some(match p {
+                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
+                p if p.starts_with("/api/session/") => {
+                    reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"}))
+                }
+                _ => reply("200 OK", &json!({})),
+            })
+        });
+        register(&path.join("state"), port, pid(), None);
+        let dashboard = |args: &[&str]| {
+            support::command()
+                .current_dir(&path)
+                .args(args)
+                .env("ADLC_NEXT_REPOS", "")
+                .env("HOME", &path)
+                .env("XDG_STATE_HOME", path.join("state"))
+                .env("COLUMNS", "160")
+                .output()
+                .unwrap()
+        };
+        let json = dashboard(&["dashboard", "--json"]);
+        let value: Value = serde_json::from_slice(&json.stdout).unwrap();
+        let session = &value["runs"][0]["session"];
+        assert_eq!(session["gone"], json!(true));
+        assert_eq!(session["busy"], json!(null));
+        assert_eq!(session["cost"], json!(null));
+        let table = dashboard(&["dashboard", "--once"]);
+        assert!(
+            String::from_utf8_lossy(&table.stdout).contains("session gone"),
+            "{table:?}"
+        );
     }
 
     #[test]

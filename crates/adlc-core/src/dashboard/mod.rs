@@ -584,10 +584,11 @@ fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     result
 }
 
-/// Fill `session.cost` when a compatible OpenCode server runs; otherwise leave it null.
+/// Fill `session.cost`, `gone` and `busy` when a compatible OpenCode server runs; otherwise
+/// leave them null.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
     if let Some(infos) = opencode::load(&opencode::session_ids(&view.runs)) {
-        opencode::apply(&mut view.runs, &opencode::costs(&infos));
+        opencode::apply(&mut view.runs, &infos);
     }
 }
 
