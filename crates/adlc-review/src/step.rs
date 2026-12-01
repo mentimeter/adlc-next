@@ -588,13 +588,22 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         None
     };
     if state.round > 1 {
+        let round = state.round;
         // Tests-only rules must not shrink the common packet's earlier context.
         packet.add_earlier(
             ctx.top,
             ctx.base,
             ctx.run,
             &state.frozen,
-            run::system_bytes(ctx.config, &ids, false, false, false)?,
+            run::system_bytes(
+                ctx.config,
+                &ids,
+                &|id| answer_path(ctx.run, round, id),
+                false,
+                false,
+                false,
+                packet.has_lint_ignores(),
+            )?,
         )?;
         if let (Some(variant), Some(id)) = (&mut tests_packet, tests_id) {
             variant.add_earlier(
@@ -605,9 +614,11 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 run::system_bytes(
                     ctx.config,
                     std::slice::from_ref(id),
+                    &|id| answer_path(ctx.run, round, id),
                     variant.has_new_tests(),
                     variant.has_changed_tests(),
                     variant.has_test_move_candidates(),
+                    variant.has_lint_ignores(),
                 )?,
             )?;
         }
@@ -727,7 +738,14 @@ fn start_harness(
     // Prepare every full request before writing any packet file.
     let packets = ids
         .iter()
-        .map(|id| run::harness_packet(ctx.config, packets.for_reviewer(id), id))
+        .map(|id| {
+            run::harness_packet(
+                ctx.config,
+                packets.for_reviewer(id),
+                id,
+                &answer_path(ctx.run, state.round, id),
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     for (id, packet) in ids.iter().zip(packets) {
         std::fs::write(ctx.run_dir.join(format!("review-packet-{id}.txt")), packet).map_err(

@@ -735,6 +735,11 @@ impl DebugCall {
     }
 }
 
+/// The answer rule of a direct model call. A harness packet replaces it, because its
+/// subagent writes the answer to a file.
+pub const RETURN_RULE: &str =
+    "Return one JSON value matching the response schema, without tools or a transcript.";
+
 /// Build the exact provider request so callers can validate its size before dispatch.
 pub fn role_request(resolution: &Resolution, packet: &str, schema: Value) -> ModelRequest {
     let boundary = if matches!(resolution.role, crate::Role::Judge | crate::Role::EvalOwner) {
@@ -752,7 +757,7 @@ pub fn role_request(resolution: &Resolution, packet: &str, schema: Value) -> Mod
         effort: resolution.effort.clone(),
         timeout: resolution.timeout,
         system: format!(
-            "Act as {}. Read only the supplied packet. Return one JSON value matching the response schema, without tools or a transcript.{}{}",
+            "Act as {}. Read only the supplied packet. {RETURN_RULE}{}{}",
             resolution.role.as_str(),
             boundary,
             owner

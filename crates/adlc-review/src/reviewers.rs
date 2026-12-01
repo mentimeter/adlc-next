@@ -27,14 +27,19 @@ pub fn prompt(spec: &ReviewerSpec) -> &'static str {
         .expect("validated prompt")
         .1
 }
+/// The sentence that asks a reviewer to audit the packet's lint ignores.
+pub const LINT_IGNORES_RULE: &str = "Audit each entry in `lint.ignores` and report a reason that does not hold or a suppression that hides a real defect.";
+
+/// The instructions for a packet without tests data or lint ignores.
 pub fn instructions(spec: &ReviewerSpec) -> String {
-    instructions_for(spec, false, false, false)
+    instructions_for(spec, false, false, false, false)
 }
 pub(crate) fn instructions_for(
     spec: &ReviewerSpec,
     new_tests: bool,
     changed_tests: bool,
     move_candidates: bool,
+    lint_ignores: bool,
 ) -> String {
     let mut text = if spec.id == "tests" {
         prompt(spec)
@@ -55,6 +60,12 @@ pub(crate) fn instructions_for(
                 .expect("validated rule pack")
                 .1,
         );
+    }
+    if !lint_ignores {
+        // The rule is its own paragraph or a sentence inside one.
+        text = text
+            .replace(&format!("{LINT_IGNORES_RULE}\n\n"), "")
+            .replace(&format!("{LINT_IGNORES_RULE} "), "");
     }
     text
 }
@@ -82,6 +93,12 @@ pub fn validate() -> Result<()> {
                 "Unknown reviewer rule pack. Add a nonempty built-in rule pack and retry.".into(),
             );
         }
+        if instructions_for(spec, true, true, true, false).contains("lint.ignores") {
+            return Err(format!(
+                "Reviewer {} names `lint.ignores` outside its audit sentence. Use the exact sentence in reviewers::LINT_IGNORES_RULE.",
+                spec.id
+            ));
+        }
     }
     if FILES
         .iter()
@@ -92,4 +109,36 @@ pub fn validate() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lint_ignore_audit_follows_the_packet_lint_data() {
+        validate().unwrap();
+        let mut audited = 0;
+        for spec in all() {
+            let with = instructions_for(spec, true, true, true, true);
+            let without = instructions_for(spec, true, true, true, false);
+            assert!(!without.contains("lint.ignores"), "{}", spec.id);
+            assert!(!without.contains("\n\n\n"), "{}", spec.id);
+            if with.contains(LINT_IGNORES_RULE) {
+                audited += 1;
+                assert_eq!(
+                    without.len(),
+                    with.len()
+                        - LINT_IGNORES_RULE.len()
+                        - 1
+                        - usize::from(with.contains(&format!("{LINT_IGNORES_RULE}\n\n"))),
+                    "{}",
+                    spec.id
+                );
+            } else {
+                assert_eq!(with, without, "{}", spec.id);
+            }
+        }
+        assert!(audited >= 2);
+    }
 }
