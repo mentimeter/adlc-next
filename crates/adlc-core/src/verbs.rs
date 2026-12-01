@@ -1,0 +1,433 @@
+//! The verb table of the command line. Help, the table tests and shell completion read it.
+//!
+//! The parser in [`crate::cli`] keeps its own checks, refusals and exit codes. A test in this
+//! module fails when the parser names a verb or flag that the table does not hold, or the reverse.
+
+/// Where the candidates for a value come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Values {
+    /// Free text: completion offers nothing.
+    Free,
+    /// A fixed list.
+    Fixed(&'static [&'static str]),
+    /// The runs in this repository.
+    Runs,
+    /// The steps of this branch's run.
+    Steps,
+    /// The open question ids of this branch's run.
+    Questions,
+    /// The options of the question named by the previous word.
+    QuestionOptions,
+    /// Signals, steps of this branch's run and `reviewer.<id>`.
+    WhyTargets,
+    /// The setting keys.
+    SettingKeys,
+    /// The values of the setting named by the previous word.
+    SettingValues,
+    /// The conformance areas.
+    Areas,
+    /// The row numbers of the dashboard.
+    DashboardRows,
+}
+
+/// A flag of a verb, with the values it takes, if any.
+#[derive(Debug)]
+pub struct Flag {
+    pub name: &'static str,
+    pub value: Option<Values>,
+}
+
+/// One verb of the command line.
+#[derive(Debug)]
+pub struct Verb {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub flags: &'static [Flag],
+    /// The values of each positional argument, in order. Later arguments are free text.
+    pub args: &'static [Values],
+    /// The verb's lines in `--help`. Empty for a hidden verb.
+    pub help: &'static str,
+}
+
+impl Verb {
+    pub fn hidden(&self) -> bool {
+        self.help.is_empty()
+    }
+
+    pub fn flag(&self, name: &str) -> Option<&Flag> {
+        self.flags.iter().find(|flag| flag.name == name)
+    }
+}
+
+const fn flag(name: &'static str) -> Flag {
+    Flag { name, value: None }
+}
+
+const fn valued(name: &'static str, value: Values) -> Flag {
+    Flag {
+        name,
+        value: Some(value),
+    }
+}
+
+/// The hidden verb that the shell scripts call on Tab.
+pub const COMPLETE_VERB: &str = "__complete";
+
+/// The shells that `completion` prints a script for.
+pub const SHELLS: &[&str] = &["zsh", "bash", "fish"];
+
+/// Options that come before the verb.
+pub const GLOBAL: &[Flag] = &[
+    valued("--session", Values::Free),
+    valued("--run", Values::Runs),
+    flag("--help"),
+    flag("--version"),
+];
+
+/// Every verb, in help order.
+pub const VERBS: &[Verb] = &[
+    Verb {
+        name: "start",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Free],
+        help: "  start <request…>        begin a run on this branch",
+    },
+    Verb {
+        name: "next",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  next                    show the open step again",
+    },
+    Verb {
+        name: "done",
+        aliases: &[],
+        flags: &[valued("--step", Values::Steps)],
+        args: &[],
+        help: "  done [--step ID]        report the open step finished",
+    },
+    Verb {
+        name: "answer",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Questions, Values::QuestionOptions],
+        help: "  answer <qid> <text…>    submit the owner's answer, word for word",
+    },
+    Verb {
+        name: "status",
+        aliases: &[],
+        flags: &[flag("--json")],
+        args: &[],
+        help: "  status [--json]         where the run is and who is waiting",
+    },
+    Verb {
+        name: "dashboard",
+        aliases: &["dash"],
+        flags: &[
+            flag("--once"),
+            flag("--json"),
+            flag("--all"),
+            flag("--ascii"),
+            valued("--open", Values::DashboardRows),
+        ],
+        args: &[],
+        help: "  dashboard | dash [--once] [--json] [--all] [--ascii] [--open N]
+                          show a live dashboard or a run table",
+    },
+    Verb {
+        name: "why",
+        aliases: &[],
+        flags: &[flag("--json")],
+        args: &[Values::WhyTargets],
+        help: "  why [--json] [signal, step or reviewer.<id>]  why a signal, step or reviewer applies",
+    },
+    Verb {
+        name: "serve",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  serve                   JSON Lines on stdin and stdout, for harness plugins",
+    },
+    Verb {
+        name: "approve",
+        aliases: &[],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--without-team-review"),
+            valued("--waive", Values::Steps),
+            flag("--chat"),
+        ],
+        args: &[],
+        help: "  approve [--run ID] [--without-team-review]
+                          approve the covered plan in a person's terminal
+  approve [--run ID] --waive STEP
+                          waive a step that did not run, in a person's terminal
+  approve --chat          for harness plugins: sign a plan the person approved in the chat prompt",
+    },
+    Verb {
+        name: "stop",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs), flag("--json")],
+        args: &[],
+        help: "  stop [--run ID] [--json]  stop an open run in a person's terminal",
+    },
+    Verb {
+        name: "report",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  report [--run ID]       print a scrubbed diagnostic bundle",
+    },
+    Verb {
+        name: "verify",
+        aliases: &[],
+        flags: &[
+            valued("--chain", Values::Free),
+            valued("--mode", Values::Fixed(&["off", "warn", "enforce"])),
+            valued("--repo", Values::Free),
+            flag("--allow-eval"),
+            valued("--base", Values::Free),
+            valued("--head", Values::Free),
+            valued("--pr", Values::Free),
+            valued("--remote", Values::Free),
+        ],
+        args: &[],
+        help: "  verify --chain TICKET [--mode warn|enforce] [--repo owner/name] [--allow-eval]
+                          check one statement chain's links and identities
+  verify --base REF --head REF --pr N [--repo owner/name]
+         [--mode off|warn|enforce] [--remote origin] [--allow-eval]
+                          check the pull request with trusted-base policy",
+    },
+    Verb {
+        name: "conformance",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Areas],
+        help: "  conformance <area>      JSON Lines for glob, tool-before, signing, local-signature, signals, statements, scrub, substitute, run-tests or mutate",
+    },
+    Verb {
+        name: "debug",
+        aliases: &[],
+        flags: &[valued("--role", Values::Free)],
+        args: &[Values::Fixed(&["provider"])],
+        help: "  debug provider --role R <packet…>  try a packet-only role through the AI Gateway",
+    },
+    Verb {
+        name: "doctor",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh",
+    },
+    Verb {
+        name: "enable",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  enable                  enable the OpenCode integration",
+    },
+    Verb {
+        name: "disable",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  disable                 disable the OpenCode integration",
+    },
+    Verb {
+        name: "uninstall",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  uninstall               remove the integration and optionally the binary",
+    },
+    Verb {
+        name: "init",
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "  init                    add missing repository test, signing and model settings",
+    },
+    Verb {
+        name: "settings",
+        aliases: &[],
+        flags: &[],
+        args: &[
+            Values::Fixed(&["set"]),
+            Values::SettingKeys,
+            Values::SettingValues,
+        ],
+        help: "  settings [set <key> <value>]  show settings or change a personal choice",
+    },
+    Verb {
+        name: "update",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Free],
+        help: "  update [v<version> | <branch>]
+                          install a release, or build a branch in a person's terminal",
+    },
+    Verb {
+        name: "completion",
+        aliases: &[],
+        flags: &[],
+        args: &[Values::Fixed(SHELLS)],
+        help: "  completion zsh|bash|fish  print the shell completion script",
+    },
+    Verb {
+        name: COMPLETE_VERB,
+        aliases: &[],
+        flags: &[],
+        args: &[],
+        help: "",
+    },
+];
+
+/// The verb that `word` names, by name or alias.
+pub fn find(word: &str) -> Option<&'static Verb> {
+    VERBS
+        .iter()
+        .find(|verb| verb.name == word || verb.aliases.contains(&word))
+}
+
+/// The text of `--help`.
+pub fn help() -> String {
+    let mut text = String::from(
+        "Usage: adlc-next [--session S] [--run ID] <verb>\n       adlc-next -V | --version\n\nVerbs:\n",
+    );
+    for verb in VERBS.iter().filter(|verb| !verb.hidden()) {
+        text.push_str(verb.help);
+        text.push('\n');
+    }
+    text.push_str("\nThe session defaults to `cli`. Exit codes: 0 ok, 1 refused, 2 usage.");
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// String literals in `source` that look like long flags.
+    fn flag_literals(source: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for (start, _) in source.match_indices("\"--") {
+            let rest = &source[start + 1..];
+            let Some(end) = rest.find('"') else { continue };
+            let word = &rest[..end];
+            if word.len() > 2
+                && word[2..]
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '-')
+            {
+                found.insert(word.to_string());
+            }
+        }
+        found
+    }
+
+    /// The verbs that the parser dispatches on: match arms of `match verb.as_str()`,
+    /// `verb == "x"` tests and `matches!(verb.as_str(), …)` lists in `cli::run`.
+    fn parser_verbs(source: &str) -> BTreeSet<String> {
+        let body = source
+            .split("fn run(args: Vec<String>)")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("cli::run exists");
+        let mut verbs = BTreeSet::new();
+        let mut take = |text: &str| {
+            for part in text.split('|') {
+                let part = part.trim();
+                if let Some(word) = part.strip_prefix('"').and_then(|p| p.split('"').next())
+                    && !word.is_empty()
+                    && !word.starts_with('-')
+                {
+                    verbs.insert(word.to_string());
+                }
+            }
+        };
+        let mut in_match = false;
+        for line in body.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("match verb.as_str()") {
+                in_match = true;
+                continue;
+            }
+            if in_match && line.starts_with("        \"") {
+                take(
+                    trimmed
+                        .split(" if ")
+                        .next()
+                        .unwrap_or_default()
+                        .split("=>")
+                        .next()
+                        .unwrap_or_default(),
+                );
+            }
+            if let Some(rest) = trimmed.split("verb == ").nth(1) {
+                take(rest.split(['{', ')']).next().unwrap_or_default());
+            }
+            if let Some(rest) = trimmed.split("matches!(verb.as_str(), ").nth(1) {
+                take(rest.split(')').next().unwrap_or_default());
+            }
+        }
+        verbs
+    }
+
+    #[test]
+    fn every_parser_verb_is_in_the_table_and_back() {
+        let parsed = parser_verbs(include_str!("cli.rs"));
+        // `help` is an option word, handled before the verb.
+        let mut table: BTreeSet<String> = VERBS
+            .iter()
+            .flat_map(|verb| std::iter::once(verb.name).chain(verb.aliases.iter().copied()))
+            .map(str::to_string)
+            .collect();
+        // `confirm` is parsed only to explain that it is a tool action, not a verb.
+        table.insert("confirm".into());
+        assert_eq!(parsed, table, "the parser and the verb table disagree");
+    }
+
+    #[test]
+    fn every_parser_flag_is_in_the_table_and_back() {
+        let mut parsed = flag_literals(include_str!("cli.rs"));
+        parsed.extend(flag_literals(include_str!("../../adlc-models/src/call.rs")));
+        parsed.extend(flag_literals(include_str!("../../adlc-gate/src/cli.rs")));
+        let table: BTreeSet<String> = VERBS
+            .iter()
+            .flat_map(|verb| verb.flags.iter())
+            .chain(GLOBAL.iter())
+            .map(|flag| flag.name.to_string())
+            .collect();
+        let missing: Vec<_> = parsed.difference(&table).collect();
+        assert!(
+            missing.is_empty(),
+            "flags missing from the table: {missing:?}"
+        );
+        let refused: Vec<_> = table.difference(&parsed).collect();
+        assert!(
+            refused.is_empty(),
+            "table flags the parser does not read: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn help_names_each_visible_verb_and_its_flags() {
+        for verb in VERBS.iter().filter(|verb| !verb.hidden()) {
+            assert!(
+                verb.help.trim_start().starts_with(verb.name),
+                "{} help starts with another word",
+                verb.name
+            );
+            for flag in verb.flags {
+                assert!(
+                    verb.help.contains(flag.name),
+                    "{} help does not name {}",
+                    verb.name,
+                    flag.name
+                );
+            }
+        }
+        assert!(!help().contains(COMPLETE_VERB));
+    }
+}

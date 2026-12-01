@@ -270,6 +270,21 @@ fn definitions() -> Vec<Definition> {
         },
     ]
 }
+/// The setting keys, for shell completion.
+pub(crate) fn keys() -> Vec<String> {
+    definitions().iter().map(|d| d.key.to_string()).collect()
+}
+
+/// The values that `settings set <key>` accepts for a key with fixed options, for shell
+/// completion. A text setting has none.
+pub(crate) fn values_of(key: &str) -> Vec<String> {
+    definitions()
+        .iter()
+        .find(|d| d.key == key)
+        .map(|d| d.options.iter().map(option_text).collect())
+        .unwrap_or_default()
+}
+
 fn known_keys() -> String {
     definitions()
         .iter()

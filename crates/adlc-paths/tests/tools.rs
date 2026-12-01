@@ -118,6 +118,37 @@ fn branch_updates_are_reserved_for_the_person_and_release_updates_are_not() {
 }
 
 #[test]
+fn the_hidden_completion_verb_is_not_an_agent_verb() {
+    let mut failures = Vec::new();
+    for step in ["plan", "build"] {
+        let ctx = StepContext {
+            harness: "opencode".into(),
+            root: "/repo".into(),
+            step: step.into(),
+            may_write: vec!["**".into()],
+            frozen: vec![],
+            harness_owned: vec![],
+        };
+        for command in [
+            "adlc-next __complete answer ''",
+            "adlc-next __complete",
+            "adlc-next --run T __complete done --step ''",
+            "sh -c 'adlc-next __complete answer \"\"'",
+            "python3 -c 'import subprocess; subprocess.run([\"adlc-next\",\"__complete\",\"answer\"])'",
+        ] {
+            match decide(&ctx, "bash", &json!({"command": command})) {
+                Decision::Deny { reason, next }
+                    if reason
+                        == "`adlc-next __complete` is for shell completion, not for the agent."
+                        && next == "Use adlc-next status or next to read the run." => {}
+                other => failures.push(format!("{step}: {command}: {other:?}")),
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn planning_shell_requires_read_only_programs_in_every_command() {
     for step in ["questions", "plan-approval"] {
         let ctx = StepContext {

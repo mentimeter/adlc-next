@@ -205,6 +205,7 @@ pub(crate) enum SigningDenial {
     Command,
     Stop,
     BranchUpdate,
+    Completion,
     VariableVerb,
     ParseError,
     GitEnvironment,
@@ -1521,6 +1522,7 @@ fn time_prefix_len(words: &[Word]) -> usize {
 struct SigningRead {
     stop: bool,
     branch_update: bool,
+    completion: bool,
     variable_verb: bool,
     parse_error: bool,
     hidden_code: bool,
@@ -1852,6 +1854,11 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         })
                 {
                     state.stop = true;
+                    return true;
+                }
+                // Shell completion calls the hidden verb on Tab; it is not an agent verb.
+                if verb.first().is_some_and(|word| word.text == "__complete") {
+                    state.completion = true;
                     return true;
                 }
                 // A release update is allowed; a branch build is reserved for the person.
@@ -2337,7 +2344,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
         state.stop |= stop;
         let update = update_markers(&code);
         state.branch_update |= update;
-        stop || update || signing_markers(&word.text)
+        let completion = code.contains("__complete");
+        state.completion |= completion;
+        stop || update || completion || signing_markers(&word.text)
     }
     let mut state = SigningRead::default();
     reserved(command, 0, &mut state, None, false).then(|| {
@@ -2349,6 +2358,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::Stop
         } else if state.branch_update {
             SigningDenial::BranchUpdate
+        } else if state.completion {
+            SigningDenial::Completion
         } else if state.parse_error {
             SigningDenial::ParseError
         } else if state.hidden_code {
@@ -4338,7 +4349,7 @@ pub(crate) fn read_checked_for_step(
     root: Option<&str>,
     pull_request: Option<PullRequest>,
 ) -> Result<Line, ReadError> {
-    let result = read_checked_inner(command, workdir, root, pull_request, false);
+    let result = read_checked_inner(command, workdir, root, pull_request, false, false);
     if matches!(result, Err(ReadError::Unknown(_))) && visible_git_c_writer(command) {
         return Err(unreadable_git_c_writer());
     }
@@ -4348,15 +4359,22 @@ pub(crate) fn read_checked_for_step(
 /// Read the known writes even if the line also runs an unknown program.
 pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
     let visible = visible_git_c_writer(command);
-    if visible && read_checked_inner(command, workdir, Some(root), None, false).is_err() {
+    if visible && read_checked_inner(command, workdir, Some(root), None, false, false).is_err() {
+        // A writer in a separate repository outside the worktree. The scan can name its
+        // writes only when it can inspect that repository and prove its worktree.
+        if read_checked_inner(command, workdir, Some(root), None, false, true).is_ok()
+            && let Ok(line) = read_checked_inner(command, workdir, Some(root), None, true, true)
+        {
+            return Some(line);
+        }
         // The answer stays "unknown worktree". Keep the writes that the line names, so a
         // direct write beside the uncertain part is still seen as a direct write.
         let mut line =
-            read_checked_inner(command, workdir, Some(root), None, true).unwrap_or_default();
+            read_checked_inner(command, workdir, Some(root), None, true, false).unwrap_or_default();
         line.protected_worktree_unknown = true;
         return Some(line);
     }
-    match read_checked_inner(command, workdir, Some(root), None, true) {
+    match read_checked_inner(command, workdir, Some(root), None, true, false) {
         Ok(line) => Some(line),
         Err(_) if visible => Some(unknown_protected_worktree()),
         Err(_) => None,
@@ -4373,7 +4391,7 @@ pub(crate) fn plain_unlisted_line(
     if visible_git_c_writer(command) {
         return None;
     }
-    let line = read_checked_inner(command, workdir, Some(root), None, true).ok()?;
+    let line = read_checked_inner(command, workdir, Some(root), None, true, false).ok()?;
     (line.unlisted > 0
         && !line.unread
         && !line.protected_worktree_unknown
@@ -4426,6 +4444,9 @@ fn read_checked_inner(
     root: Option<&str>,
     pull_request: Option<PullRequest>,
     keep_known: bool,
+    // Accept a `git -C` folder outside the worktree when it is a separate repository
+    // that `separate_repository` can prove. Only the personal-settings scan sets this.
+    separate: bool,
 ) -> Result<Line, ReadError> {
     if crate::broad::has_glob_markers(command) {
         return Err(
@@ -4484,6 +4505,7 @@ fn read_checked_inner(
     // Unknown commands may write. Known commands replace this with their facts.
     let mut possible_writes = vec![true; commands.len()];
     let mut git_c_writers = vec![false; commands.len()];
+    let mut not_plain_git = false;
 
     for (index, (cmd, glob_cmd)) in commands.iter().zip(&glob_commands).enumerate() {
         if cmd.before != Some(Sep::And) {
@@ -4534,6 +4556,12 @@ fn read_checked_inner(
         found.targets.extend(redirect_targets.iter().cloned());
         raws.clear();
         let original_words = skip_assignments(&cmd.words);
+        // The separate-repository proof covers plain git commands only. Any other
+        // command could change that repository or git's environment first.
+        not_plain_git |= original_words.len() != cmd.words.len()
+            || original_words
+                .first()
+                .is_none_or(|word| program_name(word) != Ok("git"));
         let git_words;
         let words = if original_words
             .first()
@@ -4541,7 +4569,7 @@ fn read_checked_inner(
         {
             // The protected-file scan also checks writes outside the worktree.
             let (parsed, folders, ambiguous_folder) =
-                match git_global_options(original_words, &before, root, !keep_known) {
+                match git_global_options(original_words, &before, root, !keep_known, separate) {
                     Ok(parsed) => parsed,
                     Err(ReadError::Unknown(why)) => {
                         unknown.get_or_insert(why);
@@ -4877,8 +4905,9 @@ fn read_checked_inner(
                 // even on another volume. The no-run scan cannot inspect that
                 // config safely, so it must protect any configured file.
                 found.protected_worktree_unknown |= root.is_none_or(|root| {
-                    crate::resolve::resolve(root, cwd.as_deref(), ".").is_err()
-                        || check_git_folder(root, cwd.as_deref()).is_err()
+                    !(separate && separate_repository(root, cwd.as_deref()))
+                        && (crate::resolve::resolve(root, cwd.as_deref(), ".").is_err()
+                            || check_git_folder(root, cwd.as_deref()).is_err())
                 });
             }
         }
@@ -4894,6 +4923,11 @@ fn read_checked_inner(
             || found.runner.is_some()
             || found.restores_worktree;
         line.commands.push(found);
+    }
+    if separate && not_plain_git {
+        return Err(ReadError::Directory(
+            "a separate repository is proved only in a line of plain git commands".into(),
+        ));
     }
     let concurrent_git_write =
         git_c_writes_concurrently(&commands, &git_c_writers, &possible_writes);
@@ -9074,6 +9108,7 @@ fn git_global_options(
     before: &Directories,
     root: Option<&str>,
     validate_root: bool,
+    separate: bool,
 ) -> Result<(Vec<Word>, Directories, bool), ReadError> {
     let mut folders = before.clone();
     let mut changed_folders = Vec::new();
@@ -9156,6 +9191,9 @@ fn git_global_options(
         && let Some(root) = root
     {
         for cwd in &changed_folders {
+            if separate && separate_repository(root, cwd.as_deref()) {
+                continue;
+            }
             let paths = crate::resolve::resolve(root, cwd.as_deref(), ".").map_err(|_| {
                 ReadError::Directory("git -C folder is not known to be inside the worktree".into())
             })?;
@@ -9174,6 +9212,155 @@ fn git_global_options(
     let mut parsed = vec![words[0].clone()];
     parsed.extend_from_slice(&words[i..]);
     Ok((parsed, folders, ambiguous_folder))
+}
+
+/// True when the folder is the top of a separate repository outside the worktree, and
+/// git there can only write below that folder. The proof reads the repository without
+/// running git and fails closed:
+///
+/// - the folder exists, and neither it nor the worktree contains the other;
+/// - its `.git` is a real folder that git accepts as a repository, so git does not
+///   search the parent folders;
+/// - it is not a linked worktree, and its config sets only keys on a short list. So
+///   `core.worktree`, includes, filters, hooks paths and `extensions.worktreeConfig`
+///   are refused;
+/// - its hooks folder holds only `*.sample` files.
+///
+/// Global and system config cannot move the worktree. They belong to the person.
+fn separate_repository(root: &str, cwd: Option<&str>) -> bool {
+    use std::path::Path;
+    let Ok(root) = Path::new(root).canonicalize() else {
+        return false;
+    };
+    let Ok(dir) = root.join(cwd.unwrap_or(".")).canonicalize() else {
+        return false;
+    };
+    if dir.starts_with(&root) || root.starts_with(&dir) {
+        return false;
+    }
+    let git = dir.join(".git");
+    let real_dir = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    if !real_dir(&git) || !git.join("objects").is_dir() || !git.join("refs").is_dir() {
+        return false;
+    }
+    for name in ["commondir", "gitdir", "config.worktree"] {
+        if !matches!(std::fs::symlink_metadata(git.join(name)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        {
+            return false;
+        }
+    }
+    let head = std::fs::symlink_metadata(git.join("HEAD"))
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| std::fs::read_to_string(git.join("HEAD")).ok())
+        .flatten();
+    if !head.is_some_and(|head| valid_head(head.trim_end())) {
+        return false;
+    }
+    let config = git.join("config");
+    if !std::fs::symlink_metadata(&config)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= 64 * 1024)
+    {
+        return false;
+    }
+    if !std::fs::read_to_string(&config).is_ok_and(|text| plain_repository_config(&text)) {
+        return false;
+    }
+    match std::fs::read_dir(git.join("hooks")) {
+        Ok(entries) => entries.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".sample"))
+            })
+        }),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound && !git.join("hooks").exists(),
+    }
+}
+
+fn valid_head(head: &str) -> bool {
+    head.strip_prefix("ref: refs/").is_some_and(|name| {
+        !name.is_empty() && !name.contains("..") && name.bytes().all(|b| b > b' ' && b != 0x7f)
+    }) || (matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// True when every line of a repository config is blank, a comment, a section header
+/// or a key on the list below. These keys run no program and do not move the worktree.
+fn plain_repository_config(text: &str) -> bool {
+    const KEYS: &[(&str, &[&str])] = &[
+        (
+            "core",
+            &[
+                "repositoryformatversion",
+                "filemode",
+                "bare",
+                "logallrefupdates",
+                "ignorecase",
+                "precomposeunicode",
+                "symlinks",
+                "autocrlf",
+                "eol",
+                "safecrlf",
+            ],
+        ),
+        ("remote", &["url", "pushurl", "fetch", "tagopt"]),
+        ("branch", &["remote", "merge", "rebase"]),
+        ("user", &["name", "email"]),
+        ("commit", &["gpgsign"]),
+        ("tag", &["gpgsign"]),
+        ("extensions", &["objectformat"]),
+        ("init", &["defaultbranch"]),
+    ];
+    let mut section: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        // A continued value could hide the next line from this reading.
+        if line.ends_with('\\') {
+            return false;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            let Some(header) = header.strip_suffix(']') else {
+                return false;
+            };
+            // Only `[name]` and `[name "subsection"]`; no dotted or nested forms.
+            let (name, sub) = match header.split_once(' ') {
+                Some((name, sub)) => (name, Some(sub)),
+                None => (header, None),
+            };
+            let name = name.to_ascii_lowercase();
+            let has_sub = matches!(name.as_str(), "remote" | "branch");
+            let sub_ok = sub.is_some_and(|sub| {
+                sub.len() >= 2
+                    && sub.starts_with('"')
+                    && sub.ends_with('"')
+                    && !sub[1..sub.len() - 1].contains(['"', '\\'])
+            });
+            if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || has_sub != sub_ok
+                || (!has_sub && sub.is_some())
+            {
+                return false;
+            }
+            section = Some(name);
+            continue;
+        }
+        let key = line
+            .split(['=', ' ', '\t'])
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let allowed = section.as_deref().is_some_and(|section| {
+            KEYS.iter()
+                .any(|(name, keys)| *name == section && keys.contains(&key.as_str()))
+        });
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 // A nested repository can select a different worktree or executable config.
