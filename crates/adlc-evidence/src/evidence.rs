@@ -826,29 +826,223 @@ fn push_specs(
     remote: &str,
     specs: &[String],
 ) -> Result<(), Error> {
+    let args = push_args(publisher, remote, specs)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    publisher
+        .text(&args)
+        .map_err(|error| name_refused(error, remote, specs))?;
+    Ok(())
+}
+
+fn push_args(
+    publisher: &crate::program::Publisher,
+    remote: &str,
+    specs: &[String],
+) -> Result<Vec<String>, Error> {
     let (destinations, local) = push_destinations(publisher, remote)?;
-    let receive_pack = if local {
-        Some(format!(
-            "--receive-pack={}",
-            publisher.pack("receive-pack", &destinations)?
-        ))
-    } else {
-        None
-    };
-    let mut args = vec![
+    let mut args: Vec<String> = [
         "push",
         "--atomic",
         "--no-follow-tags",
         "--no-verify",
         "--no-recurse-submodules",
-    ];
-    if let Some(receive_pack) = &receive_pack {
-        args.push(receive_pack);
+    ]
+    .map(String::from)
+    .into();
+    if local {
+        args.push(format!(
+            "--receive-pack={}",
+            publisher.pack("receive-pack", &destinations)?
+        ));
     }
-    args.extend(["--", remote]);
-    args.extend(specs.iter().map(String::as_str));
-    publisher.text(&args)?;
-    Ok(())
+    args.extend(["--".into(), remote.into()]);
+    args.extend(specs.iter().cloned());
+    Ok(args)
+}
+
+/// The family of a ref: `refs/adlc/<kind>/*`, or its first two parts and `*`.
+fn ref_family(reference: &str) -> String {
+    let keep = if reference.starts_with("refs/adlc/") {
+        3
+    } else {
+        2
+    };
+    let parts: Vec<&str> = reference.split('/').collect();
+    if parts.len() <= keep {
+        return reference.to_owned();
+    }
+    format!("{}/*", parts[..keep].join("/"))
+}
+
+/// Names the refs that the remote refused. When git names none of them, the
+/// whole push was refused, so every ref in it counts.
+fn refused_refs(stderr: &str, specs: &[String]) -> Vec<String> {
+    let destinations: Vec<&str> = specs
+        .iter()
+        .map(|spec| spec.rsplit_once(':').map_or(spec.as_str(), |(_, d)| d))
+        .collect();
+    let named: Vec<String> = destinations
+        .iter()
+        .filter(|destination| {
+            let short = destination
+                .strip_prefix("refs/heads/")
+                .unwrap_or(destination);
+            stderr.lines().any(|line| {
+                let line = line.trim();
+                line.starts_with('!')
+                    && !line.ends_with("(atomic push failed)")
+                    && [*destination, short]
+                        .iter()
+                        .any(|name| line.contains(&format!("-> {name} (")))
+            })
+        })
+        .map(|destination| (*destination).to_owned())
+        .collect();
+    if named.is_empty() {
+        destinations.into_iter().map(str::to_owned).collect()
+    } else {
+        named
+    }
+}
+
+fn name_refused(error: Error, remote: &str, specs: &[String]) -> Error {
+    let refused = refused_refs(&error.message, specs);
+    let families: std::collections::BTreeSet<String> =
+        refused.iter().map(|r| ref_family(r)).collect();
+    let families: Vec<String> = families.into_iter().collect();
+    let adlc = refused.iter().any(|r| r.starts_with("refs/adlc/"));
+    let mut message = format!(
+        "{}\n{remote} refused the push of {} (ref family {}).",
+        error.message,
+        refused.join(", "),
+        families.join(", ")
+    );
+    let next = if adlc {
+        message.push_str(&format!(" {remote} must accept pushes to refs/adlc/*."));
+        format!(
+            "Make {remote} accept pushes to refs/adlc/*, or fix the git error above, then retry the operation."
+        )
+    } else {
+        error.next
+    };
+    Error::new(message, next)
+}
+
+/// How long the publication probe may take for each of its two pushes.
+pub const PUBLICATION_PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The result of a publication probe.
+#[derive(Debug)]
+pub enum PublicationProbe {
+    /// The repository has no `origin`, so publication pushes nothing.
+    NoOrigin,
+    /// `HEAD` has no commit, so there is nothing to push yet.
+    NoCommit,
+    /// Origin accepted a ref under `refs/adlc/` and the probe deleted it.
+    Accepted,
+    /// Origin accepted the probe ref but did not delete it. The text names the ref.
+    Left(String),
+    /// The core cannot read a push destination of origin, or the probe push did
+    /// not finish in time. The text says why.
+    Unreachable(String),
+    /// Origin refused the probe push. The error names `refs/adlc/*` and the fix.
+    Refused(Error),
+    /// A push URL uses SSH and the caller asked to skip SSH, so nothing ran.
+    SkippedSsh,
+}
+
+/// Whether git reaches `url` over SSH: `ssh://`, `git+ssh://`, `ssh+git://`
+/// or the scp-like `host:path` form.
+fn ssh_url(url: &str) -> bool {
+    match url.split_once("://") {
+        Some((scheme, _)) => matches!(scheme, "ssh" | "git+ssh" | "ssh+git"),
+        None => !crate::program::local_url(url),
+    }
+}
+
+/// Checks that origin accepts a push to a ref under `refs/adlc/`.
+///
+/// A dry run cannot answer this: it never reaches the server's ref rules. So
+/// the probe reads each push destination with `ls-remote`, pushes `HEAD` to a
+/// fresh `refs/adlc/probe/` ref with the same trusted git and pins as
+/// publication, then deletes that ref. Each git call has
+/// [`PUBLICATION_PROBE_LIMIT`]; the core kills git when it passes.
+///
+/// With `ssh` false, a push URL that uses SSH skips the probe, so the call
+/// never runs the SSH command.
+pub fn probe_publication(repo: &Path, ssh: bool) -> Result<PublicationProbe, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+        return Ok(PublicationProbe::NoOrigin);
+    }
+    let Some(head) = git::resolve(repo, "HEAD")? else {
+        return Ok(PublicationProbe::NoCommit);
+    };
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let probe = format!("refs/adlc/probe/{}-{nonce:x}", std::process::id());
+    let limit = PUBLICATION_PROBE_LIMIT.as_secs();
+    // Push only where git can read: an origin that git cannot reach at all is
+    // not a ref rule, and publication reports it when it first pushes.
+    let (destinations, _) = push_destinations(&publisher, "origin")?;
+    if !ssh && destinations.lines().any(ssh_url) {
+        return Ok(PublicationProbe::SkippedSsh);
+    }
+    for destination in destinations.lines() {
+        let mut args = vec!["ls-remote".to_owned()];
+        if crate::program::local_url(destination) {
+            args.push(format!(
+                "--upload-pack={}",
+                publisher.pack("upload-pack", destination)?
+            ));
+        }
+        args.extend(["--refs", "--", destination, &probe].map(String::from));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        match publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Ok(PublicationProbe::Unreachable(format!(
+                    "Reading origin did not finish within {limit} s."
+                )));
+            }
+            Err(error) => return Ok(PublicationProbe::Unreachable(error.message)),
+        }
+    }
+    let run = |spec: String| -> Result<Option<String>, Error> {
+        let args = push_args(&publisher, "origin", &[spec])?;
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        publisher.bounded_text(&args, PUBLICATION_PROBE_LIMIT)
+    };
+    match run(format!("{head}:{probe}")) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Ok(PublicationProbe::Unreachable(format!(
+                "The probe push of {probe} to origin did not finish within {limit} s. If it arrived, delete it with `git push origin :{probe}`."
+            )));
+        }
+        Err(error) => {
+            return Ok(PublicationProbe::Refused(Error::new(
+                format!(
+                    "Origin refused a probe push to {probe}. Publication pushes the run's evidence under refs/adlc/*, so a run cannot publish. {}",
+                    error.message
+                ),
+                "Make origin accept pushes to refs/adlc/*, for example in the server's ref rules or the git proxy, or point origin at a remote that accepts them. Then retry.",
+            )));
+        }
+    }
+    let mut left = None;
+    for _ in 0..2 {
+        match run(format!(":{probe}")) {
+            Ok(Some(_)) => return Ok(PublicationProbe::Accepted),
+            Ok(None) => left = Some(format!("the delete did not finish within {limit} s")),
+            Err(error) => left = Some(error.message),
+        }
+    }
+    Ok(PublicationProbe::Left(format!(
+        "Origin kept the probe ref {probe}: {}. Delete it with `git push origin :{probe}`.",
+        left.unwrap_or_default()
+    )))
 }
 
 fn push_destinations(

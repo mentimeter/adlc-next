@@ -1008,3 +1008,64 @@ fn doctor_notes_that_macos_desktop_path_misses_the_running_binary() {
         "{text}"
     );
 }
+
+#[test]
+fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
+    use evidence_support::git;
+    let root = scratch_repo("doctor-publication-probe");
+    std::fs::write(root.join("base.txt"), "base\n").unwrap();
+    git(&root, &["add", "base.txt"]);
+    git(&root, &["commit", "--quiet", "--no-gpg-sign", "-m", "base"]);
+    let remote = root.join(".git/remote.git");
+    git(
+        &root,
+        &["init", "--quiet", "--bare", remote.to_str().unwrap()],
+    );
+    git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = text
+        .lines()
+        .find(|line| {
+            line.starts_with(
+                "publication: missing: Origin refused a probe push to refs/adlc/probe/",
+            )
+        })
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(
+        row.contains("Fix: Make origin accept pushes to refs/adlc/*"),
+        "{row}"
+    );
+    assert!(
+        text.find(row).unwrap() < text.find("\nsigning: note:").unwrap(),
+        "{text}"
+    );
+
+    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("\npublication: ok\n"), "{text}");
+    assert_eq!(
+        git(&remote, &["for-each-ref", "refs/adlc/"]),
+        "",
+        "the probe leaves no ref on origin"
+    );
+}
+
+#[test]
+fn doctor_without_origin_reports_local_publication() {
+    let root = scratch_repo("doctor-publication-local");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("\npublication: ok (no origin; runs stay local)\n"),
+        "{text}"
+    );
+}

@@ -1310,13 +1310,11 @@ pub(crate) fn start(
     } else {
         missing(repo, st, &run, true, mode)?;
     }
-    // Match the publisher: neither an absent origin nor an empty ref set needs network time.
-    if crate::publication::has_origin(repo)?
-        && !adlc_evidence::local_refs(&repo.top, &st.run)
-            .map_err(|error| Refusal::new("evidence", error.message, error.next))?
-            .is_empty()
-    {
+    // Without origin, publication needs no network time. With origin, the probe
+    // pushes before planning starts, even when the run has no refs yet.
+    if crate::publication::has_origin(repo)? {
         before_publish(announce)?;
+        crate::publication::probe(repo)?;
     }
     crate::publication::publish(repo, st)?;
     Ok(())
