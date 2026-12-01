@@ -1375,3 +1375,81 @@ fn an_unscheduled_turn_end_after_expiry_nudges_with_the_warning() {
         assert!(reply.get("wakeAfterMs").is_none(), "{role}: {reply}");
     }
 }
+
+#[test]
+fn tool_before_decision_does_not_depend_on_dispatch_tracking() {
+    let (f, _) = Fixture::new("builder");
+    let calls: [(&str, Option<&str>, &str, Value); 4] = [
+        ("holder", None, "subagent", json!({"description":"Build"})),
+        (
+            "child",
+            Some("holder"),
+            "read",
+            json!({"filePath":"note.txt"}),
+        ),
+        (
+            "child",
+            Some("holder"),
+            "write",
+            json!({"filePath":"note.txt","content":"x"}),
+        ),
+        (
+            "child",
+            Some("holder"),
+            "bash",
+            json!({"command":"git push --force"}),
+        ),
+    ];
+    let decide = |f: &Fixture| -> Vec<Value> {
+        calls
+            .iter()
+            .map(|(session, parent, tool, args)| {
+                let reply = f.ask(
+                    session,
+                    "tool-before",
+                    json!({"parentSession":parent,"tool":tool,"args":args}),
+                );
+                assert_eq!(reply["ok"], true, "{reply}");
+                reply
+            })
+            .collect()
+    };
+    let path = f.dir.join("dispatch.json");
+    let lock = f.dir.join("dispatch.lock");
+
+    // No record.
+    let _ = fs::remove_file(&path);
+    let baseline = decide(&f);
+    assert!(baseline.iter().any(|r| r["decision"] == "allow"));
+    assert!(baseline.iter().any(|r| r["decision"] == "deny"));
+
+    // A live record.
+    assert_eq!(
+        f.ask("holder", "next", json!({}))["dispatch"]["role"],
+        "builder"
+    );
+    assert!(path.exists());
+    assert_eq!(decide(&f), baseline);
+
+    // A record that cannot be read or replaced.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(decide(&f), baseline);
+    fs::remove_dir(&path).unwrap();
+
+    // A tracking lock that another process holds.
+    assert_eq!(
+        f.ask("holder", "next", json!({}))["dispatch"]["role"],
+        "builder"
+    );
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .unwrap();
+    held.lock().unwrap();
+    assert_eq!(decide(&f), baseline);
+    drop(held);
+}

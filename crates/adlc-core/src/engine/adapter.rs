@@ -813,6 +813,12 @@ impl Engine {
                 // A child can return without adopting the run.
                 if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
                     for entry in entries.flatten() {
+                        // Only real run folders: no links, no other names.
+                        if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+                            || !crate::ids::is_ticket_id(&entry.file_name().to_string_lossy())
+                        {
+                            continue;
+                        }
                         let turn_id = obj
                             .get("turnId")
                             .and_then(Value::as_str)
