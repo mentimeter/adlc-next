@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{io, path::Path, process::Command};
 
+pub(crate) mod harness_judge;
 pub(crate) mod outside_states;
 
 #[derive(Serialize, Deserialize)]
@@ -1032,6 +1033,18 @@ fn judge(
     outcome: RuleOutcome,
     from: Source,
 ) -> Result<Vec<Signal>, Refusal> {
+    judge_with(dir, judge, None, request, diff, outcome, from)
+}
+
+fn judge_with(
+    dir: &Path,
+    judge: Option<&Judge>,
+    harness: Option<&harness_judge::HarnessJudge>,
+    request: &str,
+    diff: &Diff,
+    outcome: RuleOutcome,
+    from: Source,
+) -> Result<Vec<Signal>, Refusal> {
     let mut signals = outcome.raised;
     let judged = match judge {
         Some(route) => {
@@ -1070,11 +1083,14 @@ fn judge(
             }
             judged.signals
         }
-        None => adlc_signals::judge::decide(
-            &outcome.undecided,
-            from,
-            Err(adlc_models::ProviderError::NoKey),
-        ),
+        None => match harness {
+            Some(harness) => harness.judge(&outcome.undecided, from, request, diff)?,
+            None => adlc_signals::judge::decide(
+                &outcome.undecided,
+                from,
+                Err(adlc_models::ProviderError::NoKey),
+            ),
+        },
     };
     signals.extend(judged);
     Ok(signals)
@@ -1190,6 +1206,7 @@ pub(crate) fn start(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
     announce: &mut dyn FnMut(ReplyBudget),
+    harness: Option<&harness_judge::HarnessJudge>,
     before_publish: impl FnOnce(&mut dyn FnMut(ReplyBudget)) -> Result<(), Refusal>,
 ) -> Result<Option<String>, Refusal> {
     // Custom and stub tables remain fixed lifecycle fixtures.
@@ -1274,19 +1291,23 @@ pub(crate) fn start(
     } else {
         None
     };
+    // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
+    let harness = harness.filter(|_| route.is_none());
     if let Some((diff, outcome)) = branch {
-        signals.merge(judge(
+        signals.merge(judge_with(
             &dir,
             route.as_ref(),
+            harness,
             &st.request,
             &diff,
             outcome,
             Source::Diff,
         )?);
     }
-    signals.merge(judge(
+    signals.merge(judge_with(
         &dir,
         route.as_ref(),
+        harness,
         &st.request,
         &Diff::default(),
         request,
