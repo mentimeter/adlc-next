@@ -204,6 +204,8 @@ pub fn check_statements(
 ) -> Result<(), Error> {
     let mut previous = None;
     let mut eval = None;
+    // The step and stored-bytes digest of each earlier not-run statement.
+    let mut not_run: Vec<(String, String)> = Vec::new();
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -289,6 +291,20 @@ pub fn check_statements(
                 "previous does not match the preceding statement's SHA-256",
             ));
         }
+        if st.predicate.step == crate::WAIVER_STEP {
+            let binds = crate::waived(&st.predicate.evidence).is_some_and(|(step, digest)| {
+                not_run.iter().any(|(s, d)| s == step && d == digest)
+            });
+            if st.predicate.result != crate::StepResult::Pass || !binds {
+                return Err(invalid(
+                    "bad-waiver",
+                    "a not-run-waiver must pass and name one earlier not-run statement as waived:<step>",
+                ));
+            }
+        }
+        if matches!(st.predicate.result, crate::StepResult::NotRun { .. }) {
+            not_run.push((st.predicate.step.clone(), sha::digest(bytes)));
+        }
         if closing(&st.predicate.step) && i + 1 != statements.len() {
             return Err(invalid(
                 "closing-not-last",
@@ -333,6 +349,35 @@ pub fn append_express(
         ));
     }
     append_actor(repo, ticket, st, signer, "express", None, false)
+}
+
+/// Appends a person's waiver of a not-run step from the terminal. Eval runs
+/// write their waiver with `append_local` and the eval signer.
+pub fn append_waiver(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != crate::WAIVER_STEP
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Waiver statements are only passing real not-run-waiver statements.",
+            "Use append_local with the eval signer for an eval waiver.",
+        ));
+    }
+    append_actor(
+        repo,
+        ticket,
+        st,
+        signer,
+        "person",
+        Some(ApprovalSource::Terminal),
+        true,
+    )
 }
 
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
@@ -404,6 +449,13 @@ fn append_actor(
 ) -> Result<String, Error> {
     st.predicate.eval = matches!(signer, Signer::Eval { .. });
     let actor = if st.predicate.eval { "eval" } else { actor };
+    // Only a person, or an eval policy in an eval run, waives a not-run step.
+    if st.predicate.step == crate::WAIVER_STEP && !matches!(actor, "person" | "eval") {
+        return Err(Error::new(
+            "Only a person can waive a not-run step.",
+            "Ask the owner to run adlc-next approve --waive <step> in a terminal.",
+        ));
+    }
     let reference = git::reference("cert", ticket)?;
     if st._type != STATEMENT_TYPE
         || st.predicate_type != PREDICATE_TYPE

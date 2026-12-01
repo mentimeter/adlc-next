@@ -24,10 +24,14 @@ mod sha;
 mod sign;
 mod statement;
 mod time;
+mod waiver;
 pub use not_run::{NotRun, not_run};
+pub use waiver::{
+    WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target,
+};
 
 pub use chain::{
-    append, append_express, append_local, append_person, append_person_from, chain_signals,
+    append, append_express, append_local, append_person, append_person_from, append_waiver, chain_signals,
     check_chain, check_chain_entries_with_express, check_chain_with_express, check_statements,
     checked_chain, closing, entry_signals, eval_tip, read_chain,
 };
