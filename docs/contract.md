@@ -3991,6 +3991,8 @@ value in run state.
 `dispatch`, when present, keeps the workflow `role` and `gatewayModel` apart from the harness-ready `model` and
 `agent`.
 
+While `waitingFor` is `owner`, `dispatch` is `null`. The agent starts no subagent until the owner answers.
+
 - The agent passes `model`, `agent`, `effort` and `brief` to the harness's subagent tool as given.
 - Each packet with a non-null `dispatch.model` instructs the agent to pass it exactly as given.
 - The model config chose `dispatch.model`, so it counts as the owner's explicit model request. The agent does not ask
@@ -5193,6 +5195,12 @@ Not built yet: the `design-loop` step. The core only parses its config and maps 
 
 The core's `test-command` question uses the same `questions` policy. Suggestions do not limit free-text answers. If
 the policy supplies no valid command, the eval run stops rather than wait for the owner.
+
+After the policy answers the planner questions, the `questions` instruction says that the eval policy answered them.
+It tells the agent not to ask a person and to dispatch the planner to link each answer.
+
+A refusal during settlement stops the run with policy `error`. The reply to `next`, `done` or `answer` is then that
+refusal, with the `stopped` record.
 
 #### Owner-model answers
 

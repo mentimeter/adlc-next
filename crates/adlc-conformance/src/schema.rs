@@ -199,6 +199,34 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/owner-wait.jsonl",
+        id_prefix: "owner-wait.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["planner-questions", "eval-answered"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("waitingFor", Ty::OneOf(&["owner", "agent"])),
+                    // `none` means a null dispatch; otherwise the dispatch role.
+                    req("dispatch", Ty::OneOf(&["none", "planner"])),
+                    req("instructionIncludes", Ty::StrList),
+                    req("instructionExcludes", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            if v["expect"]["waitingFor"] == "owner" && v["expect"]["dispatch"] != "none" {
+                return Err("dispatch must be none while waitingFor is owner".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/spec-readability.jsonl",
         id_prefix: "spec-readability.",
         fields: &[

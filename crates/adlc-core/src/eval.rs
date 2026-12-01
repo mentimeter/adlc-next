@@ -805,6 +805,18 @@ impl crate::engine::Engine {
         mode: &EvalMode,
         deadline: Option<Instant>,
     ) -> bool {
+        self.settle_eval_reporting(repo, st, mode, deadline).0
+    }
+
+    /// Settles like `settle_eval`. Also returns the refusal that made the
+    /// policy stop the run, so the caller can reply with it.
+    pub(crate) fn settle_eval_reporting(
+        &self,
+        repo: &Repo,
+        st: &mut RunState,
+        mode: &EvalMode,
+        deadline: Option<Instant>,
+    ) -> (bool, Option<Refusal>) {
         let provider = deadline
             .filter(|_| matches!(mode.config.questions, Some(Questions::OwnerModel { .. })))
             .and_then(|deadline| {
@@ -812,7 +824,7 @@ impl crate::engine::Engine {
                     .ok()
                     .map(|provider| provider.with_deadline(deadline))
             });
-        self.settle_eval_with_provider(
+        self.settle_eval_inner(
             repo,
             st,
             mode,
@@ -821,6 +833,7 @@ impl crate::engine::Engine {
         )
     }
 
+    #[cfg(test)]
     fn settle_eval_with_provider(
         &self,
         repo: &Repo,
@@ -829,14 +842,26 @@ impl crate::engine::Engine {
         deadline: Option<Instant>,
         provider: Option<&dyn adlc_models::Provider>,
     ) -> bool {
+        self.settle_eval_inner(repo, st, mode, deadline, provider).0
+    }
+
+    fn settle_eval_inner(
+        &self,
+        repo: &Repo,
+        st: &mut RunState,
+        mode: &EvalMode,
+        deadline: Option<Instant>,
+        provider: Option<&dyn adlc_models::Provider>,
+    ) -> (bool, Option<Refusal>) {
         if st.status != RunStatus::Open {
             let changed = st.waiting_for != state::WaitingFor::Agent;
             st.waiting_for = state::WaitingFor::Agent;
-            return changed;
+            return (changed, None);
         }
         if st.questions.is_empty() {
-            return false;
+            return (false, None);
         }
+        let mut error = None;
         // An answer may expose another owner moment. Never let a faulty step
         // keep the process in this loop, or return a question for a person.
         let mut failed_call = None;
@@ -852,14 +877,14 @@ impl crate::engine::Engine {
                 let Some(deadline) = deadline else {
                     // Only done reserves time for model calls by the eval owner.
                     // Keep the internal question; the reply asks the agent for done.
-                    return true;
+                    return (true, None);
                 };
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if failed_call.is_none() && remaining.is_zero() {
                     // The lock wait or the step check used the whole deadline, so no
                     // call was tried. Defer like any other operation; the next done
                     // gets a fresh deadline.
-                    return true;
+                    return (true, None);
                 }
                 let result = if let Some(cause) = failed_call {
                     Err(cause)
@@ -957,6 +982,7 @@ impl crate::engine::Engine {
                     "error",
                     &format!("{}: {} {}", refusal.code, refusal.message, refusal.next),
                 );
+                error = Some(refusal);
                 break;
             }
         }
@@ -969,7 +995,7 @@ impl crate::engine::Engine {
                 "The eval settlement limit was reached.",
             );
         }
-        true
+        (true, error)
     }
 }
 

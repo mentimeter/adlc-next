@@ -981,10 +981,16 @@ impl Engine {
         let hygiene_refusal = result.as_ref().is_err_and(|refusal| {
             matches!(refusal.code, "plan-extra-files" | "plan-folder-unreadable")
         });
-        let settled = match &self.eval {
-            _ if judge_timeout || hygiene_refusal => false,
-            Some(mode) => self.settle_eval(&repo, &mut st, mode, eval_deadline),
-            None => false,
+        let (settled, settle_error) = match &self.eval {
+            _ if judge_timeout || hygiene_refusal => (false, None),
+            Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, eval_deadline),
+            None => (false, None),
+        };
+        // A refusal that stopped the run during settlement is the reply to a
+        // packet request, as if the packet itself had refused.
+        let result = match (result, settle_error) {
+            (Ok(_), Some(refusal)) if matches!(op, "next" | "done" | "answer") => Err(refusal),
+            (result, _) => result,
         };
         if st.open != original.open {
             st.counted_refusal = None;
@@ -3770,6 +3776,17 @@ impl Engine {
         if nothing_to_relay {
             instruction = NO_OPEN_QUESTIONS.into();
         }
+        // The eval policy answers planner questions; no owner takes part.
+        let eval_answered = step == "questions"
+            && st.eval
+            && st.questions.is_empty()
+            && st.answers.iter().any(|a| {
+                a.by == AnswerBy::Eval && crate::answer_choice::is_planner_question(&a.question)
+            });
+        if eval_answered {
+            instruction =
+                instruction.replacen(crate::planning::QUESTIONS_INSTRUCTION, EVAL_ANSWERED, 1);
+        }
         // The eval policy settles plan approval on entry; no owner takes part.
         let eval_approved = step == "plan-approval"
             && st.eval
@@ -3841,7 +3858,9 @@ impl Engine {
         } else {
             dispatch
         };
-        let dispatch = dispatch.filter(|_| !nothing_to_relay && !eval_approved);
+        // No subagent starts while the run waits for the owner.
+        let owner_waits = st.waiting_for == WaitingFor::Owner;
+        let dispatch = dispatch.filter(|_| !nothing_to_relay && !eval_approved && !owner_waits);
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
                 crate::build_steps::builder_packet(
@@ -4181,6 +4200,10 @@ impl Engine {
 /// The `questions` instruction when no planner question is open and no answer
 /// waits for a link.
 const NO_OPEN_QUESTIONS: &str = "No planner question is open and no answer needs a link. Do not dispatch the planner. Call done: the core passes this step, or it returns a new question to relay.";
+
+/// The `questions` instruction after the eval policy answered the planner
+/// questions.
+const EVAL_ANSWERED: &str = "The eval policy answered the planner questions. Do not ask a person. Dispatch the planner to link each answer to a changed specSection or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 /// The `plan-approval` instruction after the eval policy approved the plan.
 const EVAL_APPROVED: &str = "The eval policy approved the plan. Do not ask a person and do not dispatch the planner. Call done.";

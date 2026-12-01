@@ -1,0 +1,2 @@
+{"id":"owner-wait.planner-questions","section":"7.2","issue":835,"scenario":"planner-questions","expect":{"waitingFor":"owner","dispatch":"none","instructionIncludes":["Show the questions"],"instructionExcludes":["Pass dispatch.title"]}}
+{"id":"owner-wait.eval-answered","section":"7.5","issue":835,"scenario":"eval-answered","expect":{"waitingFor":"agent","dispatch":"planner","instructionIncludes":["The eval policy answered the planner questions.","Do not ask a person.","Dispatch the planner"],"instructionExcludes":["Relay the core's questions"]}}
