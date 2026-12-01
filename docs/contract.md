@@ -9569,6 +9569,8 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 `init` fills settings as follows:
 
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
+- When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
+  (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - Git signing uses the lowercased domain of `user.email`, only when the domain policy accepts it. Otherwise `init`
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
