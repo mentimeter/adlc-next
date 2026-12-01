@@ -154,6 +154,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                 GuardedStep {
                     context: step("test-first", &["**/*.test.js"], &[]),
                     test_config_repair: self.1,
+                    existing_tests: Default::default(),
                 },
             )];
             if self.0 {
@@ -162,6 +163,7 @@ fn repair_calls_still_require_every_governing_run_to_allow_them() {
                     GuardedStep {
                         context: step("plan-approval", &[], &[]),
                         test_config_repair: TestConfigRepair::Inactive,
+                        existing_tests: Default::default(),
                     },
                 ));
             }

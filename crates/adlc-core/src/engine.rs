@@ -1125,7 +1125,8 @@ impl Engine {
                 ));
             }
         };
-        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        let runs =
+            StoreLookup::new(repo, &self.table, session, parent).with_eval(self.eval.as_ref());
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
