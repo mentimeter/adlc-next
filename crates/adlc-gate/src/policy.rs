@@ -78,8 +78,12 @@ impl BasePolicy {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| error("Base config must be UTF-8.", HISTORY_NEXT))?;
         let mut signing = signing_settings(text)?;
-        let mut rules = RepoRules::from_config_json(Some(text))
-            .map_err(|_| error("Fix signal rules in the trusted base config.", HISTORY_NEXT))?;
+        let mut rules = RepoRules::from_config_json(Some(text)).map_err(|e| {
+            error(
+                format!("Fix signal rules in the trusted base config: {e}"),
+                HISTORY_NEXT,
+            )
+        })?;
         let mut selected = mode(&config)?.or(requested).unwrap_or(Mode::Warn);
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
@@ -113,9 +117,17 @@ impl BasePolicy {
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
             }
-            rules = rules.union(RepoRules::from_config_json(Some(&org.to_string())).map_err(
-                |_| error("Fix signal rules in the trusted base policy.", HISTORY_NEXT),
-            )?);
+            // A run reads the floor of humanGates only from .adlc/config.json; so does the gate.
+            rules = rules.union(
+                RepoRules::from_config_json(Some(&org.to_string()))
+                    .map_err(|e| {
+                        error(
+                            format!("Fix signal rules in the trusted base policy: {e}"),
+                            HISTORY_NEXT,
+                        )
+                    })?
+                    .without_human_gates(),
+            );
         }
         Ok(Self {
             allow_eval: eval,

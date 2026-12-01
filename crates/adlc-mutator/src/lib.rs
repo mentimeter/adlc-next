@@ -47,6 +47,13 @@ pub struct Mutant {
     pub line: usize,
     pub column: usize,
     pub rule: String,
+    /// SHA-256 of the mutant's line without its line ending, so a later run can match a moved line.
+    #[serde(
+        default,
+        rename = "lineSha256",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub line_sha256: String,
     pub original: String,
     pub replacement: String,
     pub outcome: String,
@@ -59,6 +66,13 @@ pub struct Mutant {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub carried: bool,
+    /// The one test file whose reported assertion failure killed this mutant.
+    #[serde(
+        default,
+        rename = "killingFile",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub killing_file: Option<TestFile>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -79,10 +93,16 @@ pub struct Generated {
     pub mutants: Vec<Mutant>,
     pub skipped: Vec<serde_json::Value>,
     pub unmatched: Vec<String>,
+    /// For each parsed file, the selected lines that hold executable code. With a `code` query in the
+    /// rules, these are the tokens inside its `@code` captures. Without one, they
+    /// are all tokens. Tokens inside a grammar extra, such as a comment, never count. A caller compares
+    /// these with the mutants to find changed code that no rule mutates.
+    pub code_lines: std::collections::BTreeMap<String, BTreeSet<usize>>,
 }
 pub struct Mutator {
     grammars: Vec<grammar::Loaded>,
     rules: Vec<rules::LoadedRule>,
+    code: Vec<Option<tree_sitter::Query>>,
 }
 impl Mutator {
     pub fn load(grammars: Vec<Grammar>, text: &str) -> Result<Self, MutatorError> {
@@ -90,8 +110,12 @@ impl Mutator {
             .into_iter()
             .map(grammar::Loaded::load)
             .collect::<Result<Vec<_>, _>>()?;
-        let rules = rules::load(text, &grammars)?;
-        Ok(Self { grammars, rules })
+        let loaded = rules::load(text, &grammars)?;
+        Ok(Self {
+            grammars,
+            rules: loaded.rules,
+            code: loaded.code,
+        })
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +124,13 @@ pub enum RunResult {
     Failed,
     TimedOut,
     Unviable,
+}
+/// A test file as the test runner reports it, with the runner's project when it names one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TestFile {
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -118,6 +149,11 @@ pub trait Runner {
         timeout: Duration,
     ) -> Result<RunResult, MutatorError> {
         self.run(timeout)
+    }
+    /// The test file that the last `run_mutant` call proved killed the mutant, if any.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_killing_file(&mut self) -> Option<TestFile> {
+        None
     }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {

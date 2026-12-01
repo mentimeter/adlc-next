@@ -1609,3 +1609,54 @@ fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
     let material = material.split_whitespace().nth(1).unwrap();
     assert!(!text.contains(material), "{text}");
 }
+
+#[test]
+fn doctor_shows_the_human_gate_table_only_with_a_section() {
+    let root = scratch_repo("doctor-decision-table");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("\nhuman-gate"), "{text}");
+
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    std::fs::create_dir_all(root.join("policy")).unwrap();
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"policy":"policy/org.json","humanGates":{"level":"standard","floorPaths":["deploy/**"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("policy/org.json"),
+        r#"{"humanGates":{"gates":{"handover":"person"}}}"#,
+    )
+    .unwrap();
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "human-gates: level standard (repository), max autonomous (default); a person settles every human gate in this version\n",
+        "human-gate questions: policy; decider person; source repository\n",
+        "human-gate planApproval.sensitive-code: person; decider person; source default\n",
+        "human-gate handover: person; decider person; source organisation\n",
+        "human-gate trustRoot: person; decider person; source default\n",
+        "human-gate policyChange: person; decider person; source fixed\n",
+        "human-gates floorPaths: deploy/**\n",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(
+        text.find("human-gates:").unwrap() < text.find("\nsigning: note:").unwrap(),
+        "{text}"
+    );
+
+    std::fs::write(
+        root.join(".adlc/config.json"),
+        r#"{"humanGates":{"levels":"strict"}}"#,
+    )
+    .unwrap();
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains("human-gates: missing: ") && text.contains("unknown key humanGates.levels"),
+        "{text}"
+    );
+}

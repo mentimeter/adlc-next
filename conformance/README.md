@@ -39,6 +39,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Dispatch, in process | `cargo test -p adlc-core --test adapter_ops dispatch_vectors` |
 | Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
+| Pull request feedback | `cargo test -p adlc-core --test feedback feedback_vectors_pass` |
 | Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test step_table_vectors` |
@@ -82,6 +83,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings and validation | 5, 12 |
 | [`vectors/signals/`](vectors/signals) | Signal rules, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
+| [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts | 6 |
 | [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies | 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding | 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
@@ -112,6 +114,7 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 | Certificate and run branch | 6, 9.3 | [`adlc-core/tests/certificate.rs`](../crates/adlc-core/tests/certificate.rs), [`adlc-core/tests/full_lifecycle.rs`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-evidence/tests/publication.rs`](../crates/adlc-evidence/tests/publication.rs) |
 | Patch id | 9.2 | [`adlc-evidence/tests/patch_id.rs`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs`](../crates/adlc-core/tests/review_statements.rs) |
 | Commands for people | 7.1, 12, 13 | [`adlc-core/tests/init.rs`](../crates/adlc-core/tests/init.rs), [`adlc-core/tests/doctor.rs`](../crates/adlc-core/tests/doctor.rs), [`adlc-core/tests/opencode_lifecycle.rs`](../crates/adlc-core/tests/opencode_lifecycle.rs), [`adlc-core/tests/dashboard.rs`](../crates/adlc-core/tests/dashboard.rs), [`adlc-signals/tests/phases.rs`](../crates/adlc-signals/tests/phases.rs), [`adlc-core/tests/stop.rs`](../crates/adlc-core/tests/stop.rs), [`adlc-core/tests/cli.rs`](../crates/adlc-core/tests/cli.rs) |
+| Pull request feedback | 6 | [`adlc-core/tests/feedback.rs`](../crates/adlc-core/tests/feedback.rs) |
 | Adapter | 7.3, 8 | [`adlc-core/tests/opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs), [`adlc-core/tests/adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) |
 | Packs | 6, 11.1 | [`adlc-packs/tests`](../crates/adlc-packs/tests), [`adlc-core/tests/typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs) |
 | Lint size limits | 11.3 | [`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs), [real-Git lint-step tests](../crates/adlc-packs/tests/support/lint_step.rs) |
@@ -184,6 +187,7 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | `expect.reasonContains`, `expect.nextContains` | Optional strings. Both runners check them against the reply fields. |
 | `context.eval` | `true` models an open eval run. |
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
+| `context.existingTests` | Optional `{ "files", "reason", "next" }`. Each file is `{ "path", "markers", "text" }`; `text` is optional and stands for the file on disk. `{paths}` in `reason` and `next` stands for the denied file. |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 
 Fixture rules:
@@ -211,6 +215,15 @@ These fields are specific to the vectors:
 - In base-proof vectors, a null exit without a timeout means a signal. The exception is when tests are not required.
   Then neither run is needed.
 - Optional `runC` models the two Run C exports.
+
+### Pull request feedback
+
+The rules are in [contract 6](../docs/contract.md#6-steps). These fields are specific to the vectors:
+
+- `host` holds the raw GitHub lists that the core read, and `recordedHead` is the head in `pull-request.json`.
+- `expect.ids` lists the item ids in reply order. `expect.error` is the host refusal message instead.
+- `expect.items` maps an item id to fields that the item must have. `textChars` is the length of `text` in
+  characters.
 
 ### Patch id
 

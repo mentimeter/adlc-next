@@ -1489,6 +1489,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         &["correctness", "spec-diff", "tests"],
     ),
     ("steps.dependency-change-builds-without-tests", &[]),
+    ("steps.dependency-change-advisory-check-not-built", &[]),
     (
         "steps.dependency-change-with-behavior",
         &["correctness", "tests"],
@@ -1498,6 +1499,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.lint-ignore-adds-review",
         &["correctness", "security"],
     ),
+    ("steps.gate-policy-change-adds-approval", &[]),
 ];
 
 #[test]

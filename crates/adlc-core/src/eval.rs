@@ -733,6 +733,22 @@ impl EvalMode {
         };
         (policy, answer.filter(|a| valid_answer(q, a)))
     }
+
+    /// Names why the policy found no answer for `q`.
+    fn no_answer_reason(&self, q: &Question) -> &'static str {
+        if moment(q) == "handover" && matches!(self.config.handover, Some(Handover::Retry { .. })) {
+            if q.options
+                .iter()
+                .any(|o| o == "retry" || o == crate::second_opinion_step::ANOTHER_ROUND)
+            {
+                "retry-budget-exhausted"
+            } else {
+                "stop-only-handover"
+            }
+        } else {
+            "no-valid-answer"
+        }
+    }
 }
 
 fn valid_answer(q: &Question, answer: &str) -> bool {
@@ -743,6 +759,9 @@ fn valid_answer(q: &Question, answer: &str) -> bool {
 }
 
 pub(crate) fn notice(st: &RunState) -> String {
+    if let Some(stopped) = st.stopped.as_ref().filter(|s| s["by"] == "eval") {
+        return stopped_instruction(stopped);
+    }
     let answers: Vec<_> = st
         .answers
         .iter()
@@ -754,6 +773,26 @@ pub(crate) fn notice(st: &RunState) -> String {
     } else {
         format!("Eval policy answered: {}.", answers.join("; "))
     }
+}
+
+/// The sentence that reports an eval stop.
+pub(crate) fn stopped_instruction(stopped: &serde_json::Value) -> String {
+    format!(
+        "The eval policy stopped this run at `{}`: `{}`.",
+        stopped["moment"].as_str().unwrap_or("unknown"),
+        stopped["reason"].as_str().unwrap_or("stop")
+    )
+}
+
+/// Drops the sentences of `notice` that ask the owner to act. Settlement
+/// already answered or stopped the owner moment, so no person acts on it.
+fn without_owner_requests(notice: &str) -> Option<String> {
+    let kept: String = notice
+        .split_inclusive(". ")
+        .filter(|sentence| !sentence.trim_start().starts_with("Ask the owner"))
+        .collect();
+    let kept = kept.trim();
+    (!kept.is_empty()).then(|| kept.to_owned())
 }
 
 /// Add eval metadata to a rebuilt packet or the original refusal.
@@ -782,11 +821,7 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
         reply["status"] = serde_json::json!("stopped");
         reply["stopped"] = stopped.clone();
         if stopped["by"] == "eval" {
-            reply["instruction"] = serde_json::json!(format!(
-                "The eval policy stopped this run at `{}`: `{}`.",
-                stopped["moment"].as_str().unwrap_or("unknown"),
-                stopped["reason"].as_str().unwrap_or("stop")
-            ));
+            reply["instruction"] = serde_json::json!(stopped_instruction(stopped));
         }
     }
 }
@@ -818,7 +853,10 @@ pub(crate) fn settled_reply(
             refusal.to_json()
         }
     };
-    if let Some(notice) = request_notice.filter(|_| success) {
+    if let Some(notice) = request_notice
+        .filter(|_| success)
+        .and_then(|notice| without_owner_requests(&notice))
+    {
         reply["notice"] = serde_json::json!(notice);
     }
     update_reply(&mut reply, st);
@@ -836,7 +874,13 @@ fn stop(repo: &Repo, st: &mut RunState, q: &Question, policy: &str, reason: &str
     st.stopped = Some(
         serde_json::json!({"by":"eval","moment":moment,"policy":policy,"question":q.id,"reason":reason}),
     );
-    st.count_intervention(moment, policy);
+    // A handover stop is not a granted retry, so it counts apart from them.
+    let counted = if moment == "handover" && policy == "retry" {
+        "stop"
+    } else {
+        policy
+    };
+    st.count_intervention(moment, counted);
     st.questions.clear();
     if let Err(error) = state::append_log(
         &state::run_dir(&repo.common_dir, &st.run),
@@ -1021,7 +1065,7 @@ impl crate::engine::Engine {
                     } else if policy == "stop" {
                         "configured stop policy"
                     } else {
-                        "No valid answer, or the retry budget is exhausted."
+                        mode.no_answer_reason(&q)
                     };
                     stop(repo, st, &q, policy, reason);
                 }
@@ -1300,6 +1344,60 @@ mod tests {
             reply["notice"],
             json!(format!("Request notice. {}", notice(&st)))
         );
+    }
+
+    #[test]
+    fn a_settled_reply_drops_owner_requests_and_reports_a_stop() {
+        let mut st = settled_state();
+        let rebuild = || Ok(json!({"ok":true,"step":"after","instruction":"Settled."}));
+        let owner_notice = "Review reached the configured rounds limit. Ask the owner to inspect the final fix before continuing.";
+        let reply = settled_reply(
+            "done",
+            request_success(),
+            Some(owner_notice.into()),
+            &st,
+            || panic!("step reply"),
+            rebuild,
+        );
+        let text = reply["notice"].as_str().unwrap();
+        assert!(
+            text.starts_with("Review reached the configured rounds limit. "),
+            "{reply}"
+        );
+        assert!(!text.contains("Ask the owner"), "{reply}");
+        // A notice that only asks the owner leaves just the eval notice.
+        let reply = settled_reply(
+            "done",
+            request_success(),
+            Some("Ask the owner to inspect it.".into()),
+            &st,
+            || panic!("step reply"),
+            rebuild,
+        );
+        assert_eq!(reply["notice"], json!(notice(&st)), "{reply}");
+        // After a stop, the notice names the stop, not the earlier answers.
+        st.status = RunStatus::Stopped;
+        st.stopped = Some(
+            json!({"by":"eval","moment":"handover","policy":"retry","question":"handover-review","reason":"retry-budget-exhausted"}),
+        );
+        let stop = "The eval policy stopped this run at `handover`: `retry-budget-exhausted`.";
+        assert_eq!(notice(&st), stop);
+        let reply = settled_reply(
+            "done",
+            request_success(),
+            Some(owner_notice.into()),
+            &st,
+            || panic!("step reply"),
+            rebuild,
+        );
+        assert_eq!(
+            reply["notice"],
+            json!(format!(
+                "Review reached the configured rounds limit. {stop}"
+            )),
+            "{reply}"
+        );
+        assert_eq!(reply["instruction"], stop, "{reply}");
     }
 
     #[test]

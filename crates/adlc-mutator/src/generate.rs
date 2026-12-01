@@ -1,6 +1,62 @@
 use crate::{Generated, Input, Mutant, Mutator, MutatorError};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use tree_sitter::{QueryCursor, StreamingIterator};
+use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
+
+/// Add the 1-based lines of every token in `node` that is outside a grammar extra.
+fn token_lines(root: Node, out: &mut BTreeSet<usize>) {
+    let mut cursor = root.walk();
+    'walk: loop {
+        let node = cursor.node();
+        let skip = node.is_extra();
+        if !skip && node.child_count() == 0 && node.start_byte() < node.end_byte() {
+            out.extend(node.start_position().row + 1..=node.end_position().row + 1);
+        }
+        if !skip && cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.node() == root {
+                break 'walk;
+            }
+            if cursor.goto_next_sibling() {
+                break;
+            }
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+}
+
+/// The 1-based selected lines that hold executable code (see [`crate::Generated::code_lines`]).
+fn code_lines(
+    tree: &Tree,
+    source: &[u8],
+    code: Option<&Query>,
+    lines: Option<&BTreeSet<usize>>,
+) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    match code {
+        None => token_lines(tree.root_node(), &mut out),
+        Some(query) => {
+            let capture = query
+                .capture_index_for_name("code")
+                .expect("validated capture");
+            let mut cursor = QueryCursor::new();
+            let mut matches = cursor.matches(query, tree.root_node(), source);
+            while let Some(found) = matches.next() {
+                for capture in found.captures().iter().filter(|c| c.index == capture) {
+                    token_lines(capture.node, &mut out);
+                }
+            }
+        }
+    }
+    if let Some(lines) = lines {
+        out.retain(|line| lines.contains(line));
+    }
+    out
+}
 impl Mutator {
     pub fn generate(&mut self, mut inputs: Vec<Input>) -> Result<Generated, MutatorError> {
         inputs.sort_by(|a, b| a.file.cmp(&b.file));
@@ -31,6 +87,15 @@ impl Mutator {
                 );
                 continue;
             }
+            out.code_lines.insert(
+                input.file.clone(),
+                code_lines(
+                    &tree,
+                    &input.bytes,
+                    self.code[index].as_ref(),
+                    input.lines.as_ref(),
+                ),
+            );
             let mut edits = Vec::new();
             let mut seen = BTreeSet::new();
             for (rule_index, rule) in self.rules.iter().enumerate() {
@@ -84,6 +149,13 @@ impl Mutator {
             for (start, end, rule_index, replacement, line) in edits {
                 let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
                 let column = source[line_start..start].chars().count() + 1;
+                let line_end = source[start..]
+                    .find('\n')
+                    .map_or(source.len(), |at| start + at);
+                let text = &source[line_start..line_end];
+                let line_sha256 = adlc_evidence::lower_hex(&Sha256::digest(
+                    text.strip_suffix('\r').unwrap_or(text).as_bytes(),
+                ));
                 let rule = self.rules[rule_index].name.clone();
                 let base = format!("{}:{line}:{column}:{rule}", input.file);
                 let count = ids.entry(base.clone()).or_default();
@@ -99,6 +171,7 @@ impl Mutator {
                     line,
                     column,
                     rule,
+                    line_sha256,
                     original: source[start..end].into(),
                     replacement,
                     outcome: "pending".into(),
@@ -107,6 +180,7 @@ impl Mutator {
                     tests: None,
                     command: None,
                     carried: false,
+                    killing_file: None,
                     start,
                     end,
                 };

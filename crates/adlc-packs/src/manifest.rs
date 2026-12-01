@@ -33,6 +33,9 @@ pub struct Setup {
     pub tools: Vec<String>,
     pub missing: Vec<String>,
     pub fix: String,
+    /// The file that marks a package folder. `syntaxCheck` resolves `tools` from
+    /// the nearest package of each file when it is set.
+    pub package_file: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct RelatedForm {
@@ -347,6 +350,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         tools: strings(&setup["tools"]),
         missing: strings(&setup["missing"]),
         fix: setup["fix"].as_str().unwrap().to_owned(),
+        package_file: setup["packageFile"].as_str().map(String::from),
     });
     if let Some(setup) = &setup
         && setup.tools.iter().any(|tool| {
@@ -356,6 +360,13 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     {
         return Err(error(
             "/setup/tools must list relative file paths with forward slashes.".into(),
+        ));
+    }
+    if let Some(file) = setup.as_ref().and_then(|setup| setup.package_file.as_ref())
+        && (file.contains(['/', '\\', ':']) || matches!(file.as_str(), "" | "." | ".."))
+    {
+        return Err(error(
+            "/setup/packageFile must be a plain file name, such as package.json.".into(),
         ));
     }
     Ok(Pack {

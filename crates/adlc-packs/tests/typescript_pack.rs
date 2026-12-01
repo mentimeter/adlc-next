@@ -317,6 +317,94 @@ fn mutation_preflights_the_baseline_syntax_tool() {
     setup_refusal(outcome, "baseline syntaxCheck");
 }
 
+/// A scenario whose `src` folder is a nested package, as in a repository whose
+/// root `package.json` has no dependencies. Mutation reaches the baseline.
+fn nested_package_mutation(label: &str, tool: Option<&str>) -> (Scenario, Verdict) {
+    let s = Scenario::with_files(
+        label,
+        true,
+        "node --test test/strong.test.ts",
+        json!({"typescript/typecheck":"node --version"}),
+        &[
+            (
+                "src/package.json",
+                "{\"name\":\"nested\",\"private\":true}\n",
+            ),
+            ("src/.gitignore", "node_modules/\n"),
+        ],
+    );
+    if let Some(tool) = tool {
+        let path = s.top.join("src/node_modules/typescript/bin/tsc");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, tool).unwrap();
+    }
+    let source = s.top.join("src/shipping.ts");
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, original.replace(">=", "<")).unwrap();
+    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        &source,
+        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
+    )
+    .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let outcome = steps::mutation(&s.ctx());
+    (s, outcome)
+}
+
+#[test]
+fn mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package() {
+    if !support::needs_node(
+        "mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package",
+        false,
+    ) {
+        return;
+    }
+    let (_s, outcome) = nested_package_mutation("mutation-nested-missing", None);
+    let Verdict::Setup { message, next } = outcome else {
+        panic!("expected setup, got {outcome:?}");
+    };
+    for text in [
+        "baseline syntaxCheck",
+        "nearest package of `src/shipping.ts` is `src`",
+        "The `src/node_modules` directory is missing entirely.",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(next.contains("Install them in the `src` folder."), "{next}");
+    assert!(next.contains("npm ci"), "{next}");
+    assert!(!next.contains("repository root"), "{next}");
+}
+
+#[test]
+fn mutation_runs_the_syntax_tool_of_the_nearest_package() {
+    if !support::needs_node(
+        "mutation_runs_the_syntax_tool_of_the_nearest_package",
+        false,
+    ) {
+        return;
+    }
+    let (s, outcome) = nested_package_mutation(
+        "mutation-nested-tool",
+        Some(
+            "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n",
+        ),
+    );
+    assert!(
+        !matches!(outcome, Verdict::Setup { .. }),
+        "the nested tool must satisfy setup, got {outcome:?}"
+    );
+    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
+        .expect("the nested syntaxCheck tool ran");
+    let first = std::path::Path::new(ran.lines().next().unwrap());
+    assert_eq!(
+        first.canonicalize().unwrap(),
+        s.top.join("src").canonicalize().unwrap(),
+        "syntaxCheck must start in the nested package"
+    );
+}
+
 #[test]
 fn typescript_static_checks_refuse_type_errors_and_accept_valid_code() {
     if !support::needs_node(
@@ -771,5 +859,63 @@ fn typescript_readme_warns_reviewers_about_inline_lint_disables() {
         "lines or file",
     ] {
         assert!(readme.contains(text), "README must mention {text}");
+    }
+}
+
+#[test]
+fn test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract() {
+    if !support::needs_node(
+        "test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract",
+        false,
+    ) {
+        return;
+    }
+    // Plain `git` prints its usage text and exits 1, like a `tsc` override without `--noEmit`.
+    let s = Scenario::new(
+        "unlocated-static",
+        true,
+        "node --test test/failing.test.ts",
+        json!({"typescript/typecheck": "git"}),
+    );
+    let test = s.top.join("test/failing.test.ts");
+    let text = std::fs::read_to_string(&test).unwrap();
+    std::fs::write(&test, text.replace("shippingFee(1,", "shippingFee(29,")).unwrap();
+    let next = refusal(steps::test_first(&s.ctx()), "typescript/typecheck");
+    for text in [
+        "Run `git`",
+        "`.adlc/config.json` `staticChecks` entry `typescript/typecheck`",
+    ] {
+        assert!(next.contains(text), "{next}");
+    }
+    assert!(!s.state.join("frozen.json").exists());
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"node --test test/failing.test.ts"},
+            "staticChecks":{"typescript/typecheck":"git --version"}})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn located_diagnostics_are_file_and_location_errors_only() {
+    use adlc_packs::steps::has_located_diagnostic;
+    for located in [
+        "src/a.ts(3,7): error TS2304: Cannot find name 'x'.",
+        "src/a.ts:3:7 - error TS2304: Cannot find name 'x'.",
+        "\x1b[96msrc/a.ts\x1b[0m:\x1b[93m3\x1b[0m:\x1b[93m7\x1b[0m - \x1b[91merror\x1b[0m TS2304: x",
+        "error[E0425]: cannot find value `x`\n  --> src/lib.rs:3:7\n   |",
+    ] {
+        assert!(has_located_diagnostic(located), "{located}");
+    }
+    for unlocated in [
+        "Version 5.9.2\ntsc: The TypeScript Compiler\n\nCOMMON COMMANDS\n  tsc --help",
+        "usage: git [-v | --version] [-h | --help]",
+        "error TS5083: Cannot read file 'tsconfig.json'.",
+        "error: failed to parse manifest at `Cargo.toml`",
+        "",
+    ] {
+        assert!(!has_located_diagnostic(unlocated), "{unlocated}");
     }
 }

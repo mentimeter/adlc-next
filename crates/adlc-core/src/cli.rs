@@ -1,6 +1,7 @@
 //! The command line of `adlc-next`:
 //! `adlc-next [--session S] [--run ID] start <request…> | next | done [--step ID]
-//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | serve | conformance <area>
+//! | answer <qid> <text…> | status | why [signal | step | reviewer.<id>] | report [--run ID] | feedback [--run ID]
+//! | serve | conformance <area>
 //! | update [v<version> | <branch>]`.
 //! `adlc-next -V | --version` prints the version.
 
@@ -104,6 +105,23 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
         });
     }
+    if verb == "feedback" {
+        const FORM: &str = "Use adlc-next feedback [--run ID], without --session.";
+        if explicit_session || repeated_run {
+            return Err(usage(FORM));
+        }
+        let run = match rest.as_slice() {
+            [] => run_id.as_deref(),
+            [flag, id] if flag == "--run" && run_id.is_none() => Some(id.as_str()),
+            _ => return Err(usage(FORM)),
+        };
+        // Feedback only reads: no eval setup, no engine and no run lock.
+        let reply = crate::feedback::read(&cwd, run).unwrap_or_else(|refusal| refusal.to_json());
+        let known = adlc_evidence::known_from_env();
+        let known: Vec<_> = known.iter().map(String::as_str).collect();
+        println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
+        return Ok(if reply["ok"] == true { 0 } else { 1 });
+    }
     if verb == "update" {
         if explicit_session || run_id.is_some() {
             return Err(usage(
@@ -130,9 +148,20 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return crate::completion::print_script(&rest).map_err(Usage);
     }
     if verb == "doctor" {
-        no_more(&rest, &verb)?;
+        let run_static_checks = match rest.as_slice() {
+            [] => false,
+            [flag] if flag == "--run-static-checks" => true,
+            _ => {
+                return Err(usage(
+                    "doctor takes no arguments except --run-static-checks.",
+                ));
+            }
+        };
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
-        return Ok(crate::doctor::run(&mut io::stdout().lock()));
+        return Ok(crate::doctor::run(
+            &mut io::stdout().lock(),
+            run_static_checks,
+        ));
     }
     if verb == "hook" {
         let [event] = rest.as_slice() else {

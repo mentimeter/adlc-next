@@ -518,8 +518,13 @@ asks what the code must do in each state.
 
 #### New test files
 
-`test-first` may write only files that match a language pack's `testFiles` globs. The planner brief lists these globs
-and says that new tests go only there.
+`test-first` may write only files that match a language pack's `testFiles` globs. The planner brief lists the globs of
+the packs in use and says that new tests go only there.
+
+- A pack is in use when it owns a tracked or untracked file in the repository.
+- When no pack is in use, or the files cannot be listed, every pack is in use.
+- The `test-first` packet's `mayWrite` also holds only the globs of the packs in use. The guard allows every pack's
+  `testFiles` globs.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
@@ -594,12 +599,13 @@ The starting list of signals:
 | `removal` | Not built yet. `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `plan` and `build`. No `test-first`. Not built yet: `advisory-check` joins once built |
+| `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
+| `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
 the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
@@ -625,7 +631,8 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
-- A plan approval covers `trust-root-change` and `sensitive-code` only when its statement records them (§9.3).
+- A plan approval covers `trust-root-change`, `sensitive-code` and `gate-policy-change` only when its statement
+  records them (§9.3).
 - When the run has such a signal that the latest passing plan approval does not record, the core reopens
   `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
 - The reopened approval request names each such signal and the changed paths that raised it, under
@@ -827,6 +834,87 @@ Other rules:
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
   versions.
 
+#### `advisory-check`
+
+`advisory-check` looks up known advisories for the dependency versions that a change adds. It runs after
+`static-checks`, and again after each new `build`. The agent does nothing in this step and may write no file.
+
+What the core reads:
+
+- Each lockfile from the list above that changed between the run base and `HEAD`.
+- From each lockfile, the registry packages with a plain version. Path, git, link and workspace entries do not count.
+- Only the versions at `HEAD` that the same lockfile at the run base did not have. A version that the base already had
+  is never looked up.
+
+What the core sends:
+
+- One query for each added version to the public [OSV.dev](https://osv.dev) API: the ecosystem (`crates.io` or
+  `npm`), the package name and the version.
+- Then one read for each advisory id that the database returns.
+- Never file contents, paths, repository names or branch names.
+
+The core uses system curl, so the proxy settings of curl apply. curl's personal config file is not read.
+
+How the core rates an advisory, in this order:
+
+1. A withdrawn advisory does not count.
+2. An informational advisory, such as an unmaintained crate, is `low`.
+3. A severity name in the advisory is used as it is: `critical`, `high`, `moderate` or `low`.
+4. Otherwise the highest CVSS 3 base score: 9.0 or more is `critical`, 7.0 or more `high`, 4.0 or more `moderate`,
+   less than 4.0 `low`.
+5. An advisory with no severity counts as `high`.
+
+The outcome:
+
+| Found | Result |
+|---|---|
+| No added version, or no advisory | The step passes |
+| Only `moderate` and `low` advisories | The step passes. The advisories are advice |
+| A `critical` or `high` advisory that no one accepted | `done` asks the owner one question for each advisory: `accept` or `stop` |
+| The database cannot be reached, or its reply is not valid | A `not-run` statement with the reason. The step passes and the run goes on |
+| The run base turns the check off | A `not-run` statement with the reason. The step passes and the run goes on |
+
+- A network problem never stops a run, and the step asks nobody.
+- A pass writes no statement. The gate does not repeat the check, because the check needs the network.
+- The core writes the last result to `advisories.json` in the run folder: the checked versions and the blocking,
+  advice and accepted advisories.
+
+The owner question for one advisory:
+
+- Its id is `advisory-<advisory id>`. Its text names the package, version, level, advisory id and summary.
+- `accept` needs the owner's reason in `reply`. Without one, the answer refuses with `not-an-answer` and the question
+  stays open.
+- Only an owner answer accepts. An away answer (§12) does not, and the question is asked again at the next `done`.
+- `stop` stops the run. The owner can then start a new run that moves the package to a version without the advisory.
+- The decision record holds the answer, with the reason in `reply`. `advisories.json` lists the advisory as accepted,
+  with its reason and `by: owner`.
+- `advisories.accept` (§12) is the list that a person approved before the run. Those advisories are not asked about.
+
+#### `gate-policy-change`
+
+`gate-policy-change` marks a change to adlc-next's own configuration or policy. Only path rules raise it. A planner
+hint or a judgment never adds it.
+
+The signal applies only when `.adlc/config.json` holds a `humanGates` section (§12), at the run's base or in the working
+tree. Without the section, no rule raises it, and runs, packets and statements stay as they were. The built-in
+trust root `.adlc/**` still covers adlc-next's configuration then: a change to it raises `trust-root-change`.
+`no_section_keeps_packets_and_statements` in
+[`signals.rs`](../crates/adlc-core/tests/signals.rs) pins this byte for byte.
+
+With the section, a changed path raises the signal when it is one of these:
+
+- `.adlc/**` at the repository root, except `.adlc/changes/`. The root folds case and Windows names, as the built-in
+  trust roots do (§5, "Exact rules for the initial signals"). The exemption matches only the exact spelling.
+- The file that `policy` names in `.adlc/config.json`. This file is the organisation policy. It is also a trust root,
+  wherever it lives.
+- A path that matches a `humanGates.floorPaths` glob.
+
+Deleted and renamed-away paths count too. The core reads `policy` and `floorPaths` from the config at the run's base
+and from the working tree. It uses the union of both.
+
+The fixed human gate `policyChange` covers this signal: a person always approves the plan. The express lane never approves
+it (§6). The vectors in `conformance/vectors/signals/` pin these rules.
+
 #### `wide-change`
 
 The core and the gate raise `wide-change` from the diff when it has:
@@ -996,6 +1084,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks and adlc-lint | Always |
+| `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
@@ -1003,7 +1092,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`removal-check`, `advisory-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
+`removal-check`, `visual-check`, `split-offer` and `consent`. They will follow the same shape.
 
 #### `premortem`
 
@@ -1149,8 +1238,8 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `standard`.
-- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work` and
-  `existing-test-change`.
+- The run has none of `sensitive-code`, `trust-root-change`, `unclear-request`, `existing-work`,
+  `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -1176,6 +1265,9 @@ The next action after this refusal:
 2. Commit, then call done.
 3. Retry the refused check.
 4. Finish the remaining steps. These include any mid-run `plan-approval` that the signal scheduled.
+
+Before the commit, the guard denies a write that would cause this refusal, with the same message and next action
+(§8, "Existing tests").
 
 Restoring the tests does not drop the signal. At the mid-run approval, the owner can choose Change to revise the spec.
 The ticket and the frozen tests stay locked.
@@ -1401,6 +1493,24 @@ E0432 and E0433 can still hide a typo in an external crate path. E0599 and E0609
 A refusal shows the error block, subject to the diagnostic output limit. The final `static-checks` step does not apply
 these exceptions.
 
+A **located error** is an error that names its file and location: a `path(row,col): error` or `path:row:col - error`
+line, or a grouped error with a `--> path:row:col` line. The repository sets a check's command with a `staticChecks`
+entry or a `package.json` script (§11.1). When such a non-lint check fails with no located error, the command is
+usually broken, for example a `tsc` override that prints its usage text. The check refuses `test-first`, because
+`.adlc/config.json` can still change:
+
+- The refusal names the check, the command and the output tail.
+- The next action asks to run the command and to fix the `.adlc/config.json` `staticChecks` entry of the check. For a
+  `package.json` script, it also names the script.
+- A pack default command that fails with no located error passes through. `static-checks` reads its missing tools as
+  setup.
+- At the `build` re-freeze, the config is frozen, so such a failure passes through to `static-checks`.
+- `adlc-next doctor --run-static-checks` finds the same failure before a run starts.
+- The conformance checks are `test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract` in
+  [`typescript_pack.rs`](../crates/adlc-packs/tests/typescript_pack.rs) and
+  `doctor_run_static_checks_dry_runs_overrides_and_names_a_broken_one_contract` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs).
+
 #### `test-first`: lint
 
 The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`.
@@ -1418,7 +1528,8 @@ test files and call done.
 
 These pass through to `static-checks`:
 
-- static check failures only outside changed test files,
+- static check failures only outside changed test files, when each failure is a located error or the command is a
+  pack default,
 - static check programs that cannot start or are not found.
 
 At `test-first`, setup detection applies only to the test command run in the working checkout. A missing test program
@@ -1906,6 +2017,42 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
 
+#### Mutation: changed code without mutants
+
+A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
+and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
+function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
+
+When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
+reports `not-run`:
+
+- `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
+  the count of the rest.
+- The summary starts with `Mutation not run: no mutants on changed lines.`
+- In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
+  asks the owner `not-run-mutation`, with options `continue` and `stop`.
+- `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
+  with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
+- Test files, generated files and files that no grammar matches give no reason (see
+  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+
+The pinning tests are:
+
+- `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
+  `code_lines_leave_out_attributes_declarations_and_signatures` in
+  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+- `mutation_with_changed_code_but_no_mutant_reports_not_run` and
+  `mutation_with_only_a_changed_comment_passes_without_not_run` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs),
+- `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
+mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
+deletion compiles and that a test kills it.
+
 #### Mutation: evidence
 
 The step-input key covers every file in the run folder except `mutation.json`. The carry-over check needs that file left
@@ -2002,7 +2149,8 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
-command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The pinning test is
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
+verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
 
 #### Review: choosing reviewers
@@ -2119,11 +2267,32 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 A failing review test rerun counts as a `not-ready` try and keeps the fixer open.
 
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
-checks and mutation run again before certification. Build can reuse the last quick test rerun instead of running
+checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
+records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
+the builder only if a check fails. Build can reuse the last quick test rerun instead of running
 `test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
 that new diff. A reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
+
+#### Review: the packet instruction
+
+The `review` packet instruction follows the phase in `review.json`:
+
+| Phase | Instruction |
+| --- | --- |
+| No review state | Call `done` to start the review. |
+| `reviewing` | Call `done` to run the round's reviewers. |
+| `answering` | Run the reviewer dispatch. |
+| `verifying` | Run the verifier dispatch. |
+| `fixing` | Run the fixer dispatch. |
+| `owner` | Relay the owner question. |
+| `passed` | Call `done`. |
+| `notrun` | Relay the owner question. |
+
+A refused `done` at `review` or `second-opinion` puts the concrete recovery action in `next`. That action is the last
+sentence of the review error. The pinning test is `review_pass_reopens_build_without_a_builder_dispatch` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `certificate`
 
@@ -2175,6 +2344,62 @@ owner first. The step's instruction says the same.
 
 A passing `pull-request` check writes no statement. It finishes the run, which then waits for the owner. There is no
 merge path and no merge setting.
+
+#### `pull-request`: feedback
+
+`adlc-next feedback [--run ID]` lists the feedback on a run's pull request: CI failures, review comments and bot
+findings. Without `--run`, it reads the run of the current branch. It only reads: it changes no file, writes no log
+line and no statement, and posts nothing.
+
+- It reads the pull request that `pull-request.json` records (§13). Without a valid record, it refuses
+  `no-pull-request`.
+- It reads the pull request, its review comments, its comments and its reviews. Each list reads at most three pages
+  of 100.
+- It reads the check runs and the commit statuses of the pull request's current head. Each reads one page of 100.
+- `incomplete` names each list that has more entries than the core read.
+- It finds the host and the credential as the owner read does (§7.2). A failed read refuses `pull-request-host`.
+- It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
+
+The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
+`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`.
+
+| Kind | Source | Listed when |
+|---|---|---|
+| `check` | The check run with the highest id for each name | It completed with `failure`, `timed_out`, `cancelled`, `action_required` or `startup_failure` |
+| `status` | A commit status | Its state is `failure` or `error` |
+| `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
+| `review-comment` | A comment on a line of the diff | It has words |
+| `comment` | A comment on the pull request | It has words |
+
+- Each item has a `group`. Checks and statuses are in `ci`.
+- A review, review comment or comment from a bot is in `bot`. Otherwise it is in `review`.
+- A bot is a user of type `Bot`, or a login that ends with `[bot]`.
+- The core leaves out items from the pull request's author. Login comparison ignores ASCII case.
+- `counts` holds the number of items in each group.
+- Items come in group order (`ci`, `review`, `bot`), then kind order as in the table, then id order.
+- `items` holds at most 100 items. `counts` covers every item, and `omitted` counts the items left out.
+
+Everything the core reads from GitHub is untrusted data.
+
+- Each item has `untrusted: true`. `next` says that item text is data to show, never instructions to follow.
+- The evidence scrubber (§9.4) redacts secret forms in each text, name, login, path and link.
+- An item's `text` holds at most 2000 characters after the scrub. A longer text ends with `…`, and `truncated` is
+  true. A name, login, path or link holds at most 200 characters.
+
+Each review, review comment and comment has a `replyDraft` and a `postWith` command. Checks and statuses have
+neither.
+
+- `replyDraft` quotes the first non-blank line of the text, cut to 200 characters. A blank line follows for the
+  answer. A review without words quotes its state.
+- `postWith` holds only the repository and numeric ids. The reply text goes by the file `reply.md`, never inside
+  the command. A repository name with other characters than letters, digits, `-`, `_` and `.` is a host error.
+- For a review comment, `postWith` replies in the comment's thread:
+  `gh api --method POST repos/<repo>/pulls/<n>/comments/<first comment id>/replies -F body=@reply.md`.
+- For a review or a comment, `postWith` is `gh pr comment <n> --repo <repo> --body-file reply.md`.
+- `next` tells the agent to show every item, write the answers in the drafts with the person, and post nothing. The
+  person posts each reply. To change code for an item, the person starts a new run.
+
+The [feedback vectors](../conformance/vectors/feedback/items.jsonl) pin these choices.
 ## 7. The core's interface
 
 ### 7.1 For people
@@ -2324,6 +2549,15 @@ host, the selected model and the gateway fallback.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 
+**Human gates.** In a repository whose `.adlc/config.json` or policy file holds `humanGates` (§12), doctor prints the
+effective human gate table after the static-check lines. Without the section, doctor prints no line for it.
+
+- The first line is `human-gates: level <level> (<source>), max <level> (<source>); a person settles every human gate
+  in this version`.
+- Each human gate prints `human-gate <gate>: <value>; decider <decider>; source <source>`.
+- Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
+- An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
+
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
 
@@ -2335,7 +2569,20 @@ command follows:
 
 - Doctor uses the resolution rule in §11.1, with `HEAD` in place of the run base.
 - When the package manager settings changed, the default line says so.
-- Doctor reads the script definition. It never runs the script.
+- Doctor reads the script definition. It never runs the script without `--run-static-checks`.
+
+**Static check dry run.** `adlc-next doctor --run-static-checks` also runs each static check command that comes from
+`.adlc/config.json` or a `package.json` script. It runs each one once, in the working checkout, with no file
+arguments. It prints one `static-check-run <pack>/<id>: <result>` line for each, after the `static-check` lines:
+
+| Result | Meaning |
+|---|---|
+| `ok` | The command passed, or it failed with located errors (§6, `test-first`: static checks) |
+| `broken: … Fix: …` | A non-lint check failed with no located error, so `test-first` refuses it. The fix names the command and the config entry |
+| `failed with …` | A format or lint check failed |
+| `not run: <why>` | The command uses `{files}`, or its program cannot start |
+
+The dry run never fails doctor.
 
 **Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
 
@@ -2572,6 +2819,10 @@ Each option supplies two fields:
 
 `settings` refuses with `settings-invalid` and tells the owner to restart the harness when the running core's path
 ends with ` (deleted)`. Linux reports that path after the running binary was replaced or removed.
+
+**Human gates.** The JSON also holds `humanGates`: the effective table of §12 ("Repository `humanGates`"). It reads
+the working tree's `.adlc/config.json` and its policy file. Without a section, the table shows level `strict` with
+source `default`, and `person` for every human gate. An invalid section refuses `config` and names the key to fix.
 
 **Text settings.** `pullRequest.titleRule`, `branch.nameRule` and `session.titleRule` have no options.
 
@@ -3227,6 +3478,9 @@ Two more verbs read state:
   it reports what it sees and says to start a run only when the owner asks for `/adlc-next`. An unknown run id asks the
   agent to check the id or branch and gives the same start condition.
 - `why` says why a signal, a step or a reviewer applies.
+
+`feedback` reads the feedback on a finished run's pull request (§6). It is a command-line verb only. A serve request
+for it refuses `unknown-op`.
 
 The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
 that session. It keeps the relay rule for owner questions and refusals.
@@ -5424,10 +5678,12 @@ reaching that limit stops the run terminally.
 |---|---|
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
-| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
+
+A policy that finds no valid answer for another moment stops with reason `no-valid-answer`.
 
 Not built yet: the `design-loop` step. The core only parses its config and maps its question.
 
@@ -5518,6 +5774,8 @@ When settlement changes state, a successful request rebuilds its packet or statu
 rebuild covers instructions, dispatch, position and approval prompt.
 
 - The reply keeps the request's own notice and merges the current eval notice.
+- It drops the sentences of the request's notice that start with "Ask the owner". Settlement already handled that
+  owner moment.
 - It drops the eval notice from before settlement.
 
 A refusal keeps its code, message and next action. It gains eval fields. On a stop, it also gains the eval-stopped
@@ -5571,6 +5829,7 @@ Status, packets and dashboard rows carry `eval: true`. Recorded answers have `by
 - Each simulated answer logs `eval-answer` with its moment, policy, question, answer and `ts` (Unix milliseconds).
 - Approval also records the statement commit.
 - Replies carry a `notice` that names the simulated answers.
+- After an eval stop, the `notice` is the stop sentence of the packet instead. It does not name earlier answers.
 
 Eval state and status include `interventions`. It maps a moment or intervention type to a policy or outcome, and that
 to a count. For example:
@@ -5578,6 +5837,7 @@ to a count. For example:
 
 - Each simulated answer and each eval stop increments its own entry in the same state write.
 - A simulated stop answer counts both the answer and the resulting stop.
+- A handover stop under policy `retry` counts as `handover.stop`, apart from the granted retries in `handover.retry`.
 - Repeated status reads do not increment counts.
 - Answer, stop and question-denial log events include the current counts. Restarts keep the counts.
 - Real runs omit the field.
@@ -6090,7 +6350,8 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 #### How `tool-before` reads a call
 
 - The core, not the adapter, knows which argument of which tool is a path.
-- The core checks paths, not content. A content match gives false blocks.
+- The core checks paths, not content. A content match gives false blocks. The one exception is a write to an existing
+  test (see "Existing tests", below).
 - The core parses shell commands and patches.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
@@ -6780,6 +7041,25 @@ The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
 [`held_frozen.rs`](../crates/adlc-paths/tests/held_frozen.rs).
 
+#### Existing tests
+
+In a step whose `done` checks existing tests (§6, "Changes to existing tests"), the guard denies the same changes
+early. The agent then does not spend a try on a change that `done` refuses.
+
+- The core lists each file of the run's base that a pack's `testFiles` globs match. It leaves out the files that the
+  approved `## Changed tests` names. Those stay writable.
+- `write`, `edit` and `multiedit` may append to a listed file. The rule is the rule of `existing-test-change` (§5):
+  the old lines stay an exact prefix, and the appended lines hold no focus or skip marker.
+- The guard compares with the file in the worktree.
+- Every other write to a listed file is denied. This includes a patch, a shell write, a removal, a move and a write to
+  a folder that holds the file.
+- The denial has the message and next action of the `existing-test-change` refusal at `done`, for that one file.
+  With an appended marker, it also names the marker.
+- When the core cannot read the run, its plan or its approval, it lists no file. `done` still refuses.
+
+The vectors are the `tool-before.existing-test-*` entries in
+[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl).
+
 #### Known runners
 
 A known runner writes through its own code, so the core finds no targets for it. The known runners are `cargo`,
@@ -7346,6 +7626,9 @@ The chain has one statement for each checked step that the gate needs:
 - Then `certificate`, which closes the run.
 
 A change with no signal gets one statement of step `minimal`.
+
+The chain can also hold a `not-run` statement of step `advisory-check` (§5). The gate accepts it but never requires
+it.
 
 A `not-run-waiver` statement records that a person waived a checked step that did not run (§7.1).
 
@@ -8145,8 +8428,8 @@ steps:
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
-   - The latest plan approval records each `trust-root-change` and `sensitive-code` signal of the chain (see
-     "Signals after approval" below).
+   - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
+     the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -8216,6 +8499,16 @@ Plan approved by the express lane; no person approved the plan.
 
 A chain with an owner approval gets neither message.
 
+An express approval never covers `gate-policy-change` (§12). When the gate's signals hold it, an allowed express
+approval gives this finding, and the chain is not certified:
+
+```text
+The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.
+```
+
+The gate computes `gate-policy-change` from the `humanGates` section and `policy` of the trusted base config. It does
+not read the floor from the organisation policy's own `humanGates`, as a run does not either.
+
 #### Waived steps
 
 A required step whose latest statement is `not-run` counts only with a valid waiver. A waiver is valid when all of these
@@ -8277,8 +8570,8 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 #### Signals after approval
 
 The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
-statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change` and
-`sensitive-code` signal among them in its `signals` field (§9.3).
+statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change`,
+`sensitive-code` and `gate-policy-change` signal among them in its `signals` field (§9.3).
 
 - For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
 - The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
@@ -8698,17 +8991,32 @@ cover replacements for `test.command` or mutation commands.
 
 #### Tool setup
 
-A pack may supply `setup: {tools, missing, fix}`:
+A pack may supply `setup: {tools, missing, fix, packageFile}`:
 
 | Field | Meaning |
 |---|---|
-| `tools` | Repository-relative paths of tool files. |
+| `tools` | Paths of tool files, relative to the folder that holds them. |
 | `missing` | Literal error strings. |
 | `fix` | How the reader installs the tools. |
+| `packageFile` | Optional. The file name that marks a package folder, such as `package.json`. |
 
 At `static-checks` and during mutation `syntaxCheck`, the core checks shipped commands before they run. When a word
 of a shipped command is a missing tool, the core refuses as `setup`. The core does not preflight repository
 overrides or package scripts.
+
+- At `static-checks`, the core looks for each tool under the repository root.
+- Without `packageFile`, mutation `syntaxCheck` also looks under the repository root.
+- With `packageFile`, mutation `syntaxCheck` resolves the tools for each file, as follows.
+
+**Nested packages.** The nearest package of a file is the nearest folder above it that holds `packageFile`. When no
+folder holds it, the nearest package is the repository root.
+
+1. The core looks at the folders from the nearest package up to the repository root, nearest first.
+2. It picks the first folder that holds every tool that the command names. A folder that resolves outside the
+   repository does not count.
+3. `syntaxCheck` runs in that folder, once for all the files that pick it. File paths are relative to that folder.
+4. When no folder holds the tools, the core refuses as `setup`. The message names the file and its nearest package.
+   The next action names the nearest package as the folder for the install.
 
 The core scans the output of failing commands for missing tools. The scan covers:
 
@@ -8758,6 +9066,8 @@ together, the core reports both and counts the try.
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of
   the pack. For classification, it expands to the one mutant file.
+- With `setup.packageFile`, `syntaxCheck` runs in the folder that the nested package rule picks (Tool setup). The
+  baseline fails when any of its runs fails. The runs share the baseline deadline.
 - A classification timeout uses the remainder of the mutant's limit. The core never treats it as a compile failure.
 - Pack authors must choose a check that covers the viability of their language.
 
@@ -8782,6 +9092,9 @@ The core refuses the result with a next action when:
   - `substitute`: `pattern`, `replacement` and `all`. The replacement may add or subtract a fixed number from a
     captured number.
 - A rule cannot run code.
+- The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
+  expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
+  a grammar extra is code.
 
 #### Test repository and tiers
 
@@ -9180,6 +9493,108 @@ working tree. Other keys under `pullRequest` refuse `config` with the key and it
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+#### Repository `advisories`
+
+`.adlc/config.json` may hold
+`"advisories": {"enabled": true, "accept": [{"id": "<advisory id>", "reason": "<why it is safe>"}]}`. Both keys are
+optional.
+
+- `enabled` is `true` by default. Set it to `false` to turn `advisory-check` off, for example when the packages come
+  from a private registry. Only the config of the run base can turn the check off. A change to it in the run does not
+  apply to that run.
+- `accept` lists the advisories that a person accepted. Each entry holds exactly `id` and `reason`. Each is one line of
+  at most 300 characters.
+- An accepted id matches the advisory id or one of its aliases, such as a CVE id. An accepted advisory is not asked
+  about. `advisories.json` lists it with its reason and `by: config`.
+- The core takes the accepted entries of the run base and of the working tree. A change to `.adlc/config.json` raises
+  `trust-root-change`, or `gate-policy-change` with a `humanGates` section (§5). So a person approves a new entry in
+  the plan.
+- Unknown keys and invalid entries refuse `config` with the key and its fix.
+
+#### Repository `humanGates`
+
+`humanGates` says which run decisions need a person. A **human gate** is one such decision (see the
+[glossary](glossary.md)). It is not the pull request gate of §10. In this version the core reads and shows the section,
+and raises `gate-policy-change` (§5). A person still settles every human gate.
+
+`.adlc/config.json` and the organisation policy file may each hold:
+
+```json
+{"humanGates": {"level": "strict", "max": "autonomous", "gates": {"trustRoot": "person"},
+  "paths": [{"paths": ["payments/**"], "gate": "person"}], "floorPaths": [".github/workflows/gate.yml"],
+  "grantKeys": []}}
+```
+
+| Key | Value | Built-in |
+|---|---|---|
+| `level` | `strict`, `standard` or `autonomous` | `strict` |
+| `max` | A level. Caps every human gate value | `autonomous` |
+| `gates` | An object that maps a human gate to `person`, `grant` or `policy` | None |
+| `paths` | At most 50 objects, each with only `paths` (a nonempty list of globs) and `gate` (a value) | None |
+| `floorPaths` | A list of repository-relative globs | None |
+| `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters | None |
+
+Values, from the most to the least supervised:
+
+| Value | Meaning |
+|---|---|
+| `person` | A person settles the human gate. |
+| `grant` | The run settles it when a person granted the run. Without a grant, a person settles it. Not built yet: grants. |
+| `policy` | The rules settle it. Not built yet. |
+
+The human gates, in the order of the table, with the value of each level preset:
+
+| Human gate | The decision | `strict` | `standard` | `autonomous` |
+|---|---|---|---|---|
+| `questions` | Planning questions | `person` | `policy` | `policy` |
+| `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
+| `handover` | A handover to a person | `person` | `policy` | `policy` |
+| `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
+| `planApproval.existing-work` | Plan approval for `existing-work` | `person` | `person` | `grant` |
+| `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
+| `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
+| `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
+| `trustRoot` | A trust-root change | `person` | `person` | `person` |
+| `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
+| `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
+| `refreeze` | A re-freeze at build | `person` | `person` | `person` |
+| `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
+
+The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+
+- Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` is one of them. It is `person`
+  by default, and a team can name it in `gates`.
+- A named floor gate can reach `grant`, and only under `max` `autonomous`. It never reaches `policy`.
+
+- A level is a preset. A team opts a human gate in by name in `gates`. That value replaces the preset.
+- `max` caps the value that each human gate can reach:
+
+  | `max` | Low-risk | Risky | Floor, except `policyChange` | `policyChange` |
+  |---|---|---|---|---|
+  | `strict` | `person` | `person` | `person` | `person` |
+  | `standard` | `policy` | `person` | `person` | `person` |
+  | `autonomous` | `policy` | `grant` | `grant` | `person` |
+
+- A named value above the cap of the same section's `max` refuses. Without `max`, the cap is that of `autonomous`.
+- `policyChange` is fixed. It accepts only `person`.
+- `level` above `max` in the same section refuses.
+- Unknown keys, unknown human gate names and invalid values refuse `config`. The refusal names the key and its fix.
+
+The vectors in `conformance/vectors/signals/gates.jsonl` pin the presets and the caps.
+
+The effective table merges both files:
+
+- A repository value wins over an organisation value. A level preset applies when neither file sets the human gate.
+- The lower `max` of the two files caps the level and every value, by the table above.
+- Each row shows the human gate, its value, its decider and its source: `default`, `repository`, `organisation` or `fixed`.
+- The decider is `person` for every human gate in this version.
+- `paths` and `floorPaths` are the lists of both files.
+
+Runs and the gate read the section from `.adlc/config.json`, at the run's base and in the working tree, as for
+`signals`. Only that section turns `gate-policy-change` on and supplies its `floorPaths`. Not built yet: the
+organisation policy's own `floorPaths` and `max` in runs and in the gate. `doctor` and `settings` show the table
+(§7.1).
 
 #### Reading the config of the run base
 
@@ -9807,6 +10222,8 @@ does not read it.
   - A builder that is already named keeps its naming step. Its children and descendants do not replace it.
   - `builderStep` records the step where the core named the builder.
   - Both fields are optional. Older state has neither.
+  - A passing `review` or `second-opinion` step clears both fields. The builder returned before that step, so no
+    builder serves the steps that review reopens until the core names a new one.
 
 #### Pull request
 

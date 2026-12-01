@@ -1465,3 +1465,48 @@ fn bad_settings_refuse_start_with_the_path_and_key() {
             .contains(path.to_str().unwrap())
     );
 }
+
+#[test]
+fn settings_shows_the_effective_human_gate_table() {
+    let repo = fixture::Repo::new();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let gates = &reply["humanGates"];
+    assert_eq!(gates["configured"], false, "{reply}");
+    assert_eq!(gates["level"], "strict");
+    assert_eq!(gates["levelSource"], "default");
+    assert!(
+        gates["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["value"] == "person" && row["decider"] == "person"),
+        "{gates}"
+    );
+
+    config(
+        &repo,
+        json!({"humanGates": {"level": "standard", "gates": {"waiver": "grant"}}}),
+    );
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(code, 0, "{reply}");
+    let rows = reply["humanGates"]["gates"].as_array().unwrap().clone();
+    let row = |gate: &str| rows.iter().find(|row| row["gate"] == gate).unwrap().clone();
+    assert_eq!(reply["humanGates"]["level"], "standard");
+    assert_eq!(
+        row("planApproval.unclear-request"),
+        json!({"gate":"planApproval.unclear-request","value":"policy","decider":"person","source":"repository"})
+    );
+    assert_eq!(row("waiver")["value"], "grant");
+    assert_eq!(row("refreeze")["source"], "default");
+    assert_eq!(row("policyChange")["source"], "fixed");
+
+    config(&repo, json!({"humanGates": {"grantKey": []}}));
+    let (_, reply) = command(&repo, &["settings"]);
+    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("unknown key humanGates.grantKey"),
+        "{reply}"
+    );
+}

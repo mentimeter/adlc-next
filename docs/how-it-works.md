@@ -119,12 +119,16 @@ The core still checks the diff, and new signals can add steps.
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code. | The tests and every check pass. The frozen tests are unchanged. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
+| `advisory-check` | Nothing. | No dependency version that the change adds has a known critical or high advisory. |
 | `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |
 | `review` | Dispatches reviewers and fixes confirmed findings. | A verifier confirms or dismisses each finding. |
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
 | `pull-request` | Opens the pull request. | An open pull request exists at the certified commit. |
 
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
+
+After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
+request. It drafts replies for the person to post. It changes nothing.
 
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).
