@@ -2008,67 +2008,88 @@ pub fn eval_boundary_at(
     if commands.iter().any(|s| shell::names_eval_variable(s)) {
         return Some(eval_denial(EVAL_VARIABLE_NEXT));
     }
-    fn names(
-        value: &Value,
-        root: &std::path::Path,
-        folders: &[std::path::PathBuf],
-        depth: usize,
-        file_content: bool,
-    ) -> bool {
-        if depth > 8 {
-            return true;
-        }
-        match value {
-            Value::String(s) => {
-                if folders.iter().any(|folder| {
-                    s.replace('\\', "/")
-                        .to_lowercase()
-                        .contains(&folder.to_string_lossy().replace('\\', "/").to_lowercase())
-                }) {
-                    return true;
-                }
-                // Resolve visible path operands too: relative paths, .. and existing links.
-                std::iter::once(s.as_str())
-                    .chain(s.split_whitespace())
-                    .take(1024)
-                    .any(|word| {
-                        let word = word.trim_matches(['\'', '"', ';', ',', '(', ')']);
-                        if word.is_empty() {
-                            return false;
-                        }
-                        let path = root.join(word);
-                        path.ancestors()
-                            .find_map(|p| p.canonicalize().ok())
-                            .is_some_and(|path| {
-                                folders.iter().any(|folder| path.starts_with(folder))
-                            })
-                    })
-            }
-            Value::Array(values) => values
-                .iter()
-                .any(|v| names(v, root, folders, depth + 1, file_content)),
-            Value::Object(values) => values
-                .iter()
-                .filter(|(key, _)| {
-                    !file_content
-                        || !matches!(
-                            key.replace('_', "").to_ascii_lowercase().as_str(),
-                            "content" | "contents" | "oldstring" | "newstring"
-                        )
-                })
-                .any(|(_, v)| names(v, root, folders, depth + 1, file_content)),
-            _ => false,
-        }
+    if folders.is_empty() {
+        return None;
     }
-    let cwd = args["workdir"]
-        .as_str()
-        .map(|p| root.join(p))
-        .unwrap_or_else(|| root.to_path_buf());
+    // Join each operand with every folder that the call may run from: the
+    // `workdir` and each literal `cd`, `pushd` or folder-option target.
+    // A folder that the scan cannot name fails closed (see `names`).
+    let workdir = args["workdir"].as_str().or(args["cwd"].as_str());
+    let start = crate::eval_folders::start_folder(root, workdir);
+    let scan = crate::eval_folders::folders(
+        start.clone().unwrap_or_else(|| root.to_path_buf()),
+        &commands,
+    );
+    let unknown = start.is_none() || scan.unknown;
     let file_content = matches!(
         tool.to_ascii_lowercase().as_str(),
         "write" | "edit" | "multiedit"
     );
-    (!folders.is_empty() && names(args, &cwd, folders, 0, file_content)).then(|| {
+    let reached = scan
+        .folders
+        .iter()
+        .any(|cwd| names(args, cwd, folders, unknown, 0, file_content));
+    reached.then(|| {
         eval_denial("Leave the eval folders unchanged and continue the step without them.")
     })
+}
+
+/// Whether a string in `value` names an eval folder when read from `cwd`. With
+/// an `unknown` working folder, a relative word that may reach a folder counts.
+fn names(
+    value: &Value,
+    cwd: &std::path::Path,
+    folders: &[std::path::PathBuf],
+    unknown: bool,
+    depth: usize,
+    file_content: bool,
+) -> bool {
+    if depth > 8 {
+        return true;
+    }
+    match value {
+        Value::String(s) => {
+            if folders.iter().any(|folder| {
+                s.replace('\\', "/")
+                    .to_lowercase()
+                    .contains(&folder.to_string_lossy().replace('\\', "/").to_lowercase())
+            }) {
+                return true;
+            }
+            // Resolve visible path operands too: relative paths, .. and existing links.
+            std::iter::once(s.as_str())
+                .chain(s.split_whitespace())
+                .take(1024)
+                .any(|word| {
+                    let word = word.trim_matches(['\'', '"', ';', ',', '(', ')']);
+                    if word.is_empty() {
+                        return false;
+                    }
+                    let path = cwd.join(word);
+                    let folded = crate::eval_folders::fold(&path);
+                    folders.iter().any(|folder| {
+                        crate::eval_folders::inside(&folded, folder)
+                            || (unknown
+                                && crate::eval_folders::may_reach_from_unknown(word, folder))
+                    }) || path
+                        .ancestors()
+                        .find_map(|p| p.canonicalize().ok())
+                        .is_some_and(|path| folders.iter().any(|folder| path.starts_with(folder)))
+                })
+        }
+        Value::Array(values) => values
+            .iter()
+            .any(|v| names(v, cwd, folders, unknown, depth + 1, file_content)),
+        Value::Object(values) => values
+            .iter()
+            .filter(|(key, _)| {
+                !file_content
+                    || !matches!(
+                        key.replace('_', "").to_ascii_lowercase().as_str(),
+                        "content" | "contents" | "oldstring" | "newstring"
+                    )
+            })
+            .any(|(_, v)| names(v, cwd, folders, unknown, depth + 1, file_content)),
+        _ => false,
+    }
 }

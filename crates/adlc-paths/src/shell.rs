@@ -4116,7 +4116,7 @@ pub(crate) fn simple_runner(command: &str) -> Option<Runner> {
     };
     let name = normalized_program_name(raw_name);
     // The write parser keeps shell control words in its word list.
-    if name == "cd"
+    if matches!(name, "cd" | "pushd" | "popd")
         || (program.plain
             && matches!(
                 name,
@@ -4670,7 +4670,7 @@ fn read_checked_inner(
         let earlier_destination_command = destination_may_have_changed;
         destination_may_have_changed |= !matches!(
             words.first().and_then(|word| program_name(word).ok()),
-            Some("cd")
+            Some("cd" | "pushd")
         );
         if let Some(program) = words.first() {
             let name = match program_name(program) {
@@ -4690,7 +4690,18 @@ fn read_checked_inner(
                     continue;
                 }
             };
-            if name == "cd" {
+            if name == "popd" {
+                return Err("popd returns to a folder from an earlier command".into());
+            }
+            if name == "pushd"
+                && words
+                    .get(1)
+                    .is_some_and(|word| word.literal().is_ok_and(|text| text.starts_with('+')))
+            {
+                return Err("pushd that rotates the folder stack".into());
+            }
+            // A literal pushd moves like cd; later relative paths join its folder.
+            if name == "cd" || name == "pushd" {
                 let next = change_directory(&now, &words[1..], cdpath, root, &mkdirs)?;
                 let beside_pipe = [cmd.before, cmd.after]
                     .iter()
@@ -5357,7 +5368,7 @@ fn git_c_writer_with_parallel_cd(commands: &[Command]) -> bool {
             .any(|sep| matches!(sep, Some(Sep::Pipe | Sep::Background)));
         let cd = skip_assignments(&cmd.words)
             .first()
-            .is_some_and(|word| program_name(word) == Ok("cd"));
+            .is_some_and(|word| matches!(program_name(word), Ok("cd" | "pushd" | "popd")));
         let overlaps = cd && (beside || background);
         background |= cmd.after == Some(Sep::Background);
         overlaps
@@ -8529,13 +8540,15 @@ fn adlc_help_or_version(args: &[Word]) -> bool {
             }))
 }
 
-/// A program with a rule in the guard: `cd`, the link commands, every program
+/// A program with a rule in the guard: `cd`, `pushd`, `popd`, the link commands, every program
 /// with an arm in [`program_targets`] and the read-only programs. Any other
 /// program is unlisted. Keep both lists in step.
 fn listed_program(name: &str) -> bool {
     matches!(
         name,
-        "cd" | "ln"
+        "cd" | "pushd"
+            | "popd"
+            | "ln"
             | "link"
             | "mklink"
             | "ditto"

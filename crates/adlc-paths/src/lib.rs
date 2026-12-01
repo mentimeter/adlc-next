@@ -22,6 +22,7 @@ mod carry;
 pub mod config;
 pub mod conformance;
 pub mod decide;
+mod eval_folders;
 pub mod glob;
 pub mod hooks;
 pub mod normalise;
