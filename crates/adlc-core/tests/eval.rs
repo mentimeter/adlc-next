@@ -3052,3 +3052,82 @@ fn eval_start_skips_a_named_issue_and_says_so() {
         assert!(!brief.contains("issue.md"), "{brief}");
     }
 }
+
+/// A repository, a signed eval config and its key, for the signer-file tests.
+fn signed_config(name: &str) -> (Scratch, PathBuf, Scratch) {
+    let repo = support::scratch_repo(name);
+    let (_, path, eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let key = path.parent().unwrap().join("eval_key");
+    generate_key(&key);
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.eval/1","signing":{"key":key}}).to_string(),
+    )
+    .unwrap();
+    (repo, path, eval)
+}
+
+fn signers_files(pid: u32) -> Vec<PathBuf> {
+    let prefix = format!("adlc-eval-signers-{pid}-");
+    std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
+        .collect()
+}
+
+#[test]
+fn start_removes_only_stale_signer_files() {
+    let (repo, path, _eval) = signed_config("eval-stale-signers");
+    let mut gone = Command::new("true").spawn().unwrap();
+    gone.wait().unwrap();
+    let dead = gone.id();
+    let dir = std::env::temp_dir();
+    let stale = dir.join(format!("adlc-eval-signers-{dead}-1-0"));
+    let live = dir.join(format!("adlc-eval-signers-{}-1-9", std::process::id()));
+    let other_name = dir.join(format!("adlc-eval-signers-{dead}-1-0-extra"));
+    let target = dir.join(format!("adlc-eval-signers-target-{dead}"));
+    let link = dir.join(format!("adlc-eval-signers-{dead}-2-0"));
+    for file in [&stale, &live, &other_name, &target] {
+        std::fs::write(file, "synthetic").unwrap();
+    }
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let kept = [&live, &other_name, &target].map(|f| f.exists());
+    let link_kept = link.symlink_metadata().is_ok();
+    for file in [&stale, &live, &other_name, &target, &link] {
+        let _ = std::fs::remove_file(file);
+    }
+    drop(mode);
+    assert!(!stale.exists(), "a file with a dead pid must go");
+    assert_eq!(kept, [true; 3], "live pid, other name and target stay");
+    assert!(link_kept, "a symlink stays");
+}
+
+#[test]
+fn killed_serve_leaves_no_signer_file_after_the_next_start() {
+    let (repo, path, _eval) = signed_config("eval-kill-signers");
+    let mut child = support::command()
+        .current_dir(&repo)
+        .env("ADLC_NEXT_EVAL", &path)
+        .arg("serve")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let start = std::time::Instant::now();
+    while signers_files(pid).is_empty() {
+        assert!(start.elapsed().as_secs() < 30, "serve wrote no signer file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!signers_files(pid).is_empty(), "a kill leaves the file");
+    let mode = EvalMode::load(&repo, &path).unwrap();
+    let left = signers_files(pid);
+    drop(mode);
+    assert!(left.is_empty(), "the next start must remove {left:?}");
+}

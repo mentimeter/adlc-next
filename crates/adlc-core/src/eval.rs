@@ -152,6 +152,49 @@ struct EvalKey {
     public_key: String,
     allowed_signers: PathBuf,
 }
+/// The pid in an allowed-signers file name `adlc-eval-signers-<pid>-<nanos>-<count>`.
+/// None when the name does not match that pattern exactly.
+fn signers_file_pid(name: &str) -> Option<i32> {
+    let mut parts = name.strip_prefix("adlc-eval-signers-")?.split('-');
+    let (pid, nanos, count) = (parts.next()?, parts.next()?, parts.next()?);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if parts.next().is_some() || !digits(pid) || !digits(nanos) || !digits(count) {
+        return None;
+    }
+    pid.parse::<i32>().ok().filter(|pid| *pid > 0)
+}
+
+/// Whether `pid` names a live process. A failed check counts as alive, so a file stays.
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    std::process::Command::new("sh")
+        .args(["-c", "kill -0 \"$1\" 2>/dev/null", "sh", &pid.to_string()])
+        .status()
+        .map_or(true, |status| status.success())
+}
+
+/// Remove allowed-signers files that a killed process left in `dir`. A file goes only
+/// when its name matches the exact pattern, it is a regular file (never a symlink), the
+/// owner is `uid` (the current user) and its pid is no longer alive.
+#[cfg(unix)]
+fn remove_stale_signers(dir: &Path, uid: u32) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(signers_file_pid) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_file() && meta.uid() == uid && !pid_alive(pid) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 impl Drop for EvalKey {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.allowed_signers);
@@ -279,6 +322,13 @@ impl EvalMode {
                 .map_err(|_| invalid("Cannot create temporary eval allowed-signers file."))?;
             writeln!(file, "eval@adlc-next.invalid {public_key}")
                 .map_err(|_| invalid("Cannot write temporary eval allowed-signers file."))?;
+            // A killed process cannot run Drop, so clear what earlier kills left behind.
+            // The new file shows which user id is the current user's.
+            #[cfg(unix)]
+            if let Ok(meta) = file.metadata() {
+                use std::os::unix::fs::MetadataExt;
+                remove_stale_signers(&std::env::temp_dir(), meta.uid());
+            }
             Some(Arc::new(EvalKey {
                 digest,
                 public_key,
