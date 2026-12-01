@@ -1,5 +1,5 @@
 //! Runs `conformance/vectors/planning/owner-wait.jsonl`: a packet that waits
-//! for the owner has no dispatch, and an eval answer names the policy.
+//! for the owner has no planner dispatch, and an eval answer names the policy.
 #[path = "support/planning_hygiene_vectors.rs"]
 mod planning_hygiene_vectors;
 mod support;

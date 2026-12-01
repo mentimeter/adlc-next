@@ -213,7 +213,7 @@ pub const SPECS: &[Spec] = &[
                 &v["expect"],
                 &[
                     req("waitingFor", Ty::OneOf(&["owner", "agent"])),
-                    // `none` means a null dispatch; otherwise the dispatch role.
+                    // `none` means no planner dispatch; `planner` means one.
                     req("dispatch", Ty::OneOf(&["none", "planner"])),
                     req("instructionIncludes", Ty::StrList),
                     req("instructionExcludes", Ty::StrList),
@@ -221,7 +221,7 @@ pub const SPECS: &[Spec] = &[
                 "expect",
             )?;
             if v["expect"]["waitingFor"] == "owner" && v["expect"]["dispatch"] != "none" {
-                return Err("dispatch must be none while waitingFor is owner".into());
+                return Err("no planner dispatch while waitingFor is owner: use none".into());
             }
             Ok(())
         },
