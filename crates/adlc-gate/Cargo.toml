@@ -18,6 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
+# The stack vectors are read and schema-checked with the conformance helpers.
+adlc-conformance = { path = "../adlc-conformance" }
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 
 [lints]

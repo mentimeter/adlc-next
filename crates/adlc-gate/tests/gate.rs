@@ -1643,6 +1643,112 @@ const CHECKS_DIFFER: &str =
     "The Appendix checks in spec.md differ from the checks the owner approved";
 const CHECKS_MISSING: &str = "Plan approval does not record the approved Appendix checks";
 
+/// A chain for a change that writes `path` after the plan approval. The
+/// approval records `approved` as its signals, at `time`, with `evidence`.
+fn late_signal_report(
+    config: &str,
+    path: &str,
+    approved: &[&str],
+    time: &str,
+    evidence: impl Fn(String, String) -> Vec<EvidenceRef>,
+) -> Report {
+    let mut f = Fixture::new(config);
+    f.repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+    std::fs::create_dir_all(f.repo.0.join(path).parent().unwrap()).unwrap();
+    f.head = f.repo.commit(path, "name: synthetic\n");
+    let parse = |text| adlc_ticket::spec::parse(text).unwrap();
+    let plan = adlc_ticket::approval::covered(&parse(CHECKS_SPEC), &[]).hash();
+    let checks = adlc_ticket::approval::checks_hash(&parse(CHECKS_SPEC));
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    steps.insert(steps.len() - 1, "second-opinion");
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            st.predicate.time = time.into();
+            st.predicate.signals = approved.iter().map(|id| (*id).into()).collect();
+            st.predicate.evidence = evidence(plan.clone(), checks.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+const STANDARD: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+const SENSITIVE: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"signals":{"sensitive-code":{"paths":["secure/**"]}}}"#;
+const WORKFLOW: &str = ".github/workflows/check.yml";
+const LATE_TRUST_ROOT: &str =
+    "The latest plan approval does not record the trust-root-change signal";
+const LATE_SENSITIVE: &str = "The latest plan approval does not record the sensitive-code signal";
+
+#[test]
+fn a_trust_root_change_after_approval_fails_the_gate_contract() {
+    let r = late_signal_report(
+        STANDARD,
+        WORKFLOW,
+        &["behavior-change", "unclear-request"],
+        AFTER_CHECKS,
+        plan_and_checks,
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
+}
+
+#[test]
+fn an_approval_that_records_the_trust_root_change_passes_contract() {
+    let r = late_signal_report(
+        STANDARD,
+        WORKFLOW,
+        &["behavior-change", "trust-root-change", "unclear-request"],
+        AFTER_CHECKS,
+        plan_and_checks,
+    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(!r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
+}
+
+#[test]
+fn a_sensitive_change_after_approval_fails_the_gate_contract() {
+    let r = late_signal_report(
+        SENSITIVE,
+        "secure/keys.rs",
+        &["behavior-change"],
+        AFTER_CHECKS,
+        plan_and_checks,
+    );
+    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert!(r.text.contains(LATE_SENSITIVE), "{}", r.text);
+    assert!(!r.text.contains(LATE_TRUST_ROOT), "{}", r.text);
+    let r = late_signal_report(
+        SENSITIVE,
+        "secure/keys.rs",
+        &["behavior-change", "sensitive-code"],
+        AFTER_CHECKS,
+        plan_and_checks,
+    );
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
+#[test]
+fn an_older_approval_does_not_cover_a_trust_root_change_contract() {
+    // Older approvals record no signals, or only existing-work. They fail closed.
+    for approved in [&[][..], &["existing-work"][..]] {
+        let r = late_signal_report(STANDARD, WORKFLOW, approved, BEFORE_CHECKS, |plan, _| {
+            vec![entry("approved-plan", plan)]
+        });
+        assert_eq!(r.verdict, Verdict::Fail, "{approved:?}: {}", r.text);
+        assert!(r.text.contains(LATE_TRUST_ROOT), "{approved:?}: {}", r.text);
+    }
+}
+
+#[test]
+fn an_older_approval_still_passes_without_a_gated_signal_contract() {
+    let r = late_signal_report(STANDARD, "docs/guide.md", &[], BEFORE_CHECKS, |plan, _| {
+        vec![entry("approved-plan", plan)]
+    });
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+}
+
 #[test]
 fn approved_checks_that_match_the_head_spec_pass_contract() {
     let r = approved_checks_report(CHECKS_SPEC, CHECKS_SPEC, AFTER_CHECKS, plan_and_checks);

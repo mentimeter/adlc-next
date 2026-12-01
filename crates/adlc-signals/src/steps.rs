@@ -15,6 +15,26 @@ pub const ORDER: &[&str] = &[
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
+/// Signals that a plan approval covers only when its statement records them
+/// (contract §5 and §9.3). A later approval must record each one that the run has.
+pub const APPROVAL_RECORDED: &[SignalId] = &[SignalId::SensitiveCode, SignalId::TrustRootChange];
+
+/// The signals in `present` that must be recorded by an approval and that
+/// `approved` (the signal ids of a plan-approval statement) does not record.
+pub fn not_approved(
+    present: impl IntoIterator<Item = SignalId>,
+    approved: &[String],
+) -> Vec<SignalId> {
+    let mut missing: Vec<SignalId> = present
+        .into_iter()
+        .filter(|id| APPROVAL_RECORDED.contains(id))
+        .filter(|id| !approved.iter().any(|name| name == id.as_str()))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
+}
+
 /// The fixed phase number that people see for a step, whatever steps the run skips.
 /// People learn these numbers, so never renumber a phase. Phase 0 is the request and
 /// phase 6 the certificate; neither is a step.
@@ -52,6 +72,12 @@ pub fn phase_label(step: &str) -> Option<String> {
 /// Only build and checks of the final code may occur more than once.
 pub fn repeatable(step: &str) -> bool {
     step == "build" || post_build(step)
+}
+
+/// Whether a run's schedule may hold `step` more than once. Besides the
+/// repeatable steps, a late signal can reopen `plan-approval` (contract §5).
+pub fn may_recur(step: &str) -> bool {
+    repeatable(step) || step == "plan-approval"
 }
 
 fn post_build(step: &str) -> bool {

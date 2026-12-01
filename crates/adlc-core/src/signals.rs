@@ -32,6 +32,9 @@ pub struct RunSignals {
     /// Who answered the start judgment: `model` (a provider) or `harness` (an agent the run controls).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_judge: Option<String>,
+    /// The run whose ticket the branch carried at `start` (§3, "The stack parent").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_parent: Option<String>,
 }
 fn failure(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
@@ -682,7 +685,7 @@ pub fn ids(dir: &Path, table: &StepTable) -> Result<Vec<String>, Refusal> {
     if ids.is_empty()
         || ids.iter().enumerate().any(|(i, id)| {
             table.index_of(id).is_none()
-                || (ids[..i].contains(id) && !adlc_signals::steps::repeatable(id))
+                || (ids[..i].contains(id) && !adlc_signals::steps::may_recur(id))
         })
     {
         return Err(failure("missing, repeated or unavailable step ids"));
@@ -838,6 +841,68 @@ fn run_base(top: &Path, head: &str) -> Result<(String, String), Refusal> {
     }
     Ok((base.into(), label.into()))
 }
+/// The run whose ticket the branch already carries between the run base and the
+/// starting commit. With tickets of several runs, the parent is the one that no
+/// other carried ticket names as its own parent. Without one such run, `None`.
+fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<String>, Refusal> {
+    if base == head {
+        return Ok(None);
+    }
+    let read = |args: &[&str]| -> Result<Vec<u8>, Refusal> {
+        let out =
+            adlc_evidence::git_output(reader(top)?.args(args), &[]).map_err(start_read_failure)?;
+        if !out.status.success() {
+            return Err(start_read_failure(git_stderr(args[0], &out.stderr)));
+        }
+        Ok(out.stdout)
+    };
+    let paths = read(&[
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "--diff-filter=AM",
+        "--name-only",
+        "-z",
+        base,
+        head,
+        "--",
+        ".adlc/changes/",
+    ])?;
+    let mut carried = Vec::new();
+    for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path);
+        let Some(id) = path
+            .strip_prefix(".adlc/changes/")
+            .and_then(|rest| rest.strip_suffix("/ticket.json"))
+            .filter(|id| !id.contains('/') && *id != run)
+        else {
+            continue;
+        };
+        let bytes = read(&["show", &format!("{head}:{path}")])?;
+        let parent = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|ticket| {
+                ticket["links"]["stack"]["parent"]
+                    .as_str()
+                    .map(String::from)
+            });
+        carried.push((id.to_string(), parent));
+    }
+    let tops: Vec<_> = carried
+        .iter()
+        .filter(|(id, _)| {
+            !carried
+                .iter()
+                .any(|(_, parent)| parent.as_deref() == Some(id))
+        })
+        .collect();
+    Ok(match tops.as_slice() {
+        [(id, _)] => Some(id.clone()),
+        _ => None,
+    })
+}
+
 fn base_rules(top: &Path, base: Option<&str>) -> Result<RepoRules, Refusal> {
     let config = base_config(top, base)?;
     RepoRules::from_config_json(config.as_deref().map(String::from_utf8_lossy).as_deref())
@@ -1196,6 +1261,9 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         "links": {"issue": null, "stack": {"parent": null}}
     });
     if let Some(run) = load(dir)? {
+        if let Some(parent) = &run.stack_parent {
+            ticket["links"]["stack"]["parent"] = json!(parent);
+        }
         let baseline = adlc_packs::freeze::core_run_fields(dir)
             .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
         ticket.as_object_mut().unwrap().extend(
@@ -1373,6 +1441,10 @@ pub(crate) fn start(
             "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run.",
         ));
     }
+    let stack_parent = match (&st.existing_work, &base, &start_head) {
+        (None, Some(base), Some(head)) => stack_parent(&repo.top, base, head, &st.run)?,
+        _ => None,
+    };
     st.signal_base = Some(SignalBase {
         base: base.clone(),
         start_head: start_head.clone(),
@@ -1384,6 +1456,7 @@ pub(crate) fn start(
         signals,
         derived,
         start_judge,
+        stack_parent,
     };
     crate::engine::check_start_git_deadline(adlc_evidence::git_deadline().is_some())?;
     save(&dir, &run, st)?;
@@ -1606,6 +1679,106 @@ pub(crate) fn after_judgment(
         Source::Diff,
     )?);
     Ok(added)
+}
+
+/// A signal that needs approval and that the latest plan approval does not
+/// record reopens `plan-approval` as the next step (contract §5).
+fn reopens_approval(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    run: &RunSignals,
+    derived: &[String],
+) -> Result<bool, Refusal> {
+    let steps = &run.derived.steps;
+    if table.index_of("plan-approval").is_none()
+        || !derived.iter().any(|id| id == "plan-approval")
+        || !steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "plan-approval")
+        || steps
+            .iter()
+            .skip(st.open + 1)
+            .any(|id| id == "plan-approval")
+    {
+        return Ok(false);
+    }
+    Ok(!late_signals(repo, st, run)?.is_empty())
+}
+
+/// The run's signals that need approval and that the latest passing plan
+/// approval does not record. Without a passing approval there are none.
+pub(crate) fn late_signals(
+    repo: &Repo,
+    st: &RunState,
+    run: &RunSignals,
+) -> Result<Vec<SignalId>, Refusal> {
+    let approval = adlc_evidence::read_chain(&repo.top, &st.run)
+        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+        .into_iter()
+        .rev()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
+        .find(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        });
+    Ok(approval.map_or_else(Vec::new, |approval| {
+        adlc_signals::steps::not_approved(
+            run.signals.iter().map(|signal| signal.id),
+            &approval.predicate.signals,
+        )
+    }))
+}
+
+/// The approval notice for signals raised after the latest plan approval. It
+/// names each signal and the changed paths that raised it.
+pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Some(run) = load(&dir)? else {
+        return Ok(String::new());
+    };
+    let late = late_signals(repo, st, &run)?;
+    if late.is_empty() {
+        return Ok(String::new());
+    }
+    let base = st
+        .signal_base
+        .as_ref()
+        .and_then(|base| base.base.as_deref());
+    let rules = base_rules(&repo.top, base).ok().map(|rules| {
+        let current = config(&repo.top)
+            .ok()
+            .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
+        rules.union(current.unwrap_or_default())
+    });
+    let diff = adlc_signals::read_diff(&repo.top, base).ok();
+    let lines: Vec<String> = late
+        .iter()
+        .map(|id| {
+            let paths = match (&diff, &rules) {
+                (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, *id),
+                _ => vec![],
+            };
+            let cause = if paths.is_empty() {
+                run.signals
+                    .iter()
+                    .find(|signal| signal.id == *id)
+                    .map_or_else(String::new, |signal| signal.reason.clone())
+            } else {
+                paths
+                    .iter()
+                    .map(|path| format!("`{path}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            format!("- `{}`: {cause}", id.as_str())
+        })
+        .collect();
+    Ok(format!(
+        "\n\n#### Raised after the last approval\nThe last approval does not cover these signals. Approve again to cover them.\n{}",
+        lines.join("\n")
+    ))
 }
 
 /// The recorded schedule also tells the build checker and statement writer to use the full command.
@@ -1991,6 +2164,11 @@ pub(crate) fn after_with_eval(
             true,
         );
     }
+    if reopens_approval(repo, st, table, &run, &derived.steps)? {
+        run.derived
+            .steps
+            .insert(st.open + 1, "plan-approval".into());
+    }
     run.derived.not_run = derived.not_run;
     run.derived.reviewers = derived.reviewers;
     run.derived.size = derived.size;
@@ -2017,6 +2195,9 @@ pub(crate) fn after_with_eval(
             && let Some(issue) = &st.named_issue
         {
             baseline["namedIssue"] = json!({"ref": issue.reference, "url": issue.url});
+        }
+        if st.existing_work.is_none() {
+            baseline["stackParent"] = json!(run.stack_parent);
         }
         let fields = run_fields(&run, st, Some(&baseline));
         let steps: Vec<String> =
@@ -3052,6 +3233,68 @@ mod planted_tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+}
+
+#[cfg(test)]
+mod stack_parent_tests {
+    use super::stack_parent;
+    use std::process::Command;
+
+    fn git(dir: &std::path::Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
+        let folder = dir.join(".adlc/changes").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let ticket =
+            serde_json::json!({"id": id, "links": {"issue": null, "stack": {"parent": parent}}});
+        std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
+        git(dir, &["add", "--all"]);
+        git(
+            dir,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic run"],
+        );
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn records_the_nearest_carried_run_and_leaves_out_the_own_run() {
+        let dir = crate::testutil::temp_repo("stack-parent");
+        std::fs::write(dir.join("base.txt"), "base\n").unwrap();
+        git(&dir, &["add", "--all"]);
+        git(&dir, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]);
+        assert_eq!(stack_parent(&dir, &base, &base, "T-OWN").unwrap(), None);
+        let one = commit_ticket(&dir, "T-GRAND", None);
+        assert_eq!(
+            stack_parent(&dir, &base, &one, "T-OWN").unwrap().as_deref(),
+            Some("T-GRAND")
+        );
+        let two = commit_ticket(&dir, "T-PARENT", Some("T-GRAND"));
+        assert_eq!(
+            stack_parent(&dir, &base, &two, "T-OWN").unwrap().as_deref(),
+            Some("T-PARENT")
+        );
+        let own = commit_ticket(&dir, "T-OWN", Some("T-PARENT"));
+        assert_eq!(
+            stack_parent(&dir, &base, &own, "T-OWN").unwrap().as_deref(),
+            Some("T-PARENT")
+        );
+        // Two carried runs that do not name each other: no single parent.
+        let other = commit_ticket(&dir, "T-OTHER", None);
+        assert_eq!(stack_parent(&dir, &base, &other, "T-OWN").unwrap(), None);
     }
 }
 

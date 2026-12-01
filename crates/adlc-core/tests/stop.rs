@@ -451,3 +451,148 @@ fn malformed_other_step_does_not_hide_the_open_step() {
     let reply = stop::stop(&repo, Some(&run), &mut KnownStep).unwrap();
     assert_eq!(reply["step"], "stub-one");
 }
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Write `current` to `src/note.rs` and journal `original` and `mutant` as the mutator does.
+fn leave_mutant(top: &Path, dir: &Path, original: &[u8], mutant: &[u8], current: &[u8]) {
+    std::fs::create_dir_all(top.join("src")).unwrap();
+    std::fs::write(top.join("src/note.rs"), current).unwrap();
+    let state = dir.join("mutation");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("restore.bin"), original).unwrap();
+    std::fs::write(
+        state.join("restore.json"),
+        json!({"file":"src/note.rs","originalSha256":sha256(original),"mutantSha256":sha256(mutant)})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+const ORIGINAL: &[u8] = b"fn note() -> bool { 1 < 2 }\n";
+const MUTANT: &[u8] = b"fn note() -> bool { 1 <= 2 }\n";
+
+#[test]
+fn stop_restores_a_mutant_that_matches_the_journal_and_status_names_it_first() {
+    let (path, engine, run) = setup("stop-mutant-left");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    leave_mutant(&path, &dir, ORIGINAL, MUTANT, MUTANT);
+    let status = ask(&engine, "status", json!({}));
+    assert_eq!(status["mutantLeftover"]["file"], "src/note.rs", "{status}");
+    assert_eq!(status["mutantLeftover"]["state"], "mutant", "{status}");
+    let next = status["mutantLeftover"]["next"].as_str().unwrap();
+    assert!(
+        next.contains("adlc-next stop") && next.contains("src/note.rs"),
+        "{next}"
+    );
+    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(reply["status"], "stopped");
+    assert_eq!(reply["restoredMutant"], "src/note.rs");
+    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), ORIGINAL);
+    assert!(!dir.join("mutation/restore.json").exists());
+    assert!(!dir.join("mutation/restore.bin").exists());
+    let status = ask(&engine, "status", json!({}));
+    assert!(status.get("mutantLeftover").is_none(), "{status}");
+}
+
+#[test]
+fn stop_clears_the_journal_of_an_already_restored_file_and_status_stays_quiet() {
+    let (path, engine, run) = setup("stop-mutant-restored");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    leave_mutant(&path, &dir, ORIGINAL, MUTANT, ORIGINAL);
+    let status = ask(&engine, "status", json!({}));
+    assert!(status.get("mutantLeftover").is_none(), "{status}");
+    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    assert_eq!(reply["status"], "stopped");
+    assert!(reply.get("restoredMutant").is_none(), "{reply}");
+    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), ORIGINAL);
+    assert!(!dir.join("mutation/restore.json").exists());
+}
+
+#[test]
+fn stop_refuses_and_keeps_an_edit_made_after_the_mutant() {
+    let edited: &[u8] = b"fn note() -> bool { later_edit() }\n";
+    let (path, engine, run) = setup("stop-mutant-changed");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    leave_mutant(&path, &dir, ORIGINAL, MUTANT, edited);
+    let status = ask(&engine, "status", json!({}));
+    let leftover = &status["mutantLeftover"];
+    assert_eq!(leftover["file"], "src/note.rs", "{status}");
+    assert_eq!(leftover["state"], "changed", "{status}");
+    assert!(
+        leftover["next"]
+            .as_str()
+            .unwrap()
+            .contains("Save your later edits to `src/note.rs`"),
+        "{status}"
+    );
+    let before = state::load(&repo.common_dir, &run).unwrap();
+    struct Never;
+    impl Confirm for Never {
+        fn confirm(&mut self, _: &str) -> bool {
+            panic!("the refusal comes before the confirmation")
+        }
+    }
+    let refusal = stop::stop(&repo, None, &mut Never).unwrap_err();
+    assert_eq!(refusal.code, "mutant-leftover");
+    assert!(
+        refusal.message.contains("src/note.rs"),
+        "{}",
+        refusal.message
+    );
+    assert!(refusal.next.contains("src/note.rs"), "{}", refusal.next);
+    assert!(
+        refusal.next.contains("adlc-next stop again"),
+        "{}",
+        refusal.next
+    );
+    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), edited);
+    assert!(dir.join("mutation/restore.json").exists());
+    assert!(dir.join("mutation/restore.bin").exists());
+    assert_eq!(state::load(&repo.common_dir, &run).unwrap(), before);
+}
+
+#[test]
+fn stop_refuses_when_the_saved_original_does_not_match_the_journal() {
+    let (path, _, run) = setup("stop-mutant-bad-backup");
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    leave_mutant(&path, &dir, ORIGINAL, MUTANT, MUTANT);
+    std::fs::write(dir.join("mutation/restore.bin"), b"damaged").unwrap();
+    let refusal = stop::stop(&repo, None, &mut Choice(true)).unwrap_err();
+    assert_eq!(refusal.code, "mutant-leftover");
+    assert!(refusal.next.contains("src/note.rs"), "{}", refusal.next);
+    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), MUTANT);
+    assert_eq!(
+        state::load(&repo.common_dir, &run).unwrap().status,
+        RunStatus::Open
+    );
+}
+
+#[test]
+fn stop_by_id_restores_the_mutant_in_the_runs_own_worktree() {
+    let (path, _, run) = setup("stop-mutant-worktree");
+    git(&path, &["commit", "--allow-empty", "-qm", "Synthetic base"]);
+    let repo = git::discover(&path).unwrap();
+    let dir = state::run_dir(&repo.common_dir, &run);
+    leave_mutant(&path, &dir, ORIGINAL, MUTANT, MUTANT);
+    let other = path.join("other-worktree");
+    git(
+        &path,
+        &["worktree", "add", "-qb", "other", other.to_str().unwrap()],
+    );
+    let repo = git::discover(&other).unwrap();
+    let reply = stop::stop(&repo, Some(&run), &mut Choice(true)).unwrap();
+    assert_eq!(reply["restoredMutant"], "src/note.rs");
+    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), ORIGINAL);
+    assert!(!other.join("src/note.rs").exists());
+}

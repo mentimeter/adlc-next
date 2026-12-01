@@ -57,6 +57,7 @@ dependencies = [
 name = "adlc-gate"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-conformance",
  "adlc-evidence",
  "adlc-packs",
  "adlc-paths",

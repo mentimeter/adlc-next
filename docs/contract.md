@@ -92,6 +92,19 @@ published JSON Schema.
 - A plain request uses `kind: "text"`.
 - A run for existing work also reads named issues, but keeps `kind: "existing-work"`.
 
+#### The stack parent
+
+A stacked run starts on a branch that already carries another run's committed ticket. That other run is the parent.
+
+- At `start` of a new-work run, the core reads the tickets that the commits between the run base and the starting
+  commit add or change. It leaves out the run's own ticket.
+- With one such ticket, the core records its run id as the stack parent.
+- With several, the parent is the one ticket that no other carried ticket names in `links.stack.parent`. Without
+  exactly one such ticket, the parent is `null`.
+- The core writes the parent into `links.stack.parent` each time it rewrites the run fields. A planner's value is
+  replaced.
+- A run for existing work keeps `links.stack.parent: null`.
+
 #### Existing work in the ticket
 
 A run for existing work uses `request.source.kind: "existing-work"`.
@@ -591,6 +604,11 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
+- A plan approval covers `trust-root-change` and `sensitive-code` only when its statement records them (§9.3).
+- When the run has such a signal that the latest passing plan approval does not record, the core reopens
+  `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
+- The reopened approval request names each such signal and the changed paths that raised it, under
+  `Raised after the last approval`. The owner approves again. The new approval records the signal.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
@@ -1718,6 +1736,10 @@ Recovery follows these rules:
 - When the source still matches the mutant, recovery restores it.
 - When the source already matches the original, recovery only clears the journal.
 - When the source holds any other content, recovery refuses with a next action, so it overwrites no later edits.
+
+The mutation step, `stop` and `status` read the same journal. The mutation step and `stop` recover. `stop` checks the
+journal before it asks the owner to confirm, and refuses `mutant-leftover` when recovery would refuse. `status` only
+reports the journal. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) pin this.
 
 #### Mutation: cost rules
 
@@ -3150,8 +3172,9 @@ branch or worktree in the clone. The command takes no `--session`. Use `--run ID
 2. It asks the owner to type `stop`. Both stdin and stdout must be terminals.
 3. After confirmation, a busy run prints "Waiting for the running operation to finish…" on stderr. The core waits for
    the run lock.
-4. The core reloads the run. Then it saves `status: stopped` and clears open questions. It keeps progress, answers and
-   `waitingFor`.
+4. The core reloads the run. It recovers a leftover mutant in the run's worktree under the rules in "Mutation:
+   restoring the source".
+5. Then it saves `status: stopped` and clears open questions. It keeps progress, answers and `waitingFor`.
 
 With `--json`, the reply is:
 
@@ -3162,6 +3185,7 @@ With `--json`, the reply is:
 - `notice` says that stopping keeps the commits and the run folder. It says that stopping removes nothing and
   certifies nothing.
 - `notice` says that removing the run folder in a commit keeps it out of a later pull request.
+- `restoredMutant` names the file that stop restored from the mutant journal. It is absent when stop restored no file.
 - When the chain has no certificate and no minimal closing statement, `notice` says more. A check that requires a
   certificate fails until a run on the branch is certified.
 
@@ -3176,6 +3200,7 @@ A refusal exits one. The refusals are:
 | `run-stopped` | The run is stopped. This includes a run closed while stop waits. |
 | `no-run` | The branch has no run. |
 | `stop-cancelled` | The owner cancelled the confirmation. |
+| `mutant-leftover` | A leftover mutant cannot be restored. The refusal names the file. The run stays open. |
 | `person-stop-required` | The call did not come from a terminal. |
 
 Stopping writes no certificate. A late answer is `unknown-question`. `start` begins a new run from its first step.
@@ -3331,6 +3356,20 @@ The closing statement references a scrubbed copy of the summary as its `usage` e
 
 `status` shows `reviewRerun` from the latest `review-test-scope` log event. It holds `step`, `round`, `commands`
 and `full`. The field is absent when no review rerun has used a command.
+
+#### `status`: a leftover mutant
+
+`status` shows `mutantLeftover` while a mutant journal is left in the run folder and the source is not already the
+original. See "Mutation: restoring the source". The field holds `file`, `state`, `message` and `next`.
+
+| `state` | Meaning |
+|---|---|
+| `mutant` | The file still holds the recorded mutant. `next` says how to restore it. |
+| `changed` | The file changed after the mutant. `next` says to save the later edits first. |
+| `bad-backup` | `restore.bin` does not match `originalSha256`. |
+| `unchecked` | The core cannot read the journal or find the run's worktree. `file` is null. |
+
+`status` changes no file. The field is absent when no journal is left or the file already holds the original.
 
 #### Time limits for `start` and `done`
 
@@ -3694,6 +3733,41 @@ words (§7.1):
 - The `named-issue` question follows its own check (see "Reading a named issue" below).
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
+
+#### The decision record
+
+The **decision record** is `.adlc/changes/<run>/decision-record.json`. It lists the decisions of a run. Only the core
+writes it, from the answers in run state.
+
+- `questions.json` stays the planner's list of questions. The record does not replace it.
+- `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
+
+The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
+the core recorded them. A replaced away answer keeps both entries. Each entry has these fields:
+
+| Field | Value |
+|---|---|
+| `id` | The question id |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, else `core` |
+| `source` | `owner`, `away` or `express`: who gave the answer (`by` in run state) |
+| `question` | The planner's question text. Only for `planning` |
+| `options` | The planner's options. Only for `planning` with options |
+| `answer` | The recorded answer text |
+| `reply` | The owner's own words, when they differ from `answer` |
+| `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
+| `answeredAt` | The answer time in Unix milliseconds |
+
+Rules:
+
+- Eval answers (`by: eval`, §7.5) never enter the record.
+- The bytes are the record as pretty-printed JSON with a final newline. The same state gives the same bytes.
+- The name is run data (§9.2). So the record never changes the patch id, and adding it does not void a certificate.
+- Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
+  the core refuses it with `decision-record-forged`. The next action is to remove the file, commit the removal and call
+  `done` again.
+
+The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
+`conformance/vectors/run-state/decision-record.jsonl` pin the entries, including the exclusion of eval answers.
 
 #### Clean tree at `start`
 
@@ -4709,6 +4783,7 @@ At `done` for any planning step, and before refreshing plan approval on `next`, 
 for:
 
 - files not in [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs);
+- `decision-record.json`, which only the core writes (see "The decision record");
 - symlinks and other non-regular artifacts.
 
 Rules:
@@ -7198,7 +7273,7 @@ certificate.
 The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `mutation.json`, `review-verdicts.json` or
+- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json` or
   `second-opinion-verdicts.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
@@ -7582,8 +7657,8 @@ committer email is in the organisation's email domain. The project stores no key
 - An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
-- When the same owner already approved the same plan with the same checks, the existing statement and its first source
-  stay.
+- When the same owner already approved the same plan with the same checks and the same signals, the existing statement
+  and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
@@ -7595,6 +7670,10 @@ committer email is in the organisation's email domain. The project stores no key
   is prefixed with its length.
 - An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
   plan approval of the current text.
+- The approval's `signals` field records the run's signals at approval. These are the signals that the approval
+  covers. An existing-work approval always records `existing-work`.
+- An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
+  `sensitive-code` signal (§10, "Signals after approval").
 
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
@@ -7943,7 +8022,8 @@ Not built yet: this protection. The gate status comment reports it as not checke
 steps:
 
 1. Computes the signals from the diff.
-2. Finds the ticket in the pull request's files, or finds none.
+2. Finds the ticket in the pull request's files, or finds none. A stacked pull request has its own rule (see "Stacked
+   pull requests" below).
 3. Fetches the certificate ref and verifies every signature against the allowed signers.
 4. Checks the chain:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
@@ -7952,6 +8032,8 @@ steps:
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - The latest plan approval records each `trust-root-change` and `sensitive-code` signal of the chain (see
+     "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -8078,6 +8160,34 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
+#### Signals after approval
+
+The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
+statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change` and
+`sensitive-code` signal among them in its `signals` field (§9.3).
+
+- For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
+- The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
+  and an older approval fails. The owner approves the plan again in a run of the current tool.
+- A chain without these signals is not affected.
+- Other signals that add `plan-approval` do not need to be recorded. The approved plan text covers them.
+
+The finding is:
+
+```text
+The latest plan approval does not record the <signal> signal; ask the owner to approve the plan again in the run, so that the approval covers it.
+```
+
+The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vectors in
+`conformance/vectors/signals/approval.jsonl` pin it. The pinning tests are
+`a_trust_root_change_after_approval_fails_the_gate_contract`,
+`an_approval_that_records_the_trust_root_change_passes_contract`,
+`a_sensitive_change_after_approval_fails_the_gate_contract`,
+`an_older_approval_does_not_cover_a_trust_root_change_contract` and
+`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+`late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### Frozen files
 
@@ -8212,6 +8322,41 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
 [Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
+#### Stacked pull requests
+
+A stacked pull request carries the commits of its parent run. After the parent is squash-merged and the child pull
+request is retargeted to the base, the diff holds two or more changed `ticket.json` files. The gate then chooses one run.
+
+- A changed ticket is merged when the same ticket path exists on the base commit. The gate reads a merged ticket's
+  `links.stack.parent` from the base, and the child's from the head.
+- Exactly one changed ticket must not be merged. That ticket is the child.
+- The child's `links.stack.parent` must name a merged ticket. The gate follows each parent link through the changed
+  tickets. The chain must reach every merged ticket on the branch, with no loop.
+- The gate then judges the child run only. It reads the child's ticket and certificate chain, and not the parent's.
+- The gate judges the same diff as for any pull request: `merge-base(base, head)..head`. That diff still holds the
+  parent's changes. The child run's base is the same merge base, so the child's statements certify that diff. The
+  signals, the patch id and the diff checks use it.
+
+The status comment adds one line before the findings:
+
+```text
+Stacked pull request: judged run `<child>` only. Its merged parent runs: `<parent>`.
+```
+
+The gate fails closed. Each case is a finding with a next action:
+
+| Case | Next action |
+|---|---|
+| Two or more changed tickets are not merged | Keep one run's ticket; merge the parent first, or rebase without the parent's commits |
+| Every changed ticket is merged | Rebase without the parent's commits |
+| The child has no `links.stack.parent` | Rebase without the parent's commits |
+| The parent link does not reach every merged ticket | Rebase without the parent's commits |
+
+The rebase example in the next action is `git rebase --onto main <parent branch>`. With one changed ticket, the gate
+judges that run as before and adds no line.
+
+[Stack vectors](../conformance/vectors/gate/stack.jsonl) pin the choice. [Gate scenarios](../crates/adlc-gate/tests/stack.rs)
+pin the report.
 ## 11. Packs
 
 ### 11.1 Language pack

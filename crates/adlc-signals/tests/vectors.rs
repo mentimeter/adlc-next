@@ -54,6 +54,13 @@ fn step_vectors_pass() {
     );
 }
 #[test]
+fn approval_vectors_pass() {
+    check(
+        include_str!("../../../conformance/vectors/signals/approval.jsonl"),
+        adlc_signals::conformance::approval_reply,
+    );
+}
+#[test]
 fn why_vectors_pass() {
     check(
         include_str!("../../../conformance/vectors/signals/why.jsonl"),

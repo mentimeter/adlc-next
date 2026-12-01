@@ -9,7 +9,7 @@ mod rules;
 mod run;
 pub mod substitute;
 pub mod wasm;
-pub use run::{recover, run, save};
+pub use run::{Leftover, Pending, pending, recover, run, save};
 
 #[derive(Debug, Clone)]
 pub struct MutatorError {

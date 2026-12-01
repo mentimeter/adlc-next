@@ -301,6 +301,56 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/decision-record.jsonl",
+        id_prefix: "decision-record.",
+        fields: &[
+            // Planner questions by id, as run state keeps them.
+            opt("planningQuestions", Ty::Obj),
+            // First asked times by question id, in Unix milliseconds.
+            opt("asked", Ty::Obj),
+            // The answers in run state, in order.
+            req("answers", Ty::List),
+            // The record's `decisions` list.
+            req("expect", Ty::List),
+        ],
+        check: |v| {
+            for answer in v["answers"].as_array().unwrap() {
+                check_fields(
+                    answer,
+                    &[
+                        req("question", Ty::NonEmptyStr),
+                        req("text", Ty::Str),
+                        opt("reply", Ty::Str),
+                        req("by", Ty::OneOf(&["owner", "away", "eval", "express"])),
+                        req("at", Ty::Count),
+                    ],
+                    "answer",
+                )?;
+            }
+            for entry in v["expect"].as_array().unwrap() {
+                check_fields(
+                    entry,
+                    &[
+                        req("id", Ty::NonEmptyStr),
+                        req(
+                            "kind",
+                            Ty::OneOf(&["planning", "approval", "handover", "core"]),
+                        ),
+                        req("source", Ty::OneOf(&["owner", "away", "express"])),
+                        opt("question", Ty::Str),
+                        opt("options", Ty::StrList),
+                        req("answer", Ty::Str),
+                        opt("reply", Ty::Str),
+                        opt("askedAt", Ty::Count),
+                        req("answeredAt", Ty::Count),
+                    ],
+                    "decision",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/step-table.jsonl",
         id_prefix: "step-table.",
         fields: &[
@@ -548,6 +598,12 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: existing_work::proof,
+    },
+    Spec {
+        file: "gate/stack.jsonl",
+        id_prefix: "stack.",
+        fields: &[req("tickets", Ty::List), req("expect", Ty::Obj)],
+        check: stack,
     },
     Spec {
         file: "evidence/patch-id.jsonl",
@@ -938,6 +994,21 @@ pub const SPECS: &[Spec] = &[
         check: check_signal_rules,
     },
     Spec {
+        file: "signals/approval.jsonl",
+        id_prefix: "approval.",
+        fields: &[
+            req("signals", Ty::StrList),
+            req("approved", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_signal_ids(&v["signals"])?;
+            check_signal_ids(&v["approved"])?;
+            check_fields(&v["expect"], &[req("notApproved", Ty::StrList)], "expect")?;
+            check_signal_ids(&v["expect"]["notApproved"])
+        },
+    },
+    Spec {
         file: "signals/steps.jsonl",
         id_prefix: "steps.",
         fields: &[
@@ -1171,6 +1242,62 @@ fn check_signal_rules(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+/// Changed tickets of a stacked pull request and the run the gate chooses (§10).
+fn stack(v: &Value) -> Result<(), String> {
+    let tickets = v["tickets"].as_array().unwrap();
+    if tickets.len() < 2 {
+        return Err("tickets needs two or more changed tickets".into());
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for ticket in tickets {
+        check_fields(
+            ticket,
+            &[
+                req("id", Ty::NonEmptyStr),
+                req("parent", Ty::Str),
+                req("merged", Ty::Bool),
+            ],
+            "tickets[]",
+        )
+        .or_else(|_| {
+            check_fields(
+                ticket,
+                &[
+                    req("id", Ty::NonEmptyStr),
+                    req("parent", Ty::Null),
+                    req("merged", Ty::Bool),
+                ],
+                "tickets[]",
+            )
+        })?;
+        if !ids.insert(ticket["id"].as_str().unwrap()) {
+            return Err("tickets[].id must be unique".into());
+        }
+    }
+    let expect = &v["expect"];
+    if expect.get("refusal").is_some() {
+        check_fields(
+            expect,
+            &[req(
+                "refusal",
+                Ty::OneOf(&[
+                    "no-child",
+                    "several-children",
+                    "missing-parent",
+                    "wrong-parent",
+                ]),
+            )],
+            "expect",
+        )
+    } else {
+        check_fields(
+            expect,
+            &[req("child", Ty::NonEmptyStr), req("merged", Ty::StrList)],
+            "expect",
+        )
+    }
+}
+
 const SIGNAL_IDS: &[&str] = &[
     "behavior-change",
     "sensitive-code",

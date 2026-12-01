@@ -92,6 +92,8 @@ fn stop_from(
     crate::eval::check_process(eval, repo, &st)?;
     require_open(&st)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
+    // Refuse before the person confirms when a mutant cannot be restored.
+    crate::mutant_leftover::check_stop(repo, &st, &dir)?;
     let step = state::step_id(&dir, st.open);
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
     let summary = StopSummary {
@@ -181,6 +183,8 @@ pub(crate) fn stop_confirmed(
             )
         }
     };
+    // A stop during mutation can leave a mutant in a source file. Restore it, or refuse.
+    let restored = crate::mutant_leftover::recover_for_stop(repo, &st, dir)?;
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
     st.status = RunStatus::Stopped;
@@ -189,7 +193,10 @@ pub(crate) fn stop_confirmed(
     );
     st.questions.clear();
     let notice = crate::restart::stop_notice(repo, run);
-    let reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
+    let mut reply = json!({"ok":true,"run":st.run,"status":"stopped","step":step,"sessions":sessions,"notice":notice});
+    if let Some(file) = restored {
+        reply["restoredMutant"] = json!(file);
+    }
     let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
     if let Some(words) = words {
         request["words"] = json!(words);

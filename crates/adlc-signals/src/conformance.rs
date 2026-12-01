@@ -175,6 +175,18 @@ pub fn rules_reply(v: &Value) -> Value {
     signals.merge_chain(strings(&v["chainSignals"]));
     json!({"id":v["id"],"signals":signals,"judgeAsked":outcome.undecided.iter().map(|u|u.id.as_str()).collect::<Vec<_>>(),"judgeModel":model,"judgeSource":source,"judgeCalls":provider.requests().len()})
 }
+/// The signals on a chain that the latest plan approval does not cover.
+pub fn approval_reply(v: &Value) -> Value {
+    let present = strings(&v["signals"]);
+    let missing = steps::not_approved(
+        present.iter().filter_map(|id| SignalId::parse(id)),
+        &strings(&v["approved"]),
+    );
+    json!({
+        "id": v["id"],
+        "notApproved": missing.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+    })
+}
 pub fn steps_reply(v: &Value) -> Value {
     let mut set = SignalSet::default();
     set.merge(strings(&v["signals"]).iter().filter_map(|id| {

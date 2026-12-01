@@ -13,6 +13,7 @@ mod confirm;
 pub mod conformance;
 pub mod dashboard;
 pub mod debug;
+pub mod decision_record;
 mod dispatch_state;
 pub mod doctor;
 pub mod engine;
@@ -29,6 +30,7 @@ pub mod init;
 pub mod lookup;
 mod machine_lock;
 mod models;
+mod mutant_leftover;
 mod named_issue;
 mod plan_hygiene;
 #[cfg(test)]

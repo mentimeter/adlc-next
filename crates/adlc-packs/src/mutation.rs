@@ -761,6 +761,15 @@ fn save_totals(state: &Path, totals: &Value) -> Result<(), PackError> {
         .map_err(|e| error(format!("Cannot save mutation totals: {e}.")))
 }
 
+pub use adlc_mutator::{Leftover, Pending};
+/// The mutant journal left in a run folder, read without changing any file.
+pub fn leftover(top: &Path, run_dir: &Path) -> Result<Option<Pending>, MutatorError> {
+    adlc_mutator::pending(top, &run_dir.join("mutation"))
+}
+/// Restore a leftover mutant under the contract's recovery rules.
+pub fn recover_leftover(top: &Path, run_dir: &Path) -> Result<(), MutatorError> {
+    adlc_mutator::recover(top, &run_dir.join("mutation"))
+}
 pub fn totals(run_dir: &Path) -> Option<Value> {
     let totals: Value =
         serde_json::from_slice(&fs::read(run_dir.join("mutation/totals.json")).ok()?).ok()?;

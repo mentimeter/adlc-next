@@ -557,7 +557,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
     }
 }
 
-fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
+pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     let Ok(out) = Command::new("git")
         .arg("--git-dir")
         .arg(common)

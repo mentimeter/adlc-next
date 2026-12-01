@@ -741,6 +741,11 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
                         "The eval approval covers other text than the current plan. Restore the approved spec and decisions, or run the eval again.",
                     ));
                 }
+                ApprovalCoverage::LateSignals => {
+                    return Err(usage(
+                        "The eval approval does not record a trust-root-change or sensitive-code signal of the run. Run the eval again so that the approval records it.",
+                    ));
+                }
                 ApprovalCoverage::PolicyNotApprove => {
                     return Err(usage(
                         "The eval config's `planApproval` policy is not `approve`, so no eval approval counts. Point `ADLC_NEXT_EVAL` at the config the run used, or set `planApproval` to `approve` and run the eval again.",
