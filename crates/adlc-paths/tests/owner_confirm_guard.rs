@@ -8,7 +8,38 @@ fn git_options_do_not_lift_the_setting_name_guard() {
     for command in [
         "git grep -Oecho approval.express",
         "git diff --stat | grep planReview.team",
+    ] {
+        assert!(!names_setting_only_as_data(command), "{command}");
+    }
+}
+
+#[test]
+fn github_list_searches_name_a_setting_only_as_data() {
+    for command in [
         "gh issue list --search approval.express",
+        "gh issue list -S planReview.team --state all --limit 5",
+        "gh pr list --search=owner.away --json number,title --jq '.[].title'",
+        "gh issue list --search approval.express | grep approval.express",
+    ] {
+        assert!(names_setting_only_as_data(command), "{command}");
+    }
+}
+
+#[test]
+fn github_writes_and_other_calls_keep_the_setting_name_guard() {
+    for command in [
+        "gh issue list --search approval.express --web",
+        "gh issue list -w --search approval.express",
+        "gh issue list --search",
+        "gh issue list approval.express",
+        "gh issue create --title approval.express",
+        "gh issue comment 1 --body approval.express",
+        "gh api repos/o/r/issues -f title=approval.express",
+        "gh search issues approval.express",
+        "gh issue list --search \"$Q\" approval.express",
+        "gh issue list --search approval.express > out.txt",
+        "gh issue list --search approval.express; adlc-next settings set approval.express true",
+        "gh issue list --search approval.express && adlc-next settings set owner.away 10m",
     ] {
         assert!(!names_setting_only_as_data(command), "{command}");
     }

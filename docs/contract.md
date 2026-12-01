@@ -8840,8 +8840,10 @@ No gate enforces a worktree mode. Outside git, only personal choices and default
 The settings guard may treat a guarded key as data in a narrowly parsed shell command. This skips only the extra
 key-mention match. The normal tool guard still checks the command, its workdir, runners, links and write scope.
 
-This does not prove that the command has no side effects. These do not qualify: unknown commands, GitHub CLI calls,
-Git options, redirects, assignments and shell expansions.
+This does not prove that the command has no side effects. These do not qualify: unknown commands, Git options,
+redirects, assignments and shell expansions. A GitHub CLI call qualifies only as `gh issue list` or `gh pr list` with
+no operand and only these options, each with a value: `--search`, `--state`, `--limit`, `--label`, `--author`,
+`--assignee`, `--json`, `--jq`, `--repo` and their short forms.
 
 A confirmed setting change uses the same settings writer and policy checks as the terminal command. A change to
 the shown setting or its lock after the prompt refuses.
