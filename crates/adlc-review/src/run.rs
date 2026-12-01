@@ -187,12 +187,7 @@ pub fn run_second_opinion(
     packet: &Packet,
     run_dir: &std::path::Path,
 ) -> Result<ReviewResult> {
-    let deadline = std::time::Instant::now()
-        + adlc_models::GatewayProvider::call_wall_limit(
-            resolution
-                .strength
-                .unwrap_or_else(|| resolution.role.default_strength()),
-        );
+    let deadline = std::time::Instant::now() + adlc_models::call::review_step_budget();
     let data = packet.render_for("second-opinion")?;
     let request = adlc_models::call::role_request(resolution, &data, findings::schema());
     prepare_request(&request, SECOND_OPINION_PROMPT, !packet.earlier.is_empty())
@@ -345,12 +340,8 @@ pub(crate) fn run_packet_variants(
             let builder_family = &builder.family;
             let handle = scope.spawn(
                 move || -> Result<(adlc_models::Resolution, Result<Vec<Finding>>)> {
-                    let deadline = std::time::Instant::now()
-                        + adlc_models::GatewayProvider::call_wall_limit(
-                            resolution
-                                .strength
-                                .unwrap_or_else(|| resolution.role.default_strength()),
-                        );
+                    let deadline =
+                        std::time::Instant::now() + adlc_models::call::review_step_budget();
                     let data = packet.render_for(id)?;
                     let instructions = packet_instructions(spec, packet);
                     let provider = PromptProvider {

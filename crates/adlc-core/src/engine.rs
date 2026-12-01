@@ -285,9 +285,7 @@ fn done_reply_budget(
         return Some(HOST_REPLY_LIMIT);
     }
     let check = match step {
-        "review" | "second-opinion" if review_available => {
-            adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier)
-        }
+        "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
             adlc_packs::steps::STEP_BUDGET
         }

@@ -4912,18 +4912,41 @@ For packet-only roles resolved from a strength, the core walks the remaining mod
 - It skips a model that the catalogue reports missing or non-language, when another candidate is listed. Otherwise
   it calls the resolved model.
 - Reviewers prefer a family other than the builder's. `second-opinion` keeps its existing family rule.
-- After a call fails, the core makes at most one fallback call.
+- A fallback never moves to another strength.
 - A pinned resolution never falls back.
-- The judge keeps its preferred-attempt rule (see "The judge" below).
+- The judge keeps its preferred-attempt rule (see "The judge" below). Its fallback source makes at most one fallback
+  call, and never after a timeout.
 
 | Failure | Result |
 |---|---|
-| HTTP 400, 404, 408, 429 or 5xx, a transport failure, a bad reply | One fallback call |
-| HTTP 401 or 403, no key, a spend failure, a harness role, a non-judge timeout | Handover, with no other call |
+| HTTP 400, 404, 408, 429 or 5xx, a transport failure, a bad reply | A fallback call, when the step budget holds one |
+| A non-judge timeout | A fallback call, when the step budget holds one |
+| HTTP 401 or 403, no key, a spend failure, a harness role, a timeout of the judge's fallback source | Handover, with no other call |
 
-A reviewer or `second-opinion` call shares one strength wall limit with its fallback. Before the core logs the
-fallback, it skips the fallback if less than its call limit remains. Otherwise it logs the fallback and calls within
-the remaining deadline. A fallback-source judge applies the same check within its judge wall limit.
+**The step budget** of a `review` or `second-opinion` step is one frontier call wall limit: the 600-second frontier
+call limit plus 5 seconds. Each reviewer and the `second-opinion` call share this budget with all of their fallback
+calls. The `done` reply limit for these steps uses the same budget.
+
+- Before each fallback call, the core compares the time left in the step budget with the next model's call limit.
+- A timeout falls back only when the time left in the step budget holds a full call of the next model.
+- Another failure falls back under the same check. The core makes no fallback call when the check fails.
+- After a failed fallback call, the core walks on to the next candidate under the same check.
+- A call without a step budget makes at most one fallback call, and none after a timeout.
+- A fallback-source judge applies the same check within its judge wall limit.
+
+For example, a `mid` reviewer has a 180-second call limit and a 185-second wall limit:
+
+- After one timeout, 420 seconds are left, so a second call fits.
+- After a third timeout, 50 seconds are left, so the core hands over.
+- A frontier `second-opinion` call that times out leaves no time for another call.
+
+A role setting can change the candidates with `fallback` (§12):
+
+| `fallback` | Candidates |
+|---|---|
+| Absent or `true` | The remaining models of the role's strength, as above |
+| `false` | None. The core calls only the resolved model, also when the catalogue does not list it |
+| A model id | Only that model, at the role's strength limits and effort. `second-opinion` skips it when it shares the builder's family |
 
 The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event. The event has `ts`, `role`, `from`,
 `to` and a reason of at most 500 bytes. Spend records name each called model.
@@ -8948,6 +8971,9 @@ A file that parses with an invalid `signing` section is refused.
 The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion` and `judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
+- A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
+- `fallback` is `false`, `true` or a model id. Only `reviewer`, `reviewer.<id>` and `second-opinion` with a strength
+  take it. The core refuses it on a pinned role and on any other role. §7.4 gives its effect.
 - The policy maps each strength to a model per provider. It may set an effort level.
 - `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
   white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
