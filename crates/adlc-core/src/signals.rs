@@ -332,11 +332,11 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
     let bytes = serde_json::to_vec_pretty(run).map_err(failure)?;
     std::fs::write(&temp, &bytes).map_err(failure)?;
     st.previous_signals_sha256 = match std::fs::read(dir.join("signals.json")) {
-        Ok(previous) => Some(format!("{:x}", Sha256::digest(previous))),
+        Ok(previous) => Some(adlc_evidence::lower_hex(&Sha256::digest(previous))),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(failure(error)),
     };
-    st.signals_sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+    st.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&bytes)));
     // Persist only the digest transition, not unfinished workflow progress.
     // A crash before rename accepts the previous file; after rename, the new one.
     // start() has no saved state yet and publishes its initial state as before.
@@ -453,7 +453,7 @@ fn verified(
     let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
     let run = serde_json::from_slice(&bytes).map_err(failure)?;
     checked_base(dir, st, &run)?;
-    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
     if st.signals_sha256.is_none() {
         return Err(Refusal::new(
             "signals-state",

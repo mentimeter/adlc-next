@@ -75,7 +75,7 @@ pub fn checkout_fingerprint(top: &Path) -> Option<String> {
             digest.update(meta.permissions().mode().to_le_bytes());
         }
     }
-    Some(format!("{:x}", digest.finalize()))
+    Some(adlc_evidence::lower_hex(&digest.finalize()))
 }
 
 fn snapshot_paths(top: &Path, paths: &[String]) -> Result<Value, PackError> {
@@ -100,7 +100,7 @@ fn snapshot_paths(top: &Path, paths: &[String]) -> Result<Value, PackError> {
             _ => std::fs::read(&full),
         };
         let sha256 = match content {
-            Ok(bytes) => Some(format!("{:x}", Sha256::digest(bytes))),
+            Ok(bytes) => Some(adlc_evidence::lower_hex(&Sha256::digest(bytes))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(hash_error(path, &e)),
         };

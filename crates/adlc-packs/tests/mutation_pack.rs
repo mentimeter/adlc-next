@@ -100,7 +100,7 @@ fn invalid_mutants_never_reach_the_runner() {
 #[test]
 fn grammar_matches_recorded_checksum() {
     let bytes = std::fs::read(root().join("packs/rust/rust.wasm")).unwrap();
-    let hash = format!("{:x}", Sha256::digest(bytes));
+    let hash = adlc_evidence::lower_hex(&Sha256::digest(bytes));
     let recorded = std::fs::read_to_string(root().join("packs/rust/grammars.sha256")).unwrap();
     assert_eq!(recorded.split_whitespace().next(), Some(hash.as_str()));
     for file in ["pack.json", "rules.json", "rust.wasm"] {

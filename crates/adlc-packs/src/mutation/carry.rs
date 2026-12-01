@@ -3,7 +3,7 @@ use serde_json::Map;
 use std::collections::BTreeSet;
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    adlc_evidence::lower_hex(&Sha256::digest(bytes))
 }
 
 pub(super) fn code_hash(top: &Path, base: &str, snapshot: &Value, packs: &[Pack]) -> String {
@@ -26,7 +26,7 @@ pub(super) fn code_hash(top: &Path, base: &str, snapshot: &Value, packs: &[Pack]
     }
     #[cfg(not(unix))]
     let _ = top;
-    format!("{:x}", hash.finalize())
+    adlc_evidence::lower_hex(&hash.finalize())
 }
 
 pub(crate) fn tests(

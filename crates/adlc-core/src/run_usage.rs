@@ -289,7 +289,7 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
             let model = reply["dispatch"]["model"].as_str().unwrap_or_default();
             unique.insert((
                 step.to_owned(),
-                format!("{:x}", Sha256::digest(brief.as_bytes())),
+                adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())),
                 role.to_owned(),
                 model.to_owned(),
             ));

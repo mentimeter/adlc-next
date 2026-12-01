@@ -354,7 +354,7 @@ pub(crate) fn record_turn_end_with_id(
         // Do not persist session or event text. JSON gives the pair an
         // unambiguous encoding; the history belongs to the run directory.
         let pair = serde_json::to_vec(&(session, id)).map_err(io::Error::other)?;
-        let digest = format!("{:x}", Sha256::digest(pair));
+        let digest = adlc_evidence::lower_hex(&Sha256::digest(pair));
         let mut ended: BTreeSet<String> = match fs::read(dir.join(ENDED_TURNS_FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => BTreeSet::new(),

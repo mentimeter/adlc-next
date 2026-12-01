@@ -1266,7 +1266,9 @@ mod tests {
             base: None,
             start_head: None,
         });
-        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(
+            signals.as_bytes(),
+        )));
         crate::state::save_atomic(&dir, &state).unwrap();
         let changes = top.join(format!(".adlc/changes/{run}"));
         std::fs::create_dir_all(&changes).unwrap();
@@ -1390,7 +1392,9 @@ mod tests {
             base: Some(base.clone()),
             start_head: Some(start.clone()),
         });
-        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(
+            signals.as_bytes(),
+        )));
         crate::state::save_atomic(&dir, &state).unwrap();
         assert_eq!(
             crate::signals::frozen_base(&top, run, &dir).unwrap(),
@@ -1435,7 +1439,9 @@ mod tests {
             base: None,
             start_head: None,
         });
-        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(signals.as_bytes())));
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(
+            signals.as_bytes(),
+        )));
         crate::state::save_atomic(&dir, &state).unwrap();
         adlc_evidence::not_run(&adlc_evidence::NotRun {
             repo: &top,
@@ -1480,7 +1486,7 @@ mod tests {
             base: None,
             start_head: None,
         });
-        state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         crate::state::save_atomic(&dir, &state).unwrap();
         let changes = top.join(format!(".adlc/changes/{run}"));
         std::fs::create_dir_all(&changes).unwrap();

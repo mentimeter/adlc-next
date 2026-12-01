@@ -368,7 +368,7 @@ fn usage_vectors() {
             &["update-ref", &format!("refs/adlc/cert/{ticket}"), &commit],
             b"",
         );
-        let shard = format!("{:x}", Sha256::digest(ticket.as_bytes()));
+        let shard = adlc_evidence::lower_hex(&Sha256::digest(ticket.as_bytes()));
         let empty = git(&["mktree"], b"");
         let evidence_tree = git(
             &["mktree"],

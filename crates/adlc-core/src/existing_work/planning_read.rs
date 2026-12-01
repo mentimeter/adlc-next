@@ -182,7 +182,7 @@ pub fn answer(repo: &Repo, st: &mut RunState, id: &str, text: &str) -> Result<()
         return Ok(());
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let empty = format!("sha256:{:x}", Sha256::digest(b""));
+    let empty = format!("sha256:{}", adlc_evidence::lower_hex(&Sha256::digest(b"")));
     let sections: serde_json::Map<_, _> = adlc_ticket::spec::Section::ALL
         .into_iter()
         .map(|section| (section.name().to_string(), json!(empty)))

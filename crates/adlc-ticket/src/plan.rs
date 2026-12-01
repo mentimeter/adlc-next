@@ -124,8 +124,10 @@ fn draft(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Box<Re
 
 fn section_hash(spec: &Spec, section: Section) -> String {
     format!(
-        "sha256:{:x}",
-        Sha256::digest(approval::canonical(spec.section(section).unwrap_or_default()).as_bytes())
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(
+            approval::canonical(spec.section(section).unwrap_or_default()).as_bytes()
+        ))
     )
 }
 fn baselines(state_dir: &Path) -> Result<Value, Vec<Problem>> {

@@ -714,7 +714,8 @@ fn mutation_lint_invalidates_saved_files_when_asset_key_changes() {
     let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
     let text = run_data_reference();
     new_test(&scenario, "first.rs", &text);
-    cache["files"]["tests/first.rs"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
+    cache["files"]["tests/first.rs"] =
+        json!(adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes())));
     cache["key"] = json!("stale-assets-or-binary");
     fs::write(cache_path, cache.to_string()).unwrap();
     fs::write(scenario.scratch.path.join(".git/green"), "pass").unwrap();

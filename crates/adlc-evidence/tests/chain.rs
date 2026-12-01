@@ -174,9 +174,12 @@ fn three_statements_round_trip() {
         assert_eq!(*stored, bytes(&st));
         assert_eq!(st._type, STATEMENT_TYPE);
         assert!(st.predicate_type.starts_with(env!("CARGO_PKG_REPOSITORY")));
-        let previous = i
-            .checked_sub(1)
-            .map(|j| format!("sha256:{:x}", Sha256::digest(&entries[j].1)));
+        let previous = i.checked_sub(1).map(|j| {
+            format!(
+                "sha256:{}",
+                adlc_evidence::lower_hex(&Sha256::digest(&entries[j].1))
+            )
+        });
         assert_eq!(st.predicate.previous, previous);
         assert_eq!(
             git(&repo.0, &["ls-tree", "--name-only", commit]),
@@ -341,7 +344,10 @@ fn closing_statement_must_be_last() {
     .unwrap();
     let entries = read_chain(&repo.0, TICKET).unwrap();
     let mut st = statement(&repo.0, "build");
-    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    st.predicate.previous = Some(format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(&entries[0].1))
+    ));
     let commit = plumbing_statement(&repo.0, &st, &[&root], "100644", false);
     point_and_check_fails(&repo.0, &commit);
 }
@@ -394,7 +400,10 @@ fn statement_commit_refuses_two_parents() {
     .unwrap();
     let entries = read_chain(&repo.0, TICKET).unwrap();
     let mut st = statement(&repo.0, "review");
-    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    st.predicate.previous = Some(format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(&entries[0].1))
+    ));
     let head = git(&repo.0, &["rev-parse", "HEAD"]);
     let commit = plumbing_statement(&repo.0, &st, &[&root, &head], "100644", false);
     point_and_check_fails(&repo.0, &commit);
@@ -411,7 +420,10 @@ fn wrong_identity(ticket: bool) {
     .unwrap();
     let entries = read_chain(&repo.0, TICKET).unwrap();
     let mut st = statement(&repo.0, "review");
-    st.predicate.previous = Some(format!("sha256:{:x}", Sha256::digest(&entries[0].1)));
+    st.predicate.previous = Some(format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(&entries[0].1))
+    ));
     if ticket {
         st.predicate.ticket = "T-00000000000000000000000002".into();
     } else {

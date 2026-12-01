@@ -20,7 +20,7 @@ fn error(message: impl Into<String>) -> PackError {
     )
 }
 fn hash(top: &Path, path: &str) -> Result<String, PackError> {
-    Ok(format!("{:x}", Sha256::digest(read(top, path)?)))
+    Ok(adlc_evidence::lower_hex(&Sha256::digest(read(top, path)?)))
 }
 fn read(top: &Path, path: &str) -> Result<Vec<u8>, PackError> {
     std::fs::read(top.join(path)).map_err(|e| {
@@ -79,7 +79,7 @@ pub(crate) fn freeze_with_deletions(top: &Path, paths: &[String]) -> Result<Froz
 fn sealed_ticket(run_dir: &Path) -> Option<Value> {
     let bytes = std::fs::read(run_dir.join("ticket-sealed.json")).ok()?;
     let seal = load_ticket_seal(run_dir).ok()??;
-    if seal["sha256"] != format!("{:x}", Sha256::digest(&bytes)) {
+    if seal["sha256"] != adlc_evidence::lower_hex(&Sha256::digest(&bytes)) {
         return None;
     }
     serde_json::from_slice(&bytes).ok()
@@ -97,7 +97,7 @@ impl Frozen {
     pub fn read_matching(&self, top: &Path, path: &str) -> Option<Vec<u8>> {
         let file = self.files.iter().find(|file| file.path == path)?;
         let bytes = read(top, path).ok()?;
-        (format!("{:x}", Sha256::digest(&bytes)) == file.sha256).then_some(bytes)
+        (adlc_evidence::lower_hex(&Sha256::digest(&bytes)) == file.sha256).then_some(bytes)
     }
 
     pub fn save(&self, top: &Path, run_dir: &Path) -> Result<(), PackError> {
@@ -105,7 +105,7 @@ impl Frozen {
         for file in &self.files {
             if is_ticket(&file.path) {
                 let bytes = read(top, &file.path)?;
-                if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
+                if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != file.sha256 {
                     return Err(ticket_changed(top, run_dir, &file.path));
                 }
                 if ticket_locked(run_dir, &file.path)? {
@@ -362,7 +362,7 @@ impl Record {
                     continue;
                 }
                 let bytes = frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
-                if format!("{:x}", Sha256::digest(&bytes)) != cached.sha256 {
+                if adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != cached.sha256 {
                     // Statement blobs use Git's canonical bytes. Keep the same
                     // personal CRLF checkout exception as clean statements.
                     let (_, autocrlf) =
@@ -549,8 +549,9 @@ pub fn ticket_restore_next(top: &Path, run_dir: &Path, path: &str) -> String {
         .flatten()
         .is_some_and(|seal| {
             seal["path"] == path
-                && std::fs::read(run_dir.join("ticket-sealed.json"))
-                    .is_ok_and(|bytes| seal["sha256"] == format!("{:x}", Sha256::digest(bytes)))
+                && std::fs::read(run_dir.join("ticket-sealed.json")).is_ok_and(|bytes| {
+                    seal["sha256"] == adlc_evidence::lower_hex(&Sha256::digest(bytes))
+                })
         });
     if valid
         && let (Ok(copy), Ok(ticket)) = (
@@ -643,7 +644,7 @@ fn save_ticket_seal(
 ) -> Result<(), PackError> {
     let previous_fields = core_run_fields(run_dir)?;
     let fields = fields.or(previous_fields.as_ref());
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = adlc_evidence::lower_hex(&Sha256::digest(bytes));
     let copy = run_dir.join("ticket-sealed.json.tmp");
     std::fs::write(&copy, bytes)
         .and_then(|()| std::fs::rename(copy, run_dir.join("ticket-sealed.json")))

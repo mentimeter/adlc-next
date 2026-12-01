@@ -19,7 +19,10 @@ fn assert_legacy_binary_packet(repo: &Repo, paths: &[&str]) {
     assert_eq!(packet.render().unwrap(), rendered);
     assert_eq!(
         packet.manifest().unwrap()["packetHash"],
-        format!("sha256:{:x}", Sha256::digest(rendered.as_bytes()))
+        format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(rendered.as_bytes()))
+        )
     );
 }
 
@@ -168,7 +171,10 @@ fn empty_lint_keeps_packet_bytes_and_hash() {
     assert_eq!(packet.render().unwrap(), original);
     assert_eq!(
         packet.manifest().unwrap()["packetHash"],
-        format!("sha256:{:x}", Sha256::digest(original.as_bytes()))
+        format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(original.as_bytes()))
+        )
     );
     let old: Packet = serde_json::from_value::<Value>(value)
         .and_then(serde_json::from_value)

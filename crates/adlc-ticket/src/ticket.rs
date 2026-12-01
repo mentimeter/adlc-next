@@ -23,7 +23,7 @@ pub struct Write {
 }
 impl Write {
     pub(crate) fn unchanged(bytes: Vec<u8>) -> Self {
-        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        let sha256 = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
         Self {
             previous_sha256: sha256.clone(),
             sha256,
@@ -183,7 +183,7 @@ pub fn record_intent_answer_from(
 
 pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
     if let Some(expected) = expected {
-        let actual = format!("{:x}", Sha256::digest(bytes));
+        let actual = adlc_evidence::lower_hex(&Sha256::digest(bytes));
         if expected != actual {
             return Err(io::Error::other(crate::Changed {
                 expected: expected.into(),
@@ -195,9 +195,9 @@ pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<(
 }
 
 pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &[u8]) -> io::Result<Write> {
-    let previous_sha256 = format!("{:x}", Sha256::digest(previous));
+    let previous_sha256 = adlc_evidence::lower_hex(&Sha256::digest(previous));
     let bytes = write_json_bytes(path, value)?;
-    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let sha256 = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
     Ok(Write {
         previous_sha256,
         sha256,

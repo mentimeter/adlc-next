@@ -56,7 +56,7 @@ fn review_listed_commands() {
         }
     };
     check(2, command, "deny");
-    let sha256 = format!("{:x}", Sha256::digest(config.as_bytes()));
+    let sha256 = adlc_evidence::lower_hex(&Sha256::digest(config.as_bytes()));
     fs::write(
         dir.join("frozen.json"),
         json!({"files":[{"path":".adlc/config.json","sha256":sha256}]}).to_string(),

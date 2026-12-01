@@ -1073,7 +1073,7 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     std::fs::write(signals_file, &signals).unwrap();
     let repo = adlc_core::git::discover(&run.repo.0).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
-    state.signals_sha256 = Some(format!("{:x}", Sha256::digest(&signals)));
+    state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&signals)));
     adlc_core::state::save_atomic(&dir, &state).unwrap();
     let path = format!(".adlc/changes/{}/ticket.json", run.id);
     let mut ticket: Value =
@@ -1548,7 +1548,10 @@ fn replaced_security_lint_is_named_and_its_command_is_stored() {
     );
     use sha2::Digest;
     assert_eq!(
-        format!("sha256:{:x}", sha2::Sha256::digest(raw.as_bytes())),
+        format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&sha2::Sha256::digest(raw.as_bytes()))
+        ),
         entry.digest
     );
 }
@@ -3494,7 +3497,7 @@ fn mutation_static_scope_does_not_trust_the_built_cache() {
     let cache = run.dir().join("built.json");
     let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
     built["files"].as_array_mut().unwrap().push(
-        json!({"path":"tests/extra.rs","sha256":format!("{:x}", Sha256::digest(text.as_bytes()))}),
+        json!({"path":"tests/extra.rs","sha256":adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes()))}),
     );
     std::fs::write(cache, built.to_string()).unwrap();
     let packet = run.call(&["done"]);
@@ -3524,7 +3527,7 @@ fn mutation_static_checks_cannot_be_skipped_by_a_changed_built_cache() {
         .unwrap()
         .iter_mut()
         .find(|f| f["path"] == "src/lib.rs")
-        .unwrap()["sha256"] = json!(format!("{:x}", Sha256::digest(text.as_bytes())));
+        .unwrap()["sha256"] = json!(adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes())));
     std::fs::write(cache, built.to_string()).unwrap();
     let denied = run.call(&["done"]);
     assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");

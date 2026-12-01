@@ -2651,7 +2651,7 @@ fn legacy_signals_without_base_metadata_still_load_and_run() {
     use sha2::{Digest, Sha256};
     let repo = adlc_core::git::discover(&r.repo).unwrap();
     let mut state = adlc_core::state::load(&repo.common_dir, id).unwrap();
-    state.signals_sha256 = Some(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+    state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
     adlc_core::state::save_atomic(&adlc_core::state::run_dir(&repo.common_dir, id), &state)
         .unwrap();
     assert_eq!(r.call(&["done"])["refusal"]["code"], "not-ready");
@@ -3906,7 +3906,8 @@ fn paired_signal_and_digest_edit_cannot_remove_chain_required_checks() {
         let bytes = signals.to_string();
         std::fs::write(dir.join("signals.json"), &bytes).unwrap();
         let mut state = original_state.clone();
-        state["signals_sha256"] = json!(format!("{:x}", Sha256::digest(bytes.as_bytes())));
+        state["signals_sha256"] =
+            json!(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
         let refused = r.call(&["done"]);
         assert_eq!(
@@ -4022,10 +4023,10 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     pending["size"] = json!("standard");
     let mut state: Value =
         serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-    state["previous_signals_sha256"] = json!(format!("{:x}", Sha256::digest(&old_bytes)));
+    state["previous_signals_sha256"] = json!(adlc_evidence::lower_hex(&Sha256::digest(&old_bytes)));
     state["signals_sha256"] = json!(format!(
-        "{:x}",
-        Sha256::digest(pending.to_string().as_bytes())
+        "{}",
+        adlc_evidence::lower_hex(&Sha256::digest(pending.to_string().as_bytes()))
     ));
     std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
     std::fs::write(r.repo.join("README.md"), "Synthetic docs change\n").unwrap();

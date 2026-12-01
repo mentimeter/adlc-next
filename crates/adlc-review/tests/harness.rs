@@ -870,8 +870,11 @@ fn evidence_hashes_each_packet_variant_without_changing_the_common_manifest() {
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
         let (_, data) = text.split_once(adlc_review::packet::DATA_HEADER).unwrap();
         let hash = format!(
-            "sha256:{:x}",
-            Sha256::digest(format!("{}{data}", adlc_review::packet::DATA_HEADER))
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(format!(
+                "{}{data}",
+                adlc_review::packet::DATA_HEADER
+            )))
         );
         assert!(
             manifests

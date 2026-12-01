@@ -288,7 +288,7 @@ fn recorded_grammar_checksums_and_sandbox_imports() {
         let words: Vec<_> = line.split_whitespace().collect();
         assert_eq!(words.len(), 2);
         let bytes = std::fs::read(dir.join(words[1])).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), words[0]);
+        assert_eq!(adlc_evidence::lower_hex(&Sha256::digest(&bytes)), words[0]);
         assert_eq!(
             adlc_mutator::wasm::inspect(&bytes).unwrap(),
             words[1].trim_end_matches(".wasm")
