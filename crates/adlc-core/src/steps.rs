@@ -470,6 +470,9 @@ pub(crate) fn binds(id: &str) -> Option<&'static str> {
         "test-first" => "test-first statement: the failing test run and the frozen test files",
         "build" => "build statement: the test run and every Appendix check",
         "static-checks" => "static-checks statement: the changed languages' pack checks",
+        "removal-check" => {
+            "no added test line uses a removed name or file without asserting its absence"
+        }
         "advisory-check" => {
             "advisories of added dependency versions; a not-run statement when it did not run"
         }
@@ -504,6 +507,7 @@ pub fn builtin() -> StepTable {
     let mut table = crate::planning::table();
     table.steps.push(crate::build_steps::base_proof_step());
     table.steps.extend(crate::build_steps::table().steps);
+    table.steps.push(crate::removal_step::step());
     table.steps.push(crate::advisory_step::step());
     table.steps.push(crate::review_step::step());
     table.steps.push(crate::second_opinion_step::step());

@@ -43,6 +43,7 @@ mod publication;
 pub mod pull_request_step;
 pub mod refreeze;
 pub mod refusal;
+mod removal_step;
 mod report;
 mod restart;
 pub mod review_step;

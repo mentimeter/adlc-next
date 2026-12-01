@@ -20,6 +20,7 @@ pub use diff::{
     WorkingFileError, diff_between, diff_between_matching, generated_paths, manifests,
     mark_generated,
 };
+pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use rules::{
     config_unavailable, diff_rules, done_when_list, ignored, manifest_dirs, paths_raising,
     plan_rules, planner_signals, request_rules, spec_path_signals, wide_change, without_judge,
@@ -40,9 +41,10 @@ pub enum SignalId {
     WideChange,
     LintIgnore,
     GatePolicyChange,
+    Removal,
 }
 impl SignalId {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -54,6 +56,7 @@ impl SignalId {
         Self::WideChange,
         Self::LintIgnore,
         Self::GatePolicyChange,
+        Self::Removal,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -68,6 +71,7 @@ impl SignalId {
             Self::WideChange => "wide-change",
             Self::LintIgnore => "lint-ignore",
             Self::GatePolicyChange => "gate-policy-change",
+            Self::Removal => "removal",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {

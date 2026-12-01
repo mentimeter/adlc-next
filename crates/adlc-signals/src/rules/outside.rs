@@ -1,3 +1,4 @@
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum RequestMatch {
     None,
     Weak,
@@ -8,7 +9,23 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-pub(super) fn request(mut text: &str) -> RequestMatch {
+pub(super) fn request(text: &str) -> RequestMatch {
+    scan_words(text, |word| match word {
+        "connection" | "connections" | "socket" | "sockets" | "websocket" | "websockets"
+        | "realtime" | "offline" | "token" | "tokens" | "session" | "sessions" | "login"
+        | "database" | "databases" | "storage" | "cache" | "caches" | "upload" | "uploads"
+        | "api" | "apis" | "endpoint" | "endpoints" | "service" | "services" | "queue"
+        | "queues" => RequestMatch::Strong,
+        "list" | "lists" | "lookup" | "lookups" | "fetch" | "sync" | "record" | "records" => {
+            RequestMatch::Weak
+        }
+        _ => RequestMatch::None,
+    })
+}
+
+/// The strongest match of `classify` over the request's whole words, in ASCII lowercase. It skips
+/// paths and text in backticks, and splits words on hyphens.
+pub(super) fn scan_words(mut text: &str, classify: impl Fn(&str) -> RequestMatch) -> RequestMatch {
     let mut result = RequestMatch::None;
     let mut code = None;
     loop {
@@ -23,18 +40,9 @@ pub(super) fn request(mut text: &str) -> RequestMatch {
                     continue;
                 }
                 for word in piece.split('-') {
-                    match word.to_ascii_lowercase().as_str() {
-                        "connection" | "connections" | "socket" | "sockets" | "websocket"
-                        | "websockets" | "realtime" | "offline" | "token" | "tokens"
-                        | "session" | "sessions" | "login" | "database" | "databases"
-                        | "storage" | "cache" | "caches" | "upload" | "uploads" | "api"
-                        | "apis" | "endpoint" | "endpoints" | "service" | "services" | "queue"
-                        | "queues" => {
-                            return RequestMatch::Strong;
-                        }
-                        "list" | "lists" | "lookup" | "lookups" | "fetch" | "sync" | "record"
-                        | "records" => result = RequestMatch::Weak,
-                        _ => {}
+                    match classify(&word.to_ascii_lowercase()) {
+                        RequestMatch::Strong => return RequestMatch::Strong,
+                        found => result = result.max(found),
                     }
                 }
             }
