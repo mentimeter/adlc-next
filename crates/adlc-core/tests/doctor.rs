@@ -331,6 +331,14 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
     ] {
         assert!(judge.contains(expected), "{judge}");
     }
+    assert!(
+        judge.contains(&format!(
+            "fallback: Whether the gateway lists the default judge model ({}) is unknown",
+            adlc_models::JEV
+        )),
+        "{judge}"
+    );
+    assert!(!judge.contains("Jev"), "{judge}");
     assert!(stub.requests().is_empty());
     assert!(stub.catalogue_requests().is_empty());
 }
@@ -1405,13 +1413,49 @@ fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
     );
 
     let key = folder.join("eval_key");
+    let fix =
+        "Fix: Fix signing.key in the eval config to name an absolute path to a regular key file";
     let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":key}}));
-    assert!(
-        line.starts_with(
-            "eval: missing: Eval config and key must be absolute paths to regular files"
+    assert_eq!(
+        line.split(" Fix: ").next().unwrap(),
+        format!(
+            "eval: missing: The eval key {} does not exist. It must be an absolute path to a regular file, not a symlink.",
+            key.display()
         ),
         "{line}"
     );
+    assert!(line.contains(fix), "{line}");
+
+    let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":"eval_key"}}));
+    assert!(
+        line.starts_with("eval: missing: The eval key eval_key is not an absolute path."),
+        "{line}"
+    );
+    assert!(line.contains(fix), "{line}");
+
+    let target = folder.join("eval_key_target");
+    std::fs::write(&target, "synthetic key file\n").unwrap();
+    let link = folder.join("eval_key_link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":link}}));
+    assert!(
+        line.starts_with(&format!(
+            "eval: missing: The eval key {} is a symlink.",
+            link.display()
+        )),
+        "{line}"
+    );
+    assert!(line.contains(fix), "{line}");
+
+    let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":folder}}));
+    assert!(
+        line.starts_with(&format!(
+            "eval: missing: The eval key {} is a folder, not a regular file.",
+            folder.display()
+        )),
+        "{line}"
+    );
+    assert!(line.contains(fix), "{line}");
 
     std::fs::write(&key, "synthetic key file\n").unwrap();
     let line = run(serde_json::json!({"schema":"adlc.eval/1","signing":{"key":key}}));

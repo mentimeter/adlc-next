@@ -17,6 +17,8 @@ Each term has one meaning in these docs.
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
+| **Default judge model** | The built-in model that an unpinned judge uses when the gateway lists it. Its id is `typesafe-ai/jev`. See [the contract](contract.md#the-judge). |
+| **Judge endpoint** | The System One endpoint at `ADLC_JUDGE_URL`. An unpinned judge uses it first when that URL and `ADLC_JUDGE_API_KEY` are set. See [the contract](contract.md#the-judge). |
 | **Language pack** | Data that teaches the core one language: grammars, test and lint commands, mutation rules. |
 | **Mutation testing** | A check that makes small deliberate bugs in changed code. A good test fails for each one. |
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
