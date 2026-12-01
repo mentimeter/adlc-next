@@ -23,3 +23,17 @@ pub fn digest(bytes: &[u8]) -> String {
 pub fn shard(ticket: &str) -> String {
     hex(ticket.as_bytes())[..2].to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lower_hex_writes_two_lowercase_digits_per_byte() {
+        assert_eq!(lower_hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
+        assert_eq!(
+            hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
+}
