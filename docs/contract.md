@@ -1927,6 +1927,22 @@ The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
+**Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
+names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
+`See docs/signing-keys.md.`
+
+| Key | The line adds |
+|---|---|
+| None | `Git has no signing key.` |
+| SSH, type `sk-…` | `Git signs with <key> (<type>). It is a security key: …` |
+| SSH, other type | `Git signs with <key> (<type>); doctor cannot tell whether it needs a touch or a passphrase for each signature.` |
+| SSH, public key unreadable | `Git signs with <key> (ssh; doctor cannot read the public key); doctor cannot tell …` |
+| OpenPGP | `Git signs with openpgp key <key>; doctor cannot tell …` |
+
+- For a path, doctor reads the public key. A private key path falls back to `<path>.pub`.
+- A `key::` value prints as `a literal key`. Doctor never prints key material.
+- The line does not fail doctor.
+
 When doctor's own environment sets `ADLC_NEXT_CARGO_TEST_WRAPPER` (§11.1), doctor prints a `cargo-test-wrapper:` line
 after the prerequisite checks. An absent or empty setting prints no line.
 
@@ -5706,7 +5722,8 @@ when approval opens.
 - It can also answer the harness's prompt.
 
 Only a signing key that requires the owner's touch or passphrase for each signature stops that attack. The host cannot
-report whether a signature had that. `adlc-next doctor` says so too. Tool-call checks cannot close the runtime limits
+report whether a signature had that, so the gate cannot require it. `adlc-next doctor` names the key and recommends
+such a key. [Signing keys](signing-keys.md) shows how to set one up. Tool-call checks cannot close the runtime limits
 below.
 
 #### Accepted signing limits

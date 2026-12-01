@@ -173,3 +173,75 @@ fn gh_auth_names_each_cause() {
         assert!(lines.iter().any(|line| line == expected), "{lines:?}");
     }
 }
+
+#[test]
+fn signing_note_names_the_key_and_what_doctor_can_tell() {
+    use adlc_core::doctor::{SIGNING_KEY_NOTE, signing_key_note};
+    use std::path::{Path, PathBuf};
+    // Synthetic public key text, built at run time.
+    let body = ["AAAA", "fixture", "body"].join("");
+    let plain = format!("ssh-ed25519 {body} fixture");
+    let security = format!("{}-ssh-ed25519@openssh.com {body} fixture", "sk");
+    let private = ["-----BEGIN", "FIXTURE", "KEY-----"].join(" ");
+    let files = |path: &Path| -> Option<String> {
+        match path.to_str().unwrap() {
+            "/home/fixture/.ssh/plain.pub" => Some(plain.clone()),
+            "/keys/security.pub" => Some(security.clone()),
+            "/keys/private" => Some(private.clone()),
+            "/keys/private.pub" => Some(plain.clone()),
+            _ => None,
+        }
+    };
+    let home = PathBuf::from("/home/fixture");
+    let note = |key: Option<&str>, format: Option<&str>| {
+        let line = signing_key_note(key, format, Some(&home), files);
+        assert!(line.starts_with(SIGNING_KEY_NOTE), "{line}");
+        assert!(line.ends_with(" See docs/signing-keys.md."), "{line}");
+        assert!(!line.contains(&body), "{line}");
+        line
+    };
+    let unknown = "doctor cannot tell whether it needs a touch or a passphrase for each signature";
+
+    assert!(note(None, None).contains("Git has no signing key."));
+    assert!(note(Some("  "), Some("ssh")).contains("Git has no signing key."));
+
+    let line = note(Some("~/.ssh/plain.pub"), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with ~/.ssh/plain.pub (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/private"), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with /keys/private (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/security.pub"), Some("ssh"));
+    assert!(line.contains("It is a security key: it needs a touch for each signature, unless it was made with no-touch-required."), "{line}");
+    assert!(!line.contains(unknown), "{line}");
+
+    let line = note(Some(&format!("key::{plain}")), Some("ssh"));
+    assert!(
+        line.contains(&format!(
+            "Git signs with a literal key (ssh-ed25519); {unknown}."
+        )),
+        "{line}"
+    );
+
+    let line = note(Some("/keys/missing.pub"), Some("ssh"));
+    assert!(
+        line.contains("(ssh; doctor cannot read the public key)"),
+        "{line}"
+    );
+
+    let line = note(Some("0FIXTURE"), None);
+    assert!(
+        line.contains(&format!("Git signs with openpgp key 0FIXTURE; {unknown}.")),
+        "{line}"
+    );
+}

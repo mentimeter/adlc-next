@@ -1456,3 +1456,62 @@ fn doctor_outside_a_repository_checks_only_for_a_token() {
     );
     assert!(!text.contains(&token), "{text}");
 }
+
+#[cfg(unix)]
+#[test]
+fn doctor_names_a_plain_signing_key_and_recommends_a_touch_key() {
+    let root = scratch_repo("doctor-plain-signing-key");
+    // A throwaway key, made for this test only.
+    let folder = root.with_extension("keys");
+    std::fs::create_dir_all(&folder).unwrap();
+    let key = folder.join("throwaway");
+    let made = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "throwaway", "-f"])
+        .arg(&key)
+        .output()
+        .expect("Install ssh-keygen to run the doctor signing-key test.");
+    assert!(made.status.success(), "{made:?}");
+    let public = key.with_extension("pub");
+    for (name, value) in [
+        ("user.signingkey", public.to_str().unwrap()),
+        ("gpg.format", "ssh"),
+    ] {
+        let status = std::process::Command::new("git")
+            .args(["config", "--local", name, value])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let tools = tools("doctor-plain-signing-key-tools", &["git"]);
+    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
+    let output = repo_doctor(&root, &path, &[]);
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{text}");
+    assert!(text.lines().any(|line| line == "git-signing: ok"), "{text}");
+    let note = line_with(&text, "signing: note:");
+    assert!(
+        note.starts_with(adlc_core::doctor::SIGNING_KEY_NOTE),
+        "{note}"
+    );
+    assert!(
+        note.contains(&format!(
+            "Git signs with {} (ssh-ed25519)",
+            public.display()
+        )),
+        "{note}"
+    );
+    assert!(
+        note.contains("doctor cannot tell whether it needs a touch or a passphrase"),
+        "{note}"
+    );
+    assert!(
+        note.contains("Use a signing key that needs a touch"),
+        "{note}"
+    );
+    assert!(note.ends_with("See docs/signing-keys.md."), "{note}");
+    // The note names the public key file only, never key material.
+    let material = std::fs::read_to_string(&public).unwrap();
+    let material = material.split_whitespace().nth(1).unwrap();
+    assert!(!text.contains(material), "{text}");
+}

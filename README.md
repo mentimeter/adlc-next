@@ -74,6 +74,7 @@ A change with no signals takes the shortest path.
 - [How it works](docs/how-it-works.md): the parts of the system and how they fit together.
 - [Configuration](docs/configuration.md): repository and personal settings.
 - [Troubleshooting](docs/troubleshooting.md): what to do when a run stops.
+- [Signing keys](docs/signing-keys.md): a signing key that needs your touch for each approval.
 - [Glossary](docs/glossary.md): every term, defined once.
 - [The contract](docs/contract.md): the full specification, for contributors.
 
