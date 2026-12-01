@@ -8,7 +8,7 @@ export function fakeContext(directory, options = {}) {
   let availableTools = options.availableTools ?? [];
   const titles = new Map(), stored = new Map();
   let rejectTitle;
-  let wake, stopped = false;
+  let wake, stopped = false, stalled = !!options.stallLookups;
   let onPrompt;
   const events = [];
   const registration = { dispose: async () => {} };
@@ -30,6 +30,8 @@ export function fakeContext(directory, options = {}) {
     session: {
       get: async ({ sessionID }) => {
         if (options.unreadableSessions?.includes(sessionID)) throw new Error("session unavailable");
+        // A stalled harness: the lookup never settles.
+        if (stalled) await new Promise(() => {});
         return { id: sessionID, parentID: parents.get(sessionID), model: options.sessionModel, title: titles.get(sessionID) ?? "Initial title" };
       },
       update: async input => {
@@ -99,6 +101,15 @@ export function fakeContext(directory, options = {}) {
       return { pending, answered };
     }
     if (action.kind === "prompts") return prompts.splice(0);
+    if (action.kind === "stall-lookups") { stalled = true; return null; }
+    if (action.kind === "start-before-command") {
+      // The start reaches the core before a newer command, and the core answers the command first.
+      const start = call({ args: { action: "start" } }).catch(error => ({ decision: "deny", message: error.message }));
+      await options.waitSlowDone();
+      await commands.get("adlc-next").execute({ sessionID: action.session ?? "s-1", prompt: { text: action.text }, delivery: "queue" });
+      prompts.splice(0);
+      return start;
+    }
     if (action.kind === "session-updates") return updates.splice(0);
     if (action.kind === "set-title") { titles.set(action.session ?? "s-1", action.title); return null; }
     if (action.kind === "current-title") return titles.get(action.session ?? "s-1");

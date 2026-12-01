@@ -17,11 +17,21 @@ const firstReplyLatency = Number(process.argv[4] ?? 0);
 let first = true, firstReply = true;
 let awayAsked = false;
 let heldDone;
+// Late and overlapping starts: the first start is held or answered late; replies echo the request they carried.
+let heldStart, startCount = 0;
+const lateRun = "T-01J0000000000000000000000B", lateStart = /^(late-start|overlap-start)/.test(mode);
 const sendBudget = (id, replyTimeoutMs, phase) => console.log(JSON.stringify({ id, replyTimeoutMs, phase }));
 process.send?.("ready");
 for await (const line of createInterface({ input: process.stdin })) {
   const r = JSON.parse(line);
   if (mode === "skip-oldest" && first) { first = false; continue; }
+  if (mode === "overlap-start" && r.op === "command" && heldStart) {
+    // Answer the newer command first, then the start that was sent before it.
+    console.log(JSON.stringify({ id: r.id, ok: true, text: "Call adlc_next with action start.", request: r.arguments }));
+    console.log(JSON.stringify(heldStart));
+    heldStart = undefined;
+    continue;
+  }
   if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
@@ -89,6 +99,17 @@ for await (const line of createInterface({ input: process.stdin })) {
     else reply.nudge = "Answered while you were away: D1: CSV. Call adlc_next with action next.";
     if (mode === "late-away-wake") await new Promise(resolve => setTimeout(resolve, 250));
   }
+  if (lateStart && r.op === "command") reply.request = r.arguments;
+  if (lateStart && r.op === "start") {
+    reply.run = lateRun; reply.request = r.request ?? null;
+    if (startCount++ === 0) {
+      if (mode === "overlap-start") { heldStart = reply; process.send?.("slow-done"); continue; }
+      const refusal = { "late-start-refused": "run-documents-check", "late-start-run-open": "run-open" }[mode];
+      if (refusal) reply = { id: r.id, ok: false, request: reply.request, refusal: { code: refusal, message: "Synthetic refusal.", next: "Call next." } };
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  if (mode === "late-answer" && r.op === "answer") await new Promise(resolve => setTimeout(resolve, 250));
   if (mode === "null-id") reply.id = null;
   if (mode === "unknown-id") reply.id += 999;
   if (mode === "missing-decision") delete reply.decision;

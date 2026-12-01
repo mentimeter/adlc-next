@@ -259,7 +259,7 @@ The core refuses a check that has:
 #### The shape of a spec
 
 - Only blank lines may sit between the `---` line and `## Appendix`.
-- The core reads `Check N:` lines only under `### Checks`. Each line may start with `- `.
+- The core reads `Check N:` lines only under `### Checks`. See [Check lines](#check-lines).
 - A heading or a `---` line inside a code fence is prose.
 - The core refuses any other shape. The refusal names the fix.
 - The core also refuses the older shape, with `## Behavior` and no `---` line.
@@ -272,6 +272,28 @@ In `## Done when`, the core finds outcomes this way:
 - Blank lines do not end an outcome.
 - Outcomes are numbered in order. Outcome N needs exactly one `Check N:`.
 - A refusal quotes the whole outcome, names the line it starts on and shows the check form for that outcome.
+
+#### Check lines
+
+Under `### Checks`, a check line ties one command to one Done-when outcome. Any other line there is prose.
+
+After the core trims spaces at both ends, a check line has these parts, in this order:
+
+1. An optional `- `.
+2. `Check`, one space, the outcome number N in digits, and `:`.
+3. Optional spaces, then the command in one pair of backticks. Nothing follows the closing backtick.
+
+The core reads a line as prose, not as a check line, when:
+
+- the command holds a backtick;
+- text follows the closing backtick;
+- the line has another list marker, such as `* `, or no `:` after the number;
+- `Check` is not written with a capital `C`;
+- the line is inside a code fence.
+
+Check lines may come in any order, and prose may sit between them. An outcome whose check line is missing or
+repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
 
 #### Readability of the approved text
 
@@ -4733,6 +4755,9 @@ When the oldest request misses its limit, the adapter keeps the core. What it do
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
   is not lost, and a successful `done` does not invite a retry. If the core stops, the error says to call `next`
   before retrying `done`.
+- **`start` or `answer`**: the adapter rejects it, and the outcome is unknown. The request may still take effect. The
+  rejection says so, tells the agent not to repeat the request, and names `status` as the next action. It does not
+  offer a retry.
 - **Any other request**: the adapter rejects it.
 
 The core answers in order. So no other request runs a timer until the late reply arrives. While the adapter waits:
@@ -4741,7 +4766,13 @@ The core answers in order. So no other request runs a timer until the late reply
 - An invalid limit, or a line for another request, stops the core.
 - Without a new limit, 60 s of silence after the missed limit stops the core.
 
-When the core stops, the outage rule applies, as for any failed core.
+When the core stops, the outage rule applies, as for any failed core. The error then says to call `status` before
+retrying `start` or `answer`, and `next` before retrying `done`, `approve` or `confirm`.
+
+A late reply still settles the adapter's own records, though the request was already rejected:
+
+- A late `start` reply settles the saved request text by the rules of "The `command` reply" (§8).
+- A late `start` reply that opens a run, or a late `answer` that resumes a start, records the run for undo reports.
 
 ### 7.4 Handoffs
 
@@ -5233,10 +5264,23 @@ start" below. The adapter has these duties:
 - A `command` reply includes `request` only when its arguments start a run. It leaves `request` out for empty or
   whitespace-only arguments, for `bug-report`, and for settings.
 - `request` keeps the arguments word for word. The core does not trim them.
-- The adapter saves `request` per session. It puts that text in the next `start` request, even when the agent omits
-  the field.
+- The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
+  next `start` request, even when the agent omits the field.
 - A `command` reply without `request` clears the session's saved text.
-- A successful `start` or a `run-open` refusal uses up the saved text. Any other refused `start` keeps it for a retry.
+- A successful `start` or a `run-open` refusal uses up the saved text that the `start` carried. Any other refused
+  `start` keeps it for a retry.
+- The adapter matches by request id, not by text. So a late `start` reply uses up only the request it carried. A newer
+  `command` request saved in the meantime stays for the next `start`. This holds for a repeated identical text too.
+
+#### Session lookups
+
+The OpenCode adapter reads the harness session to find its parent and its model. Each lookup waits at most 5 s.
+
+- When a lookup on the tool-call path times out, the adapter denies the call. It sends nothing to the core, so a
+  retry is safe. The error names a retry and an OpenCode restart.
+- When the lookup for `start` or `next` times out, the adapter rejects the action before it sends it.
+- A timed-out lookup for an undo check or a usage report skips that work. The normal tool-call check still runs.
+- The adapter never stores a timed-out lookup as a session without a parent.
 
 #### Capabilities
 
@@ -6507,6 +6551,24 @@ The personal-settings scan runs even without an open run. It treats these as pos
 - an ambiguous Windows folder.
 
 These checks may deny a command that would not touch the settings file.
+
+The scan accepts a `git -C` writer in a separate repository outside the worktree, such as a scratch clone. It accepts
+the writer only when it can prove from the disk, without running git, that git writes below the `-C` folder alone:
+
+- The line holds only plain `git` commands, with no environment assignments. The usual rules for earlier and
+  concurrent `-C` writers still apply.
+- Each `-C` folder exists. It is not inside the worktree, and the worktree is not inside it.
+- The folder holds a real `.git` folder with a valid `HEAD`, `objects` and `refs`. So git does not search the parent
+  folders. A `.git` file, a symbolic link and a linked worktree are not accepted.
+- The repository config sets only these keys: `core.repositoryFormatVersion`, `core.fileMode`, `core.bare`,
+  `core.logAllRefUpdates`, `core.ignoreCase`, `core.precomposeUnicode`, `core.symlinks`, `core.autocrlf`,
+  `core.eol`, `core.safecrlf`, `remote.<name>.url`, `pushurl`, `fetch` and `tagOpt`, `branch.<name>.remote`, `merge`
+  and `rebase`, `user.name`, `user.email`, `commit.gpgSign`, `tag.gpgSign`, `extensions.objectFormat` and
+  `init.defaultBranch`. Any other key, an include and a continued value stay unproven.
+- The hooks folder holds only `*.sample` files.
+
+The scan then checks the folder as the writer's worktree. A repository whose worktree holds the settings file is a
+named write. Global and system config cannot move a repository's worktree. They belong to the person.
 
 #### `git restore` and `git checkout`
 
@@ -8824,10 +8886,38 @@ config (§7.5). No repository strength or effort override applies to it.
 - The core keeps run state under the git directory that all worktrees share:
   `adlc-next/runs/<ticket id>/state.json` and `log.jsonl`.
 - The log holds every request and its answer.
+  - This includes a request that the core refuses after it finds the run and before it saves the state. The core
+    logs that refusal and does not save the state.
+  - If the core cannot write that log line, the refusal says so and names the next action.
+  - A request refused before the core finds a run has no run log to go to.
+  - One refusal changes no file, the log included: a late answer that cannot replace an away answer because the run
+    started before away answers kept their questions.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are builds, test suites and mutation. A waiting run says what it
   waits for.
+
+#### Step table
+
+A step table is the ordered list of steps that a binary runs. A release binary has one step table, `builtin`. A test
+build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release build refuses a fixture step table name.
+
+- At `start`, the core writes `step-table.json` to the run's state folder. It holds `name`, the step table name, and
+  `steps`, the step ids in order. An example: `{"name":"builtin","steps":["plan","questions",…]}`.
+- A run stays bound to that step table. The core never moves a run to another step table or another list of steps.
+- Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
+  values. Key order and spaces do not count. Every other difference refuses.
+
+| `step-table.json` | Result |
+|---|---|
+| The same `name` and `steps` | Accepted |
+| Missing | `table-unknown` |
+| Unreadable, or not JSON | `state-unreadable` |
+| Another `name`, no `name`, other `steps` or an extra field | `table-mismatch` |
+
+- So a binary whose `builtin` steps differ refuses a run that a binary with other steps started. The next action
+  names the binary with the run's original steps, or a stop and an archive of the run.
+- [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases.
 
 #### Eval runs and stopped runs
 

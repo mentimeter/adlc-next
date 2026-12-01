@@ -736,23 +736,28 @@ impl Engine {
             return log_relay_approval(&dir, req, result);
         }
         let _lock = timing::phase("lock", || state::lock(&dir))?;
-        let mut st = state::load(&repo.common_dir, &st.run)?;
-        crate::eval::check_run(self.eval.as_ref(), &repo, &st)?;
+        // Refusals from here until persist() still reach the log, without saving state.
+        let logged = |refusal: Refusal| log_refused_before_save(&dir, req, refusal);
+        let mut st = state::load(&repo.common_dir, &st.run).map_err(logged)?;
+        crate::eval::check_run(self.eval.as_ref(), &repo, &st).map_err(logged)?;
         if op == "done"
             && let Some(mode) = &self.eval
         {
             // Only done may call the eval owner's model.
-            mode.check_gateway(&repo, &st)?;
+            mode.check_gateway(&repo, &st).map_err(logged)?;
         }
         if matches!(op, "next" | "done" | "answer") {
-            let policy = crate::adoption::Policy::load(&dir)?;
-            if policy.blocks_session(&repo.common_dir, &st, &session)? {
+            let policy = crate::adoption::Policy::load(&dir).map_err(logged)?;
+            if policy
+                .blocks_session(&repo.common_dir, &st, &session)
+                .map_err(logged)?
+            {
                 if st.status != RunStatus::Open {
-                    return Err(Refusal::new(
+                    return Err(logged(Refusal::new(
                         "run-closed",
                         format!("Run {} is no longer open.", st.run),
                         "Call start again for the new work.",
-                    ));
+                    )));
                 }
                 let next = if st.eval {
                     "Continue in the eval run's holder session, or stop the eval and start it again."
@@ -763,22 +768,22 @@ impl Engine {
                         st.run
                     )
                 };
-                return Err(Refusal::new(
+                return Err(logged(Refusal::new(
                     "resume-confirmation-required",
                     format!(
                         "A session in this session tree tried to start different work while run {} was open.",
                         st.run
                     ),
                     next,
-                ));
+                )));
             }
         }
         if op == "answer" && st.eval {
-            return Err(Refusal::new(
+            return Err(logged(Refusal::new(
                 "eval-owner-answers",
                 "Agent answers are refused in eval runs.",
                 "Let the process-owned eval policy settle owner moments.",
-            ));
+            )));
         }
         if st.eval && matches!(op, "next" | "done") && st.status == RunStatus::Stopped {
             let mut reply = Refusal::new(
@@ -792,13 +797,13 @@ impl Engine {
             )
             .to_json();
             self.add_session_title(&mut reply, &st, &repo, &session, None);
-            return Ok(reply);
+            return Ok(log_refused_reply(&dir, req, reply));
         }
-        self.table.check_binding(&dir)?;
-        crate::signals::ids(&dir, &self.table)?;
-        crate::signals::check_existing_work(&repo.top, &dir, &st)?;
+        self.table.check_binding(&dir).map_err(logged)?;
+        crate::signals::ids(&dir, &self.table).map_err(logged)?;
+        crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
         if matches!(op, "done" | "answer") {
-            crate::existing_work::local::check_moved(&repo, &st)?;
+            crate::existing_work::local::check_moved(&repo, &st).map_err(logged)?;
         }
         let settings = Self::open_personal_settings(&st);
         let notify = settings
@@ -812,11 +817,11 @@ impl Engine {
             if let Err(error) = self.take_away_answers(&mut st, &repo, except)
                 && !(op == "answer" && error.refusal.code == "settings-invalid")
             {
-                return Err(error.refusal);
+                return Err(logged(error.refusal));
             }
         }
         let recovered = matches!(op, "next" | "done" | "answer")
-            && crate::test_command::recover(&repo, &mut st)?;
+            && crate::test_command::recover(&repo, &mut st).map_err(logged)?;
         let original = st.clone();
         if let Some(harness) = harness {
             st.harness_base_gateway = adapter::harness_base_gateway(&harness);
@@ -883,7 +888,8 @@ impl Engine {
             st.questions.clear();
             st.waiting_for = WaitingFor::Agent;
             self.probe(&mut st, &repo);
-            self.refresh_team_review(&st, &repo, announce)?;
+            self.refresh_team_review(&st, &repo, announce)
+                .map_err(logged)?;
         }
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
@@ -953,6 +959,7 @@ impl Engine {
         if let Err(refusal) = &result
             && refusal.code == "away-question-missing"
         {
+            // This refusal changes no file, the log included.
             let mut reply = refusal.to_json();
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
             return Ok(reply);
@@ -4532,6 +4539,48 @@ fn scrub_relay_log(value: &Value, known: &[&str], normalize: bool) -> Value {
     }
 }
 
+/// Logs a request that was refused after the run lock was taken but before
+/// [`persist`]. The state is not saved. If the log cannot be written, the
+/// refusal says so and stays a refusal.
+fn log_refused_before_save(dir: &Path, request: &Value, mut refusal: Refusal) -> Refusal {
+    if append_request_log(dir, request, &refusal.to_json()).is_err() {
+        refusal.message.push_str(UNLOGGED_MESSAGE);
+        refusal.next.push_str(UNLOGGED_NEXT);
+    }
+    refusal
+}
+
+/// Logs a refusal reply that carries more than the refusal, such as a title.
+fn log_refused_reply(dir: &Path, request: &Value, mut reply: Value) -> Value {
+    if append_request_log(dir, request, &reply).is_err() {
+        let refusal = &mut reply["refusal"];
+        for (key, extra) in [("message", UNLOGGED_MESSAGE), ("next", UNLOGGED_NEXT)] {
+            let text = refusal[key].as_str().unwrap_or_default();
+            refusal[key] = json!(format!("{text}{extra}"));
+        }
+    }
+    reply
+}
+
+const UNLOGGED_MESSAGE: &str = " The request and its refusal could not be logged.";
+const UNLOGGED_NEXT: &str = " Make the run log writable before the next request.";
+
+/// Appends the request and its reply to the log without saving the state.
+fn append_request_log(dir: &Path, request: &Value, reply: &Value) -> io::Result<()> {
+    let mut logged_request = request.clone();
+    if let Some(harness) = logged_request
+        .get_mut("harness")
+        .and_then(Value::as_object_mut)
+    {
+        harness.remove("modelBaseURL");
+    }
+    let mut line = json!({ "ts": now_millis(), "request": logged_request, "reply": reply });
+    line.as_object_mut()
+        .expect("log object")
+        .extend(timing::log_fields(request, reply));
+    state::append_log(dir, &line)
+}
+
 /// Saves the state, then logs the request and its reply. The reply goes out
 /// only after both are on disk.
 pub(crate) fn persist(
@@ -4555,18 +4604,7 @@ pub(crate) fn persist(
                 &json!({ "ts": now_millis(), "event": "session-adopted", "from": from, "to": to, "role": role, "step": step }),
             )?;
         }
-        let mut logged_request = request.clone();
-        if let Some(harness) = logged_request
-            .get_mut("harness")
-            .and_then(Value::as_object_mut)
-        {
-            harness.remove("modelBaseURL");
-        }
-        let mut line = json!({ "ts": now_millis(), "request": logged_request, "reply": reply });
-        line.as_object_mut()
-            .expect("log object")
-            .extend(timing::log_fields(request, reply));
-        state::append_log(dir, &line)
+        append_request_log(dir, request, reply)
     };
     write().map_err(|e| state_io(dir, &e))
 }
