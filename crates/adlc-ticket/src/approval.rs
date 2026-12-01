@@ -111,7 +111,7 @@ pub fn checks_hash(spec: &Spec) -> String {
             hash.update(text.as_bytes());
         }
     }
-    format!("sha256:{:x}", hash.finalize())
+    format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
 }
 
 /// Each Appendix check in `current` that differs from the checks in the
