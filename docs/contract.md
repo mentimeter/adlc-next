@@ -1548,7 +1548,7 @@ test of the mutated file. The survivors input suggests one name per survivor's s
   uses `-`, else with `_`. A number follows when the name is taken.
 - A suggestion must match the packs' `testFiles` globs. A source with no neighbor gets no suggestion.
 
-The checks are in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs) (`name_tests`).
+The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests.rs).
 
 #### Mutation: new-test lint
 
