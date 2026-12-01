@@ -4,6 +4,8 @@ import { fakeContext } from "./fake-context.mjs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 const nativeTimeout = setTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
@@ -72,6 +74,19 @@ globalThis.setTimeout = (callback, ms, ...args) => {
   }
   return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
 };
+// Act as the judge subagent: answer each `judge-dispatch` with `action.judge` for every signal
+// in its packet, and repeat the call with `judgeReplies`, as the refusal's next asks.
+const judgeRoundTrip = async (action, value) => {
+  const replies = { ...action.args?.judgeReplies };
+  for (let round = 0; round < 3 && value?.result?.refusal?.code === "judge-dispatch"; round++) {
+    const path = value.result.refusal.dispatch.brief.match(/Read the file (.+?) and follow it\./)[1];
+    const text = readFileSync(path, "utf8"), data = JSON.parse(text.trimEnd().split("\n").at(-1));
+    const verdicts = data.undecided.map(u => ({ signal: u.signal, verdict: action.judge, reason: "synthetic" }));
+    replies[basename(path, ".txt")] = JSON.stringify({ verdicts });
+    value = await fake.drive({ ...action, args: { ...action.args, judgeReplies: replies } });
+  }
+  return value;
+};
 const plugin = await loadPlugin();
 // Preserve a supplied project path: process.cwd() already resolves directory symlinks.
 const fake = fakeContext(options.directory ?? process.cwd(), { ...options, waitSlowDone: () => slowDone });
@@ -103,7 +118,7 @@ try {
           budget();
         }),
       ]);
-      console.log(JSON.stringify({ id: action.id, value }));
+      console.log(JSON.stringify({ id: action.id, value: action.judge ? await judgeRoundTrip(action, value) : value }));
     }
     catch (error) { console.log(JSON.stringify({ id: action.id, value: { decision: "deny", message: error.message } })); }
     finally { budget = undefined; clearTimeout(deadline); }

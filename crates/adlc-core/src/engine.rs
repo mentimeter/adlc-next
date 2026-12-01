@@ -959,7 +959,7 @@ impl Engine {
         }
         let judge_timeout = result
             .as_ref()
-            .is_err_and(|refusal| refusal.code == "judge-timeout");
+            .is_err_and(|refusal| matches!(refusal.code, "judge-timeout" | "judge-dispatch"));
         let hygiene_refusal = result.as_ref().is_err_and(|refusal| {
             matches!(refusal.code, "plan-extra-files" | "plan-folder-unreadable")
         });
@@ -979,7 +979,9 @@ impl Engine {
             && !committed_test_answer
             && result
                 .as_ref()
-                .is_err_and(|refusal| matches!(refusal.code, "config" | "judge-timeout"))
+                .is_err_and(|refusal| {
+                    matches!(refusal.code, "config" | "judge-timeout" | "judge-dispatch")
+                })
         {
             // A missing dispatch packet must not consume the verb or session adoption.
             // Persist the original state, but still log the request and its refusal.
@@ -1450,7 +1452,9 @@ impl Engine {
         let harness_judge = approved_work
             .is_none()
             .then(|| {
-                crate::signals::harness_judge::for_start(
+                crate::signals::harness_judge::for_point(
+                    crate::signals::harness_judge::Point::Start,
+                    session,
                     &repo.common_dir,
                     &repo.top,
                     &capabilities,
@@ -2270,6 +2274,23 @@ impl Engine {
         let judge = judge_diff
             .then(|| crate::signals::Judge::for_repo(&repo.top))
             .flatten();
+        // Without a provider, the diff judgment goes through the harness when the adapter can run it.
+        let harness_judge = if judge_diff && judge.is_none() {
+            let replies = crate::signals::harness_judge::replies(
+                obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+            )?;
+            crate::signals::harness_judge::for_point(
+                crate::signals::harness_judge::Point::Done(open.id),
+                &st.session,
+                &repo.common_dir,
+                &repo.top,
+                &st.capabilities,
+                adapter::parse_harness(st.harness.as_ref())?,
+                replies,
+            )
+        } else {
+            None
+        };
         let review_available = crate::second_opinion_step::review_like(open.id)
             && adlc_models::GatewayProvider::from_env().is_ok();
         let eval_budget = self
@@ -2386,7 +2407,13 @@ impl Engine {
         let added =
             if judge_diff && matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
                 timing::phase("judge", || {
-                    crate::signals::after_judgment(repo, st, &self.table, judge)
+                    crate::signals::after_judgment(
+                        repo,
+                        st,
+                        &self.table,
+                        judge,
+                        harness_judge.as_ref(),
+                    )
                 })?
             } else {
                 vec![]
