@@ -393,6 +393,10 @@ fn exact_question_label_does_not_stop_or_consume_the_pending_page() {
 #[test]
 fn exact_question_label_does_not_change_settings_or_consume_the_pending_page() {
     let mut model = Model::new("confirmation-click-setting").with_personal_settings();
+    model.one(Call::send_with(
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+    ));
     let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let reply = question(&model.repo, &prompt, "Yes, change this setting");

@@ -712,3 +712,31 @@ fn relay_refuses_ambiguous_pending_confirmations() {
     assert_eq!(refused["ok"], false, "{refused}");
     assert_eq!(run_state(&repo, run)["status"], "open");
 }
+
+#[test]
+fn a_runless_confirmation_needs_reported_ancestry() {
+    let Some(bin) = core::bin_or_skip("a_runless_confirmation_needs_reported_ancestry") else {
+        return;
+    };
+    let (repo, mut serve) = setup(&bin, r#"{"signing":{"mode":"unsigned"}}"#);
+    let settings = repo.0.join(".git/personal/settings.json");
+    let request = json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Use express"});
+    let click = |prompt: &Value| json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, change this setting"},"nonces":[prompt["forward"]]});
+    let unknown = ask(&mut serve, "owner", "confirm", request.clone());
+    assert_eq!(unknown["ok"], true, "{unknown}");
+    let refused = chat(&bin, &repo.0, &settings, click(&unknown));
+    assert_ne!(refused["ok"], true, "{refused}");
+    assert!(!settings.exists());
+    let root = ask(
+        &mut serve,
+        "owner",
+        "tool-before",
+        json!({"parentSession":null,"tool":"read","args":{"filePath":"base.txt"}}),
+    );
+    assert_eq!(root["decision"], "allow", "{root}");
+    let prompt = ask(&mut serve, "owner", "confirm", request);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let changed = chat(&bin, &repo.0, &settings, click(&prompt));
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert!(settings.exists());
+}
