@@ -51,9 +51,12 @@ const COMMENT_NEXT: &str =
     "Check that the job token can read and write pull request comments, then rerun the job.";
 const INVALID_COMMENT_NEXT: &str =
     "Rerun the job; if it fails again, check the GitHub API response.";
+const RATE_LIMIT_NEXT: &str = "Wait for the GitHub API rate limit to reset, then rerun the job.";
 
 fn comment_error(e: Error) -> Error {
-    if e.message.starts_with("GitHub returned HTTP ")
+    if e.message.starts_with(adlc_evidence::RATE_LIMIT_MESSAGE) {
+        error(e.message, RATE_LIMIT_NEXT)
+    } else if e.message.starts_with("GitHub returned HTTP ")
         || e.message == "GitHub request failed; check access and retry."
     {
         error(e.message, COMMENT_NEXT)
@@ -66,7 +69,9 @@ pub struct GitHubComments(pub GitHub);
 impl Comments for GitHubComments {
     fn author(&self) -> Result<Option<String>, Error> {
         // Job tokens may not call /user. Comment metadata identifies bots without
-        // assuming a fixed login. User tokens return their own login.
+        // assuming a fixed login. User tokens return their own login. A rate
+        // limit is also HTTP 403, but it says nothing about the token, so it
+        // stays an error instead of turning on the bot fallback.
         match self.0.api_call("GET", "/user", None) {
             Ok(user) => user["login"]
                 .as_str()
@@ -160,6 +165,10 @@ mod tests {
     use std::net::TcpListener;
 
     fn response(body: &str, status: &str, call: impl FnOnce(&GitHubComments) -> Error) -> Error {
+        serve(body, status, call)
+    }
+
+    fn serve<T>(body: &str, status: &str, call: impl FnOnce(&GitHubComments) -> T) -> T {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let body = body.to_owned();
@@ -219,6 +228,66 @@ mod tests {
             "GitHub returned no comment author; check the job token."
         );
         assert_eq!(error.next, next);
+    }
+
+    #[test]
+    fn rate_limited_user_lookup_is_an_error_not_the_bot_fallback() {
+        for (status, body) in [
+            (
+                "403 Forbidden",
+                r#"{"message":"API rate limit exceeded for installation ID 1."}"#,
+            ),
+            (
+                "429 Too Many Requests",
+                r#"{"message":"You have exceeded a secondary rate limit."}"#,
+            ),
+        ] {
+            let error = serve(body, status, |client| client.author().unwrap_err());
+            assert!(
+                error.message.starts_with(adlc_evidence::RATE_LIMIT_MESSAGE),
+                "{}",
+                error.message
+            );
+            assert_eq!(
+                error.next,
+                "Wait for the GitHub API rate limit to reset, then rerun the job."
+            );
+        }
+        let author = serve(
+            r#"{"message":"Resource not accessible by integration"}"#,
+            "403 Forbidden",
+            |client| client.author(),
+        );
+        assert!(author.unwrap().is_none());
+    }
+
+    #[test]
+    fn rate_limited_comment_edit_is_not_skipped() {
+        struct RateLimited;
+        impl Comments for RateLimited {
+            fn author(&self) -> Result<Option<String>, Error> {
+                Ok(None)
+            }
+            fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
+                Ok(vec![Comment {
+                    id: 1,
+                    author: "github-actions[bot]".into(),
+                    bot: true,
+                    body: MARKER.into(),
+                }])
+            }
+            fn create(&self, _: u64, _: &str) -> Result<(), Error> {
+                panic!("a rate limit must not create a second comment")
+            }
+            fn edit(&self, _: u64, _: &str) -> Result<(), Error> {
+                Err(error(
+                    format!("{} (HTTP 403).", adlc_evidence::RATE_LIMIT_MESSAGE),
+                    RATE_LIMIT_NEXT,
+                ))
+            }
+        }
+        let error = upsert(&RateLimited, 7, "status").unwrap_err();
+        assert_eq!(error.next, RATE_LIMIT_NEXT);
     }
 
     #[test]

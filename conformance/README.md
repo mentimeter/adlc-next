@@ -211,6 +211,8 @@ These fields are specific to the vectors:
 - Optional `headGitlink` adds an unchanged gitlink at that path in both compared heads.
 - `exempt` still describes the path's pure name and mode rule.
 - A head gitlink overrides `exempt` for both patch-id modes and for gate verification.
+- In `patch-id-whitespace.*` vectors, `rewrite` differs from `change` only in whitespace, or not at all. Optional
+  `moved` puts the rewrite on a base with one more unrelated commit. `same` says whether the subject patch ids match.
 
 ### Lint
 

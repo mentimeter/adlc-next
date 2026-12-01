@@ -334,7 +334,7 @@ fn certificate_binds_patch_id_to_origin_default_branch() {
     let diff = fixtures::git_bytes(&clone, &["diff", "origin/HEAD...HEAD"], &[]);
     let expected = String::from_utf8(fixtures::git_bytes(
         &clone,
-        &["patch-id", "--stable"],
+        &["patch-id", "--verbatim"],
         &diff,
     ))
     .unwrap();

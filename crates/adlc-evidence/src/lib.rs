@@ -46,7 +46,7 @@ pub use git_deadline::{
     git_deadline, git_deadline_expired, git_output, git_output_limited, set_git_deadline,
     with_git_deadline,
 };
-pub use github::{GitHub, Secret};
+pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
 pub use identity::*;
 #[cfg(feature = "test-trace")]
 #[doc(hidden)]
