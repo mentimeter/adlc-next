@@ -8711,6 +8711,8 @@ config (§7.5). No repository strength or effort override applies to it.
     logs that refusal and does not save the state.
   - If the core cannot write that log line, the refusal says so and names the next action.
   - A request refused before the core finds a run has no run log to go to.
+  - One refusal changes no file, the log included: a late answer that cannot replace an away answer because the run
+    started before away answers kept their questions.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
 - Heavy steps take a machine-wide lock. Heavy steps are builds, test suites and mutation. A waiting run says what it

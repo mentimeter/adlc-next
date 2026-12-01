@@ -959,9 +959,10 @@ impl Engine {
         if let Err(refusal) = &result
             && refusal.code == "away-question-missing"
         {
+            // This refusal changes no file, the log included.
             let mut reply = refusal.to_json();
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
-            return Ok(log_refused_reply(&dir, req, reply));
+            return Ok(reply);
         }
         let judge_timeout = result
             .as_ref()
