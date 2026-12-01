@@ -32,7 +32,7 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
     ) {
         crate::git_publish_command(repo)?
     } else {
-        Command::new("git")
+        crate::git_write_command(repo)?
     };
     command
         .current_dir(repo)

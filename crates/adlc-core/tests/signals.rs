@@ -81,6 +81,9 @@ impl Run {
         }
     }
     fn call(&self, args: &[&str]) -> Value {
+        self.call_with_path(args, None)
+    }
+    fn call_with_path(&self, args: &[&str], path: Option<&std::ffi::OsStr>) -> Value {
         if args.first() == Some(&"answer") && args.get(2) == Some(&"approve") {
             let repo = adlc_core::git::discover(&self.repo).unwrap();
             let state =
@@ -89,7 +92,11 @@ impl Run {
             support::signing::approve_signal_plan(&self.repo, &state.run);
             return self.call(&["next"]);
         }
-        let out = support::command()
+        let mut command = support::command();
+        if let Some(path) = path {
+            command.env("PATH", path);
+        }
+        let out = command
             .args(args)
             .current_dir(&self.repo)
             .env("ADLC_NEXT_SESSION", "signals-test")
@@ -334,17 +341,48 @@ fn failed_start_refs_without_origin_are_removed() {
         return;
     }
     let mut r = Run::new("failed-start-refs-local");
-    let hook = r.repo.join(".git/hooks/reference-transaction");
+    // Evidence writes run no clone hooks, so a trusted git wrapper outside the
+    // checkout makes the run's state path unwritable once the cert ref exists.
+    let tools = std::env::temp_dir().join(format!(
+        "adlc-failed-start-git-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&tools).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tools, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let real = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
     signing_fixture::write_executable(
-        &hook,
-        "#!/bin/sh\nif [ \"$1\" = committed ]; then\n  while read -r old new ref; do\n    case \"$ref\" in\n      refs/adlc/cert/*)\n        run=${ref##*/}\n        mkdir -p \".git/adlc-next/runs/$run/state.json\"\n        touch .git/ref-created\n        ;;\n    esac\n  done\nfi\n",
+        &tools.join("git"),
+        &format!(
+            "#!/bin/sh\n'{}' \"$@\" || exit $?\ncase \" $* \" in\n  *\" update-ref \"*) ;;\n  *) exit 0 ;;\nesac\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    refs/adlc/cert/*)\n      run=${{arg##*/}}\n      mkdir -p \".git/adlc-next/runs/$run/state.json\"\n      touch .git/ref-created\n      ;;\n  esac\ndone\n",
+            real.trim()
+        ),
         0o755,
     );
+    let path = std::env::join_paths(
+        std::iter::once(tools.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
     r.stub = Stub::start(vec![judge_completion(json!([
         {"signal":"behavior-change","verdict":"add","reason":"behavior"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
     ]))]);
-    let reply = r.call(&["start", "Edit README.md"]);
+    let reply = r.call_with_path(&["start", "Edit README.md"], Some(&path));
+    let _ = std::fs::remove_dir_all(&tools);
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
         r.repo.join(".git/ref-created").exists(),
