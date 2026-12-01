@@ -1014,9 +1014,19 @@ fn build_checked<'a>(
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
+    crate::review_rerun::clear_reused(ctx.run_dir)?;
+    // The last review rerun may already have run this full command on this tree.
+    let reused = if full && selected.paths.is_none() && selected.more.is_empty() {
+        let head = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?;
+        crate::review_rerun::reusable(ctx.top, ctx.run_dir, &head.git_tree, &selected.command)?
+    } else {
+        None
+    };
     let mut checks: Vec<_> = selected
         .runs()
         .into_iter()
+        .filter(|_| reused.is_none())
         .enumerate()
         .map(|(index, (command, paths))| CheckCommand {
             id: command_id("test", index),
@@ -1071,6 +1081,9 @@ fn build_checked<'a>(
             ));
         }
         result?;
+        if let Some(reused) = &reused {
+            crate::review_rerun::save_reused(ctx.run_dir, reused)?;
+        }
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
