@@ -112,6 +112,42 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
     (!items.is_empty()).then(|| items.join("; "))
 }
 
+/// The "Decided without you" list of the finished reply: each policy decision, then each
+/// away answer marked `person (away)`, in answer order. Away answers count as a person's.
+/// `None` when the policy decided nothing, so a run without it keeps its reply.
+pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
+    let policy = decisions(repo, st);
+    if policy.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = st
+        .answers
+        .iter()
+        .flat_map(|answer| match answer.by {
+            AnswerBy::Policy => policy
+                .iter()
+                .filter(|decision| decision["question"] == answer.question.as_str())
+                .map(|decision| {
+                    format!(
+                        "{} ({}, policy): {}",
+                        answer.question,
+                        decision["gate"].as_str().unwrap_or("unknown gate"),
+                        answer.text
+                    )
+                })
+                .collect(),
+            AnswerBy::Away => vec![format!(
+                "{} ({}, person (away)): {}",
+                answer.question,
+                gate(&answer.question).unwrap_or("unknown gate"),
+                answer.text
+            )],
+            _ => vec![],
+        })
+        .collect();
+    (!items.is_empty()).then(|| items.join("; "))
+}
+
 /// The notice of a reply after the policy settled a question.
 pub(crate) fn notice(repo: &Repo, st: &RunState) -> Option<String> {
     summary(repo, st).map(|items| format!("Decided without you by the human gate policy: {items}."))
@@ -308,4 +344,59 @@ pub(crate) fn settled_reply(
         reply["notice"] = json!(combined);
     }
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Answer;
+
+    fn answer(question: &str, text: &str, by: AnswerBy, at: u64) -> Answer {
+        Answer {
+            question: question.into(),
+            text: text.into(),
+            reply: None,
+            by,
+            at,
+        }
+    }
+
+    #[test]
+    fn decided_without_you_marks_away_answers_as_a_person() {
+        let top = crate::testutil::temp_repo("decided-without-you");
+        std::fs::write(top.join("README.md"), "Synthetic\n").unwrap();
+        for args in [
+            vec!["add", "--", "README.md"],
+            vec!["commit", "-q", "-m", "Base"],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let started = engine
+            .handle(&json!({"op":"start","session":"without-you","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let mut st = state::load(&repo.common_dir, started["run"].as_str().unwrap()).unwrap();
+        st.answers = vec![answer("D1", "Keep", AnswerBy::Away, 10)];
+        // Without a policy decision there is no block, so the reply keeps its bytes.
+        assert_eq!(without_you(&repo, &st), None);
+        st.answers.push(answer("D2", "CSV", AnswerBy::Policy, 20));
+        st.answers.push(answer("D3", "Short", AnswerBy::Owner, 30));
+        state::append_log(
+            &state::run_dir(&repo.common_dir, &st.run),
+            &json!({"ts":20,"event":"policy-decision","gate":QUESTIONS,"question":"D2","answer":"CSV","by":"policy","approver":APPROVER}),
+        )
+        .unwrap();
+        assert_eq!(
+            without_you(&repo, &st).as_deref(),
+            Some("D1 (questions, person (away)): Keep; D2 (questions, policy): CSV")
+        );
+    }
 }

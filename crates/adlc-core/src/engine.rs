@@ -3682,9 +3682,9 @@ impl Engine {
         } else {
             "Tell the owner the run is finished.".to_string()
         };
-        if let Some(items) = crate::human_gates::summary(repo, st) {
+        if let Some(items) = crate::human_gates::without_you(repo, st) {
             text.push_str(&format!(
-                " Under the heading \"Decided without you\", list each decision that the human gate policy made: {items}."
+                " Under the heading \"Decided without you\", list each decision that the human gate policy made and each away answer: {items}."
             ));
         }
         if st.status == RunStatus::Finished && st.pull_request_held {

@@ -3835,7 +3835,9 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver: "rules", at}` for each
   decision, in order. Without a decision, `status` has no `automated` field.
-- The finished reply tells the agent to list each decision under the heading "Decided without you".
+- The finished reply tells the agent to list each decision under the heading "Decided without you". Each item is
+  `<id> (<gate>, policy): <answer>`. Away answers are in the same list as `<id> (<gate>, person (away)): <answer>`:
+  they count as a person's, but the owner did not give them in that moment.
 
 A failed take keeps the answers it already saved.
 
