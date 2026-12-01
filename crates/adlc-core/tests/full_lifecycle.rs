@@ -433,6 +433,13 @@ fn scenario_with_usage(
     }
     if held {
         assert!(reviewed["step"].is_null(), "{reviewed}");
+        let instruction = reviewed["instruction"].as_str().unwrap();
+        let expected = if eval {
+            "Tell the owner the run is finished and not certified. Reason: it is an eval run, and eval runs are never certified. Its statements are also unsigned, because the eval config has no `signing.key`. The eval `pullRequest` policy is `hold`, so no pull request was opened. Next action: the owner opens a pull request from branch `change` by hand, or sets the policy to `open` and starts a new run."
+        } else {
+            "Tell the owner the run is finished. Personal `pullRequest.hold` is true, so no pull request was opened. Next action: the owner opens a pull request from branch `change` by hand, or sets `pullRequest.hold` to false before the next run."
+        };
+        assert!(instruction.starts_with(expected), "{reviewed}");
     } else {
         assert_eq!(reviewed["step"], "pull-request", "{reviewed}");
         let certified: Value = serde_json::from_str(&git(
@@ -590,6 +597,16 @@ fn scenario_with_usage(
     let certificates: Vec<_> = log.iter().filter(|e| e["event"] == "certificate").collect();
     assert_eq!(certificates.len(), 1);
     assert_eq!(certificates[0]["pushed"], true);
+    assert_eq!(
+        certificates[0]["next"],
+        if held {
+            "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished."
+        } else {
+            "Continue to the pull request."
+        },
+        "{}",
+        certificates[0]
+    );
     assert_eq!(
         log.iter()
             .filter(|e| e["event"] == "pull-request" && e["number"] == 7)
