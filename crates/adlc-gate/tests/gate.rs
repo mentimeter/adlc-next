@@ -3846,7 +3846,7 @@ fn policy_report(
     let mut f = Fixture::new(config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let record = record.map(|record| {
         let mut entry = put_evidence(
             &f.repo.0,
@@ -3958,7 +3958,7 @@ fn no_policy_decision_passes_with_gate_policy_change() {
             .commit(".adlc/config.json", &format!("{}\n", POLICY_SIGNED));
         let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
         f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-        let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+        let covered = head_covered(&f.repo.0, spec);
         let mut steps = vec!["plan-approval"];
         steps.extend_from_slice(STEPS);
         reuse_object_reads(|| {
@@ -4116,7 +4116,7 @@ fn grant_report(
     let mut f = Fixture::new(&config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
-    let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
+    let covered = head_covered(&f.repo.0, spec);
     let entry = |name: &str, value: &serde_json::Value| {
         let mut entry = put_evidence(
             &f.repo.0,
