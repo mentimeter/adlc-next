@@ -5465,13 +5465,21 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Every word after `time` that starts with `-` is a `time` option. `-o`, `--output`, `-f` and `--format` take a
     value.
   - Wrappers: `env`, `command`, `exec`, `sudo`, `doas`, `nice`, `timeout`, `nohup`, `setsid`, `chronic`,
-    `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`
-    and `bunx`.
+    `unbuffer`, `flock`, `watch`, `xargs`, `parallel`, `script`, `stdbuf`, `arch`, `caffeinate`, `busybox`, `npx`,
+    `bunx`, `pkexec`, `chroot`, `unshare`, `nsenter`, `chpst` and `setpriv`.
+  - Chroot skips its new-root operand. Pkexec, chroot, unshare and nsenter with no program start a shell, so the
+    check reads them as a shell that reads stdin.
   - Ssh runs its command words through a shell on a host that may be this machine. The check reads ssh options
     before and after the host, and reads the remaining words as one line of shell code.
     - It reads every `-o` value as shell code. This covers `RemoteCommand`, `LocalCommand` and `ProxyCommand`.
     - Ssh with no command, in a pipe or with a read redirect, is denied as hidden code.
   - Su's `-c`, `--command` and `--session-command` values are shell code anywhere on the line.
+  - Runuser's `-c`, `--command` and `--session-command` values are shell code anywhere on the line, as for su.
+    - With `-u` or `--user`, runuser runs its operands as a program.
+    - Without them, the words after the user go to a shell. With no command, that shell reads stdin.
+  - Sg runs the words after its group, and after an optional `-c`, as one line of shell code. With no command, it
+    starts a shell that reads stdin.
+  - Capsh runs the words after `--` through bash, and the words after `==` through capsh again.
   - Git rebase's `-x` and `--exec` values are shell code, also in an option group such as `-ix`.
   - Flock skips its lock-file operand. Its `-c` and `--command` forms supply shell code.
   - Watch runs its words as shell code, so the check reads them that way. With `-x`, it reads them as a program.
@@ -5890,10 +5898,8 @@ The signing check accepts these limits. The limit vectors live in
   - A program name built by substitution may show no reserved marker, such as `$(printf adlc-nex)t approve`.
   - Vectors `tool-before.limit-sign-inline-built-name`, `tool-before.limit-sign-inline-stdin` and
     `tool-before.limit-sign-substitution-name` pin these limits.
-- **L6 — unlisted wrappers:**
-  - The wrapper and runner lists are closed. A program outside them can still run another program, such as
-    `runuser -u nobody -- adlc-next approve`.
-  - Vector `tool-before.limit-sign-unlisted-wrapper` pins this limit.
+- **L6 — unlisted wrappers:** The wrapper and runner lists are closed. A program outside them can still run another
+  program.
 - **L7 — direct key use:**
   - `ssh-keygen -Y sign` or `gpg --detach-sign` can use the key and supply a signature for a commit object.
   - Ref-writer checks do not stop the key use itself.
