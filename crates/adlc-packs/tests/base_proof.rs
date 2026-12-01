@@ -1270,3 +1270,141 @@ fn head_run_is_not_used_for_other_intent_sources() {
         assert!(!s.state.join("output/base-proof/run-c2.log").exists());
     }
 }
+
+/// A TypeScript package whose dependencies are installed, and ignored, only in the checkout.
+#[cfg(unix)]
+fn typescript(body: &str) -> Scenario {
+    let mut s = scripted(body);
+    write(&s.top, ".gitignore", "/target\nnode_modules/\n");
+    write(&s.top, "package.json", "{\"name\":\"synthetic-proof\"}\n");
+    write(
+        &s.top,
+        "packages/lib/package.json",
+        "{\"name\":\"@synthetic/lib\"}\n",
+    );
+    write(&s.top, "packages/lib/index.ts", "export const lib = 1;\n");
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s
+}
+
+#[cfg(unix)]
+fn install(top: &Path) {
+    write(top, "node_modules/dep/index.js", "module.exports = 1;\n");
+    std::fs::create_dir_all(top.join("node_modules/.bin")).unwrap();
+    std::fs::create_dir_all(top.join("node_modules/@synthetic")).unwrap();
+    std::os::unix::fs::symlink("../dep/index.js", top.join("node_modules/.bin/dep")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../packages/lib",
+        top.join("node_modules/@synthetic/lib"),
+    )
+    .unwrap();
+    write(top, "packages/lib/node_modules/inner/index.js", "inner\n");
+}
+
+#[cfg(unix)]
+fn typescript_change(top: &Path) {
+    write(
+        top,
+        "src/answer.test.ts",
+        "import { expect, test } from 'vitest';\ntest('answer', () => expect(2).toBe(2));\n",
+    );
+    support::commit(top);
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
+    let s = typescript(
+        "set -e\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\nif test -f src/answer.test.ts; then\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js",
+    );
+    install(&s.top);
+    typescript_change(&s.top);
+    let proof = s.proof();
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    assert_eq!(proof.evidence()["testPaths"], json!(["src/answer.test.ts"]));
+    assert!(!s.top.join("node_modules/.cache").exists());
+    assert_eq!(
+        std::fs::read_to_string(s.top.join("node_modules/dep/index.js")).unwrap(),
+        "module.exports = 1;\n"
+    );
+    assert!(freeze::Frozen::load(&s.state).unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_base_proof_without_installed_dependencies_names_the_install() {
+    let s = typescript(
+        "test -f node_modules/dep/index.js && exit 0\necho \"Cannot find module 'dep'\" >&2\nexit 1",
+    );
+    typescript_change(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+    assert!(
+        error.message.contains("Cannot find module 'dep'"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("The checkout has no installed dependencies in `.`"),
+        "{error}"
+    );
+    assert_eq!(
+        error.next,
+        "Install the dependencies in the checkout (for example, run `npm ci` in `.`), then call done."
+    );
+    assert!(!s.top.join("node_modules").exists());
+    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_dependency_links_out_of_the_repository_are_refused() {
+    let outside = support::scratch("base-proof-outside");
+    for (link, target) in [
+        ("node_modules/abs", outside.display().to_string()),
+        ("node_modules/up", "../../escape".to_string()),
+        ("node_modules/.bin/chain", "hop/../../escape".to_string()),
+        ("packages/lib/node_modules/top", "../../../..".to_string()),
+    ] {
+        let s = typescript("echo ran > ran.txt\nexit 0");
+        install(&s.top);
+        std::fs::create_dir_all(s.top.join(link).parent().unwrap()).unwrap();
+        if link.ends_with("chain") {
+            // Each link stays inside on its own, but `hop` is the export root, so
+            // `hop/../../escape` leaves it.
+            std::os::unix::fs::symlink("../..", s.top.join("node_modules/.bin/hop")).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, s.top.join(link)).unwrap();
+        typescript_change(&s.top);
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert!(
+            error.message.contains("points outside the repository"),
+            "{link}: {error}"
+        );
+        assert!(error.next.contains("npm ci"), "{link}: {error}");
+        assert!(!s.state.join("output/base-proof/run-a.log").exists());
+        assert!(!s.top.join("ran.txt").exists());
+        assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_symlinked_dependency_folder_is_refused() {
+    let s = typescript("exit 0");
+    let elsewhere = support::scratch("base-proof-modules");
+    write(&elsewhere, "dep/index.js", "module.exports = 1;\n");
+    std::os::unix::fs::symlink(&*elsewhere, s.top.join("node_modules")).unwrap();
+    typescript_change(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("`node_modules` in the checkout is a symlink"),
+        "{error}"
+    );
+    assert!(error.next.contains("run `npm ci` in `.`"), "{error}");
+}

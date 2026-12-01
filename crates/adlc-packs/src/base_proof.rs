@@ -10,6 +10,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod deps;
 mod tree;
 
 #[derive(Clone, Copy, Debug)]
@@ -429,6 +430,14 @@ fn run_ab(
                 let line = adlc_evidence::scrub(&line, &known);
                 let line: String = line.chars().take(512).collect();
                 error.message.push_str(&format!(" {label}: {line}"));
+            }
+            if let Some(dir) = tree.missing_dependencies().first() {
+                error.message.push_str(&format!(
+                    " The checkout has no installed dependencies in `{dir}`, so the base export has none."
+                ));
+                error.next = format!(
+                    "Install the dependencies in the checkout (for example, run `npm ci` in `{dir}`), then call done."
+                );
             }
             return Err(error);
         }

@@ -148,7 +148,7 @@ fn windows_metadata_aliases_are_unsafe() {
         assert!(safe_path(path).is_err(), "{path}");
     }
 }
-fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
+pub(super) fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
     safe_path(path)?;
     crate::freeze::no_symlink(top, path)
 }
@@ -229,6 +229,7 @@ impl Tree {
         for (path, entry) in &tree.base {
             tree.write(path, entry)?;
         }
+        super::deps::copy(&tree.checkout, &tree.path, tree.base.keys())?;
         Ok(tree)
     }
     pub(super) fn path(&self) -> PathBuf {
@@ -270,7 +271,12 @@ impl Tree {
         git(&self.path, &["read-tree", &self.commit])?;
         Ok(())
     }
-    /// Only cargo's build cache survives Run A; Run B gets a separate base export.
+    /// Base package folders whose dependencies are not installed in the checkout.
+    pub(super) fn missing_dependencies(&self) -> Vec<String> {
+        super::deps::missing(&self.checkout, self.base.keys())
+    }
+    /// Only cargo's build cache survives Run A; Run B gets a separate base export
+    /// with a fresh copy of the checkout's installed dependencies.
     pub(super) fn fresh(&mut self) -> Result<(), PackError> {
         let previous = self.path();
         let target = self.cargo_target()?;
@@ -279,6 +285,7 @@ impl Tree {
         for (path, entry) in &self.base {
             self.write(path, entry)?;
         }
+        super::deps::copy(&self.checkout, &self.path, self.base.keys())?;
         let fresh_target = self.cargo_target()?;
         if target.is_dir() && !fresh_target.exists() {
             std::fs::rename(target, fresh_target).map_err(|e| error(e.to_string()))?;

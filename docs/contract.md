@@ -1343,6 +1343,25 @@ When proof requires tests, the selected test command comes from the current conf
 The core refuses test symlinks and symlinked parents. On non-Unix hosts, it refuses a base that contains any symlink.
 Both runs share the step budget.
 
+Dependencies in each export come from the checkout. Next to each `package.json` of the base, the core copies the
+checkout's installed `node_modules` folder into the export, unless the base tracks that folder.
+
+- The copy is a real copy. A write by the test command into the export's `node_modules` never reaches the checkout.
+- Each export gets a fresh copy. The copy from Run A does not carry over to Run B.
+- The dependencies are the ones installed in the checkout, not the ones that the base would install.
+- Relative links that stay inside the export are copied as links.
+
+The core refuses to copy, and runs no test command, when:
+
+- a `node_modules` folder in the checkout is a symlink or has a symlinked parent,
+- a dependency link is absolute, or it or a chain of links leads out of the export,
+- a dependency is not a regular file, folder or symlink,
+- a dependency is a link on a non-Unix host.
+
+The next action is to reinstall the dependencies in that package folder, for example with `npm ci`. When Run A fails
+without a recognized test report and a base package has no `node_modules` in the checkout, the refusal names that
+package folder. The next action is to install its dependencies in the checkout.
+
 #### `base-proof`: Run C
 
 Run C runs after A and B only when both hold:
