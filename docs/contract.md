@@ -1684,6 +1684,17 @@ After the last round, the run hands over to a person. The person answers `anothe
 Other handovers, such as a dismissed high finding, offer only `stop`. These rules hold for `review` and
 `second-opinion`.
 
+At either handover, the owner can also end the wait without a stop:
+
+| Owner decision | Effect |
+| --- | --- |
+| `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. |
+| `restart` | The next `done` starts the step again at round 1 on the current tree. Granted rounds stay counted. |
+
+Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
+agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
+question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
+
 #### Review: verifier verdicts
 
 The verifier writes one verdict for each finding in `review-verdicts.json` (`second-opinion-verdicts.json` for
@@ -2839,7 +2850,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. |
 | `answer <question id> <text>` | Submit an owner's answer. Over the adapter, an optional `reply` keeps the owner's own words. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive or blocked resume. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume or review decision. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -3098,7 +3109,8 @@ there.
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive or blocked resume. The request does not act.
+setting change, team-review skip, change to frozen tests, run archive, blocked resume or review decision. The request
+does not act.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -3188,6 +3200,20 @@ Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
 - The buttons are `Yes, allow changing these frozen tests` or `Yes, freeze the changed tests`, and
   `Keep the frozen tests`.
 - Each confirmed stage appends `{"op":"confirm","kind":"refreeze-tests","stage":"unlock"|"accept",…}` to the log.
+
+Review decisions (kind `review-handover`, §6 "Review: rounds"):
+
+- `params.answer` is `accept` or `restart`. Any other value refuses `bad-request`.
+- The open step must be `review` or `second-opinion`, with its handover question open and the review state waiting for
+  the owner. Otherwise the request refuses `confirmation-step`.
+- The requesting session follows the same rule as for `stop`. The page shows the run, the step, why it waits, the
+  decision's effect and the reason.
+- The buttons are `Yes, accept this outcome` or `Yes, restart at round 1`, and `Keep waiting`.
+- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
+- The click refuses `confirmation-stale` when the run state or the step's review state changed after the page was
+  shown.
+- A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
+  question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
 
 #### Away answers
 
@@ -3286,6 +3312,8 @@ words (§7.1):
   - A reply that only agrees or disagrees, such as `yes`, `ok`, `no`, `sure` or `both`, refuses `unclear-answer`.
     Its next action lists the options, numbered, and tells the agent not to choose for the owner.
   - Any other reply refuses `not-an-answer`.
+  - At `handover-review` or `handover-second-opinion`, `accept` or `restart` refuses `person-answer-required`. Only
+    the owner's `review-handover` confirmation makes these decisions.
 - The test-command question follows its own check.
 - The `named-issue` question follows its own check (see "Reading a named issue" below).
 - Free-text questions record any reply as written.
@@ -4887,7 +4915,7 @@ reaching that limit stops the run terminally.
 |---|---|
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
-| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget, a stop-only handover, policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
