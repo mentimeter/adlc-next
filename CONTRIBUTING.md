@@ -39,6 +39,32 @@ issue. Comment `/recheck-intake` on a pull request to check it again.
     strings at run time in tests;
   - synthetic test data only.
 
+### Pull request titles
+
+Write each pull request title in the [Conventional Commits](https://www.conventionalcommits.org) form
+`type(scope): summary`. For example: `fix(gate): refuse a stale patch id`.
+
+| Part | Rule |
+| --- | --- |
+| `type` | Use the type that tells what the change does. See the type table. |
+| `scope` | Use the main area of the change, without the `adlc-` prefix. If no single area fits, leave out the scope. |
+| `summary` | Use lowercase after the colon. Use the imperative mood. Do not end with a period. |
+
+| Type | Use it for |
+| --- | --- |
+| `feat` | A new capability. |
+| `fix` | A fix to behavior. |
+| `docs` | Documentation only. |
+| `test` | Tests only. |
+| `refactor` | A code change that keeps the behavior. |
+| `perf` | A change that makes the tool faster. |
+| `ci` | CI workflows. |
+| `build` | Dependencies and the toolchain. |
+| `chore` | Other maintenance. |
+
+The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `signals`, `models`, `mutator`, `packs`,
+`ticket`, `conformance`, `contract`, `cli`, `ci` or `docs`.
+
 ## A red main
 
 `main` is red when CI fails on it. Then:
