@@ -230,6 +230,38 @@ mod inside_tests {
     use super::*;
 
     #[test]
+    fn readers_pin_the_platform_null_device() {
+        assert_eq!(
+            reader_null_keys(true),
+            ["core.hooksPath=NUL", "core.attributesFile=NUL"]
+        );
+        assert_eq!(
+            reader_null_keys(false),
+            ["core.hooksPath=/dev/null", "core.attributesFile=/dev/null"]
+        );
+        let trusted = TrustedProgram {
+            executable: "git".into(),
+            path: std::ffi::OsString::new(),
+            top: PathBuf::from("top"),
+        };
+        let command = base_read_command(Path::new("."), &trusted);
+        let args: Vec<_> = command.get_args().collect();
+        for key in reader_null_keys(cfg!(windows)) {
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair[0] == "-c" && pair[1] == key.as_str()),
+                "{key} missing from {args:?}"
+            );
+        }
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains(null_device(!cfg!(windows)))),
+            "{args:?}"
+        );
+    }
+
+    #[test]
     fn inside_checks_whole_path_components() {
         let root = Path::new(if cfg!(windows) { "C:/a/b" } else { "/a/b" });
         let child = Path::new(if cfg!(windows) { "C:/a/b/c" } else { "/a/b/c" });
@@ -548,6 +580,20 @@ fn base_read_command(repo: &Path, trusted: &TrustedProgram) -> Command {
     base_read_command_with(repo, trusted, true)
 }
 
+/// Name the null device. On Windows, `/dev/null` is a normal path such as `C:\dev\null`.
+fn null_device(windows: bool) -> &'static str {
+    if windows { "NUL" } else { "/dev/null" }
+}
+
+/// Point the reader's hook folder and attributes file at the null device.
+fn reader_null_keys(windows: bool) -> [String; 2] {
+    let null = null_device(windows);
+    [
+        format!("core.hooksPath={null}"),
+        format!("core.attributesFile={null}"),
+    ]
+}
+
 fn base_read_command_with(repo: &Path, trusted: &TrustedProgram, literal: bool) -> Command {
     let TrustedProgram {
         executable: git,
@@ -576,15 +622,16 @@ fn base_read_command_with(repo: &Path, trusted: &TrustedProgram, literal: bool) 
     if literal {
         command.arg("--literal-pathspecs");
     }
+    let [hooks, attributes] = reader_null_keys(cfg!(windows));
     command.args([
         "-c",
         &format!("safe.directory={}", top.display()),
         "-c",
         "core.fsmonitor=false",
         "-c",
-        "core.hooksPath=/dev/null",
+        &hooks,
         "-c",
-        "core.attributesFile=/dev/null",
+        &attributes,
         "-c",
         "diff.external=",
         "-c",

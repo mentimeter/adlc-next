@@ -1968,6 +1968,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn crlf_added_to_a_blob_with_cr_refuses_under_person_autocrlf() {
+        let name = "statements::tests::crlf_added_to_a_blob_with_cr_refuses_under_person_autocrlf";
+        if let Some(top) = std::env::var_os("ADLC_CR_BLOB_REPO") {
+            let repo = crate::git::discover(std::path::Path::new(&top)).unwrap();
+            let accepts = std::env::var("ADLC_CR_BLOB_ACCEPTS").unwrap() == "true";
+            let result = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT);
+            assert_eq!(result.is_ok(), accepts, "{result:?}");
+            return;
+        }
+        for flagged in [false, true] {
+            let top = crate::testutil::temp_repo("cr-blob");
+            std::fs::write(top.join("base.txt"), "a\nb\r\n").unwrap();
+            super::git(&top, &["add", "base.txt"]).unwrap();
+            super::git(
+                &top,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic base"],
+            )
+            .unwrap();
+            if flagged {
+                super::git(&top, &["update-index", "--assume-unchanged", "base.txt"]).unwrap();
+            }
+            let config = top.join(".git/person-config");
+            super::git(
+                &top,
+                &[
+                    "config",
+                    "--file",
+                    config.to_str().unwrap(),
+                    "core.autocrlf",
+                    "true",
+                ],
+            )
+            .unwrap();
+            for converted in [false, true] {
+                std::fs::write(
+                    top.join("base.txt"),
+                    if converted { "a\r\nb\r\n" } else { "a\nb\r\n" },
+                )
+                .unwrap();
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name, "--nocapture"])
+                    .env("ADLC_CR_BLOB_REPO", &top)
+                    .env("ADLC_CR_BLOB_ACCEPTS", (!converted).to_string())
+                    .env("GIT_CONFIG_GLOBAL", &config)
+                    .env(
+                        "GIT_CONFIG_SYSTEM",
+                        if cfg!(windows) { "NUL" } else { "/dev/null" },
+                    )
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "flagged {flagged}, converted {converted}: {}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn flagged_mode_and_type_changes_refuse() {

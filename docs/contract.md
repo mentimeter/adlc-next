@@ -6777,8 +6777,8 @@ have exactly one `gpgsig` header (`gpgsig-sha256` in a SHA-256 repository).
 
 #### Publication
 
-The core stages a step's statements locally. It publishes the run's differing refs together in one atomic push. This
-lets the host see each statement commit and record its verification before certification.
+The core stages a step's statements locally. It publishes the run's differing refs together in one atomic push per
+destination. This lets the host see each statement commit and record its verification before certification.
 
 Publication runs:
 
@@ -6794,6 +6794,13 @@ Rules:
   retries still publish.
 - A checked step's retry still attempts publication.
 - Unchanged refs need no push.
+
+Limits:
+
+- A push is atomic per destination only. A destination's `receive.hideRefs` or `transfer.hideRefs` rejects a hidden ref
+  outside git's ref transaction, so the push's other refs can still update.
+- A remote with several push URLs gets one push per URL, one after another. A failure at one URL does not undo the
+  push to an earlier URL.
 
 #### The run branch
 
@@ -6947,7 +6954,7 @@ URL credentials:
 - A flagged filtered path refuses, including Git LFS. Stale stat information can report a filtered file as changed
   until the owner's git refreshes the index.
 - The owner's `autocrlf` permits LF-to-CRLF-only flagged differences, even under `-text`. Readers do not load clone
-  attributes for this comparison.
+  attributes for this comparison. A committed blob that already has a CR gets no such exception, as in git.
 - Unix filesystems without an execute bit make a flagged `100644` path refuse.
 - The core does not catch config that changed between the scan and the command.
 - Submodules deeper than eight levels refuse.
