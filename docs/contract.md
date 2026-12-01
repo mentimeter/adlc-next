@@ -1927,6 +1927,22 @@ The line does not fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
+**Signing-key note.** The `signing: note:` line names the signing-key limit of §8 (Not a security boundary). It then
+names the key that git signs with, from `user.signingkey` and `gpg.format`, and ends with
+`See docs/signing-keys.md.`
+
+| Key | The line adds |
+|---|---|
+| None | `Git has no signing key.` |
+| SSH, type `sk-…` | `Git signs with <key> (<type>). It is a security key: …` |
+| SSH, other type | `Git signs with <key> (<type>); doctor cannot tell whether it needs a touch or a passphrase for each signature.` |
+| SSH, public key unreadable | `Git signs with <key> (ssh; doctor cannot read the public key); doctor cannot tell …` |
+| OpenPGP | `Git signs with openpgp key <key>; doctor cannot tell …` |
+
+- For a path, doctor reads the public key. A private key path falls back to `<path>.pub`.
+- A `key::` value prints as `a literal key`. Doctor never prints key material.
+- The line does not fail doctor.
+
 When doctor's own environment sets `ADLC_NEXT_CARGO_TEST_WRAPPER` (§11.1), doctor prints a `cargo-test-wrapper:` line
 after the prerequisite checks. An absent or empty setting prints no line.
 
@@ -5425,6 +5441,20 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - It reads config values with reserved text or glob refspec destinations.
   - Notes and unknown git subcommands that name `refs/adlc` are denied.
   - Read-only git commands and ordinary commit messages may name the refs.
+  - A persistent `git config` write of a program key is denied. The program keys are `gpg.program`,
+    `gpg.<format>.program`, `gpg.ssh.defaultKeyCommand`, `core.sshCommand`, `credential.helper` and
+    `credential.<url>.helper`. Trusted git for evidence writes runs the signing program that a `gpg` key names. The
+    core refuses the other keys in clone-local config before publication (§9.3).
+  - The check compares the whole key without case. It covers every scope and file option, `--add`, `--replace-all`,
+    the `set` form and long option prefixes, such as `--ed`.
+  - A key that the check cannot read, such as `"$KEY"`, is denied in a write.
+  - `--edit`, `-e` and `git config edit` are denied, because the editor writes text that the check cannot read.
+  - `--rename-section` to a `gpg`, `core` or `credential` section is denied.
+  - Reads (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`) stay allowed. Unset and remove-section forms
+    stay allowed, because they cannot add a value.
+  - `-c`, `--config-env` and `GIT_CONFIG_*` set a program key for one git process only. The core never inherits them,
+    so the check allows them for program keys.
+  - `gpg.ssh.allowedSignersFile` stays allowed. Core verification sets its own allowed signers file and SSH program.
 - **Harness replies:**
   - The check denies text that names a form or permission reply. That is `/form/` or `/permission/` followed later by
     `/reply`, `form.reply` or `permission.reply`.
@@ -5713,7 +5743,8 @@ when approval opens.
 - It can also answer the harness's prompt.
 
 Only a signing key that requires the owner's touch or passphrase for each signature stops that attack. The host cannot
-report whether a signature had that. `adlc-next doctor` says so too. Tool-call checks cannot close the runtime limits
+report whether a signature had that, so the gate cannot require it. `adlc-next doctor` names the key and recommends
+such a key. [Signing keys](signing-keys.md) shows how to set one up. Tool-call checks cannot close the runtime limits
 below.
 
 #### Accepted signing limits

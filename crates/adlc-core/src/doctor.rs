@@ -4,6 +4,71 @@ pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mj
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
+/// Where the signing note sends the reader for key setup.
+pub const SIGNING_KEYS_DOC: &str = "docs/signing-keys.md";
+
+/// The signing note: the signing-key limit, the key git signs with, and what doctor can tell about it.
+///
+/// `key` and `format` are git's `user.signingkey` and `gpg.format`. `read` reads a file. Doctor can only
+/// recognise an SSH security key (`sk-` type). It cannot see a touch policy or a passphrase, so every other
+/// key keeps the recommendation.
+pub fn signing_key_note(
+    key: Option<&str>,
+    format: Option<&str>,
+    home: Option<&Path>,
+    read: impl Fn(&Path) -> Option<String>,
+) -> String {
+    let see = format!("See {SIGNING_KEYS_DOC}.");
+    let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) else {
+        return format!("{SIGNING_KEY_NOTE} Git has no signing key. {see}");
+    };
+    let unknown = "doctor cannot tell whether it needs a touch or a passphrase for each signature";
+    match format.map(str::trim).unwrap_or("openpgp") {
+        "ssh" => {
+            let (name, public) = match key.strip_prefix("key::") {
+                Some(literal) => ("a literal key".to_owned(), Some(literal.to_owned())),
+                None => (key.to_owned(), ssh_public_key(key, home, &read)),
+            };
+            let kind = public
+                .as_deref()
+                .and_then(|text| text.split_whitespace().next())
+                .map(str::to_owned);
+            match kind {
+                Some(kind) if kind.starts_with("sk-") => format!(
+                    "{SIGNING_KEY_NOTE} Git signs with {name} ({kind}). It is a security key: it needs a touch for each signature, unless it was made with no-touch-required. {see}"
+                ),
+                Some(kind) => {
+                    format!("{SIGNING_KEY_NOTE} Git signs with {name} ({kind}); {unknown}. {see}")
+                }
+                None => format!(
+                    "{SIGNING_KEY_NOTE} Git signs with {name} (ssh; doctor cannot read the public key); {unknown}. {see}"
+                ),
+            }
+        }
+        other => format!("{SIGNING_KEY_NOTE} Git signs with {other} key {key}; {unknown}. {see}"),
+    }
+}
+
+/// The public key text for an SSH `user.signingkey` path. A private key path falls back to `<path>.pub`.
+fn ssh_public_key(
+    key: &str,
+    home: Option<&Path>,
+    read: &impl Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    let path = match (key.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(key),
+    };
+    let public = |text: String| {
+        let first = text.lines().next().unwrap_or_default().trim().to_owned();
+        (!first.is_empty() && !first.starts_with("-----")).then_some(first)
+    };
+    read(&path).and_then(public).or_else(|| {
+        let mut with_pub = path.into_os_string();
+        with_pub.push(".pub");
+        read(Path::new(&with_pub)).and_then(public)
+    })
+}
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -1073,7 +1138,17 @@ fn checks(out: &mut impl Write) -> io::Result<()> {
         )?;
     }
     model_checks(out)?;
-    writeln!(out, "{SIGNING_KEY_NOTE}")?;
+    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
+    writeln!(
+        out,
+        "{}",
+        signing_key_note(
+            git_config("user.signingkey").as_deref(),
+            git_config("gpg.format").as_deref(),
+            std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+            |path| std::fs::read_to_string(path).ok(),
+        )
+    )?;
     if let Some(failure) = path_failure {
         return Err(failure);
     }
