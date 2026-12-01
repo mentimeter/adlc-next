@@ -7278,6 +7278,7 @@ Prefixed tokens:
 | Google | `AIza` |
 | npm | `npm_` |
 | Model providers | `sk-` |
+| Payment providers | `sk_live_`, `sk_test_`, `rk_live_`, `rk_test_` |
 | Slack | `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-` |
 
 - At least 16 letters, digits, `_`, `-` or `.` follow the prefix. A full stop at the end is not part of the token.
@@ -7334,6 +7335,9 @@ URL credentials:
 - Review packets use the same rules. Their markers name what they replaced, for example `<redacted:token>`,
   `<redacted:assignment>`, `<redacted:bearer>`, `<redacted:private-key>` or `<redacted:gateway-key>`. Markers of both
   forms stay unchanged.
+- Each review packet manifest has `gatewayKeyScrubbed`. It is `true` when the rendered packet holds a
+  `<redacted:gateway-key>` marker. Then a rebuild of `packetHash` needs the same `AI_GATEWAY_API_KEY` or
+  `ADLC_JUDGE_API_KEY` value.
 - Scrubbing is repeatable. The same text and known values produce the same scrubbed bytes. Scrubbing those bytes again
   with the same known values leaves them unchanged.
 

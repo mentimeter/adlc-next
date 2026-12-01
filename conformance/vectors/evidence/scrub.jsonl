@@ -51,3 +51,6 @@
 {"id":"scrub.match-arm","section":"9.4","issue":133,"input":["password => action; token => ","synthetic-value"],"output":["password => action; token => [redacted]"]}
 {"id":"scrub.private-key-label","section":"9.4","issue":133,"input":["before\n-----BEGIN ","PRIVATE KEY 2","-----\nsynthetic-body\n-----END ","PRIVATE KEY 2","-----\nafter"],"output":["before\n[redacted]\nafter"]}
 {"id":"scrub.joined-key-names","section":"9.4","issue":133,"input":["dbpassword","=","synthetic-value","; accessToken",": ","a1-b2","; xtoken","=","synthetic-value"],"output":["dbpassword=[redacted]; accessToken: [redacted]; xtoken=[redacted]"]}
+{"id":"scrub.payment-secret-key","section":"9.4","issue":87,"input":["key = s","k_live_","SyntheticValue0123456789ab; test = s","k_test_","SyntheticValue0123456789ab."],"output":["key = [redacted]; test = [redacted]."]}
+{"id":"scrub.payment-restricted-key","section":"9.4","issue":87,"input":["\"r","k_live_","SyntheticValue0123456789ab\", \"r","k_test_","SyntheticValue0123456789ab\""],"output":["\"[redacted]\", \"[redacted]\""]}
+{"id":"scrub.payment-key-code","section":"9.4","issue":87,"input":["let s","k_live_mode = true; fn r","k_test_setup() {} ri","sk_live_","SyntheticValue0123456789ab disk_test_runner"],"output":["let s","k_live_mode = true; fn r","k_test_setup() {} ri","sk_live_","SyntheticValue0123456789ab disk_test_runner"]}
