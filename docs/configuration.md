@@ -27,7 +27,13 @@ Commit the file before you start a run.
   "test": {
     "command": "npm test",
     "scopes": [
-      { "paths": ["packages/api/**"], "command": "npm test --workspace packages/api" }
+      {
+        "name": "core",
+        "paths": ["packages/core/**"],
+        "command": "npm test --workspace packages/core",
+        "dependents": ["api"]
+      },
+      { "name": "api", "paths": ["packages/api/**"], "command": "npm test --workspace packages/api" }
     ]
   }
 }
@@ -37,6 +43,9 @@ Commit the file before you start a run.
 - `test.scopes` is optional. When one scope covers every changed file, the run uses that scope's command. When
   several scopes together cover every changed file, the run uses their commands in turn. Otherwise it uses
   `test.command`. [The contract](contract.md#scoped-test-commands) has the exact rule.
+- A scope can have a `name`. A scope can list in `dependents` the names of other scopes whose tests depend on it.
+  Before re-review, the quick test rerun then also runs those scopes, and their dependents in turn.
+  [The contract](contract.md#repository-test-settings) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.

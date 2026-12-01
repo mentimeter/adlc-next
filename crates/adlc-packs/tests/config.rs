@@ -567,3 +567,102 @@ fn static_checks_refuse_config_created_after_skipped_test_first() {
     assert!(next.contains("restart"), "{next}");
     assert!(!s.state.join("output/static-checks").exists());
 }
+
+fn review_commands(top: &std::path::Path, test: serde_json::Value, files: &[&str]) -> Vec<String> {
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        serde_json::json!({"test":test}).to_string(),
+    )
+    .unwrap();
+    let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+    let tests = adlc_packs::config::select_review_tests(top, None, &files)
+        .unwrap()
+        .unwrap();
+    assert!(!tests.full);
+    tests.commands
+}
+
+#[test]
+fn review_tests_add_dependents_of_each_covering_scope_transitively() {
+    use serde_json::json;
+    let top = support::scratch("review-dependents");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let scopes = json!([
+        {"paths":["app/**"],"command":"app","name":"app"},
+        {"paths":["core/**"],"command":"core","name":"core","dependents":["api"]},
+        {"paths":["api/**"],"command":"api","name":"api","dependents":["app"]},
+        {"paths":["docs/**"],"command":"docs"}
+    ]);
+    let test = json!({"command":"full","scopes":scopes});
+    assert_eq!(
+        review_commands(&top, test.clone(), &["core/lib.rs"]),
+        ["app", "core", "api"]
+    );
+    assert_eq!(
+        review_commands(&top, test.clone(), &["api/lib.rs"]),
+        ["app", "api"]
+    );
+    assert_eq!(
+        review_commands(&top, test.clone(), &["app/lib.rs"]),
+        ["app"]
+    );
+    assert_eq!(review_commands(&top, test, &["docs/a.md"]), ["docs"]);
+}
+
+#[test]
+fn review_tests_without_dependents_run_only_covering_scopes() {
+    use serde_json::json;
+    let top = support::scratch("review-no-dependents");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let test = json!({"command":"full","scopes":[
+        {"paths":["app/**"],"command":"app","name":"app"},
+        {"paths":["core/**"],"command":"core","name":"core"}
+    ]});
+    assert_eq!(review_commands(&top, test, &["core/lib.rs"]), ["core"]);
+}
+
+#[test]
+fn test_scope_dependents_refuse_unknown_names_repeats_and_cycles() {
+    use serde_json::json;
+    let top = support::scratch("bad-scope-dependents");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let scope = |name: &str, dependents: serde_json::Value| json!({"paths":[format!("{name}/**")],"command":name,"name":name,"dependents":dependents});
+    for (scopes, expected) in [
+        (json!([scope("a", json!(["missing"]))]), "`missing`"),
+        (
+            json!([scope("a", json!([])), scope("a", json!([]))]),
+            "repeats",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","name":""}]),
+            "test.scopes[0].name",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","dependents":"b"}]),
+            "test.scopes[0].dependents",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","dependents":[5]}]),
+            "test.scopes[0].dependents",
+        ),
+        (json!([scope("a", json!(["a"]))]), "cycle: `a` -> `a`"),
+        (
+            json!([
+                scope("a", json!(["b"])),
+                scope("b", json!(["c"])),
+                scope("c", json!(["a"]))
+            ]),
+            "cycle: `a` -> `b` -> `c` -> `a`",
+        ),
+    ] {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        let error = test_command(&top).expect_err("invalid dependents must refuse");
+        assert!(error.message.contains(".adlc/config.json"), "{error}");
+        assert!(error.message.contains(expected), "{error}");
+        assert!(error.next.contains("call done"), "{error}");
+    }
+}
