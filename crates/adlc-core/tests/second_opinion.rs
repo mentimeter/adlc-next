@@ -394,7 +394,10 @@ fn missing_terminal_result_names_second_opinion() {
         reply.contains("Second-opinion has no terminal result"),
         "{reply}"
     );
-    assert!(reply.contains("Finish the second-opinion"), "{reply}");
+    assert!(
+        reply.contains("Call next to see what second-opinion still needs"),
+        "{reply}"
+    );
 }
 
 #[test]
