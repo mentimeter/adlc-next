@@ -7,6 +7,7 @@
 //!
 //! [`docs/contract.md`]: ../../docs/contract.md
 
+pub mod claude_code;
 pub mod core;
 pub mod fixture;
 pub mod glob;

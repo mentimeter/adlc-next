@@ -134,6 +134,28 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
         return Ok(crate::doctor::run(&mut io::stdout().lock()));
     }
+    if verb == "hook" {
+        let [event] = rest.as_slice() else {
+            return Err(usage(
+                "Use adlc-next hook session-start|pre-tool-use|stop, with the hook JSON on stdin.",
+            ));
+        };
+        if explicit_session || run_id.is_some() {
+            return Err(usage(
+                "hook takes no --session or --run; the hook JSON names the session.",
+            ));
+        }
+        let eval = crate::eval::EvalMode::from_env(&cwd);
+        return Ok(hook_stdio(event, eval));
+    }
+    // Under Claude Code, the session-start hook names the harness and the session.
+    let claude = crate::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
+    if let Some(claude) = &claude
+        && !explicit_session
+        && let Some(id) = &claude.session
+    {
+        session = id.clone();
+    }
     let eval = crate::eval::EvalMode::from_env(&cwd)
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
@@ -505,6 +527,14 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     if let Some(run_id) = run_id {
         request["run"] = json!(run_id);
     }
+    if let Some(claude) = &claude {
+        if verb == "start" {
+            request["capabilities"] = crate::claude_code::capabilities();
+        }
+        if matches!(verb.as_str(), "start" | "next") {
+            request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
+        }
+    }
     let engine = engine()?.with_eval(eval);
     let reply: Value = engine.handle(&request);
     print_reply(&verb, &reply, force_json);
@@ -781,6 +811,10 @@ fn engine() -> Result<Engine, Usage> {
             "cannot read the current folder ({e}). Run from a folder that exists."
         ))
     })?;
+    engine_at(cwd)
+}
+
+fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
     let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
     let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
     Ok(Engine::new(cwd, table).with_repo_list(crate::dashboard::repos::configured_path()))
@@ -816,6 +850,57 @@ fn select_table(name: Option<&std::ffi::OsStr>, fixtures: bool) -> Result<steps:
         }
     };
     Ok(table)
+}
+
+/// Runs one Claude Code hook. A failure to start the core denies a guarded call.
+fn hook_stdio(
+    event: &str,
+    eval: Result<Option<crate::eval::EvalMode>, crate::refusal::Refusal>,
+) -> i32 {
+    let mut input = String::new();
+    // An unreadable stdin leaves the input empty, which the hook refuses.
+    let _ = io::Read::read_to_string(&mut io::stdin(), &mut input);
+    // Claude Code runs hooks in the session's current folder; the project folder is stable.
+    let cwd = std::env::var_os("CLAUDE_PROJECT_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| std::env::current_dir().ok());
+    let engine = match (cwd, eval) {
+        (None, _) => Err(crate::refusal::Refusal::new(
+            "no-folder",
+            "The hook runs in a folder that does not exist.",
+            "Run Claude Code from the project folder.",
+        )),
+        (_, Err(error)) => Err(error),
+        (Some(cwd), Ok(eval)) => {
+            engine_at(cwd)
+                .map(|engine| engine.with_eval(eval))
+                .map_err(|Usage(message)| {
+                    crate::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
+                })
+        }
+    };
+    let mut handle = |request: &Value| match &engine {
+        Ok(engine) => engine.handle(request),
+        Err(error) => error.to_json(),
+    };
+    let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
+    let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
+    let output = crate::claude_code::hook(
+        event,
+        &input,
+        &mut handle,
+        env_file
+            .as_mut()
+            .map(|file| file as &mut dyn crate::claude_code::EnvFile),
+    );
+    if let Some(text) = output.stdout {
+        println!("{text}");
+    }
+    if let Some(text) = output.stderr {
+        eprintln!("{text}");
+    }
+    output.code
 }
 
 fn serve_stdio(eval: Option<crate::eval::EvalMode>) -> i32 {

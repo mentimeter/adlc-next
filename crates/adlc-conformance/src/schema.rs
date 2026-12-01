@@ -570,6 +570,7 @@ pub const SPECS: &[Spec] = &[
                         req("modelNaming", Ty::OneOf(&["provider-prefix", "gateway"])),
                         req("agents", Ty::StrList),
                         opt("defaultAgent", Ty::NonEmptyStr),
+                        opt("sessionModel", Ty::NonEmptyStr),
                     ],
                     "harness",
                 )?;
@@ -998,6 +999,16 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "serve.",
         fields: &[req("exchange", Ty::List), opt("providerFixture", Ty::Bool)],
         check: check_serve,
+    },
+    Spec {
+        file: "adapter/claude-code.jsonl",
+        id_prefix: "claude-code.",
+        fields: &[
+            opt("binary", Ty::OneOf(&["missing"])),
+            opt("setup", Ty::OneOf(&["open-run", "no-run"])),
+            req("steps", Ty::List),
+        ],
+        check: check_claude_code,
     },
     Spec {
         file: "adapter/binary-missing.jsonl",
@@ -1539,6 +1550,62 @@ fn check_changed_lines(entry: &Value) -> Result<(), String> {
             "changed[].lines must be null (the whole file) or a list of line numbers from 1".into(),
         ),
     }
+}
+
+fn check_claude_code(v: &Value) -> Result<(), String> {
+    if v.get("setup").is_some() != v.get("binary").is_some() {
+        return Err("setup goes with binary: missing, and only with it".into());
+    }
+    let steps = v["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if steps.is_empty() {
+        return Err("steps must hold at least one step".into());
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let what = format!("steps[{index}]");
+        if step.get("hook").is_some() {
+            check_fields(
+                step,
+                &[
+                    req(
+                        "hook",
+                        Ty::OneOf(&["session-start", "pre-tool-use", "stop"]),
+                    ),
+                    req("input", Ty::Obj),
+                    req("expect", Ty::Obj),
+                ],
+                &what,
+            )?;
+            check_fields(
+                &step["expect"],
+                &[
+                    req("output", Ty::OneOf(&["silent", "deny", "block", "context"])),
+                    opt("includes", Ty::StrList),
+                    opt("envIncludes", Ty::StrList),
+                ],
+                &format!("{what}.expect"),
+            )?;
+        } else {
+            if v.get("binary").is_some() {
+                return Err(format!("{what}: a missing binary runs only hook steps"));
+            }
+            check_fields(
+                step,
+                &[
+                    req("cli", Ty::StrList),
+                    req("session", Ty::NonEmptyStr),
+                    opt("claude", Ty::Bool),
+                    req("expect", Ty::Obj),
+                ],
+                &what,
+            )?;
+            check_fields(
+                &step["expect"],
+                &[req("ok", Ty::Bool), opt("includes", Ty::StrList)],
+                &format!("{what}.expect"),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn check_serve(v: &Value) -> Result<(), String> {
