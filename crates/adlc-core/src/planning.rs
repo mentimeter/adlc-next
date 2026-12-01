@@ -64,7 +64,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
     let brief = brief
         .replacen(
             request_check_plan!(),
-            &format!(concat!("Check requirements against code/tests/docs for conflicts, relied-on behavior, safety and hidden scope. {} Name file and behavior; offer 2–3 choices. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()), threshold),
+            &format!(concat!("Check requirements against code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {} Name file and behavior; offer 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe work) with a one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()), threshold),
             1,
         )
         .replacen(
@@ -73,7 +73,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             1,
         );
     format!(
-        "{brief}\nIf changed code reaches an outside dependency, list its reachable states under ## Outside states above ---, one per line with behavior and a Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nIf changed code reaches an outside dependency, list each reachable state under ## Outside states above ---: behavior, then Test: file or Cannot happen: reason; otherwise omit the section."
     )
 }
 
@@ -123,13 +123,13 @@ Return the files without committing or calling done; the coordinator commits the
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
     r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
-Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
+### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
+One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item.
+Return the files uncommitted; don't call done. The coordinator commits and calls done."#
 );
 
 pub(crate) fn issue_brief(
@@ -993,6 +993,145 @@ pub(crate) mod tests {
         assert!(!brief.contains("cut at"), "{brief}");
         assert!(brief.contains("`request.txt`"), "{brief}");
         assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
+    }
+
+    /// Render a planner brief the way the core does, for one setting combination.
+    fn render_planner_brief(
+        dispatch: &Dispatch,
+        request: &str,
+        state_dir: &std::path::Path,
+        level: QuestionsLevel,
+        outside: bool,
+        issue: bool,
+        title_rule: &str,
+    ) -> String {
+        let shape = r#"{"schema":"adlc.ticket/1","id":"<run>"}"#;
+        let template: String = if outside {
+            outside_states_brief(dispatch.brief, level)
+        } else {
+            personal_brief(dispatch.brief, level).into_owned()
+        };
+        if issue {
+            issue_brief(
+                dispatch, RUN, request, state_dir, shape, &template, title_rule,
+            )
+        } else {
+            dispatch.brief_with_context(
+                RUN,
+                request,
+                &state_dir.join("request.txt"),
+                shape,
+                crate::steps::BriefText {
+                    template: &template,
+                    context: "",
+                    title_rule,
+                },
+            )
+        }
+    }
+
+    #[test]
+    fn every_planner_brief_fits_and_names_the_person_s_words() {
+        use crate::existing_work::planner;
+        let state_dir = std::path::Path::new(
+            "/repo one two three/.git/adlc-next/runs/T-00000000000000000000000000",
+        );
+        let change_file = state_dir.join("approval-0123456789ab-change.txt");
+        let input = |label, text: &str, file: std::path::PathBuf| {
+            Some(DispatchInput {
+                label,
+                text: text.into(),
+                file,
+            })
+        };
+        let long_rule = "Use a short imperative title ".repeat(6);
+        let short = "Fix the QuasarMarker export";
+        let long = "Rename the QuasarMarker rows. ".repeat(800);
+        let mut failures = Vec::new();
+        for request in [short, long.as_str()] {
+            // (name, template, input, file that holds the person's words)
+            let cases = [
+                ("plan", BRIEF, None, state_dir.join("request.txt")),
+                (
+                    "existing-work request",
+                    planner::REQUEST_BRIEF,
+                    input("request", request, state_dir.join("request.txt")),
+                    state_dir.join("request.txt"),
+                ),
+                (
+                    "owner change",
+                    CHANGE_BRIEF,
+                    input("change", request, change_file.clone()),
+                    change_file.clone(),
+                ),
+                (
+                    "existing-work owner change",
+                    EXISTING_CHANGE_BRIEF,
+                    input("change", request, change_file.clone()),
+                    change_file.clone(),
+                ),
+                (
+                    "existing-work commits",
+                    planner::BRIEF,
+                    input(
+                        "existing work",
+                        "Read the committed diff b..h.",
+                        state_dir.join("intent.txt"),
+                    ),
+                    state_dir.join("intent.txt"),
+                ),
+            ];
+            for (name, brief, input, file) in cases {
+                let dispatch = Dispatch {
+                    role: "planner".into(),
+                    model: None,
+                    effort: None,
+                    brief,
+                    input,
+                };
+                for level in [
+                    QuestionsLevel::Default,
+                    QuestionsLevel::CloseCalls,
+                    QuestionsLevel::EveryChoice,
+                ] {
+                    for outside in [false, true] {
+                        for issue in [false, true] {
+                            for title_rule in ["", long_rule.as_str()] {
+                                let case = format!(
+                                    "{name}, {level:?}, outside {outside}, issue {issue}, rule {}, request {} words",
+                                    !title_rule.is_empty(),
+                                    word_count(request)
+                                );
+                                let render = |request| {
+                                    render_planner_brief(
+                                        &dispatch, request, state_dir, level, outside, issue,
+                                        title_rule,
+                                    )
+                                };
+                                let brief = render(request);
+                                let words = word_count(&brief);
+                                if words > MAX_BRIEF_WORDS {
+                                    failures.push(format!("{case}: {words} words"));
+                                }
+                                if !brief.contains(&format!("`{}`", file.display())) {
+                                    failures.push(format!("{case}: does not name its file"));
+                                }
+                                if !brief.contains("request.txt") {
+                                    failures.push(format!("{case}: does not name request.txt"));
+                                }
+                                if brief.contains("QuasarMarker") || brief.contains("cut at") {
+                                    failures.push(format!("{case}: copies the person's words"));
+                                }
+                                if brief != render("") {
+                                    failures.push(format!("{case}: depends on the request"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
