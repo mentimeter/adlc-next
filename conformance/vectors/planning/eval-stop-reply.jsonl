@@ -1,0 +1,2 @@
+{"id":"eval-stop-reply.error-stop","section":"7.5","issue":835,"scenario":"error-stop","expect":{"ok":false,"refusalCode":"config","stoppedPolicy":"error"}}
+{"id":"eval-stop-reply.policy-stop","section":"7.5","issue":835,"scenario":"policy-stop","expect":{"ok":true,"stoppedPolicy":"stop"}}

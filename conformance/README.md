@@ -77,7 +77,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings and validation | 5, 12 |
 | [`vectors/signals/`](vectors/signals) | Signal rules, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
-| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval | 4, 7.2 |
+| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies | 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding | 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |

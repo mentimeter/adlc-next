@@ -199,6 +199,61 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/owner-wait.jsonl",
+        id_prefix: "owner-wait.",
+        fields: &[
+            req(
+                "scenario",
+                Ty::OneOf(&["planner-questions", "eval-answered"]),
+            ),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("waitingFor", Ty::OneOf(&["owner", "agent"])),
+                    // `none` means no planner dispatch; `planner` means one.
+                    req("dispatch", Ty::OneOf(&["none", "planner"])),
+                    req("instructionIncludes", Ty::StrList),
+                    req("instructionExcludes", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            if v["expect"]["waitingFor"] == "owner" && v["expect"]["dispatch"] != "none" {
+                return Err("no planner dispatch while waitingFor is owner: use none".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "planning/eval-stop-reply.jsonl",
+        id_prefix: "eval-stop-reply.",
+        fields: &[
+            req("scenario", Ty::OneOf(&["error-stop", "policy-stop"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("ok", Ty::Bool),
+                    opt("refusalCode", Ty::NonEmptyStr),
+                    req("stoppedPolicy", Ty::OneOf(&["error", "stop"])),
+                ],
+                "expect",
+            )?;
+            let refuses = v["expect"]["ok"] == false;
+            if refuses != v["expect"].get("refusalCode").is_some() {
+                return Err("refusalCode is given exactly when ok is false".into());
+            }
+            if refuses != (v["expect"]["stoppedPolicy"] == "error") {
+                return Err("only an error stop replies with a refusal".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/spec-readability.jsonl",
         id_prefix: "spec-readability.",
         fields: &[
