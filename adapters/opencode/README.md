@@ -49,7 +49,8 @@ The agent talks to the core through the `adlc_next` tool. The tool forwards `sta
 If the core cannot start, stops, or sends an invalid reply:
 
 - Reads (`read`, `glob`, `grep`, `list`) still work.
-- Other tools stay blocked while any run is open.
+- Other tools stay blocked while any run entry exists in the repository. This includes finished and stopped runs, and
+  runs of other worktrees, because the plugin cannot check their state without the core.
 - The plugin tries again on a later call, at least five seconds after the failure.
 
 Run `adlc-next doctor` if the problem continues.
