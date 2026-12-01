@@ -8,32 +8,17 @@ use std::path::{Path, PathBuf};
 const RUN: &str = "r1";
 
 struct Fixture {
-    _dir: tempdir::Dir,
     top: PathBuf,
     state: PathBuf,
-}
-
-mod tempdir {
-    pub struct Dir(pub std::path::PathBuf);
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "adlc-premortem-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let top = root.join("repo");
-        let state = root.join("state");
+        let scratch = adlc_conformance::fixture::Scratch::temp(&format!("premortem-{name}"));
+        let top = scratch.path.join("repo");
+        let state = scratch.path.join("state");
         std::fs::create_dir_all(top.join(format!(".adlc/changes/{RUN}"))).unwrap();
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(
@@ -47,9 +32,9 @@ impl Fixture {
         )
         .unwrap();
         Fixture {
-            _dir: tempdir::Dir(root),
             top,
             state,
+            _scratch: scratch,
         }
     }
 

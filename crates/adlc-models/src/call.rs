@@ -238,9 +238,8 @@ pub fn call_judge_with(
             step,
             packet,
             schema,
-            spend,
+            Spend::plain(spend),
             Some(deadline),
-            None,
         ),
         model: public_model(provider, &fallback.model),
         source: JudgeSource::Fallback,
@@ -312,9 +311,8 @@ fn call_judge_once_with(
             step,
             packet,
             schema,
-            spend,
+            Spend::plain(spend),
             deadline,
-            None,
         ),
         model: public_model(provider, &resolution.model),
         source,
@@ -598,6 +596,19 @@ pub fn call_check_with_fallback(
     fallback_call(provider, cfg, resolution, call, Some(check))
 }
 
+/// Where a call's spend line goes, and the judgment check it belongs to, if any.
+#[derive(Clone, Copy)]
+struct Spend<'a> {
+    path: Option<&'a Path>,
+    check: Option<&'a SpendCheck<'a>>,
+}
+
+impl<'a> Spend<'a> {
+    fn plain(path: Option<&'a Path>) -> Self {
+        Self { path, check: None }
+    }
+}
+
 fn fallback_call(
     provider: &dyn Provider,
     cfg: &crate::ModelsConfig,
@@ -637,9 +648,11 @@ fn fallback_call(
         call.step,
         call.packet,
         call.schema.clone(),
-        call.spend,
+        Spend {
+            path: call.spend,
+            check,
+        },
         deadline,
-        check,
     );
     // Without a step budget, or for the judge, at most one fallback call follows.
     let walks = deadline.is_some() && !matches!(resolution.role, crate::Role::Judge);
@@ -669,9 +682,11 @@ fn fallback_call(
             call.step,
             call.packet,
             call.schema.clone(),
-            call.spend,
+            Spend {
+                path: call.spend,
+                check,
+            },
             deadline,
-            check,
         );
         selected = next;
     }
@@ -816,7 +831,13 @@ pub fn call_role(
     spend: Option<&Path>,
 ) -> Result<ModelReply, ProviderError> {
     call_role_with_deadline(
-        provider, resolution, step, packet, schema, spend, None, None,
+        provider,
+        resolution,
+        step,
+        packet,
+        schema,
+        Spend::plain(spend),
+        None,
     )
 }
 
@@ -826,10 +847,10 @@ fn call_role_with_deadline(
     step: &str,
     packet: &str,
     schema: Value,
-    spend: Option<&Path>,
+    spend: Spend<'_>,
     deadline: Option<std::time::Instant>,
-    check: Option<&SpendCheck<'_>>,
 ) -> Result<ModelReply, ProviderError> {
+    let Spend { path: spend, check } = spend;
     if resolution.role.reads_repo() {
         return Err(ProviderError::HarnessRole);
     }
