@@ -897,7 +897,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         return Ok(Action::Failed);
     }
-    let findings = round_findings(state);
+    let findings = state.round_findings();
     for finding in findings.iter().filter(|f| f.severity == Severity::Low) {
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding.clone());
@@ -917,17 +917,6 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     state.to = crate::snapshot::tree(ctx.top)?;
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
-}
-/// This round's findings, with each claim that several reviewers raised merged into one.
-fn round_findings(state: &State) -> Vec<Finding> {
-    crate::findings::merge_duplicates(
-        state
-            .results
-            .iter()
-            .flat_map(|r| &r.findings)
-            .cloned()
-            .collect(),
-    )
 }
 fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
@@ -962,10 +951,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
         format!("Invalid verifier JSON. Rewrite {filename} with strict verdicts and retry done.")
     })?;
-    let findings: Vec<Finding> = round_findings(state)
-        .into_iter()
-        .filter(|f| f.severity >= Severity::Medium)
-        .collect();
+    let findings: Vec<Finding> = state.verifier_findings();
     let mut decisions = verify::parse_verdicts(&value, &findings)
         .map_err(|error| error.replace("review-verdicts.json", &filename))?;
     for decision in &mut decisions {
