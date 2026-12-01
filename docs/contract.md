@@ -5381,6 +5381,35 @@ These are known gaps:
 
 In a linked worktree, `minimal` is broad and keeps the broad rule.
 
+#### Read-only substitutions and loops
+
+The shell reader cannot read some lines, such as a line with `$(…)`. The guard then tries to prove that the line only
+reads. A proven line is a read in every step. The proof accepts only these forms:
+
+- commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
+- a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
+  `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[` and `diff`;
+- a command made only of assignments, such as `f=$(ls)`;
+- `for NAME in WORDS; do LIST; done`, with a separator before `do`;
+- `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
+- read redirects, here-strings, descriptor copies such as `2>&1`, and writes to `/dev/null`, `/dev/stdout` or
+  `/dev/stderr`.
+
+The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
+
+- An assigned name, and a loop name, must use only lower-case letters, digits and `_`. Names that zsh ties to
+  program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
+- Assignments before a program are refused, such as `x=$(ls) git status`.
+- `printf` needs a literal first argument that is `--` or does not start with `-`. So `printf -v` is refused.
+- These are refused: backticks, `$((…))`, `${…}` with an operator, `$'…'`, `$"…"`, subshells, process
+  substitution, here-documents, background jobs, comments, `{name}>` redirects and other write redirects.
+- Substitutions and loops may nest at most 8 deep.
+- The working folder must resolve to the repository root.
+
+A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
+planning steps keep their own rule, which refuses assignments ("Planning steps"). The `tool-before.read-only-*`
+vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### Planning steps
 
 In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped

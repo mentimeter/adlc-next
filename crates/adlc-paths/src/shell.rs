@@ -6681,7 +6681,7 @@ pub(crate) fn has_drive(text: &str) -> bool {
 }
 
 /// Programs that only read.
-const READ_ONLY: &[&str] = &[
+pub(crate) const READ_ONLY: &[&str] = &[
     "cat", "grep", "ls", "head", "tail", "wc", "echo", "printf", "pwd", "true", "test", "[", "diff",
 ];
 
