@@ -2093,10 +2093,17 @@ There is no separate `/adlc-next-settings` command.
 
 When the owner selects nothing, nothing changes. The agent relays refusals word for word.
 
+When organisation policy locks every setting, the JSON has no `questions.select`. The agent then says that policy
+locks every setting, and stops.
+
 Each option supplies two fields:
 
 - `apply.args`: `["settings","set","<key>","<value>"]`.
-- `apply.command`: the same command, with the shell-quoted absolute path of the running core.
+- `apply.command`: the same command, with the shell-quoted absolute path of the running core. It uses POSIX shell
+  syntax on every platform. There is no PowerShell form.
+
+`settings` refuses with `settings-invalid` and tells the owner to restart the harness when the running core's path
+ends with ` (deleted)`. Linux reports that path after the running binary was replaced or removed.
 
 **Text settings.** `pullRequest.titleRule`, `branch.nameRule` and `session.titleRule` have no options.
 
@@ -2112,6 +2119,13 @@ The shell guard (§8) allows an agent's `settings set` command only when all of 
 - It names a known key.
 - Its value or label matches the CLI, ignoring case. A multiword label needs quotes.
 - For a text setting, it has any single quoted value.
+
+A double-quoted core path never counts when it holds `$`, `` ` `` or `"`. The shell can expand or end the quote
+there.
+
+The guard withholds this allowance when the canonical core path is inside the repository's working tree, or inside
+the main working tree of a linked worktree. It also withholds it when it cannot resolve either path. A step could
+rebuild or rewrite such a core. The command then gets the usual guard.
 
 The guard reads the unquoted shell words of a `settings set` command. Bare binary names, assignments, wrappers and
 chained commands keep the usual guard. The same check covers shell wrappers and command-like arguments of unmapped
@@ -7843,6 +7857,7 @@ Examples for each level:
 
 - The personal settings file is `~/.config/adlc/settings.json`. Off Unix, `USERPROFILE` replaces `~`.
 - `ADLC_NEXT_SETTINGS` overrides the path. An empty value selects personal defaults for reads and refuses writes.
+  `settings set` also refuses a relative value, so the working folder cannot choose where the file lands.
 - A missing personal settings file uses defaults.
 
 | Key | Values | Default |
@@ -7876,7 +7891,8 @@ Sources are `default`, `repository`, `personal` and `organisation`, in increasin
 Only `settings` output and `settings set` refusals use these working-tree defaults and locks. A lock advises and
 never changes a run.
 
-Engine, signals and pull-request steps load only the personal file. They validate `worktree.mode` there. They read
+Engine, signals and pull-request steps load only the personal file. A policy lock on `pullRequest.hold` does not
+change whether the pull-request step holds the run. They validate `worktree.mode` there. They read
 `pullRequest.hold` and `owner.away` only there.
 
 No gate enforces a worktree mode. Outside git, only personal choices and defaults apply.

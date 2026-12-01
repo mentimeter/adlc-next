@@ -166,6 +166,52 @@ fn settings_refusal_codes_and_locked_questions() {
 }
 
 #[test]
+fn every_setting_locked_leaves_out_the_selection() {
+    let Some(bin) = core::bin_or_skip("every_setting_locked_leaves_out_the_selection") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/settings.json");
+    let run = |args: &[&str]| {
+        let output = core::isolated_command(&bin)
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_SETTINGS", &path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    // A team review lock to true matches a personal true, so it needs no correction.
+    run(&["settings", "set", "planReview.team", "true"]);
+    let listing = run(&["settings"]);
+    let mut lock = serde_json::Map::new();
+    for setting in listing["settings"].as_array().unwrap() {
+        lock.insert(
+            setting["key"].as_str().unwrap().into(),
+            setting["current"].clone(),
+        );
+    }
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/config.json"),
+        r#"{"policy":".adlc/policy.json"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.0.join(".adlc/policy.json"),
+        serde_json::json!({"lock":lock}).to_string(),
+    )
+    .unwrap();
+    let reply = run(&["settings"]);
+    for setting in reply["settings"].as_array().unwrap() {
+        assert!(setting["lockedBy"].is_object(), "{setting}");
+    }
+    assert!(reply["questions"].get("select").is_none(), "{reply}");
+    assert_eq!(reply["questions"]["ask"], serde_json::json!({}), "{reply}");
+}
+
+#[test]
 fn approval_policy_locks_are_visible_through_the_cli() {
     let Some(bin) = core::bin_or_skip("approval_policy_locks_are_visible_through_the_cli") else {
         return;
@@ -309,6 +355,9 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
     );
     let quoted = format!("'{}'", unquoted.replace('\'', "'\\''"));
     let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
+    // A double-quoted path counts only when the shell cannot expand or escape inside it.
+    let double = format!("\"{unquoted}\"");
+    let plain_double = !unquoted.contains(['$', '`', '\\', '"']);
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
     let pinned = format!("'{}'", pinned.to_str().unwrap().replace('\'', "'\\''"));
@@ -333,6 +382,13 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         ("owner", None, exe, "worktree.mode NEW", "allow"),
         ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
         ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
+        (
+            "owner",
+            None,
+            double.as_str(),
+            "worktree.mode NEW",
+            if plain_double { "allow" } else { "deny" },
+        ),
         ("owner", None, exe, "pullRequest.hold true", "deny"),
         (
             "owner",
@@ -394,5 +450,45 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             "args":{"command":format!("{prefix} settings set {suffix}")}}),
         );
         assert_eq!(reply["decision"], decision, "{suffix}: {reply}");
+    }
+}
+
+#[test]
+fn a_core_inside_the_repository_gets_no_settings_allowance() {
+    use serde_json::json;
+    use std::time::Duration;
+    let Some(bin) = core::bin_or_skip("a_core_inside_the_repository_gets_no_settings_allowance")
+    else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    let file = repo.0.join(".git/settings.json");
+    // A copy, not a link: the running core's own path is inside the repository.
+    let inside = repo.0.join(".git/build/adlc-next");
+    std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+    std::fs::copy(&bin, &inside).unwrap();
+    let mut serve = core::Serve::start_with_env(
+        &inside,
+        &repo.0,
+        &[("ADLC_NEXT_SETTINGS", file.to_str().unwrap())],
+    )
+    .unwrap();
+    let mut id = 0;
+    let mut ask = |mut request: Value| {
+        id += 1;
+        request["id"] = json!(id);
+        serve
+            .ask(&request.to_string(), Duration::from_secs(10))
+            .unwrap()
+    };
+    let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let exe = std::fs::canonicalize(&inside).unwrap();
+    let exe = format!("'{}'", exe.to_str().unwrap().replace('\'', "'\\''"));
+    for suffix in ["worktree.mode new", "approval.express false"] {
+        let command = format!("{exe} settings set {suffix}");
+        let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
+            "args":{"command":command}}));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
     }
 }

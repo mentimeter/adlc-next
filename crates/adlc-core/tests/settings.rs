@@ -848,6 +848,29 @@ fn empty_override_refuses_writing() {
     );
 }
 #[test]
+fn relative_override_refuses_writing() {
+    let repo = fixture::Repo::new();
+    for relative in ["settings.json", "./personal/settings.json"] {
+        let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_SETTINGS", relative)
+            .args(["settings", "set", "worktree.mode", "new"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["refusal"]["code"], "settings-invalid", "{reply}");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("absolute file path"),
+            "{reply}"
+        );
+        assert!(!repo.0.join(relative).exists(), "{relative}");
+    }
+}
+#[test]
 fn missing_file_uses_defaults() {
     assert_eq!(
         Settings::read(std::path::Path::new("/nonexistent/adlc-settings.json"))

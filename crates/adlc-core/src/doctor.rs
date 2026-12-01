@@ -487,7 +487,9 @@ description: Change your adlc-next personal settings and see which choices are a
 
        {core} settings
 
-2. Use the harness question tool with `questions.select` from the JSON exactly as printed.
+2. If the JSON has no `questions.select`, organisation policy locks every setting.
+   Say so in one line and stop. Otherwise use the harness question tool with
+   `questions.select` from the JSON exactly as printed.
    For the picked settings, ask with their `questions.ask` entries in picked order.
 3. For each answer, run the chosen option's printed `apply.command` word for word.
    For a text setting, use its own `apply.command`: replace the entire `'<text>'` argument
