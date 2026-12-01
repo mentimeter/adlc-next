@@ -1934,6 +1934,42 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
 
+#### Mutation: changed code without mutants
+
+A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
+and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
+function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
+
+When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
+reports `not-run`:
+
+- `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
+  the count of the rest.
+- The summary starts with `Mutation not run: no mutants on changed lines.`
+- In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
+  asks the owner `not-run-mutation`, with options `continue` and `stop`.
+- `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
+  with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
+- Test files, generated files and files that no grammar matches give no reason (see
+  [files that are not mutated](#mutation-files-that-are-not-mutated)).
+
+The pinning tests are:
+
+- `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
+  `code_lines_leave_out_attributes_declarations_and_signatures` in
+  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+- `mutation_with_changed_code_but_no_mutant_reports_not_run` and
+  `mutation_with_only_a_changed_comment_passes_without_not_run` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs),
+- `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
+mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
+deletion compiles and that a test kills it.
+
 #### Mutation: evidence
 
 The step-input key covers every file in the run folder except `mutation.json`. The carry-over check needs that file left
@@ -8954,6 +8990,9 @@ The core refuses the result with a next action when:
   - `substitute`: `pattern`, `replacement` and `all`. The replacement may add or subtract a fixed number from a
     captured number.
 - A rule cannot run code.
+- The rules file may hold one `code` query that captures `@code`. Its captures are the executable code that mutation
+  expects mutants on (§6). It follows the same text-predicate limits as a rule query. Without it, every token outside
+  a grammar extra is code.
 
 #### Test repository and tiers
 

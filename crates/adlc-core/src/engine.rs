@@ -2507,6 +2507,35 @@ impl Engine {
             crate::statements::Recorded::default()
         };
         let review_notice = review_record.notice;
+        // Changed code with no mutant: record the not-run statement first, so the
+        // owner's waiver or the eval policy's waiver can bind it, then ask.
+        let outcome = match outcome {
+            Outcome::MutationPassed { totals }
+                if open.id == "mutation"
+                    && !crate::build_steps::mutation_not_run_continued(&st.answers) =>
+            {
+                match totals["notRun"].as_str().map(str::to_owned) {
+                    Some(reason) => {
+                        if self.table.signal_driven() {
+                            timing::phase("statement", || {
+                                crate::statements::record(
+                                    repo,
+                                    st,
+                                    open.id,
+                                    &self.table,
+                                    clean.as_ref(),
+                                    self.eval.as_ref(),
+                                    Some(&totals),
+                                )
+                            })?;
+                        }
+                        crate::build_steps::mutation_not_run_question(&reason)
+                    }
+                    None => Outcome::MutationPassed { totals },
+                }
+            }
+            other => other,
+        };
         if matches!(
             outcome,
             Outcome::Waiting { .. } | Outcome::WaitingRefusal { .. }

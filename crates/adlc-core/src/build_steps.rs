@@ -411,6 +411,26 @@ fn mutation(ctx: &CheckCtx) -> Outcome {
         },
     )
 }
+/// The question a mutation without mutants on changed code asks (§6).
+pub(crate) const MUTATION_NOT_RUN: &str = "not-run-mutation";
+pub(crate) fn mutation_not_run_continued(answers: &[crate::state::Answer]) -> bool {
+    answers.iter().any(|answer| {
+        answer.question == MUTATION_NOT_RUN && answer.text.trim().eq_ignore_ascii_case("continue")
+    })
+}
+pub(crate) fn mutation_not_run_question(reason: &str) -> Outcome {
+    Outcome::Ask {
+        questions: vec![crate::state::Question {
+            id: MUTATION_NOT_RUN.into(),
+            text: format!(
+                "{reason} Continue without mutation, or stop? Without a waiver, the gate reports mutation as not run."
+            ),
+            options: vec!["continue".into(), "stop".into()],
+            recommended: None,
+            reason: None,
+        }],
+    }
+}
 fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
     let input =
         adlc_packs::mutation::survivors(ctx.top, ctx.run, ctx.state_dir).map(|(text, file)| {

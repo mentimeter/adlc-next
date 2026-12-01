@@ -11,6 +11,9 @@ use tree_sitter::Query;
 struct Document {
     schema: String,
     rules: Vec<Rule>,
+    /// A query whose `@code` captures are executable code. Without it, every
+    /// token outside a grammar extra counts as code.
+    code: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -74,7 +77,43 @@ fn text_predicates_only(source: &str) -> bool {
     }
     true
 }
-pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, MutatorError> {
+/// The rules and, per grammar, the compiled `code` query.
+pub(crate) struct LoadedRules {
+    pub rules: Vec<LoadedRule>,
+    pub code: Vec<Option<Query>>,
+}
+fn code_queries(text: &str, grammars: &[Loaded]) -> Result<Vec<Option<Query>>, MutatorError> {
+    let error = |message: String| MutatorError::new(format!("The code query: {message}"));
+    if !text_predicates_only(text) {
+        return Err(error(
+            "only the declared text predicates are allowed.".into(),
+        ));
+    }
+    grammars
+        .iter()
+        .map(|grammar| {
+            let query = Query::new(&grammar.grammar.language, text).map_err(|e| {
+                error(format!(
+                    "it does not compile on {}: {e}",
+                    grammar.grammar.name
+                ))
+            })?;
+            if query.capture_index_for_name("code").is_none() {
+                return Err(error("it needs @code.".into()));
+            }
+            for index in 0..query.pattern_count() {
+                if !query.general_predicates(index).is_empty()
+                    || !query.property_settings(index).is_empty()
+                    || !query.property_predicates(index).is_empty()
+                {
+                    return Err(error("only text predicates are allowed.".into()));
+                }
+            }
+            Ok(Some(query))
+        })
+        .collect()
+}
+pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, MutatorError> {
     // Preserve the name even when deserialization rejects an unknown field.
     let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|e| MutatorError::new(format!("Invalid rule data: {e}")))?;
@@ -89,6 +128,10 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, M
     if document.schema != "adlc.rules/1" {
         return Err(MutatorError::new("Expected adlc.rules/1."));
     }
+    let code = match &document.code {
+        Some(text) => code_queries(text, grammars)?,
+        None => grammars.iter().map(|_| None).collect(),
+    };
     let mut names = BTreeSet::new();
     let mut out = Vec::new();
     for rule in document.rules {
@@ -161,5 +204,5 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<Vec<LoadedRule>, M
             queries,
         });
     }
-    Ok(out)
+    Ok(LoadedRules { rules: out, code })
 }
