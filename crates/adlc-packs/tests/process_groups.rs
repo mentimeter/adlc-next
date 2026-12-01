@@ -83,13 +83,77 @@ fn killing_the_core_during_a_check_leaves_no_child() {
 
     // The parent-death signal ends the command that the core started.
     wait_until("the leader ended with the core", || gone(leader));
-    // A process that the command started lives on in the recorded group.
-    assert!(!gone(background), "the background process ended too early");
+    // The group's watchdog ends a process that the command started, with no
+    // later request.
+    wait_until("the background process ended with the core", || {
+        gone(background)
+    });
 
-    // The next done or stop ends the recorded group.
-    assert_eq!(end_recorded_groups(&run_dir), [leader]);
-    wait_until("the recorded group ended", || gone(background));
+    // The next done or stop finds no living group and removes the record.
+    assert!(end_recorded_groups(&run_dir).is_empty());
     assert_eq!(records(&run_dir), 0);
+}
+
+#[test]
+fn killing_the_core_ends_the_background_children_of_a_check() {
+    if let Some(top) = std::env::var_os(CORE_ENV) {
+        // The core: run one check command, then wait to be killed.
+        let limits = Limits {
+            timeout: Duration::from_secs(120),
+            ..Limits::default()
+        };
+        let _ = run(Path::new(&top), "./check", &limits);
+        return;
+    }
+    let top = support::scratch("core-killed-background");
+    evidence_repo::write_executable(
+        &top.join("check"),
+        "#!/bin/sh\nsh -c 'echo $$ > first.tmp && mv first.tmp first; exec sleep 312' &\nsh -c 'echo $$ > second.tmp && mv second.tmp second; exec sleep 313' &\nwait\n",
+        0o755,
+    );
+    let mut core = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "killing_the_core_ends_the_background_children_of_a_check",
+            "--nocapture",
+        ])
+        .env(CORE_ENV, &*top)
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the check started both sleeps", || {
+        top.join("first").exists() && top.join("second").exists()
+    });
+    let first = read_pid(&top.join("first")).unwrap();
+    let second = read_pid(&top.join("second")).unwrap();
+
+    core.kill().unwrap();
+    core.wait().unwrap();
+
+    // No run folder and no later request: only the watchdog can end them.
+    wait_until("the first sleep ended with the core", || gone(first));
+    wait_until("the second sleep ended with the core", || gone(second));
+}
+
+#[test]
+fn a_command_that_ends_leaves_its_background_children() {
+    // The watchdog acts only when the core ends. A command that ends under the
+    // core's control keeps its old effect on the processes it started.
+    let top = support::scratch("command-ends-background");
+    evidence_repo::write_executable(
+        &top.join("check"),
+        "#!/bin/sh\nsleep 120 </dev/null >/dev/null 2>&1 &\necho $! > background\n",
+        0o755,
+    );
+    let ran = run(&top, "./check", &Limits::default()).unwrap();
+    assert!(ran.passed(), "{}", ran.tail);
+    let background = read_pid(&top.join("background")).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let alive = !gone(background);
+    let _ = Command::new("/bin/kill")
+        .args(["-s", "KILL", &background.to_string()])
+        .status();
+    assert!(alive, "the watchdog ended a group whose command ended");
 }
 
 /// A group of its own with a token, as a check command has.
