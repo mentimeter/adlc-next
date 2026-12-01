@@ -185,8 +185,15 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     {
         session = id.clone();
     }
-    let eval = crate::eval::EvalMode::from_env(&cwd)
-        .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
+    let eval = match crate::eval::EvalMode::from_env(&cwd) {
+        Ok(eval) => eval,
+        // A missing program is not a usage error: say what to do and skip the help text.
+        Err(e) if e.code == crate::eval::MISSING_TOOL => {
+            eprintln!("adlc-next: {} {}", e.message, e.next);
+            return Ok(1);
+        }
+        Err(e) => return Err(usage(&format!("{} {}", e.message, e.next))),
+    };
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
         "dashboard" | "dash" => {
