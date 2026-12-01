@@ -62,13 +62,31 @@ fn prepare_request(
     }
     Ok(request)
 }
+/// The answer rule of a harness packet. Its subagent writes the answer to a file.
+fn harness_rule(answer: &str) -> String {
+    format!("Write one JSON object matching the response schema, and nothing else, to `{answer}`.")
+}
+/// A harness subagent writes its answer to a file, so its packet must not forbid tools.
+fn harness_request(
+    mut request: adlc_models::ModelRequest,
+    answer: &str,
+) -> adlc_models::ModelRequest {
+    request.system =
+        request
+            .system
+            .replacen(adlc_models::call::RETURN_RULE, &harness_rule(answer), 1);
+    request
+}
 /// Reserve the largest actual system prompt in this round, including the context rule.
+/// `answer` names each reviewer's answer file for the harness route.
 pub(crate) fn system_bytes(
     config: &ModelsConfig,
     ids: &[String],
+    answer: &dyn Fn(&str) -> String,
     new_tests: bool,
     changed_tests: bool,
     move_candidates: bool,
+    lint_ignores: bool,
 ) -> Result<usize> {
     let mut largest = 0;
     for id in ids {
@@ -83,18 +101,32 @@ pub(crate) fn system_bytes(
                 })?;
             (
                 Role::Reviewer(id.clone()),
-                reviewers::instructions_for(spec, new_tests, changed_tests, move_candidates),
+                reviewers::instructions_for(
+                    spec,
+                    new_tests,
+                    changed_tests,
+                    move_candidates,
+                    lint_ignores,
+                ),
             )
         };
         let resolution = adlc_models::resolve(config, &role);
         let request = adlc_models::call::role_request(&resolution, "", findings::schema());
-        let request =
-            prepare_request(&request, &prompt, true).map_err(|e| scrub(&e.to_string()))?;
-        largest = largest.max(request.system.len());
+        for request in [request.clone(), harness_request(request, &answer(id))] {
+            let request =
+                prepare_request(&request, &prompt, true).map_err(|e| scrub(&e.to_string()))?;
+            largest = largest.max(request.system.len());
+        }
     }
     Ok(largest)
 }
-pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Result<String> {
+/// The full packet file for a harness reviewer. `answer` is the file the reviewer writes.
+pub fn harness_packet(
+    config: &ModelsConfig,
+    packet: &Packet,
+    id: &str,
+    answer: &str,
+) -> Result<String> {
     reviewers::validate()?;
     let spec = reviewers::all()
         .iter()
@@ -105,7 +137,10 @@ pub fn harness_packet(config: &ModelsConfig, packet: &Packet, id: &str) -> Resul
     let builder = adlc_models::resolve(config, &Role::Builder);
     let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder);
     let data = packet.render_for(id)?;
-    let request = adlc_models::call::role_request(&resolution, &data, findings::schema());
+    let request = harness_request(
+        adlc_models::call::role_request(&resolution, &data, findings::schema()),
+        answer,
+    );
     let request = prepare_request(
         &request,
         &packet_instructions(spec, packet),
@@ -126,6 +161,7 @@ fn packet_instructions(spec: &reviewers::ReviewerSpec, packet: &Packet) -> Strin
         packet.has_new_tests(),
         packet.has_changed_tests(),
         packet.has_test_move_candidates(),
+        packet.has_lint_ignores(),
     )
 }
 impl Provider for PromptProvider<'_> {

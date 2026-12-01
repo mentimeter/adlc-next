@@ -224,6 +224,10 @@ fn diff_text(top: &Path, from: &str, to: &str, path: &str) -> Result<String> {
     )
 }
 impl Packet {
+    pub(crate) fn has_lint_ignores(&self) -> bool {
+        !self.lint.ignores.is_empty() || self.lint.ignores_more > 0
+    }
+
     pub(crate) fn has_new_tests(&self) -> bool {
         !self.test_neighbors.is_empty()
     }
