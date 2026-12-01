@@ -116,7 +116,7 @@ mod tests {
         let locks = repo.join(".git/machine-lock");
         std::fs::create_dir_all(&locks).unwrap();
         let engine = Engine::new(
-            repo,
+            repo.to_path_buf(),
             StepTable::new(vec![Step {
                 id: "mutation",
                 instruction: "Call done.",

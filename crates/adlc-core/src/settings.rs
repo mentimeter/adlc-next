@@ -420,7 +420,8 @@ fn personal_path(override_path: Option<OsString>, home: Option<OsString>) -> Opt
 #[cfg(test)]
 thread_local! {
     static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    static TEST_DEFAULT_PATH: PathBuf = crate::testutil::temp_dir("personal-settings").join("settings.json");
+    // Each test thread gets its own folder; it is removed when the thread ends.
+    static TEST_DEFAULT_DIR: crate::testutil::Scratch = crate::testutil::temp_dir("personal-settings");
 }
 
 #[cfg(test)]
@@ -451,7 +452,7 @@ pub(crate) fn configured_path() -> Option<PathBuf> {
         Some(TEST_PATH.with(|slot| {
             slot.borrow()
                 .clone()
-                .unwrap_or_else(|| TEST_DEFAULT_PATH.with(Clone::clone))
+                .unwrap_or_else(|| TEST_DEFAULT_DIR.with(|dir| dir.join("settings.json")))
         }))
     }
     #[cfg(not(test))]
@@ -1424,6 +1425,5 @@ mod allowance_tests {
             std::os::unix::fs::symlink(&inside_core, &link).unwrap();
             assert!(core_in_repository(link.to_str().unwrap(), &roots));
         }
-        let _ = fs::remove_dir_all(root);
     }
 }

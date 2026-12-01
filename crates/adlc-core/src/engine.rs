@@ -311,6 +311,7 @@ impl Engine {
             repo_list: None,
             eval: None,
             title_certificates: Default::default(),
+            // scratch: allow: production code; the shared machine-wide lock folder.
             machine_lock_dir: std::env::temp_dir(),
         }
     }
@@ -4829,7 +4830,7 @@ mod tests {
         let locks = repo.join(".git/machine-lock");
         std::fs::create_dir_all(&locks).unwrap();
         let engine = Engine::new(
-            repo.clone(),
+            repo.to_path_buf(),
             StepTable::new(vec![Step {
                 id: "build",
                 instruction: "Call done.",
@@ -4866,7 +4867,7 @@ mod tests {
         let locks = repo.join(".git/machine-lock");
         std::fs::create_dir_all(&locks).unwrap();
         let engine = Engine::new(
-            repo.clone(),
+            repo.to_path_buf(),
             StepTable::new(vec![Step {
                 id: "build",
                 instruction: "Call done.",
@@ -4934,7 +4935,7 @@ mod tests {
         let locks = repo.join(".git/machine-lock");
         std::fs::create_dir_all(&locks).unwrap();
         let engine = Engine::new(
-            repo.clone(),
+            repo.to_path_buf(),
             StepTable::new(vec![Step {
                 id: "build",
                 instruction: "Call done.",

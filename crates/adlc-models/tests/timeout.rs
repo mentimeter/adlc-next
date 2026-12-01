@@ -148,7 +148,8 @@ fn slow_fallback_log_does_not_record_a_switch_without_calling() {
     let config = support::config();
     let mut resolution = resolve(&config, &Role::Reviewer("test".into()));
     resolution.timeout = Duration::from_secs(3);
-    let log = support::spend_path().with_file_name("log.jsonl");
+    let (_dir, spend) = support::spend_path();
+    let log = spend.with_file_name("log.jsonl");
     let deadline = Instant::now() + Duration::from_secs(4);
     let answer = call::call_with_fallback(
         &provider,
@@ -235,7 +236,7 @@ fn stalled_gateway_call_is_refused_with_next_action() {
 #[test]
 fn curl_timeout_names_both_limits_and_keeps_scrubbed_stderr() {
     let raw = support::secret();
-    let program = support::fake_curl(&format!(
+    let (_dir, program) = support::fake_curl(&format!(
         "cat >/dev/null\nprintf '\\n  curl: (28) Connection timed out; peer echoed {raw}  \\nsecond line\\n' >&2\nexit 28"
     ));
     let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), "http://127.0.0.1/v1")
@@ -271,7 +272,7 @@ fn curl_timeout_names_both_limits_and_keeps_scrubbed_stderr() {
 #[cfg(unix)]
 #[test]
 fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
-    let program = support::fake_curl("exec /bin/sleep 20");
+    let (_dir, program) = support::fake_curl("exec /bin/sleep 20");
     let provider = GatewayProvider::new(
         ApiKey::new(support::secret()).unwrap(),
         "http://127.0.0.1/v1",
@@ -295,7 +296,7 @@ fn gateway_wall_clock_backstop_kills_curl_that_ignores_max_time() {
 #[cfg(unix)]
 #[test]
 fn overall_deadline_bounds_a_curl_process_that_ignores_max_time() {
-    let program = support::fake_curl("exec /bin/sleep 20");
+    let (_dir, program) = support::fake_curl("exec /bin/sleep 20");
     let started = Instant::now();
     let provider = GatewayProvider::new(
         ApiKey::new(support::secret()).unwrap(),

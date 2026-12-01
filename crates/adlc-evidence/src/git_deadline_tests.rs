@@ -4,11 +4,8 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 #[test]
 fn git_deadline_kills_and_reaps_the_child() {
-    let marker = std::env::temp_dir().join(format!(
-        "adlc-git-deadline-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
+    let dir = adlc_conformance::fixture::Scratch::temp("adlc-git-deadline");
+    let marker = dir.join("pid");
     let mut command = Command::new("sh");
     command
         .arg("-c")
@@ -118,11 +115,8 @@ fn git_output_without_deadline_preserves_output_and_status() {
 #[test]
 fn limited_output_kills_and_reaps_a_child_that_writes_too_much() {
     for deadline in [None, Some(Instant::now() + Duration::from_secs(20))] {
-        let marker = std::env::temp_dir().join(format!(
-            "adlc-git-limit-{}-{}",
-            std::process::id(),
-            deadline.is_some()
-        ));
+        let dir = adlc_conformance::fixture::Scratch::temp("adlc-git-limit");
+        let marker = dir.join("pid");
         let mut command = Command::new("sh");
         command
             .arg("-c")

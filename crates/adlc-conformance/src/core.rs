@@ -31,6 +31,7 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     // server, found through its registration file there, out of test runs.
     command.env(
         "XDG_STATE_HOME",
+        // scratch: allow: this folder is never created.
         std::env::temp_dir().join(format!("adlc-isolated-state-{}", std::process::id())),
     );
     for name in [

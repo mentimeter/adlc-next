@@ -1,23 +1,16 @@
+use adlc_conformance::fixture::Scratch;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::path::PathBuf;
 
-fn ticket() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "run-fields-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+/// A ticket file in a new folder. Keep the folder alive until the test ends.
+fn ticket() -> (Scratch, PathBuf) {
+    let dir = adlc_conformance::target_scratch!("run-fields");
     let path = dir.join("ticket.json");
     let mut value: Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     value["steps"] = json!(["plan", "test-first", "build", "static-checks", "mutation"]);
     std::fs::write(&path, value.to_string()).unwrap();
-    path
+    (dir, path)
 }
 fn strings(value: &Value) -> Vec<String> {
     value
@@ -38,7 +31,7 @@ fn duplicate_keys_are_refused_without_rewriting() {
         ),
         ("signals", r#""sig\u006eals":[],"#),
     ] {
-        let path = ticket();
+        let (_dir, path) = ticket();
         let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let steps = strings(&value["steps"]);
         adlc_ticket::set_run_fields(
@@ -77,7 +70,7 @@ fn duplicate_keys_are_refused_without_rewriting() {
 
 #[test]
 fn equal_run_fields_in_other_formatting_are_not_rewritten() {
-    let path = ticket();
+    let (_dir, path) = ticket();
     let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let steps = strings(&value["steps"]);
     adlc_ticket::set_run_fields(
@@ -123,7 +116,7 @@ fn equal_run_fields_in_other_formatting_are_not_rewritten() {
 
 #[test]
 fn one_differing_field_rewrites() {
-    let path = ticket();
+    let (_dir, path) = ticket();
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let steps = strings(&value["steps"]);
     adlc_ticket::set_run_fields(
@@ -173,7 +166,7 @@ fn core_baseline(path: &std::path::Path) -> Value {
 
 #[test]
 fn core_rewrite_cannot_drop_scheduled_mutation() {
-    let path = ticket();
+    let (_dir, path) = ticket();
     let core = core_baseline(&path);
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let steps = ["plan", "test-first", "build", "static-checks"].map(String::from);
@@ -206,7 +199,7 @@ fn core_rewrite_cannot_drop_scheduled_mutation() {
 #[test]
 fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
     for drop_signal in [true, false] {
-        let path = ticket();
+        let (_dir, path) = ticket();
         let core = core_baseline(&path);
         let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if drop_signal {
@@ -246,7 +239,7 @@ fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
 
 #[test]
 fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
-    let path = ticket();
+    let (_dir, path) = ticket();
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     value["steps"] = json!([
         "plan",
@@ -290,7 +283,7 @@ fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
 
 #[test]
 fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
-    let path = ticket();
+    let (_dir, path) = ticket();
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     value["signals"] = json!([]);
     value["steps"] = json!(["plan"]);
@@ -311,7 +304,7 @@ fn core_rewrite_can_add_requirements_and_preserves_planning_prose() {
 #[test]
 fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
     use sha2::{Digest, Sha256};
-    let path = ticket();
+    let (_dir, path) = ticket();
     let before = std::fs::read(&path).unwrap();
     let expected = adlc_evidence::lower_hex(&Sha256::digest(&before));
     // A malformed edit must be refused before even trying to parse it.
@@ -343,7 +336,7 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
 #[test]
 fn core_rewrite_does_not_treat_a_deleted_sealed_ticket_as_a_first_write() {
     use sha2::{Digest, Sha256};
-    let path = ticket();
+    let (_dir, path) = ticket();
     let expected = adlc_evidence::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
     std::fs::remove_file(&path).unwrap();
     let error = adlc_ticket::set_run_fields(
@@ -368,7 +361,7 @@ fn core_rewrite_does_not_treat_a_deleted_sealed_ticket_as_a_first_write() {
 #[test]
 fn record_answer_refuses_an_edit_after_the_check() {
     use sha2::{Digest, Sha256};
-    let path = ticket();
+    let (_dir, path) = ticket();
     let expected = adlc_evidence::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
     let edit = b"unsealed answer edit";
     std::fs::write(&path, edit).unwrap();
@@ -397,7 +390,7 @@ fn record_answer_refuses_an_edit_after_the_check() {
 fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
     use adlc_ticket::plan::{CheckError, Stage, TicketWrite};
     use sha2::{Digest, Sha256};
-    let original = ticket();
+    let (_dir, original) = ticket();
     let top = original.parent().unwrap();
     let run = "T-00000000000000000000000000";
     let change = top.join(format!(".adlc/changes/{run}"));
@@ -448,7 +441,7 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
 #[test]
 fn an_answer_can_link_to_a_new_changed_tests_section() {
     use adlc_ticket::plan::{CheckError, Stage, check_decisions, check_plan, check_step};
-    let original = ticket();
+    let (_dir, original) = ticket();
     let top = original.parent().unwrap();
     let run = "T-00000000000000000000000000";
     let change = top.join(".adlc/changes").join(run);

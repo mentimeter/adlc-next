@@ -8,8 +8,9 @@ pub struct Scenario {
     pub run: String,
     serve: Serve,
     sent: u32,
-    // Keep the guard last so its dependents drop first.
+    // Keep the guards last so their dependents drop first.
     _target_scratch: adlc_conformance::fixture::Scratch,
+    _top_scratch: adlc_conformance::fixture::Scratch,
 }
 impl Scenario {
     pub fn new(label: &str, required: bool, reason: &str) -> Self {
@@ -67,11 +68,7 @@ impl Scenario {
         }
         // Share artifacts across this scenario's commands, not across different
         // fixture roots with the same package name and different source text.
-        let target_scratch = adlc_conformance::fixture::Scratch::new(
-            Path::new(env!("CARGO_TARGET_TMPDIR")),
-            "build-step-target",
-        )
-        .unwrap();
+        let target_scratch = adlc_conformance::target_scratch!("build-step-target");
         let target = &target_scratch.path;
         let serve = Serve::start_with_env(
             Path::new(super::BIN),
@@ -83,11 +80,12 @@ impl Scenario {
         )
         .unwrap();
         let mut scenario = Self {
-            top,
+            top: top.path.clone(),
             run: String::new(),
             serve,
             sent: 0,
             _target_scratch: target_scratch,
+            _top_scratch: top,
         };
         let reply = scenario.ask("start", json!({"request":"Make zero-weight shipping free"}));
         assert_eq!(reply["step"], "test-first", "{reply}");

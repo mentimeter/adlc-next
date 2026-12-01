@@ -1,6 +1,7 @@
 //! Lifecycle commands run against a scratch home and a copy of the binary.
 mod support;
 
+use adlc_conformance::fixture::link_or_copy;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -18,6 +19,7 @@ struct Bed {
     root: PathBuf,
     binary: PathBuf,
     config: PathBuf,
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Bed {
@@ -28,11 +30,13 @@ impl Bed {
         let binary = root
             .join("bin")
             .join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(support::BIN, &binary).unwrap();
+        // No test writes into a binary copy in place, so a hard link is enough.
+        link_or_copy(Path::new(support::BIN), &binary).unwrap();
         Self {
             config: root.join("config/opencode"),
-            root,
+            root: root.path.clone(),
             binary,
+            _scratch: root,
         }
     }
 
@@ -404,12 +408,12 @@ fn interactive_npm_uninstall_only_removes_a_matching_nested_package() {
             .join("bin/adlc-next");
         let independent = global.join(&platform).join("bin/adlc-next");
         fs::create_dir_all(independent.parent().unwrap()).unwrap();
-        fs::copy(&bed.binary, &independent).unwrap();
+        link_or_copy(&bed.binary, &independent).unwrap();
         let binary = if case == "independent" {
             &independent
         } else {
             fs::create_dir_all(nested.parent().unwrap()).unwrap();
-            fs::copy(&bed.binary, &nested).unwrap();
+            link_or_copy(&bed.binary, &nested).unwrap();
             &nested
         };
         fs::create_dir_all(&main).unwrap();
@@ -625,7 +629,8 @@ fn update_runs_real_doctor_without_reinstalling_disabled_integration() {
     let installed_dir = bed.root.join("installed");
     fs::create_dir_all(&installed_dir).unwrap();
     let installed = installed_dir.join("adlc-next");
-    fs::copy(&bed.binary, &installed).unwrap();
+    // Update renames a new file over this path and never writes it in place.
+    link_or_copy(&bed.binary, &installed).unwrap();
     let platform = match (std::env::consts::ARCH, std::env::consts::OS) {
         ("aarch64", "macos") => "aarch64-apple-darwin",
         ("x86_64", "macos") => "x86_64-apple-darwin",

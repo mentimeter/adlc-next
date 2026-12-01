@@ -342,9 +342,8 @@ mod gate_tests {
 
     #[test]
     fn closed_commands_do_not_start_and_report_the_try() {
-        let top = std::env::temp_dir();
-        let marker = top.join(format!("adlc-gate-marker-{}", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
+        let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
+        let marker = top.join("marker");
         let command = format!("git init --quiet {}", marker.display());
         let (result, tripped) =
             with_commands_closed(|| run(&top, &command, &Limits::default()).map(|_| ()));

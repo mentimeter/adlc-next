@@ -4,10 +4,10 @@ mod support;
 use adlc_conformance::{core::Serve, schema, vectors};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-struct Repo(PathBuf);
+struct Repo(adlc_conformance::fixture::Scratch);
 
 impl Repo {
     fn new() -> Self {

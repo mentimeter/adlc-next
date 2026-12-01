@@ -39,11 +39,14 @@ struct Fixture {
     repo: git::Repo,
     serve: Serve,
     base: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Fixture {
     fn new() -> Self {
-        let path = support::scratch_repo("restart");
+        let scratch = support::scratch_repo("restart");
+        let path = scratch.path.clone();
         fs::create_dir(path.join(".adlc")).unwrap();
         fs::write(
             path.join(".adlc/config.json"),
@@ -71,6 +74,7 @@ impl Fixture {
             repo,
             serve,
             base,
+            _scratch: scratch,
         }
     }
 

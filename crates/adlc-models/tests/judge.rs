@@ -55,7 +55,7 @@ fn non_language_jev_uses_the_next_listed_cheap_model() {
             json!({"data":[{"id":JEV,"type":"embedding"},{"id":"globex/small"}]}),
         ),
     );
-    let spend = support::spend_path();
+    let (_dir, spend) = support::spend_path();
     let answer = ask(&provider(&stub), &cfg, Some(&spend));
     assert!(answer.reply.is_ok());
     assert_eq!(answer.model.as_str(), "globex/small");
@@ -150,7 +150,7 @@ fn unpinned_cheap_judge_retries_the_next_strength_model() {
             json!({"data":[{"id":"acme/small"},{"id":"globex/small"}]}),
         ),
     );
-    let spend = support::spend_path();
+    let (_dir, spend) = support::spend_path();
     let answer = ask(&provider(&stub), &cfg, Some(&spend));
     assert!(answer.reply.is_ok());
     assert_eq!(answer.model.as_str(), "globex/small");
@@ -222,7 +222,7 @@ fn preferred_failure_skips_unlisted_cheap_model_before_fallback_call() {
         ],
         Response::json(200, json!({"data":[{"id":JEV},{"id":"globex/small"}]})),
     );
-    let spend = support::spend_path();
+    let (_dir, spend) = support::spend_path();
     let answer = ask(&provider(&stub), &cfg, Some(&spend));
     assert!(answer.reply.is_ok());
     assert_eq!(answer.model.as_str(), "globex/small");
@@ -242,7 +242,7 @@ fn preferred_judge_failure_records_the_model_switch() {
         ],
         Response::json(200, json!({"data":[{"id":JEV},{"id":"acme/small"}]})),
     );
-    let spend = support::spend_path();
+    let (_dir, spend) = support::spend_path();
     let answer = ask(&provider(&stub), &support::config(), Some(&spend));
     assert!(answer.reply.is_ok());
     let event: Value = serde_json::from_str(
@@ -296,7 +296,7 @@ fn unusable_jev_reply_records_both_billed_models() {
     unusable.answer = json!({"wrong":true});
     let provider = ScriptedProvider::new(vec![Ok(unusable), Ok(support::reply(Some(0.02)))])
         .with_catalogue(vec![jev()]);
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
     assert_eq!(answer.source, JudgeSource::Fallback);
@@ -325,7 +325,7 @@ fn malformed_billed_jev_reply_falls_back_and_records_unknown_usage() {
         Ok(support::reply(None)),
     ])
     .with_catalogue(vec![jev()]);
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(answer.reply.is_ok());
     assert_eq!(answer.source, JudgeSource::Fallback);
@@ -426,7 +426,7 @@ fn fallback_failure_is_returned_without_a_third_call() {
 fn spend_failure_preserves_paid_jev_result_without_another_call() {
     let provider =
         ScriptedProvider::new(vec![Ok(support::reply(Some(0.01)))]).with_catalogue(vec![jev()]);
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     std::fs::create_dir(&path).unwrap();
     let answer = ask(&provider, &support::config(), Some(&path));
     assert!(matches!(answer.reply, Err(ProviderError::Spend { .. })));

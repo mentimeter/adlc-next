@@ -1,7 +1,6 @@
+use adlc_conformance::fixture::Scratch;
 use adlc_signals::*;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::{path::Path, process::Command};
-static N: AtomicU32 = AtomicU32::new(0);
 
 fn config_hooks_supported(top: &Path) -> bool {
     let output = git_command(top)
@@ -525,18 +524,8 @@ fn local_filemode_false_does_not_hide_executable_changes() {
     assert_eq!(diff.files.len(), 1);
     assert_eq!(diff.files[0].status, Status::ModeOnly);
 }
-fn repo(label: &str) -> std::path::PathBuf {
-    // The time keeps a reused process id from reaching an old test's repository.
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "{label}-{}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&path).unwrap();
+fn repo(label: &str) -> Scratch {
+    let path = adlc_conformance::target_scratch!(label);
     git(&path, &["init", "--quiet", "--initial-branch=master"]);
     path
 }

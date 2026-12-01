@@ -1,10 +1,10 @@
+use adlc_conformance::fixture::Scratch;
 use adlc_ticket::{
     approval,
     plan::{self, CheckError, Stage},
     program::Lookup,
     spec,
 };
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     let mut text =
@@ -16,12 +16,7 @@ fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
 }
 
 fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let top = std::env::temp_dir().join(format!(
-        "readability-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let top = Scratch::temp("readability");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
@@ -55,13 +50,11 @@ fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
         Stage::Plan,
         &mut |_| Ok(None),
     );
-    let problems = match result {
+    match result {
         Err(CheckError::Problems(problems)) => problems,
         Ok(_) => vec![],
         Err(_) => panic!("unexpected write error"),
-    };
-    std::fs::remove_dir_all(top).unwrap();
-    problems
+    }
 }
 
 fn words(n: usize) -> String {
@@ -287,7 +280,7 @@ fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
 
 #[test]
 fn stale_approved_digest_does_not_exempt_changed_spec() {
-    let top = std::env::temp_dir().join(format!("readability-stale-{}", std::process::id()));
+    let top = Scratch::temp("readability-stale");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
@@ -315,12 +308,11 @@ fn stale_approved_digest_does_not_exempt_changed_spec() {
         ),
         _ => panic!("stale approval must not exempt the changed plan"),
     }
-    std::fs::remove_dir_all(top).unwrap();
 }
 
 #[test]
 fn answer_recording_revokes_readability_exemption_when_digest_changes() {
-    let top = std::env::temp_dir().join(format!("readability-answer-{}", std::process::id()));
+    let top = Scratch::temp("readability-answer");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
@@ -349,13 +341,12 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
         ),
         _ => panic!("new covered answer must lose the exemption"),
     }
-    std::fs::remove_dir_all(top).unwrap();
 }
 
 #[test]
 fn all_planning_stages_refuse_long_text() {
     // The stage-specific entry point, not the covered-plan check, owns this rule.
-    let top = std::env::temp_dir().join(format!("readability-stages-{}", std::process::id()));
+    let top = Scratch::temp("readability-stages");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
@@ -379,12 +370,11 @@ fn all_planning_stages_refuse_long_text() {
         );
         assert!(matches!(result, Err(CheckError::Problems(_))));
     }
-    std::fs::remove_dir_all(top).unwrap();
 }
 
 #[test]
 fn one_refusal_lists_ticket_structure_and_readability_problems() {
-    let top = std::env::temp_dir().join(format!("readability-all-{}", std::process::id()));
+    let top = Scratch::temp("readability-all");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     let run = ticket["id"].as_str().unwrap().to_string();
@@ -425,7 +415,6 @@ fn one_refusal_lists_ticket_structure_and_readability_problems() {
         kinds.iter().all(Option::is_some) && kinds.is_sorted(),
         "{problems:?}"
     );
-    std::fs::remove_dir_all(top).unwrap();
 }
 
 /// `n` words in sentences of at most 20 words and paragraphs of at most 40.
@@ -597,7 +586,7 @@ fn choices_and_exclusions_are_one_list_item_each() {
 
 #[test]
 fn a_covered_plan_keeps_its_sentence_out_of_scope() {
-    let top = std::env::temp_dir().join(format!("readability-covered-{}", std::process::id()));
+    let top = Scratch::temp("readability-covered");
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
@@ -629,5 +618,4 @@ fn a_covered_plan_keeps_its_sentence_out_of_scope() {
         ),
         _ => panic!("an uncovered plan must write its exclusions as list items"),
     }
-    std::fs::remove_dir_all(top).unwrap();
 }

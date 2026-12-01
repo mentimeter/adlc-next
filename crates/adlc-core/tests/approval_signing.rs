@@ -80,16 +80,18 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     remember_forward(&reply);
     reply
 }
-fn setup() -> (Engine, std::path::PathBuf, String, Value) {
+fn setup() -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
     setup_with_table(steps::planning())
 }
 
-fn setup_with_table(table: steps::StepTable) -> (Engine, std::path::PathBuf, String, Value) {
+fn setup_with_table(
+    table: steps::StepTable,
+) -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
     setup_with_start(table, json!({}))
 }
 
 /// A run at `plan-approval` whose adapter reported the chat approval prompt.
-fn setup_chat() -> (Engine, std::path::PathBuf, String, Value) {
+fn setup_chat() -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
     setup_with_start(
         steps::planning(),
         json!({"capabilities": {"approvalPrompt": true}}),
@@ -99,7 +101,7 @@ fn setup_chat() -> (Engine, std::path::PathBuf, String, Value) {
 fn setup_with_start(
     table: steps::StepTable,
     start: Value,
-) -> (Engine, std::path::PathBuf, String, Value) {
+) -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
     FORWARDS.with(|forwards| forwards.borrow_mut().clear());
     let repo = support::scratch_repo("approval-signing");
     git_cmd(&repo, &["config", "user.name", "Synthetic"]);
@@ -108,7 +110,7 @@ fn setup_with_start(
         &repo,
         &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
     );
-    let engine = Engine::new(repo.clone(), table);
+    let engine = Engine::new(repo.path.clone(), table);
     let mut start = start;
     start["request"] = json!("Synthetic change");
     let run = ask(&engine, "start", start)["run"]
@@ -178,7 +180,7 @@ fn unchecked_approval_table() -> steps::StepTable {
     steps::StepTable::new(table).unwrap()
 }
 
-fn signed_unchecked_approval() -> (Engine, std::path::PathBuf, String, Value) {
+fn signed_unchecked_approval() -> (Engine, adlc_conformance::fixture::Scratch, String, Value) {
     let setup = setup_with_table(unchecked_approval_table());
     assert!(support::signing::ssh(&setup.1));
     std::fs::write(
@@ -647,7 +649,7 @@ fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
 
 #[test]
 fn plan_approval_tool_before_denies_pytest_runner() {
-    let (engine, _, run, packet) = setup();
+    let (engine, _repo, run, packet) = setup();
     assert_eq!(packet["step"], "plan-approval");
     let reply = ask(
         &engine,
@@ -871,7 +873,7 @@ fn run_marked_approval_does_not_pass_planning_or_host_judgment() {
 fn approve_refuses_piped_stdin() {
     let (_, repo, _, _) = setup();
     let output = support::command()
-        .current_dir(repo)
+        .current_dir(&repo)
         .arg("approve")
         .stdin(Stdio::piped())
         .output()
@@ -1571,7 +1573,7 @@ fn chain_len(repo: &Path, run: &str) -> usize {
 
 #[test]
 fn packet_carries_the_approval_prompt_only_with_the_capability() {
-    let (_, _, _, reply) = setup();
+    let (_, _repo, _, reply) = setup();
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");
     let (engine, repo, run, reply) = setup_chat();
     let prompt = &reply["approvalPrompt"];
@@ -2211,7 +2213,7 @@ fn approval_page_rejects_other_sessions_and_changes() {
 
 #[test]
 fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
-    let (engine, _, _, _) = setup_chat();
+    let (engine, _repo, _, _) = setup_chat();
     for (tool, args) in [
         (
             "openchamber_render",
@@ -2245,7 +2247,7 @@ fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
 
 #[test]
 fn rendered_page_approval_redirects_to_chat_relay_without_prompt_capability() {
-    let (engine, _, _, _) = setup();
+    let (engine, _repo, _, _) = setup();
     let reply = ask(
         &engine,
         "tool-before",
@@ -2268,7 +2270,7 @@ fn rendered_page_approval_redirects_to_chat_relay_without_prompt_capability() {
 
 #[test]
 fn rendered_page_approval_does_not_govern_an_unrelated_session() {
-    let (engine, _, _, _) = setup_chat();
+    let (engine, _repo, _, _) = setup_chat();
     let reply = ask(
         &engine,
         "tool-before",
@@ -2279,7 +2281,7 @@ fn rendered_page_approval_does_not_govern_an_unrelated_session() {
 
 #[test]
 fn approval_session_discovery_keeps_the_engine_guards() {
-    let (engine, _, _, _) = setup_chat();
+    let (engine, _repo, _, _) = setup_chat();
     support::session_discovery::check(|session, parent, tool, args| {
         let session = if session == "s-1" {
             "synthetic"
@@ -2359,7 +2361,7 @@ fn approval_denials_keep_the_holder_for_all_governed_callers() {
 
 #[test]
 fn approval_without_chat_capability_keeps_packet_guidance() {
-    let (engine, _, _, packet) = setup();
+    let (engine, _repo, _, packet) = setup();
     assert!(packet.get("approvalPrompt").is_none(), "{packet}");
     assert!(packet["questions"].is_array(), "{packet}");
     support::session_discovery::check_packet_next(|tool, args| {
@@ -2369,7 +2371,7 @@ fn approval_without_chat_capability_keeps_packet_guidance() {
 
 #[test]
 fn rendered_page_approval_allows_non_answering_pages() {
-    let (engine, _, _, _) = setup_chat();
+    let (engine, _repo, _, _) = setup_chat();
     for args in [
         json!({"action":"render.page","parameters":{"html":"<p>Plan</p>"}}),
         json!({"parameters":{"awaitAnswer":false,"answerLater":false,"share":{"expectAnswer":false}}}),
@@ -3252,7 +3254,7 @@ fn chat_approval_refuses_a_session_that_does_not_hold_the_run() {
 }
 
 /// A run at `plan-approval` held by `resumed`, a child of `synthetic` through `middle`.
-fn setup_child_holder() -> (std::path::PathBuf, String, Value) {
+fn setup_child_holder() -> (adlc_conformance::fixture::Scratch, String, Value) {
     let (engine, repo, run, reply) = setup_chat();
     let resumed = support::handle(&engine, &json!({"session": "resumed", "op": "next"}));
     assert_eq!(resumed["step"], "plan-approval", "{resumed}");

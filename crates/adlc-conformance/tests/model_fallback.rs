@@ -5,7 +5,6 @@ use adlc_models::{
     stub::{Response, Stub},
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn model_requests(stub: &Stub) -> Vec<String> {
     stub.requests()
@@ -20,13 +19,7 @@ fn model_requests(stub: &Stub) -> Vec<String> {
 }
 
 fn check(status: u16, pinned: bool, missing: bool) {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "model-contract-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = adlc_conformance::target_scratch!("model-contract");
     let roles = if pinned {
         json!({"reviewer.test":"acme/first"})
     } else {
@@ -298,13 +291,10 @@ fn fallback_run(
     )
 }
 
-fn temp_log(name: &str) -> std::path::PathBuf {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("model-fallback-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+fn temp_log(name: &str) -> (adlc_conformance::fixture::Scratch, std::path::PathBuf) {
+    let dir = adlc_conformance::target_scratch!(&format!("model-fallback-{name}"));
     let log = dir.join("log.jsonl");
-    let _ = std::fs::remove_file(&log);
-    log
+    (dir, log)
 }
 
 #[test]
@@ -346,7 +336,7 @@ fn timeout_with_room_for_a_second_call_falls_back() {
         vec![Response::stall(Duration::from_millis(1500)), ok_reply()],
         all_listed(),
     );
-    let log = temp_log("timeout-room");
+    let (_log_dir, log) = temp_log("timeout-room");
     let answer = fallback_run(
         &stub,
         &config,
@@ -375,7 +365,7 @@ fn timeout_without_room_for_a_second_call_hands_over() {
         vec![Response::stall(Duration::from_millis(1500)), ok_reply()],
         all_listed(),
     );
-    let log = temp_log("timeout-no-room");
+    let (_log_dir, log) = temp_log("timeout-no-room");
     let answer = fallback_run(
         &stub,
         &config,
@@ -462,7 +452,7 @@ fn per_role_setting_turns_fallback_off() {
     use std::time::Instant;
     let config = three_models(json!({"reviewer.test":{"strength":"mid","fallback":false}}));
     let resolution = adlc_models::resolve(&config, &Role::Reviewer("test".into()));
-    let log = temp_log("off");
+    let (_log_dir, log) = temp_log("off");
     let stub = Stub::with_catalogue(
         vec![Response::text(503, "unavailable".into()), ok_reply()],
         all_listed(),
@@ -499,7 +489,7 @@ fn per_role_setting_names_the_fallback_model() {
     }));
     for role in [Role::Reviewer("test".into()), Role::SecondOpinion] {
         let resolution = adlc_models::resolve(&config, &role);
-        let log = temp_log(role.as_str().as_str());
+        let (_log_dir, log) = temp_log(role.as_str().as_str());
         let stub = Stub::with_catalogue(
             vec![
                 Response::text(503, "unavailable".into()),

@@ -21,6 +21,8 @@ sha2 = "0.11"
 
 [dev-dependencies]
 adlc-models = { path = "../adlc-models", features = ["stub"] }
+# Test folders that remove themselves.
+adlc-conformance = { path = "../adlc-conformance" }
 
 [lints]
 workspace = true

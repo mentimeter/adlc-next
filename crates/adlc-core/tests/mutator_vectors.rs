@@ -10,7 +10,7 @@ fn run_tests_vectors() {
             Path::new(env!("CARGO_BIN_EXE_adlc-next")),
             pack,
             "run-tests",
-            Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &adlc_conformance::target_scratch!("run-tests-vectors"),
         );
     }
 }
@@ -22,7 +22,7 @@ fn mutate_vectors() {
             Path::new(env!("CARGO_BIN_EXE_adlc-next")),
             pack,
             "mutate",
-            Path::new(env!("CARGO_TARGET_TMPDIR")),
+            &adlc_conformance::target_scratch!("mutate-vectors"),
         );
     }
     eprintln!("mutator vector runtime: {:?}", start.elapsed());

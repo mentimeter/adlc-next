@@ -28,6 +28,8 @@ struct Fixture {
     serve: Serve,
     base: String,
     head: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 impl Fixture {
     fn new(label: &str, message: &str) -> Self {
@@ -35,7 +37,8 @@ impl Fixture {
     }
 
     fn with_command(label: &str, message: &str, configured: bool) -> Self {
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
@@ -69,6 +72,7 @@ impl Fixture {
             serve,
             base,
             head,
+            _scratch: scratch,
         }
     }
     fn ask(&mut self, op: &str, extra: Value) -> Value {
@@ -944,8 +948,7 @@ fn intent_answer_is_bound_to_intent_before_approval() {
 fn eval_script_preserves_intent_provenance_and_can_stop() {
     for answer in ["People need monthly invoice exports", "stop"] {
         let mut f = Fixture::new("existing-eval-intent", "wip");
-        let folder = f.repo.with_extension("eval");
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = adlc_conformance::target_scratch!("existing-eval");
         let config = folder.canonicalize().unwrap().join("config.json");
         std::fs::write(
             &config,

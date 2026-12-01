@@ -117,6 +117,7 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
 pub struct Repo(pub PathBuf);
 impl Repo {
     pub fn empty() -> Self {
+        // scratch: allow: Repo removes this folder in Drop, also on Windows.
         let path = std::env::temp_dir().join(format!(
             "adlc-evidence-{}-{}-{}",
             std::process::id(),
@@ -223,6 +224,7 @@ pub fn isolated(name: &str) -> bool {
     }
     let home = Repo::empty();
     // A short path also works with Unix-domain gpg-agent sockets on macOS.
+    // scratch: allow: a short path for gpg-agent sockets; removed below.
     let keyring = std::env::temp_dir().join(format!(
         "sg-{}-{}",
         std::process::id(),

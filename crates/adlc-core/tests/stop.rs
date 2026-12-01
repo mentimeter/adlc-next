@@ -29,9 +29,9 @@ fn ask(engine: &Engine, op: &str, extra: Value) -> Value {
     support::handle(engine, &request)
 }
 
-fn setup(label: &str) -> (std::path::PathBuf, Engine, String) {
+fn setup(label: &str) -> (adlc_conformance::fixture::Scratch, Engine, String) {
     let path = support::scratch_repo(label);
-    let engine = Engine::new(path.clone(), steps::stubs());
+    let engine = Engine::new(path.to_path_buf(), steps::stubs());
     let reply = ask(&engine, "start", json!({"request":"Add a synthetic note"}));
     assert_eq!(reply["ok"], true, "{reply}");
     (path, engine, reply["run"].as_str().unwrap().into())

@@ -1059,7 +1059,7 @@ mod tests {
     #[test]
     fn packet_instruction_and_brief_use_the_same_step_table() {
         let top = crate::testutil::temp_repo("builder-table-packet");
-        let fixed = crate::engine::Engine::new(top.clone(), table());
+        let fixed = crate::engine::Engine::new(top.to_path_buf(), table());
         let started =
             fixed.handle(&json!({"session":"s","op":"start","request":"Synthetic change"}));
         let repo = crate::git::discover(&top).unwrap();
@@ -1070,7 +1070,7 @@ mod tests {
             "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
             "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
         }).to_string()).unwrap();
-        let builtin = crate::engine::Engine::new(top, crate::steps::builtin());
+        let builtin = crate::engine::Engine::new(top.to_path_buf(), crate::steps::builtin());
         for (engine, joined) in [(&fixed, false), (&builtin, true)] {
             let packet = engine.packet(&state, &repo).unwrap();
             assert_eq!(
@@ -1178,7 +1178,7 @@ mod tests {
     #[test]
     fn empty_repository_run_passes_build_and_static_checks_but_refuses_a_forged_base() {
         let top = crate::testutil::temp_repo("empty-repository-build");
-        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         let started = engine.handle(
             &json!({"session":"empty-repository", "op":"start", "request":"Synthetic change"}),
         );
@@ -1305,7 +1305,7 @@ mod tests {
                 .git_commit
         };
         let base = commit();
-        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         let started = engine
             .handle(&json!({"session":"checked-base", "op":"start", "request":"Synthetic change"}));
         let run = started["run"].as_str().unwrap();
@@ -1353,7 +1353,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         let started = engine.handle(
             &json!({"session":"missing-statement", "op":"start", "request":"Synthetic change"}),
         );
@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn prepare_without_test_first_cannot_override_a_behavior_signal() {
         let top = crate::testutil::temp_repo("signals-prepare-required");
-        let engine = crate::engine::Engine::new(top.clone(), crate::steps::build_steps());
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         let started = engine.handle(&json!({"session":"prepare-required", "op":"start", "request":"Synthetic behavior change"}));
         let run = started["run"].as_str().unwrap();
         let repo = crate::git::discover(&top).unwrap();

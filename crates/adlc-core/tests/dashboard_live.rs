@@ -1358,7 +1358,8 @@ fn open_command_rejects_text_that_terminal_cleaning_would_change() {
 fn open_command_rejects_invalid_session_commands() {
     let too_long = "s".repeat(513);
     // Even if validation regresses, an absent working directory prevents launching a program.
-    let missing = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dashboard-invalid-open-missing");
+    let base = adlc_conformance::target_scratch!("dashboard-invalid-open");
+    let missing = base.join("missing");
     assert!(!missing.exists());
     for args in [
         vec!["different-program", "--session", "session-1"],

@@ -501,13 +501,17 @@ impl StoreLookup<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{engine::Engine, steps, testutil::temp_repo};
+    use crate::{
+        engine::Engine,
+        steps,
+        testutil::{Scratch, temp_repo},
+    };
     use serde_json::json;
 
     #[test]
     fn tool_before_denies_writes_to_judge_packets_without_a_run() {
         let top = temp_repo("protect-judge-packets");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let packet = ".git/adlc-next/judge/0123456789abcdef.txt";
         for (tool, args) in [
             (
@@ -534,9 +538,9 @@ mod tests {
         }
     }
 
-    fn shared_root_runs(label: &str) -> (Engine, crate::git::Repo, [String; 2]) {
+    fn shared_root_runs(label: &str) -> (Scratch, Engine, crate::git::Repo, [String; 2]) {
         let top = temp_repo(label);
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let mut runs = Vec::new();
         for (branch, holder, frozen) in [
             ("first", "h1", "tests/first.rs"),
@@ -566,16 +570,13 @@ mod tests {
                 .unwrap();
             runs.push(run);
         }
-        (
-            engine,
-            crate::git::discover(&top).unwrap(),
-            runs.try_into().unwrap(),
-        )
+        let repo = crate::git::discover(&top).unwrap();
+        (top, engine, repo, runs.try_into().unwrap())
     }
 
     #[test]
     fn an_inner_run_cannot_hide_an_outer_runs_frozen_test() {
-        let (engine, repo, runs) = shared_root_runs("nested-run-guards");
+        let (_scratch, engine, repo, runs) = shared_root_runs("nested-run-guards");
         // h2's ancestor becomes a member of the newer run, but must still
         // inherit the older run through root.
         crate::state::record_parent(&repo.common_dir, "h2", "sibling").unwrap();
@@ -593,7 +594,7 @@ mod tests {
 
     #[test]
     fn an_inner_run_cannot_hide_an_outer_runs_table_binding() {
-        let (engine, repo, runs) = shared_root_runs("nested-run-binding");
+        let (_scratch, engine, repo, runs) = shared_root_runs("nested-run-binding");
         crate::state::record_parent(&repo.common_dir, "h2", "sibling").unwrap();
         crate::state::record_parent(&repo.common_dir, "sibling", "root").unwrap();
         steps::stubs()
@@ -613,7 +614,7 @@ mod tests {
     #[test]
     fn a_subagents_narrow_run_guards_its_holder_parent_and_siblings() {
         let top = temp_repo("child-run-guards-parent");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let first =
             engine.handle(&json!({"session":"parent", "op":"start", "request":"Add a check"}));
         let first_run = first["run"].as_str().unwrap();
@@ -646,7 +647,7 @@ mod tests {
     #[test]
     fn binding_and_decision_share_one_run_and_parent_snapshot() {
         let top = temp_repo("guard-one-snapshot");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
         let run = started["run"].as_str().unwrap();
@@ -671,7 +672,7 @@ mod tests {
     #[test]
     fn a_single_run_denial_keeps_its_message_when_the_chain_matches_it_twice() {
         let top = temp_repo("single-run-message");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         crate::state::record_parent(&top.join(".git"), "child", "parent").unwrap();
         let started =
             engine.handle(&json!({"session":"child", "op":"start", "request":"Add a check"}));
@@ -691,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_shared_root_and_its_sibling_obey_every_open_run() {
-        let (engine, repo, runs) = shared_root_runs("shared-root-guards");
+        let (_scratch, engine, repo, runs) = shared_root_runs("shared-root-guards");
         assert!(runs[0] < runs[1], "the first run must be older");
         for session in ["root", "sibling", "h1", "h2"] {
             for path in ["tests/first.rs", "tests/second.rs", "src/lib.rs"] {
@@ -712,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_holder_also_obeys_other_runs_it_belongs_to() {
-        let (engine, repo, runs) = shared_root_runs("holder-other-run");
+        let (_scratch, engine, repo, runs) = shared_root_runs("holder-other-run");
         let mut state = crate::state::load(&repo.common_dir, &runs[1]).unwrap();
         state.sessions.insert("h1".into());
         crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, &runs[1]), &state)
@@ -723,7 +724,7 @@ mod tests {
 
     #[test]
     fn every_shared_run_has_its_table_binding_checked() {
-        let (engine, repo, runs) = shared_root_runs("shared-root-bindings");
+        let (_scratch, engine, repo, runs) = shared_root_runs("shared-root-bindings");
         steps::stubs()
             .bind(&crate::state::run_dir(&repo.common_dir, &runs[0]))
             .unwrap();
@@ -738,7 +739,7 @@ mod tests {
     #[test]
     fn table_binding_is_checked_at_the_session_depth_limit() {
         let top = temp_repo("binding-depth-limit");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"s32", "op":"start", "request":"Add a check"}));
         let run = started["run"].as_str().unwrap();
@@ -765,7 +766,7 @@ mod tests {
     #[test]
     fn a_sibling_of_the_holder_cannot_commit_a_frozen_test() {
         let top = temp_repo("sibling-frozen-commit");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
         assert_eq!(started["ok"], true, "{started}");
@@ -801,7 +802,7 @@ mod tests {
     #[test]
     fn tool_before_denies_shell_deletion_of_run_state() {
         let top = temp_repo("protect-run-state");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
         let run = started["run"].as_str().unwrap();
@@ -819,7 +820,7 @@ mod tests {
     #[test]
     fn tool_before_denies_moving_or_deleting_the_run_state_folders() {
         let top = temp_repo("protect-run-parents");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
         let run = started["run"].as_str().unwrap();
@@ -845,7 +846,7 @@ mod tests {
     #[test]
     fn tool_before_denies_frozen_ancestors_and_root_but_allows_sibling_writes() {
         let top = temp_repo("protect-frozen-ancestors");
-        let engine = Engine::new(top.clone(), steps::build_steps());
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
         let run = started["run"].as_str().unwrap();

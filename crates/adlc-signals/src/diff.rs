@@ -500,6 +500,7 @@ impl CommittedRules {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = loop {
+            // scratch: allow, production code; Drop removes this folder.
             let root = std::env::temp_dir().join(format!(
                 "adlc-committed-rules-{}-{}-{}",
                 std::process::id(),
@@ -1619,15 +1620,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
-        let top = std::env::temp_dir().join(format!(
-            "adlc-stat-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&top).unwrap();
+        let top = adlc_conformance::fixture::Scratch::temp("stat-cache");
         let git = |args: &[&str]| {
             let out = std::process::Command::new("git")
                 .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
@@ -1688,6 +1681,5 @@ mod tests {
             .unwrap();
         assert_ne!(stamp("a.rs").1, a_stamp);
         assert!(scan().contains("a.rs"));
-        let _ = std::fs::remove_dir_all(&top);
     }
 }

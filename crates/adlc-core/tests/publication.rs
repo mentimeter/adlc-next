@@ -363,14 +363,13 @@ fn phased_start_requires_reply_budget_opt_in() {
 fn phased_named_issue_sends_issue_and_following_git_frames() {
     use std::os::unix::fs::PermissionsExt;
     if std::env::var_os("ADLC_PHASED_ISSUE_CHILD").is_none() {
-        let dir = std::env::temp_dir().join(format!("adlc-gh-phase-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = adlc_conformance::fixture::Scratch::temp("adlc-gh-phase");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let gh = dir.join("gh");
         std::fs::write(&gh, "#!/bin/sh\nprintf '%s\\n' '{\"number\":123,\"title\":\"Synthetic\",\"url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\",\"comments\":[]}'\n").unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = std::env::join_paths(
-            std::iter::once(dir.clone())
+            std::iter::once(dir.path.clone())
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
@@ -384,7 +383,7 @@ fn phased_named_issue_sends_issue_and_following_git_frames() {
             .env("PATH", path)
             .output()
             .unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
+        drop(dir);
         assert!(
             output.status.success(),
             "{}{}",

@@ -673,7 +673,15 @@ fn check_express_policy(config: Option<bool>, policy: Option<bool>, allowed: boo
     }
 }
 
-fn eval_chain(approval: bool) -> (Repo, &'static str, std::path::PathBuf) {
+/// The last value keeps the eval folder until the caller drops it.
+fn eval_chain(
+    approval: bool,
+) -> (
+    Repo,
+    &'static str,
+    std::path::PathBuf,
+    adlc_conformance::fixture::Scratch,
+) {
     let repo = Repo::new();
     let ticket = "T-00000000000000000000000001";
     support::planning::write_plan(&repo.0, ticket);
@@ -707,19 +715,18 @@ fn eval_chain(approval: bool) -> (Repo, &'static str, std::path::PathBuf) {
         },
     };
     append(&repo.0, ticket, st, &Signer::Eval { key: None }).unwrap();
-    let folder = repo.0.with_extension("eval");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = adlc_conformance::fixture::Scratch::temp("verify-eval");
     let path = folder.canonicalize().unwrap().join("config.json");
     std::fs::write(
         &path,
         r#"{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}"#,
     )
     .unwrap();
-    (repo, ticket, path)
+    (repo, ticket, path, folder)
 }
 #[test]
 fn verify_refuses_an_eval_chain_in_warn_and_enforce() {
-    let (repo, ticket, _) = eval_chain(true);
+    let (repo, ticket, _, _eval) = eval_chain(true);
     for mode in ["warn", "enforce"] {
         let out = support::command()
             .current_dir(&repo.0)
@@ -732,7 +739,7 @@ fn verify_refuses_an_eval_chain_in_warn_and_enforce() {
 }
 #[test]
 fn verify_allow_eval_reports_eval() {
-    let (repo, ticket, config) = eval_chain(true);
+    let (repo, ticket, config, _eval) = eval_chain(true);
     for mode in ["warn", "enforce"] {
         let out = support::command()
             .current_dir(&repo.0)
@@ -754,7 +761,7 @@ fn verify_allow_eval_reports_eval() {
 }
 #[test]
 fn allow_eval_does_not_change_a_real_chain() {
-    let (repo, ticket, _) = eval_chain(true);
+    let (repo, ticket, _, _eval) = eval_chain(true);
     let entries = read_chain(&repo.0, ticket).unwrap();
     let st: Statement = serde_json::from_slice(&entries.last().unwrap().1).unwrap();
     evidence_support::git(
@@ -782,7 +789,7 @@ fn allow_eval_does_not_change_a_real_chain() {
 
 #[test]
 fn verify_allow_eval_requires_an_approval_even_for_a_minimal_chain() {
-    let (repo, ticket, config) = eval_chain(false);
+    let (repo, ticket, config, _eval) = eval_chain(false);
     for mode in ["warn", "enforce"] {
         let output = support::command()
             .current_dir(&repo.0)
@@ -797,7 +804,7 @@ fn verify_allow_eval_requires_an_approval_even_for_a_minimal_chain() {
 
 #[test]
 fn verify_allow_eval_names_a_missing_approval() {
-    let (repo, ticket, config) = eval_chain(false);
+    let (repo, ticket, config, _eval) = eval_chain(false);
     for plan_exists in [false, true] {
         if !plan_exists {
             std::fs::remove_dir_all(repo.0.join(format!(".adlc/changes/{ticket}"))).unwrap();
@@ -815,7 +822,7 @@ fn verify_allow_eval_names_a_missing_approval() {
 
 #[test]
 fn verify_allow_eval_names_an_approval_for_other_text() {
-    let (repo, ticket, config) = eval_chain(true);
+    let (repo, ticket, config, _eval) = eval_chain(true);
     std::fs::write(
         repo.0.join(format!(".adlc/changes/{ticket}/spec.md")),
         support::planning::SPEC.replace("Rows export as plain text.", "Rows export as CSV."),
@@ -831,7 +838,7 @@ fn verify_allow_eval_names_an_approval_for_other_text() {
 
 #[test]
 fn verify_allow_eval_names_a_policy_that_does_not_approve() {
-    let (repo, ticket, config) = eval_chain(true);
+    let (repo, ticket, config, _eval) = eval_chain(true);
     std::fs::write(
         &config,
         r#"{"schema":"adlc.eval/1","planApproval":{"policy":"stop"}}"#,
@@ -870,7 +877,7 @@ fn assert_eval_refusal(repo: &Repo, ticket: &str, config: &std::path::Path, expe
 
 #[test]
 fn verify_chain_mode_off_remains_a_usage_error() {
-    let (repo, ticket, _) = eval_chain(false);
+    let (repo, ticket, _, _eval) = eval_chain(false);
     let output = support::command()
         .current_dir(&repo.0)
         .args(["verify", "--chain", ticket, "--mode", "off"])

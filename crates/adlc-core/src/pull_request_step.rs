@@ -758,7 +758,6 @@ mod tests {
                 personal,
                 "lock {locked}, personal {personal}: {outcome:?}"
             );
-            let _ = std::fs::remove_dir_all(&repo);
         }
     }
     #[test]

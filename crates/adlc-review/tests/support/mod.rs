@@ -1,29 +1,20 @@
 #![allow(dead_code)] // Shared fixtures are used by several independent test binaries.
+use adlc_conformance::fixture::Scratch;
 use adlc_models::{ModelReply, ModelRequest, Provider, ProviderError, Usage};
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    process::Command,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::{path::PathBuf, process::Command, sync::Mutex};
 
 pub const RUN: &str = "T-0000000000000000000000000A";
-static NEXT: AtomicUsize = AtomicUsize::new(0);
 pub struct Repo {
     pub top: PathBuf,
     pub dir: PathBuf,
     pub base: String,
+    _scratch: Scratch,
 }
 impl Default for Repo {
     fn default() -> Self {
-        let top = std::env::temp_dir().join(format!(
-            "adlc-review-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let scratch = Scratch::temp("adlc-review");
+        let top = scratch.path.clone();
         std::fs::create_dir_all(top.join("src")).unwrap();
         git(&top, &["init", "-q", "--initial-branch=master"]);
         git(&top, &["config", "user.name", "Fixture"]);
@@ -57,7 +48,12 @@ impl Default for Repo {
         let dir = top.join(".git/review-fixture");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("base"), &base).unwrap();
-        Self { top, dir, base }
+        Self {
+            top,
+            dir,
+            base,
+            _scratch: scratch,
+        }
     }
 }
 impl Repo {
@@ -65,11 +61,6 @@ impl Repo {
         let path = self.top.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
-    }
-}
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.top);
     }
 }
 pub fn git(top: &std::path::Path, args: &[&str]) -> String {

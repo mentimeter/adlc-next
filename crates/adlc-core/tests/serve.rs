@@ -14,7 +14,7 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 #[test]
 fn approve_announces_a_work_budget_before_its_final_reply() {
     let repo = scratch_repo("serve-approve-budget");
-    let engine = adlc_core::engine::Engine::new(repo, adlc_core::steps::planning());
+    let engine = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::planning());
     let request = json!({"id":"approve","session":"s-1","op":"approve","question":"approval-example","reply":"Looks good","replyBudget":true});
     let mut output = Vec::new();
     adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut output).unwrap();

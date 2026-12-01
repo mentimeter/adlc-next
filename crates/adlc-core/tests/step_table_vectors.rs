@@ -20,7 +20,7 @@ fn step_table_vectors_pass() {
     let file = "run-state/step-table.jsonl";
     let cases = vectors::load(file).unwrap();
     assert!(!cases.is_empty(), "add vectors to {file}");
-    let root = std::env::temp_dir().join(format!("adlc-step-table-{}", std::process::id()));
+    let root = adlc_conformance::fixture::Scratch::temp("adlc-step-table");
     let mut failures = Vec::new();
     for case in &cases {
         schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
@@ -47,6 +47,5 @@ fn step_table_vectors_pass() {
             failures.push(format!("{}: message {:?}", case.at(), refusal.message));
         }
     }
-    let _ = std::fs::remove_dir_all(&root);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

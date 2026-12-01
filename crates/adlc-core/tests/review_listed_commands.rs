@@ -320,6 +320,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         );
         return;
     }
+    // scratch: allow; the wrapper path is only quoted in commands and is never created.
     let path = std::env::temp_dir().join(format!("adlc-test-wrapper-{}", std::process::id()));
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", NAME, "--nocapture"])

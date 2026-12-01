@@ -6,18 +6,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-pub struct Repo(pub PathBuf);
+/// A repository folder. When this value made the folder, the folder is removed
+/// when the value drops.
+pub struct Repo(
+    pub PathBuf,
+    // Held only so the folder is removed on drop.
+    #[allow(dead_code)] Option<adlc_conformance::fixture::Scratch>,
+);
 
 impl Repo {
     pub fn new(label: &str) -> Self {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("{label}-{}-{nonce:x}", std::process::id()));
-        std::fs::create_dir(&path).unwrap();
-        let repo = Self(path);
+        let scratch = adlc_conformance::target_scratch!(label);
+        let repo = Self(scratch.path.clone(), Some(scratch));
         for args in [
             &["init", "--quiet", "--initial-branch=master"][..],
             &["config", "user.name", "Fixture"],
@@ -38,6 +38,19 @@ impl Repo {
         repo.git(&["add", "-f", ".adlc/config.json"]);
         repo.git(&["commit", "--no-gpg-sign", "-m", "base"]);
         repo
+    }
+
+    /// A folder that something else made and removes.
+    #[allow(dead_code)]
+    pub fn existing(path: PathBuf) -> Self {
+        Self(path, None)
+    }
+
+    /// An empty folder outside every checkout, with no repository in it.
+    #[allow(dead_code)]
+    pub fn outside(label: &str) -> Self {
+        let scratch = adlc_conformance::fixture::Scratch::temp(label);
+        Self(scratch.path.clone(), Some(scratch))
     }
 
     pub fn command(&self, program: &str) -> Command {
@@ -86,12 +99,6 @@ impl Repo {
             ],
         )
         .unwrap()
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

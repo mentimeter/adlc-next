@@ -593,6 +593,7 @@ impl Simulation {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        // scratch: allow: production code; Simulation removes its own folder on drop.
         let path = std::env::temp_dir().join(format!(
             "adlc-run-documents-{}-{nonce:x}-{}",
             std::process::id(),
@@ -643,7 +644,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    fn repo(rule: &str) -> PathBuf {
+    fn repo(rule: &str) -> crate::testutil::Scratch {
         let top = crate::testutil::temp_dir("run-documents");
         for args in [
             vec!["init", "--quiet", "--initial-branch=master"],

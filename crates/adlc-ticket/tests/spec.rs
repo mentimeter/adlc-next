@@ -1,8 +1,6 @@
+use adlc_conformance::fixture::Scratch;
 use adlc_ticket::{program::Lookup, spec};
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::path::{Path, PathBuf};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(
@@ -10,20 +8,8 @@ fn fixture(name: &str) -> String {
     )
     .unwrap()
 }
-fn scratch() -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    // The time keeps a reused process id from reaching an old test's folder.
-    let dir = std::env::temp_dir().join(format!(
-        "adlc-ticket-{}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir
+fn scratch() -> Scratch {
+    Scratch::temp("adlc-ticket")
 }
 fn lookup(top: &Path) -> Lookup<'_> {
     Lookup::from_env(top)
@@ -653,7 +639,7 @@ fn non_executable_ignored() {
     assert!(
         Lookup {
             top: &top,
-            path: Some(top.clone().into()),
+            path: Some(top.path.clone().into()),
             pathext: None
         }
         .find("checker")
@@ -668,7 +654,7 @@ fn pathext_tried() {
     assert_eq!(
         Lookup {
             top: &top,
-            path: Some(top.clone().into()),
+            path: Some(top.path.clone().into()),
             pathext: Some(".CMD".into())
         }
         .find("checker")
@@ -810,7 +796,7 @@ fn quoted_check_arguments_pass_the_plan_check() {
     std::fs::rename(checker, node).unwrap();
     let lookup = Lookup {
         top: &top,
-        path: Some(top.clone().into()),
+        path: Some(top.path.clone().into()),
         pathext: Some(".CMD".into()),
     };
     let text = format!(

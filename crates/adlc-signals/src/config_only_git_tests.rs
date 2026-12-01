@@ -1,28 +1,18 @@
 use crate::{config_only_between, config_only_diff, diff_between};
+use adlc_conformance::fixture::Scratch;
 use std::{
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const RUN: &str = "RUN-123";
 
-struct Repo(PathBuf);
+struct Repo(Scratch);
 
 impl Repo {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "adlc-config-only-{}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&path).unwrap();
+        let path = Scratch::temp("config-only");
         let repo = Self(path);
         repo.git(&["init", "--quiet"], None);
         repo
@@ -98,13 +88,7 @@ impl Repo {
     }
 
     fn top(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        &self.0.path
     }
 }
 

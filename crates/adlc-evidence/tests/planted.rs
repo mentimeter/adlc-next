@@ -126,6 +126,7 @@ fn only_signature_verification_receives_temporary_directories() {
     let tools = Repo::empty();
     let command = git_read_command(&repo.0).unwrap();
     let quote = |path: &Path| format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"));
+    // scratch: allow: only compared with the child's TMPDIR; nothing is created.
     let temp = quote(&std::env::temp_dir());
     script(
         &tools.0.join("git"),

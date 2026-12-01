@@ -52,11 +52,14 @@ struct Fixture {
     serve: Option<Serve>,
     base: String,
     head: String,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
 }
 
 impl Fixture {
     fn new(label: &str) -> Self {
-        let repo = support::scratch_repo(label);
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
@@ -96,6 +99,7 @@ impl Fixture {
             serve: Some(serve),
             base,
             head,
+            _scratch: scratch,
         }
     }
 
@@ -971,7 +975,8 @@ fn children_of_a_pending_session_cannot_adopt_another_run() {
 #[test]
 fn a_pending_parent_does_not_block_a_childs_explicit_independent_run() {
     let mut f = Fixture::new("relation-independent-holder");
-    let sibling = f.repo.with_extension("independent-worktree");
+    let worktree = adlc_conformance::target_scratch!("independent-worktree");
+    let sibling = worktree.path.clone();
     git(
         &f.repo,
         &[

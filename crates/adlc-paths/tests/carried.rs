@@ -4,10 +4,10 @@
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
-use std::{fs, os::unix::fs::symlink, path::Path};
+use std::{fs, os::unix::fs::symlink};
 
 fn repo() -> (Scratch, StepContext) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "carried").unwrap();
+    let scratch = adlc_conformance::target_scratch!("carried");
     for dir in ["repo/src/a/b", "repo/src/a/c", "outside"] {
         fs::create_dir_all(scratch.path.join(dir)).unwrap();
     }

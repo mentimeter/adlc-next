@@ -3,6 +3,7 @@ use adlc_paths::conformance::tool_before_reply;
 use serde_json::{Value, json};
 
 fn reply(command: &str, may_write: &[&str], frozen: &[&str], workdir: Option<&str>) -> Value {
+    let base = adlc_conformance::target_scratch!("cdpath");
     let mut input = json!({
         "id": "cdpath-review",
         "fixture": {"dirs": [
@@ -14,12 +15,7 @@ fn reply(command: &str, may_write: &[&str], frozen: &[&str], workdir: Option<&st
         },
         "request": {"tool": "bash", "args": {"command": command, "workdir": workdir}}
     });
-    let fixture = materialise_paths(
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-        &mut input,
-    )
-    .unwrap()
-    .unwrap();
+    let fixture = materialise_paths(&base, &mut input).unwrap().unwrap();
     let root = fixture.path.canonicalize().unwrap().join("repo");
     input["context"]["root"] = json!(root.to_str().unwrap());
     tool_before_reply(&input)

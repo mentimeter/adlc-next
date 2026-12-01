@@ -2,7 +2,7 @@ mod support;
 use adlc_conformance::fixture::Scratch;
 use adlc_mutator::{MutatorError, RunResult, Runner};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
 struct Fake {
@@ -48,7 +48,7 @@ impl Runner for Fake {
     }
 }
 fn setup(label: &str) -> (Scratch, Vec<adlc_mutator::Mutant>, Vec<u8>, Fake) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), label).unwrap();
+    let scratch = adlc_conformance::target_scratch!(label);
     let file = scratch.path.join("src/lib.rs");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let input = support::input();

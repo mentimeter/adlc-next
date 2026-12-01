@@ -69,15 +69,7 @@ fn existing_work_ticket_is_optional_and_validated() {
 fn planner_cannot_add_change_or_remove_existing_work() {
     for existing in [None, Some(record())] {
         for draft in [None, Some(record()), Some(json!({"forged":true}))] {
-            let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-                "existing-work-{}-{}-{}",
-                std::process::id(),
-                existing.is_some(),
-                draft
-                    .as_ref()
-                    .map_or(0, |v| if v.get("forged").is_some() { 2 } else { 1 })
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
+            let dir = adlc_conformance::target_scratch!("existing-work");
             let path = dir.join("ticket.json");
             let mut baseline = ticket();
             baseline.as_object_mut().unwrap().remove("existingWork");
@@ -119,13 +111,7 @@ fn planner_cannot_add_change_or_remove_existing_work() {
 
 fn approval_request(value: &Value) -> (String, String) {
     use adlc_ticket::{plan, program};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let top = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "existing-approval-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let top = adlc_conformance::target_scratch!("existing-approval");
     let run = value["id"].as_str().unwrap();
     let change = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&change).unwrap();

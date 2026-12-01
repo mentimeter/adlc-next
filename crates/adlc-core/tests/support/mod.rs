@@ -12,8 +12,6 @@ pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this ste
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
@@ -34,8 +32,7 @@ pub fn enclosing_checkout(path: &std::path::Path) -> Option<PathBuf> {
 /// A folder for fake tools, outside every checkout, so the core's trusted lookup keeps them.
 /// The folder is removed when the returned guard drops.
 pub fn tool_dir(label: &str) -> adlc_conformance::fixture::Scratch {
-    let scratch = adlc_conformance::fixture::Scratch::new(&std::env::temp_dir(), label)
-        .expect("cannot make a tool folder in the temporary directory");
+    let scratch = adlc_conformance::fixture::Scratch::temp(label);
     if let Some(checkout) = enclosing_checkout(&scratch.path) {
         panic!(
             "{} the tool folder {} is inside the checkout at {}. Set TMPDIR to a folder outside every checkout.",
@@ -107,11 +104,21 @@ pub fn command() -> Command {
     // their own settings and switchable pull-request host through Serve.
     static SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let settings = SETTINGS.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("held-settings-{}", std::process::id()));
+        // scratch: allow; a static never drops, so all test processes share one small folder.
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("held-settings");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
-        std::fs::write(&path, r#"{"pullRequest":{"hold":true}}"#).unwrap();
+        let text = r#"{"pullRequest":{"hold":true}}"#;
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            // Write a private file, then rename it, so a reader never sees a partial file.
+            let staged = dir.join(format!("settings-{}.json", std::process::id()));
+            std::fs::write(&staged, text).unwrap();
+            if std::fs::rename(&staged, &path).is_err() {
+                // Another process may hold the file open; it wrote the same text.
+                let _ = std::fs::remove_file(&staged);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
         path
     });
     command.env("ADLC_NEXT_SETTINGS", settings);
@@ -138,17 +145,10 @@ pub fn serve(engine: &adlc_core::engine::Engine, request: &serde_json::Value) ->
     serde_json::from_slice(&output).unwrap()
 }
 
-static COUNTER: AtomicU32 = AtomicU32::new(0);
-
 /// A new git repository with no commit, in a folder unique to this call.
-pub fn scratch_repo(label: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{label}-{}-{n}-{nanos}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("cannot make a scratch folder");
+/// The folder is removed when the returned guard drops.
+pub fn scratch_repo(label: &str) -> adlc_conformance::fixture::Scratch {
+    let dir = adlc_conformance::target_scratch!(label);
     init_repo(&dir);
     dir
 }

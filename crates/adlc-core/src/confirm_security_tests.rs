@@ -23,17 +23,23 @@ fn archive_log_copy_does_not_modify_a_hard_link_target() {
     );
 }
 
-fn fixture() -> (Repo, String, crate::settings::TestSettingsGuard) {
+fn fixture() -> (
+    testutil::Scratch,
+    Repo,
+    String,
+    crate::settings::TestSettingsGuard,
+) {
     let top = testutil::temp_repo("confirmation-security");
     let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
-    let engine = Engine::new(top.clone(), steps::stubs());
+    let engine = Engine::new(top.to_path_buf(), steps::stubs());
     let started = engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
     let run = started["run"]
         .as_str()
         .unwrap_or_else(|| panic!("{started}"))
         .to_owned();
     report_root(&engine, "owner");
-    (crate::git::discover(&top).unwrap(), run, settings)
+    let repo = crate::git::discover(&top).unwrap();
+    (top, repo, run, settings)
 }
 
 /// The adapter sends `parentSession: null` on every tool call of a root session.
@@ -87,7 +93,7 @@ fn assert_superseded(reply: &Value) {
 
 #[test]
 fn security_setting_counter_reset_refuses_without_changing_the_setting() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let before = crate::settings::list(&repo.top).unwrap();
     let prompt = ask(&repo, setting(&repo));
     replace_after_consumption(&repo);
@@ -97,7 +103,7 @@ fn security_setting_counter_reset_refuses_without_changing_the_setting() {
 
 #[test]
 fn security_archive_counter_reset_refuses_without_creating_folders() {
-    let (repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
     let dir = state::run_dir(&repo.common_dir, &run);
     let mut st = state::load(&repo.common_dir, &run).unwrap();
     st.status = RunStatus::Stopped;
@@ -152,7 +158,7 @@ fn prepare_review(repo: &Repo, run: &str) {
 
 #[test]
 fn security_team_review_counter_reset_refuses_without_writing_state() {
-    let (repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
     prepare_review(&repo, &run);
     let dir = state::run_dir(&repo.common_dir, &run);
     let before = std::fs::read(dir.join("state.json")).unwrap();
@@ -167,7 +173,7 @@ fn security_team_review_counter_reset_refuses_without_writing_state() {
 
 #[test]
 fn security_deleted_counter_at_late_check_refuses() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     install_after_consume_hook(Box::new(move || {
@@ -178,7 +184,7 @@ fn security_deleted_counter_at_late_check_refuses() {
 
 #[test]
 fn security_missing_counter_recovers_existing_pending_generation() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let pending = dir.join(name("owner"));
@@ -196,7 +202,7 @@ fn security_missing_counter_recovers_existing_pending_generation() {
 #[test]
 fn security_counter_link_is_refused() {
     use std::os::unix::fs::symlink;
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("counter");
     std::fs::write(&outside, "1").unwrap();
@@ -208,7 +214,7 @@ fn security_counter_link_is_refused() {
 #[test]
 fn security_pending_link_is_refused() {
     use std::os::unix::fs::symlink;
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let pending = folder(&repo).unwrap().join(name("owner"));
     let outside = repo.top.join("pending");
@@ -229,7 +235,7 @@ fn security_pending_link_is_refused() {
 #[test]
 fn security_counter_tmp_link_is_refused_without_truncation() {
     use std::os::unix::fs::symlink;
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("sentinel");
     std::fs::write(&outside, "unchanged").unwrap();
@@ -245,7 +251,7 @@ fn security_counter_tmp_link_is_refused_without_truncation() {
 
 #[test]
 fn security_failed_temp_write_is_cleaned_and_request_can_retry() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     install_after_temp_create_hook(Box::new(|_| {
@@ -262,7 +268,7 @@ fn security_failed_temp_write_is_cleaned_and_request_can_retry() {
 
 #[test]
 fn security_preexisting_temp_file_is_refused_and_preserved() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     std::fs::write(&temporary, "unchanged").unwrap();
@@ -275,7 +281,7 @@ fn security_preexisting_temp_file_is_refused_and_preserved() {
 #[test]
 fn security_failed_temp_write_preserves_replaced_link() {
     use std::os::unix::fs::symlink;
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let temporary = dir.join(format!("{}.tmp", generation_name("owner")));
     let outside = repo.top.join("sentinel");
@@ -314,7 +320,7 @@ fn pending_run_security_forged_actions_refuse_without_side_effects() {
             json!("not-ticket"),
             json!(42),
         ] {
-            let (repo, run, _settings) = fixture();
+            let (_scratch, repo, run, _settings) = fixture();
             if kind == "skip-team-review" {
                 prepare_review(&repo, &run);
             }
@@ -393,7 +399,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
         json!("not-ticket"),
         json!(42),
     ] {
-        let (repo, run, _settings) = fixture();
+        let (_scratch, repo, run, _settings) = fixture();
         let before =
             std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
         let pending = json!({"session":"owner", "run":invalid});
@@ -424,7 +430,7 @@ fn pending_run_security_skip_rejects_invalid_before_creating_a_lock() {
 #[test]
 fn pending_run_security_valid_actions_and_runless_setting_still_work() {
     for kind in ["stop", "skip-team-review", "setting"] {
-        let (repo, run, _settings) = fixture();
+        let (_scratch, repo, run, _settings) = fixture();
         if kind == "skip-team-review" {
             prepare_review(&repo, &run);
         }
@@ -468,7 +474,7 @@ fn set_pending_time(repo: &Repo, time: u64) -> std::path::PathBuf {
 
 #[test]
 fn expiry_expired_page_refuses_and_does_not_stop() {
-    let (repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
     let before = std::fs::read(state::run_dir(&repo.common_dir, &run).join("state.json")).unwrap();
     let prompt = ask(
         &repo,
@@ -494,7 +500,7 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
 
 #[test]
 fn expiry_many_expired_records_do_not_block_request() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     ask(&repo, setting(&repo));
     let mut pending: Value =
@@ -529,7 +535,7 @@ fn expiry_many_expired_records_do_not_block_request() {
 
 #[test]
 fn expiry_fresh_page_still_confirms() {
-    let (repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
     let prompt = ask(
         &repo,
         json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
@@ -545,7 +551,7 @@ fn expiry_fresh_page_still_confirms() {
 
 #[test]
 fn expiry_request_recovers_generation_before_removal() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let path = set_pending_time(&repo, 0);
@@ -560,7 +566,7 @@ fn expiry_request_recovers_generation_before_removal() {
 
 #[test]
 fn expiry_chat_preserves_generation_when_counter_is_missing() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let prompt = ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let path = set_pending_time(&repo, 0);
@@ -577,7 +583,7 @@ fn expiry_chat_preserves_generation_when_counter_is_missing() {
 
 #[test]
 fn expiry_malformed_records_refuse_and_are_preserved() {
-    let (repo, run, _settings) = fixture();
+    let (_scratch, repo, run, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let path = dir.join("malformed.json");
     std::fs::write(&path, "not json").unwrap();
@@ -614,7 +620,7 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
 #[test]
 fn expiry_link_is_refused_and_preserved() {
     use std::os::unix::fs::symlink;
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let dir = folder(&repo).unwrap();
     let outside = repo.top.join("outside-pending");
     std::fs::write(&outside, json!({"session":"other","time":0}).to_string()).unwrap();
@@ -649,7 +655,7 @@ fn security_linked_adlc_parent_is_refused() {
 /// must still refuse to act.
 #[test]
 fn superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let before = crate::settings::list(&repo.top).unwrap();
     let prompt = ask(&repo, setting(&repo));
     assert!(
@@ -682,7 +688,7 @@ fn superseded_record_after_a_failed_request_is_not_pending_and_stays_unusable() 
 
 #[test]
 fn pending_record_without_its_counter_still_counts_as_pending() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     std::fs::remove_file(dir.join(generation_name("owner"))).unwrap();
@@ -693,7 +699,7 @@ fn pending_record_without_its_counter_still_counts_as_pending() {
 /// its record, so an older record that looks superseded must still count as pending.
 #[test]
 fn superseded_looking_record_counts_as_pending_while_a_request_holds_the_lock() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     ask(&repo, setting(&repo));
     let dir = folder(&repo).unwrap();
     let record: Value =
@@ -713,7 +719,7 @@ fn superseded_looking_record_counts_as_pending_while_a_request_holds_the_lock() 
 
 #[test]
 fn ancestry_unknown_session_cannot_confirm_its_own_runless_request() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let engine = Engine::new(repo.top.clone(), steps::stubs());
     let mut request = setting(&repo);
     request["op"] = json!("confirm");
@@ -741,7 +747,7 @@ fn ancestry_unknown_session_cannot_confirm_its_own_runless_request() {
 
 #[test]
 fn ancestry_reported_null_does_not_turn_a_child_into_a_root() {
-    let (repo, _, _settings) = fixture();
+    let (_scratch, repo, _, _settings) = fixture();
     let engine = Engine::new(repo.top.clone(), steps::stubs());
     let reply = engine.handle(&json!({"op":"tool-before","session":"child","tool":"read","args":{"filePath":"README.md"},"parentSession":"owner"}));
     assert_eq!(reply["ok"], true, "{reply}");

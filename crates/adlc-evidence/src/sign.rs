@@ -328,6 +328,7 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
             .map_or_else(|| crate::program::trusted_program("ssh-keygen", repo), Ok)?;
         #[cfg(not(unix))]
         windows_verifier_environment(&mut command, &program.executable)?;
+        // scratch: allow: production code; Git's own temporary folder.
         let temp = std::env::temp_dir();
         let output = command
             // Git writes the SSH signature to a temporary file before checking it.
@@ -421,6 +422,7 @@ mod tests {
 
     #[test]
     fn windows_verifier_environment_keeps_a_trusted_path_and_home_only() {
+        // scratch: allow: only paths in an environment; nothing is created.
         let temp = std::env::temp_dir();
         let existing = temp.join("trusted tools");
         let program = temp.join("Git installation/usr/bin/ssh-keygen.exe");

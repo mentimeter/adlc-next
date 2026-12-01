@@ -13,18 +13,31 @@ fn clean(ctx: &CheckCtx) -> Outcome {
 fn unavailable(ctx: &CheckCtx) -> Outcome {
     adlc_core::second_opinion_step::check_with_provider(ctx, None)
 }
-fn run(check: fn(&CheckCtx) -> Outcome, signal: &str) -> (Repo, Engine, String) {
+/// The last value keeps the eval folder, if any, until the caller drops it.
+fn run(
+    check: fn(&CheckCtx) -> Outcome,
+    signal: &str,
+) -> (
+    Repo,
+    Engine,
+    String,
+    Option<adlc_conformance::fixture::Scratch>,
+) {
     run_with_eval(check, signal, false)
 }
 fn run_with_eval(
     check: fn(&CheckCtx) -> Outcome,
     signal: &str,
     eval: bool,
-) -> (Repo, Engine, String) {
+) -> (
+    Repo,
+    Engine,
+    String,
+    Option<adlc_conformance::fixture::Scratch>,
+) {
     let repo = Repo::default();
-    let mode = eval.then(|| {
-        let folder = repo.top.with_extension("eval");
-        std::fs::create_dir_all(&folder).unwrap();
+    let folder = eval.then(|| adlc_conformance::fixture::Scratch::temp("second-opinion-eval"));
+    let mode = folder.as_ref().map(|folder| {
         let path = folder.canonicalize().unwrap().join("config.json");
         std::fs::write(
             &path,
@@ -69,7 +82,7 @@ fn run_with_eval(
             "Synthetic change",
         ],
     );
-    (repo, engine, run)
+    (repo, engine, run, folder)
 }
 fn done(engine: &Engine) -> Value {
     adlc_models::stub::without_provider_env(|| {
@@ -137,7 +150,7 @@ fn next(engine: &Engine) -> Value {
 }
 /// Confirm and fix once per round until the rounds limit (2) hands over.
 fn second_opinion_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String) {
-    let (repo, engine, run) = run(until_good, "sensitive-code");
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     for fix in ["bad fix\n", last_fix] {
         assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
         verdict(&repo, &run, "confirmed");
@@ -237,7 +250,7 @@ fn one_another_round_answer_grants_one_second_opinion_round() {
 
 #[test]
 fn second_opinion_waits_without_redispatching_a_running_verifier() {
-    let (repo, engine, run) = run(until_good, "sensitive-code");
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
     for _ in 0..5 {
         let reply = done(&engine);
@@ -261,7 +274,7 @@ fn second_opinion_waits_without_redispatching_a_running_verifier() {
 
 #[test]
 fn second_opinion_waits_for_a_new_verdict_each_round() {
-    let (repo, engine, run) = run(until_good, "sensitive-code");
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
     verdict(&repo, &run, "confirmed");
     assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
@@ -296,7 +309,7 @@ fn second_opinion_waits_for_a_new_verdict_each_round() {
 
 #[test]
 fn dismissed_high_second_opinion_handover_offers_only_stop() {
-    let (repo, engine, run) = run(until_good, "sensitive-code");
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
     verdict(&repo, &run, "dismissed");
     let reply = done(&engine);
@@ -328,7 +341,7 @@ fn sensitive_schedule_has_second_opinion_after_review_but_behavior_only_does_not
 
 #[test]
 fn no_key_records_not_run_reason_and_waits_for_owner() {
-    let (repo, engine, run) = run(unavailable, "sensitive-code");
+    let (repo, engine, run, _eval) = run(unavailable, "sensitive-code");
     let reply = done(&engine);
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let statement = statement(&repo, &run);
@@ -356,7 +369,7 @@ fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
         }
         outcome
     }
-    let (repo, engine, run) = run_with_eval(with_notice, "sensitive-code", true);
+    let (repo, engine, run, _eval) = run_with_eval(with_notice, "sensitive-code", true);
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
@@ -411,7 +424,7 @@ fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
 
 #[test]
 fn missing_terminal_result_names_second_opinion() {
-    let (_repo, engine, _run) = run(|_| Outcome::Pass, "sensitive-code");
+    let (_repo, engine, _run, _eval) = run(|_| Outcome::Pass, "sensitive-code");
     let reply = done(&engine).to_string();
     assert!(
         reply.contains("Second-opinion has no terminal result"),
@@ -425,7 +438,7 @@ fn missing_terminal_result_names_second_opinion() {
 
 #[test]
 fn trust_root_statement_names_family_and_model_and_counts_one_spend_call() {
-    let (repo, engine, run) = run(clean, "trust-root-change");
+    let (repo, engine, run, _eval) = run(clean, "trust-root-change");
     repo.write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"},"models":{"strengths":{"cheap":"acme/small","mid":["acme/mid","openai/medium"],"frontier":"acme/large"}}}"#);
     commit(&repo);
     let reply = done(&engine);

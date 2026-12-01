@@ -126,22 +126,14 @@ mod tests {
         os::unix::fs::PermissionsExt,
         path::PathBuf,
         process::Command,
-        sync::atomic::{AtomicU64, Ordering},
         time::{Duration, Instant},
     };
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    struct Fixture(PathBuf);
+    struct Fixture(crate::testutil::Scratch);
 
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "adlc-gh-lookup-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
+            let path = crate::testutil::temp_dir("gh-lookup");
             fs::create_dir(path.join("repo")).unwrap();
             fs::create_dir(path.join("repo/.git")).unwrap();
             fs::create_dir(path.join("bin")).unwrap();
@@ -192,12 +184,6 @@ esac
                 String::from_utf8_lossy(&output.stderr)
             );
             assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

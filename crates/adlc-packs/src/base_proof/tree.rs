@@ -51,6 +51,7 @@ fn private_dir(path: &Path) -> Result<(), PackError> {
 impl Temp {
     fn new() -> Result<Self, PackError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // scratch: allow, production code; Drop removes this folder.
         let path = std::env::temp_dir().join(format!(
             "adlc-base-proof-{}-{}-{}",
             std::process::id(),

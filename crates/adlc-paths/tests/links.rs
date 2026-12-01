@@ -188,9 +188,8 @@ fn another_links_place_or_target_cannot_go_through_a_new_link() {
 #[cfg(unix)]
 #[test]
 fn existing_link_into_new_link_is_denied() {
-    use adlc_conformance::fixture::Scratch;
-    use std::{fs, os::unix::fs::symlink, path::Path};
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "links").unwrap();
+    use std::{fs, os::unix::fs::symlink};
+    let scratch = adlc_conformance::target_scratch!("links");
     let root = scratch.path.join("repo");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("tests/unit")).unwrap();
@@ -241,9 +240,8 @@ fn two_operand_links_check_the_possible_directory_destination() {
 #[cfg(unix)]
 #[test]
 fn disk_alias_of_a_new_links_parent_is_checked() {
-    use adlc_conformance::fixture::Scratch;
-    use std::{fs, os::unix::fs::symlink, path::Path};
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "link-parent").unwrap();
+    use std::{fs, os::unix::fs::symlink};
+    let scratch = adlc_conformance::target_scratch!("link-parent");
     let root = scratch.path.join("repo");
     fs::create_dir_all(root.join("src/real")).unwrap();
     symlink("real", root.join("src/alias")).unwrap();

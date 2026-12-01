@@ -625,7 +625,10 @@ pub(crate) fn discard_stale_on_start(repo: &Repo, session: &str) -> Result<bool,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{git, testutil::temp_repo};
+    use crate::{
+        git,
+        testutil::{Scratch, temp_repo},
+    };
     use std::process::Command;
 
     fn run(dir: &Path, args: &[&str]) -> String {
@@ -642,7 +645,7 @@ mod tests {
         String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
-    fn fixture() -> (Repo, Map<String, Value>, Value) {
+    fn fixture() -> (Scratch, Repo, Map<String, Value>, Value) {
         let dir = temp_repo("pending-existing");
         fs::write(dir.join("file"), "base\n").unwrap();
         run(&dir, &["add", "file"]);
@@ -663,7 +666,7 @@ mod tests {
         let repo = git::discover(&dir).unwrap();
         let work = local::gather(&repo).unwrap();
         let start = json!({"op":"start", "session":"s", "request":"Check the change", "capabilities":{"questions":true}}).as_object().unwrap().clone();
-        (repo, start, work)
+        (dir, repo, start, work)
     }
 
     fn id(packet: &Value) -> String {
@@ -679,7 +682,7 @@ mod tests {
 
     #[test]
     fn peek_without_pending_creates_no_state_or_lock() {
-        let (repo, _, _) = fixture();
+        let (_scratch, repo, _, _) = fixture();
         let root = repo.common_dir.join("adlc-next");
         assert!(!root.exists());
         assert_eq!(peek(&repo, "s").unwrap(), None);
@@ -693,7 +696,7 @@ mod tests {
 
     #[test]
     fn exists_without_pending_creates_no_state_or_lock() {
-        let (repo, _, _) = fixture();
+        let (_scratch, repo, _, _) = fixture();
         let root = repo.common_dir.join("adlc-next");
         assert!(!root.exists());
         assert!(!exists(&repo, "s").unwrap());
@@ -707,7 +710,7 @@ mod tests {
 
     #[test]
     fn exists_detects_a_pending_question_after_git_moves_without_consuming_it() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
         let before = fs::read(dir.join(FILE)).unwrap();
@@ -733,7 +736,7 @@ mod tests {
 
     #[test]
     fn exists_does_not_recreate_a_missing_lock() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         ask(&repo, "s", &start, &work).unwrap();
         let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
         let before = fs::read(dir.join(FILE)).unwrap();
@@ -745,7 +748,7 @@ mod tests {
 
     #[test]
     fn exists_refuses_corrupt_pending_without_consuming_it() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         ask(&repo, "s", &start, &work).unwrap();
         let (dir, _) = find_folder(&repo, "s").unwrap().unwrap();
         let mut pending = read(&dir).unwrap().unwrap();
@@ -768,7 +771,7 @@ mod tests {
 
     #[test]
     fn question_survives_invalid_answers_and_retries_until_finished() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let asked = ask(&repo, "s", &start, &work).unwrap();
         let first_id = id(&asked);
         assert!(first_id.starts_with(ID_PREFIX));
@@ -852,7 +855,7 @@ mod tests {
 
     #[test]
     fn session_and_request_are_bound_and_session_cannot_escape() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         assert_eq!(
             take(&repo, "other", &answer(&question_id, NEW))
@@ -885,7 +888,7 @@ mod tests {
     #[test]
     fn movement_prevents_both_choices_without_consuming() {
         for choice in [EXISTING, NEW] {
-            let (repo, start, work) = fixture();
+            let (_scratch, repo, start, work) = fixture();
             let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
             run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
             assert_eq!(
@@ -908,7 +911,7 @@ mod tests {
 
     #[test]
     fn changed_branch_and_base_refuse_and_keep_pending() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         run(&repo.top, &["switch", "-qc", "other"]);
         let other = git::discover(&repo.top).unwrap();
@@ -946,7 +949,7 @@ mod tests {
 
     #[test]
     fn finish_does_not_require_the_old_snapshot() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         assert!(
             take(&repo, "s", &answer(&question_id, EXISTING))
@@ -961,7 +964,7 @@ mod tests {
 
     #[test]
     fn explicit_start_discards_stale_head_and_rejects_old_answers() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
         assert!(!discard_stale_on_start(&repo, "s").unwrap());
         run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
@@ -997,7 +1000,7 @@ mod tests {
 
     #[test]
     fn explicit_start_discards_changed_branch_or_base() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
         run(&repo.top, &["switch", "-qc", "other"]);
         // A stale Repo must not cause deletion based on outdated branch data.
@@ -1023,7 +1026,7 @@ mod tests {
 
     #[test]
     fn explicit_start_refuses_invalid_records_and_unreadable_base() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let (dir, _) = folder(&repo, "s").unwrap();
         let mut pending = read(&dir).unwrap().unwrap();
@@ -1065,7 +1068,7 @@ mod tests {
     #[test]
     fn explicit_start_discards_missing_origin_head_without_using_old_answer() {
         for delete_symbolic in [true, false] {
-            let (repo, start, work) = fixture();
+            let (_scratch, repo, start, work) = fixture();
             let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
             if delete_symbolic {
                 run(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]);
@@ -1120,7 +1123,7 @@ mod tests {
 
     #[test]
     fn explicit_start_discards_origin_head_that_is_not_a_commit() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let blob = run(&repo.top, &["hash-object", "-w", "file"]);
         run(
@@ -1142,7 +1145,7 @@ mod tests {
 
     #[test]
     fn pending_is_isolated_by_worktree() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let sibling = crate::testutil::temp_dir("pending-sibling");
         fs::remove_dir(&sibling).unwrap();
@@ -1172,7 +1175,7 @@ mod tests {
 
     #[test]
     fn changed_saved_options_refuse_without_consuming() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let (dir, _) = folder(&repo, "s").unwrap();
         let mut pending = read(&dir).unwrap().unwrap();
@@ -1189,7 +1192,7 @@ mod tests {
 
     #[test]
     fn invalid_saved_question_id_refuses_without_consuming() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let (dir, _) = folder(&repo, "s").unwrap();
         let mut pending = read(&dir).unwrap().unwrap();
@@ -1206,7 +1209,7 @@ mod tests {
 
     #[test]
     fn serialized_take_start_finish_acts_only_once() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let branch_lock = std::sync::Arc::new(std::sync::Mutex::new(()));
         let handles: Vec<_> = (0..2)
@@ -1239,7 +1242,7 @@ mod tests {
 
     #[test]
     fn concurrent_takes_are_non_consuming_and_finishes_are_idempotent() {
-        let (repo, start, work) = fixture();
+        let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let handles: Vec<_> = (0..2)
             .map(|_| {

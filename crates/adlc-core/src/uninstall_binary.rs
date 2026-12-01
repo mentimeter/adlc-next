@@ -516,25 +516,10 @@ fn invocation_matches(path: &Path, candidate: &Path, cwd: &Path) -> bool {
 mod tests {
     use super::*;
     use std::fs;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-    struct Fixture(PathBuf);
+    struct Fixture(crate::testutil::Scratch);
     impl Fixture {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "adlc-uninstall-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            Self(crate::testutil::temp_dir("uninstall-test"))
         }
     }
 

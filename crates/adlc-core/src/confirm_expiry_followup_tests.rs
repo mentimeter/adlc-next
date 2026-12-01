@@ -1,12 +1,13 @@
 use super::*;
 use crate::{engine::Engine, steps, testutil};
 
-fn fixture() -> (Repo, String) {
+fn fixture() -> (testutil::Scratch, Repo, String) {
     let top = testutil::temp_repo("confirmation-expiry-followup");
-    let engine = Engine::new(top.clone(), steps::stubs());
+    let engine = Engine::new(top.to_path_buf(), steps::stubs());
     let started = engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
     let run = started["run"].as_str().unwrap().to_owned();
-    (crate::git::discover(&top).unwrap(), run)
+    let repo = crate::git::discover(&top).unwrap();
+    (top, repo, run)
 }
 
 fn ask_stop(repo: &Repo, run: &str) -> Value {
@@ -43,7 +44,7 @@ fn ask_setting(repo: &Repo, session: &str) -> Value {
 
 #[test]
 fn full_record_missing_params_stays_pending() {
-    let (repo, _) = fixture();
+    let (_scratch, repo, _) = fixture();
     ask_setting(&repo, "owner");
     let path = edit_pending(&repo, |record| {
         record["time"] = json!(0);
@@ -56,7 +57,7 @@ fn full_record_missing_params_stays_pending() {
 
 #[test]
 fn full_record_missing_params_is_not_removed() {
-    let (repo, _) = fixture();
+    let (_scratch, repo, _) = fixture();
     ask_setting(&repo, "owner");
     let path = edit_pending(&repo, |record| {
         record["time"] = json!(0);
@@ -70,7 +71,7 @@ fn full_record_missing_params_is_not_removed() {
 
 #[test]
 fn full_record_expired_setting_is_not_pending_and_is_removed_on_request() {
-    let (repo, _) = fixture();
+    let (_scratch, repo, _) = fixture();
     ask_setting(&repo, "owner");
     let path = edit_pending(&repo, |record| record["time"] = json!(0));
     assert!(!pending(&repo, "owner"));
@@ -82,7 +83,7 @@ fn full_record_expired_setting_is_not_pending_and_is_removed_on_request() {
 
 #[test]
 fn full_record_requires_each_field_and_nested_page_and_question_shapes() {
-    let (repo, _) = fixture();
+    let (_scratch, repo, _) = fixture();
     ask_setting(&repo, "owner");
     let path = folder(&repo).unwrap().join(name("owner"));
     let valid: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -138,7 +139,7 @@ fn full_record_requires_each_field_and_nested_page_and_question_shapes() {
 #[test]
 fn followup_swapped_confirmation_folders_do_not_delete_pending() {
     for swap_base in [false, true] {
-        let (repo, run) = fixture();
+        let (_scratch, repo, run) = fixture();
         ask_stop(&repo, &run);
         let dir = folder(&repo).unwrap();
         let pending = edit_pending(&repo, |pending| pending["time"] = json!(0));
@@ -174,7 +175,7 @@ fn followup_swapped_confirmation_folders_do_not_delete_pending() {
 
 #[test]
 fn followup_exact_ttl_boundary_is_not_expired() {
-    let (repo, run) = fixture();
+    let (_scratch, repo, run) = fixture();
     ask_stop(&repo, &run);
     let dir = folder(&repo).unwrap();
     let path = edit_pending(&repo, |pending| pending["time"] = json!(1000));
@@ -209,7 +210,7 @@ fn followup_exact_ttl_boundary_is_not_expired() {
 #[test]
 fn followup_malformed_old_records_are_not_removed() {
     for field in ["session", "generation", "kind", "page", "yes", "no", "time"] {
-        let (repo, run) = fixture();
+        let (_scratch, repo, run) = fixture();
         ask_stop(&repo, &run);
         let path = edit_pending(&repo, |pending| {
             pending["time"] = json!(0);
@@ -221,7 +222,7 @@ fn followup_malformed_old_records_are_not_removed() {
         assert_eq!(std::fs::read(&path).unwrap(), original, "{field}");
     }
     for value in [json!(0), json!("invalid"), json!(-1)] {
-        let (repo, run) = fixture();
+        let (_scratch, repo, run) = fixture();
         ask_stop(&repo, &run);
         let path = edit_pending(&repo, |pending| {
             pending["time"] = json!(0);
@@ -252,7 +253,7 @@ fn followup_matching_missing_invalid_and_future_time_never_acts() {
         Some(json!("invalid")),
         Some(json!(crate::engine::now_millis() + 360_000)),
     ] {
-        let (repo, run) = fixture();
+        let (_scratch, repo, run) = fixture();
         let prompt = ask_stop(&repo, &run);
         let path = edit_pending(&repo, |pending| {
             if let Some(value) = &time {
@@ -290,7 +291,7 @@ fn followup_matching_missing_invalid_and_future_time_never_acts() {
 
 #[test]
 fn followup_action_delayed_past_ttl_does_not_run() {
-    let (repo, run) = fixture();
+    let (_scratch, repo, run) = fixture();
     let prompt = ask_stop(&repo, &run);
     let now = crate::engine::now_millis();
     edit_pending(&repo, |pending| {
@@ -313,7 +314,7 @@ fn followup_action_delayed_past_ttl_does_not_run() {
 
 #[test]
 fn followup_supersession_survives_newer_page_expiry() {
-    let (repo, run) = fixture();
+    let (_scratch, repo, run) = fixture();
     let prompt = ask_stop(&repo, &run);
     let other = repo.clone();
     let run_copy = run.clone();

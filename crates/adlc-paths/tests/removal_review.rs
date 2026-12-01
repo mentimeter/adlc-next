@@ -1,6 +1,5 @@
 //! Review cases use the frozen ancestors supplied by a real run.
 
-use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 use std::{fs, path::Path};
@@ -113,7 +112,7 @@ fn a_root_only_freeze_has_a_readable_restore_denial() {
 
 #[test]
 fn git_recursive_parent_operands_do_not_depend_on_disk_prefixes() {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "removal-review").unwrap();
+    let scratch = adlc_conformance::target_scratch!("removal-review");
     let mut ctx = context();
     ctx.root = scratch
         .path
@@ -189,8 +188,7 @@ fn git_rm_accepts_negated_long_flags_but_not_pathspec_files() {
 #[cfg(unix)]
 #[test]
 fn an_unreadable_removal_operand_does_not_claim_to_be_a_link_command() {
-    let scratch =
-        Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "unreadable-removal").unwrap();
+    let scratch = adlc_conformance::target_scratch!("unreadable-removal");
     let mut ctx = context();
     ctx.root = scratch
         .path

@@ -8,17 +8,13 @@
 use adlc_conformance::fixture::{self, Scratch};
 use adlc_conformance::vectors::{self, Case};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 const TEST_REPO: &str = "conformance/packs/rust/test-repo";
 
-fn scratch_base() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-}
-
 fn copy_of_test_repo(label: &str) -> Scratch {
-    let scratch = Scratch::new(&scratch_base(), label).expect("cannot make a scratch folder");
+    let scratch = adlc_conformance::target_scratch!(label);
     fixture::copy_tree(
         &vectors::repo_root().join(TEST_REPO),
         &scratch.path.join("repo"),

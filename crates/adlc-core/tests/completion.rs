@@ -26,7 +26,7 @@ fn lines(output: &Output) -> Vec<String> {
 }
 
 /// A repository whose branch run has the open question `D1`, plus 20 runs on other branches.
-fn repo_with_runs(label: &str) -> (PathBuf, String) {
+fn repo_with_runs(label: &str) -> (adlc_conformance::fixture::Scratch, String) {
     let repo = scratch_repo(label);
     let started = adlc(&repo, &["start", "Export rows"]);
     assert!(started.status.success(), "{started:?}");
@@ -124,9 +124,7 @@ fn complete_reads_the_branch_run_within_the_budget_and_writes_nothing() {
 
 #[test]
 fn complete_outside_a_repository_offers_only_static_words() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("complete-no-repo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = adlc_conformance::target_scratch!("complete-no-repo");
     let out = adlc(&dir, &["__complete", "answer", ""]);
     assert!(out.status.success());
     assert!(out.stdout.is_empty());
@@ -273,10 +271,7 @@ fn completion_line(text: &str) -> &str {
 
 #[test]
 fn doctor_installs_the_script_and_rewrites_it_after_a_version_change() {
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("completion-doctor-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
+    let home = adlc_conformance::target_scratch!("completion-doctor");
     let fish = home.join("config/fish/completions/adlc-next.fish");
     let text = doctor(&home, "fish");
     assert_eq!(

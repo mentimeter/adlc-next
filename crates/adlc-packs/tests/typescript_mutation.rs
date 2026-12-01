@@ -1,5 +1,4 @@
 mod support;
-use adlc_conformance::fixture::Scratch;
 use adlc_mutator::{Grammar, Input, Mutator};
 use adlc_packs::mutation;
 use sha2::{Digest, Sha256};
@@ -28,7 +27,7 @@ fn grammars() -> Vec<Grammar> {
 
 #[test]
 fn pack_loads_from_data_files_only_and_equals_builtin() {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "typescript-data").unwrap();
+    let scratch = adlc_conformance::target_scratch!("typescript-data");
     let dir = scratch.path.join("typescript");
     std::fs::create_dir_all(&dir).unwrap();
     for file in ["pack.json", "rules.json", "typescript.wasm", "tsx.wasm"] {
@@ -244,7 +243,7 @@ fn nullish_mutants_parenthesize_single_targets_and_run_in_node() {
         .unwrap();
     assert!(out.skipped.is_empty() && out.unmatched.is_empty());
     assert_eq!(out.mutants.len(), 3, "{:?}", out.mutants);
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "nullish-runtime").unwrap();
+    let scratch = adlc_conformance::target_scratch!("nullish-runtime");
     let file = scratch.path.join("probe.ts");
     for mutant in out.mutants {
         assert_eq!(mutant.rule, "nullish-to-or");
@@ -303,7 +302,7 @@ fn fixture_hollow_and_strong_mutation_vectors() {
     }
     // The binary conformance runner also checks these in adlc-core/tests.
     for (test, survivors) in [("hollow", true), ("strong", false)] {
-        let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), test).unwrap();
+        let scratch = adlc_conformance::target_scratch!(test);
         support::typescript_tools(&scratch.path);
         for file in ["package.json", "tsconfig.json", "src/shipping.ts"] {
             let dest = scratch.path.join(file);
@@ -357,11 +356,7 @@ fn type_only_failure_is_still_killed_with_no_check_syntax_check() {
     ) {
         return;
     }
-    let scratch = Scratch::new(
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
-        "typescript-type-only",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::target_scratch!("typescript-type-only");
     support::typescript_tools(&scratch.path);
     for file in ["package.json", "tsconfig.json"] {
         std::fs::copy(

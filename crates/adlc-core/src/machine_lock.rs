@@ -182,12 +182,8 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
-    fn dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("adlc-machine-lock-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    fn dir(name: &str) -> crate::testutil::Scratch {
+        crate::testutil::Scratch::temp(&format!("machine-lock-{name}"))
     }
 
     fn take(dir: &Path, run: &str) -> Guard {
@@ -227,7 +223,7 @@ mod tests {
         let first = take(&dir, "T-1");
         let (started, waiting) = mpsc::channel();
         let waiter = {
-            let dir = dir.clone();
+            let dir = dir.to_path_buf();
             std::thread::spawn(move || {
                 let guard = acquire(&dir, &holder("T-2", "mutation"), WAIT_CAP, &mut |text| {
                     started.send(text.to_string()).unwrap()

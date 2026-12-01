@@ -9,8 +9,8 @@ fn personal_settings_questions_and_round_trip() {
     let Some(bin) = core::bin_or_skip("personal_settings_questions_and_round_trip") else {
         return;
     };
-    let scratch =
-        Scratch::new(&std::env::temp_dir().join("opencode"), "personal-settings").unwrap();
+    // scratch: allow: only the base; the Scratch removes its own folder.
+    let scratch = Scratch::under(&std::env::temp_dir().join("opencode"), "personal-settings");
     let file = scratch.path.join("personal/settings.json");
     let run = |args: &[&str]| {
         let output = core::isolated_command(&bin)
@@ -463,10 +463,11 @@ fn a_core_inside_the_repository_gets_no_settings_allowance() {
     };
     let repo = fixture::Repo::new();
     let file = repo.0.join(".git/settings.json");
-    // A copy, not a link: the running core's own path is inside the repository.
+    // A hard link or a copy, not a symlink: the running core's own path is
+    // inside the repository. The test never writes into this file.
     let inside = repo.0.join(".git/build/adlc-next");
     std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
-    std::fs::copy(&bin, &inside).unwrap();
+    adlc_conformance::fixture::link_or_copy(&bin, &inside).unwrap();
     let mut serve = core::Serve::start_with_env(
         &inside,
         &repo.0,

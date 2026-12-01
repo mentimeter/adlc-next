@@ -25,9 +25,7 @@ fn known_gaps_is_covered_by_the_approval_digest() {
         "Scheduled exports are not built in this run.",
         "One writer.",
     );
-    let state = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("known-gaps-approval-{}", std::process::id()));
-    std::fs::create_dir_all(&state).unwrap();
+    let state = adlc_conformance::target_scratch!("known-gaps-approval");
     let approval::State::Ask { id, .. } = approval::decide(&state, &before, &[]).unwrap() else {
         panic!("expected approval request");
     };
@@ -205,14 +203,7 @@ fn diff_shows_only_the_changed_section() {
 }
 #[test]
 fn an_older_saved_request_shows_the_full_text() {
-    let state = std::env::temp_dir().join(format!(
-        "adlc-ticket-approval-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let state = adlc_conformance::fixture::Scratch::temp("adlc-ticket-approval");
     std::fs::create_dir_all(state.join("approvals")).unwrap();
     // The covered format before #293 had no intent or behavior choices.
     std::fs::write(

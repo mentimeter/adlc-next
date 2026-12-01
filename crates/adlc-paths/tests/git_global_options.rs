@@ -8,7 +8,7 @@ use serde_json::json;
 use std::{fs, path::Path};
 
 fn context() -> (Scratch, StepContext) {
-    let scratch = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")), "git-global").unwrap();
+    let scratch = adlc_conformance::target_scratch!("git-global");
     let root = scratch.path.canonicalize().unwrap().join("repo");
     for dir in ["src/nested", "tests", ".git"] {
         fs::create_dir_all(root.join(dir)).unwrap();

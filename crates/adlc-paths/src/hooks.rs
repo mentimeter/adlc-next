@@ -69,11 +69,10 @@ pub(crate) fn hooks_would_run(root: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::hooks_would_run;
-    use adlc_conformance::fixture::Scratch;
 
     #[test]
     fn unknown_rev_parse_failure_fails_closed() {
-        let scratch = Scratch::new(&std::env::temp_dir(), "hooks-bad-config").unwrap();
+        let scratch = adlc_conformance::fixture::Scratch::temp("hooks-bad-config");
         let output = std::process::Command::new("git")
             .arg("init")
             .arg("--quiet")

@@ -10,7 +10,7 @@ use std::{path::PathBuf, time::Instant};
 
 const RUN: &str = "T-00000000000000000000000000";
 struct Scenario {
-    top: PathBuf,
+    top: adlc_conformance::fixture::Scratch,
     state: PathBuf,
     base: String,
 }
@@ -295,7 +295,8 @@ fn config_absent_at_test_first_cannot_be_added_with_a_forged_freeze() {
 fn frozen_tests_keep_the_personal_crlf_checkout_exception() {
     let name = "frozen_tests_keep_the_personal_crlf_checkout_exception";
     if std::env::var("ADLC_FROZEN_CRLF").as_deref() != Ok("1") {
-        let global = support::scratch("frozen-crlf-global").join(".git/global");
+        let scratch = support::scratch("frozen-crlf-global");
+        let global = scratch.join(".git/global");
         std::fs::write(&global, "[core]\n    autocrlf = true\n").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", name, "--nocapture"])

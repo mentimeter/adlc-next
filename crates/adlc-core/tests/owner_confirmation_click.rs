@@ -184,8 +184,7 @@ fn in_process_confirmation_answer_refuses_eval_process() {
     let pending = model.repo.join(".git/adlc-next/confirmations/732d31.json");
     let before = std::fs::read(&pending).unwrap();
     let state_before = std::fs::read(state_path(&model.repo, &run)).unwrap();
-    let folder = model.repo.with_extension("eval");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = adlc_conformance::target_scratch!("confirmation-eval");
     let config = folder.join("config.json");
     std::fs::write(&config, r#"{"schema":"adlc.eval/1"}"#).unwrap();
 
@@ -260,8 +259,7 @@ fn eval_process_preserves_non_confirmation_page_routing() {
     }
 
     let model = Model::new("confirmation-eval-routing").with_personal_settings();
-    let folder = model.repo.with_extension("eval");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = adlc_conformance::target_scratch!("confirmation-eval");
     let config = folder.join("config.json");
     std::fs::write(&config, r#"{"schema":"adlc.eval/1"}"#).unwrap();
     let mut replies = Vec::new();

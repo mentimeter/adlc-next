@@ -168,6 +168,68 @@ impl Drop for Scratch {
     }
 }
 
+impl Scratch {
+    /// Makes a new empty folder under `base`, like [`Scratch::new`], and panics
+    /// with the next step when the folder cannot be made.
+    pub fn under(base: &Path, label: &str) -> Self {
+        Self::new(base, label).unwrap_or_else(|error| {
+            panic!(
+                "cannot make a scratch folder {label:?} under {}: {error}. Check that the folder is writable and has free space.",
+                base.display()
+            )
+        })
+    }
+
+    /// Makes a new empty folder under the system temporary folder, outside every
+    /// checkout.
+    pub fn temp(label: &str) -> Self {
+        Self::under(&std::env::temp_dir(), label)
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for Scratch {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+/// Makes a [`Scratch`] folder under the test crate's `CARGO_TARGET_TMPDIR`.
+///
+/// Use it only in integration tests, where Cargo sets that variable. Unit tests
+/// use [`Scratch::temp`].
+#[macro_export]
+macro_rules! target_scratch {
+    ($label:expr) => {
+        $crate::fixture::Scratch::under(::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")), $label)
+    };
+}
+
+/// Makes `to` a hard link to `from`, or a copy when a link is not possible.
+///
+/// Use it for large files such as the binary under test, so each scratch folder
+/// does not hold its own copy. Do not use it when the test writes into `to` in
+/// place, because a write through a link also changes `from`.
+pub fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    match fs::hard_link(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => fs::copy(from, to).map(|_| ()),
+    }
+}
+
 /// Whether a tool-before vector needs Unix symlink support.
 pub fn needs_symlinks(input: &serde_json::Value) -> bool {
     input["fixture"]["symlinks"]

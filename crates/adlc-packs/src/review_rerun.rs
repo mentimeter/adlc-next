@@ -151,40 +151,17 @@ fn remove(run_dir: &Path, name: &str) -> Result<(), PackError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adlc_conformance::fixture::Scratch;
 
-    struct Dir(std::path::PathBuf);
-    impl Dir {
-        fn new(name: &str) -> Self {
-            use std::sync::atomic::{AtomicU64, Ordering};
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
-                "adlc-review-rerun-{name}-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn folders() -> (Dir, Dir) {
-        let top = Dir::new("top");
-        std::fs::create_dir_all(top.path().join(".adlc")).unwrap();
+    fn folders() -> (Scratch, Scratch) {
+        let top = Scratch::temp("review-rerun-top");
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
-            top.path().join(".adlc/config.json"),
+            top.join(".adlc/config.json"),
             r#"{"test":{"command":"full"}}"#,
         )
         .unwrap();
-        (top, Dir::new("run"))
+        (top, Scratch::temp("review-rerun-run"))
     }
 
     fn save_full(top: &Path, run: &Path) {
@@ -204,10 +181,8 @@ mod tests {
     #[test]
     fn reuses_a_full_rerun_on_the_same_tree_config_and_command() {
         let (top, run) = folders();
-        save_full(top.path(), run.path());
-        let reused = reusable(top.path(), run.path(), "tree-a", "full")
-            .unwrap()
-            .unwrap();
+        save_full(&top, &run);
+        let reused = reusable(&top, &run, "tree-a", "full").unwrap().unwrap();
         assert_eq!(reused["reusedRerun"], json!({"step":"review","round":2}));
         assert_eq!(reused["tree"], "tree-a");
         assert_eq!(reused["command"], "full");
@@ -217,50 +192,30 @@ mod tests {
     #[test]
     fn a_different_tree_or_command_is_not_reused() {
         let (top, run) = folders();
-        save_full(top.path(), run.path());
-        assert!(
-            reusable(top.path(), run.path(), "tree-b", "full")
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            reusable(top.path(), run.path(), "tree-a", "other")
-                .unwrap()
-                .is_none()
-        );
+        save_full(&top, &run);
+        assert!(reusable(&top, &run, "tree-b", "full").unwrap().is_none());
+        assert!(reusable(&top, &run, "tree-a", "other").unwrap().is_none());
     }
 
     #[test]
     fn a_changed_config_is_not_reused() {
         let (top, run) = folders();
-        save_full(top.path(), run.path());
+        save_full(&top, &run);
         std::fs::write(
-            top.path().join(".adlc/config.json"),
+            top.join(".adlc/config.json"),
             r#"{"test":{"command":"full","scopes":[]}}"#,
         )
         .unwrap();
-        assert!(
-            reusable(top.path(), run.path(), "tree-a", "full")
-                .unwrap()
-                .is_none()
-        );
+        assert!(reusable(&top, &run, "tree-a", "full").unwrap().is_none());
     }
 
     #[test]
     fn a_cleared_or_invalid_rerun_is_not_reused() {
         let (top, run) = folders();
-        save_full(top.path(), run.path());
-        clear(run.path()).unwrap();
-        assert!(
-            reusable(top.path(), run.path(), "tree-a", "full")
-                .unwrap()
-                .is_none()
-        );
-        std::fs::write(run.path().join(RERUN_FILE), "not json").unwrap();
-        assert!(
-            reusable(top.path(), run.path(), "tree-a", "full")
-                .unwrap()
-                .is_none()
-        );
+        save_full(&top, &run);
+        clear(&run).unwrap();
+        assert!(reusable(&top, &run, "tree-a", "full").unwrap().is_none());
+        std::fs::write(run.join(RERUN_FILE), "not json").unwrap();
+        assert!(reusable(&top, &run, "tree-a", "full").unwrap().is_none());
     }
 }

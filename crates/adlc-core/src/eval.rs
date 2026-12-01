@@ -232,6 +232,7 @@ impl EvalMode {
                 &std::fs::read(&*key).map_err(|_| invalid("Cannot read the eval key."))?,
             );
             static NEXT: AtomicU64 = AtomicU64::new(0);
+            // scratch: allow: production code; EvalKey removes this file on drop.
             let path = std::env::temp_dir().join(format!(
                 "adlc-eval-signers-{}-{}-{}",
                 std::process::id(),
@@ -977,8 +978,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn owner_fixture(otherwise: Option<&str>) -> (EvalMode, Question, PathBuf) {
-        let (repo, path) = fixture();
+    fn owner_fixture(
+        otherwise: Option<&str>,
+    ) -> (crate::testutil::Scratch, EvalMode, Question, PathBuf) {
+        let (scratch, repo, path) = fixture();
         let mut value = json!({"schema":"adlc.eval/1","questions":{
             "policy":"owner-model","model":"acme/medium","brief":"Keep output portable."
         }});
@@ -994,7 +997,7 @@ mod tests {
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
         };
-        (mode, q, path.with_file_name("spend.jsonl"))
+        (scratch, mode, q, path.with_file_name("spend.jsonl"))
     }
 
     fn model_reply(answer: serde_json::Value) -> adlc_models::ModelReply {
@@ -1012,7 +1015,7 @@ mod tests {
 
     #[test]
     fn owner_model_answers_with_a_scripted_provider() {
-        let (mode, mut q, spend) = owner_fixture(None);
+        let (_scratch, mode, mut q, spend) = owner_fixture(None);
         let provider = adlc_models::ScriptedProvider::new(vec![
             Ok(model_reply(json!({"answer":"TSV"}))),
             Ok(model_reply(json!({"answer":"A short free-text answer."}))),
@@ -1058,7 +1061,7 @@ mod tests {
     #[test]
     fn owner_model_failure_uses_otherwise() {
         for otherwise in [None, Some("stop"), Some("recommended")] {
-            let (mode, mut q, spend) = owner_fixture(otherwise);
+            let (_scratch, mode, mut q, spend) = owner_fixture(otherwise);
             let provider = adlc_models::ScriptedProvider::new(vec![
                 Ok(model_reply(json!({"answer":"XML"}))),
                 Ok(model_reply(json!({}))),
@@ -1109,7 +1112,7 @@ mod tests {
 
     #[test]
     fn owner_model_spend_is_recorded() {
-        let (mode, q, spend) = owner_fixture(None);
+        let (_scratch, mode, q, spend) = owner_fixture(None);
         let provider = adlc_models::ScriptedProvider::new(vec![
             Ok(model_reply(json!({"answer":"CSV"}))),
             Ok(model_reply(json!({"answer":"XML"}))),
@@ -1158,7 +1161,7 @@ mod tests {
     }
 
     fn settled_state() -> RunState {
-        let (mode, q, spend) = owner_fixture(None);
+        let (_scratch, mode, q, spend) = owner_fixture(None);
         let (_, _, mut st) = owner_state(&mode, &q, &spend);
         st.questions.clear();
         st.waiting_for = state::WaitingFor::Agent;
@@ -1254,7 +1257,7 @@ mod tests {
             ApiKey, GatewayProvider,
             stub::{Response, Stub},
         };
-        let (mode, q, spend) = owner_fixture(Some("recommended"));
+        let (_scratch, mode, q, spend) = owner_fixture(Some("recommended"));
         let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
         let mut second = q.clone();
         second.id = "D2".into();
@@ -1301,7 +1304,7 @@ mod tests {
     #[test]
     fn owner_model_packet_limit_uses_otherwise_without_sending() {
         for otherwise in [None, Some("recommended")] {
-            let (mode, q, spend) = owner_fixture(otherwise);
+            let (_scratch, mode, q, spend) = owner_fixture(otherwise);
             let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
             // Escaping expands the serialized packet past the bound.
             st.request = "\\".repeat(OWNER_PACKET_LIMIT);
@@ -1330,7 +1333,7 @@ mod tests {
 
     #[test]
     fn owner_model_call_timeout_is_the_smaller_of_cap_and_time_left() {
-        let (mode, q, spend) = owner_fixture(None);
+        let (_scratch, mode, q, spend) = owner_fixture(None);
         let provider = adlc_models::ScriptedProvider::new(vec![
             Ok(model_reply(json!({"answer":"CSV"}))),
             Ok(model_reply(json!({"answer":"CSV"}))),
@@ -1349,7 +1352,7 @@ mod tests {
     #[test]
     fn owner_model_deadline_spent_before_any_call_defers_the_question() {
         for otherwise in [None, Some("recommended")] {
-            let (mode, q, spend) = owner_fixture(otherwise);
+            let (_scratch, mode, q, spend) = owner_fixture(otherwise);
             let (engine, repo, mut st) = owner_state(&mode, &q, &spend);
             let provider = adlc_models::ScriptedProvider::new(vec![]);
             engine.settle_eval_with_provider(
@@ -1391,7 +1394,7 @@ mod tests {
 
     #[test]
     fn owner_model_gateway_pin_is_salted_per_run_and_config() {
-        let (mode, _, spend) = owner_fixture(None);
+        let (_scratch, mode, _, spend) = owner_fixture(None);
         let first = mode.gateway_digest("T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH").unwrap();
         assert!(first.starts_with("sha256:"));
         assert_eq!(
@@ -1420,13 +1423,16 @@ mod tests {
         assert!(mode.record().gateway_digest.is_none());
     }
 
-    fn fixture() -> (PathBuf, PathBuf) {
-        let repo = crate::testutil::temp_repo("eval-loader")
-            .canonicalize()
-            .unwrap();
+    /// A repository and an eval folder beside it, both in one scratch folder.
+    fn fixture() -> (crate::testutil::Scratch, PathBuf, PathBuf) {
+        let scratch = crate::testutil::temp_dir("eval-loader");
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        crate::testutil::init_repo(&repo);
+        let repo = repo.canonicalize().unwrap();
         let folder = repo.with_extension("eval");
         std::fs::create_dir_all(&folder).unwrap();
-        (repo, folder.join("config.json"))
+        (scratch, repo, folder.join("config.json"))
     }
     #[test]
     fn empty_variable_is_off() {
@@ -1443,7 +1449,7 @@ mod tests {
     }
     #[test]
     fn config_refuses_unknown_keys() {
-        let (repo, path) = fixture();
+        let (_scratch, repo, path) = fixture();
         for value in [
             json!({"schema":"adlc.eval/1","eval":true}),
             json!({"schema":"adlc.eval/1","planApproval":{"policy":"approve","extra":true}}),
@@ -1462,7 +1468,7 @@ mod tests {
     }
     #[test]
     fn relative_or_symlinked_config_is_refused() {
-        let (repo, path) = fixture();
+        let (_scratch, repo, path) = fixture();
         std::fs::write(&path, r#"{"schema":"adlc.eval/1"}"#).unwrap();
         let relative = PathBuf::from("../../target/tmp").join(format!(
             "eval-relative-{}-{}.json",
@@ -1498,7 +1504,7 @@ mod tests {
     }
     #[test]
     fn owner_model_loads_only_a_valid_model_and_nonempty_brief() {
-        let (repo, path) = fixture();
+        let (_scratch, repo, path) = fixture();
         let value = json!({"schema":"adlc.eval/1","questions":{
             "policy":"owner-model","model":"acme/medium","brief":"Synthetic task"
         }});
@@ -1515,7 +1521,7 @@ mod tests {
     }
     #[test]
     fn supported_policies_load_and_record_their_names() {
-        let (repo, path) = fixture();
+        let (_scratch, repo, path) = fixture();
         for (key, policy) in [
             ("questions", json!({"policy":"recommended"})),
             (

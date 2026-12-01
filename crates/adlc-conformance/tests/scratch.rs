@@ -9,6 +9,7 @@ impl TestRoot {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
+            // scratch: allow: TestRoot removes itself on drop and tests Scratch itself.
             let path = std::env::temp_dir().join(format!(
                 "adlc-scratch-test-{}-{}",
                 std::process::id(),
@@ -368,4 +369,67 @@ fn removes_folder_without_following_inner_symlink() {
     drop(scratch);
     assert!(!path.exists());
     assert!(outside.join("sentinel").is_file());
+}
+
+// Every test folder comes from `Scratch`, which removes it when the test ends.
+// The lint below fails when Rust code under `crates/` names the system temporary
+// folder or Cargo's test temporary folder directly. A line with a real reason to
+// name one, such as production code or a path that is never made, carries a
+// `scratch: allow` comment on the same line or on the line just before it.
+
+const MARKER: &str = "scratch: allow";
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            if entry.file_name() != "target" {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn test_folders_come_from_scratch() {
+    // Build the needles at run time, so this file does not match itself.
+    let needles = [
+        ["CARGO_TARGET_", "TMPDIR"].concat(),
+        ["env::", "temp_dir"].concat(),
+    ];
+    let root = adlc_conformance::vectors::repo_root();
+    let fixture = root.join("crates/adlc-conformance/src/fixture.rs");
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for file in files.iter().filter(|file| **file != fixture) {
+        let text = fs::read_to_string(file).unwrap();
+        let mut previous = "";
+        for (index, line) in text.lines().enumerate() {
+            if needles.iter().any(|needle| line.contains(needle.as_str()))
+                && !line.contains(MARKER)
+                && !previous.contains(MARKER)
+            {
+                found.push(format!(
+                    "{}:{}: {}",
+                    file.strip_prefix(&root).unwrap_or(file).display(),
+                    index + 1,
+                    line.trim()
+                ));
+            }
+            previous = line;
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "These lines name a temporary folder directly, so their test folders are never removed.\n\
+         Use adlc_conformance::fixture::Scratch::temp, adlc_conformance::target_scratch! or Scratch::new,\n\
+         and keep the guard alive until the test ends. If the line makes no test folder,\n\
+         add a `// {MARKER}: <reason>` comment on it or on the line before it.\n{}",
+        found.join("\n")
+    );
 }

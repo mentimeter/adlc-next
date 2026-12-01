@@ -118,8 +118,7 @@ mod named_issue {
             }
             // If any other part of start tries to publish, it cannot reach the network.
             repo.git(&["config", "protocol.allow", "never"]);
-            let bin = Repo(std::env::temp_dir().join(repo.0.file_name().unwrap()));
-            fs::create_dir(&bin.0).unwrap();
+            let bin = Repo::outside("named-issue-bin");
             let calls = bin.0.join("calls");
             let secret = ["synthetic", "value", "for", "scrubbing"].join("-");
             let response = bin.0.join("issue.json");

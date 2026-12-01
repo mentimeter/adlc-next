@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 use support::{BIN, scratch_repo};
 
-fn engine() -> (std::path::PathBuf, Engine) {
+fn engine() -> (adlc_conformance::fixture::Scratch, Engine) {
     let repo = scratch_repo("adapter-ops");
-    let engine = Engine::new(repo.clone(), steps::builtin());
+    let engine = Engine::new(repo.path.clone(), steps::builtin());
     (repo, engine)
 }
 fn ask(e: &Engine, session: &str, op: &str, extra: Value) -> Value {
@@ -776,7 +776,7 @@ fn usage_refuses_messages_more_than_ten_minutes_after_finish() {
 
 #[test]
 fn usage_follows_recorded_parents_without_intermediate_usage() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     ask(
         &e,
@@ -806,7 +806,7 @@ fn status_usage_handles_old_and_unreadable_files() {
 
 #[test]
 fn command_reply_preserves_only_run_start_arguments() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     for arguments in [
         None,
         Some(""),
@@ -831,7 +831,7 @@ fn command_reply_preserves_only_run_start_arguments() {
 
 #[test]
 fn settings_command_names_the_settings_skill() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     for arguments in ["settings", "/adlc-next settings"] {
         let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
         assert_eq!(reply["ok"], true, "{reply}");
@@ -1561,7 +1561,7 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
 
 #[test]
 fn an_agent_cannot_enable_away_without_an_open_run() {
-    let (_, engine) = engine();
+    let (_repo, engine) = engine();
     let exe = std::env::current_exe().unwrap();
     for (command, args) in [
         (
@@ -1597,7 +1597,7 @@ fn an_agent_cannot_enable_away_without_an_open_run() {
 
 #[test]
 fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     // Only the running core's exact path may bypass the shell guard, never PATH lookup.
     let exe = std::env::current_exe().unwrap();
@@ -1732,7 +1732,7 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
 
 #[test]
 fn settings_guard_and_cli_share_every_value_and_label() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     let exe = std::env::current_exe().unwrap();
     let listed = adlc_core::settings::list(std::path::Path::new("/")).unwrap();
@@ -1784,7 +1784,7 @@ fn dispatch_vectors_pass() {
         let v: Value = serde_json::from_str(line).unwrap();
         let repo = scratch_repo(v["id"].as_str().unwrap());
         // Match the old fixture's fixed planning table, without a Serve process.
-        let e = Engine::new(repo.clone(), steps::planning());
+        let e = Engine::new(repo.path.clone(), steps::planning());
         std::fs::create_dir_all(repo.join(".adlc")).unwrap();
         std::fs::write(
             repo.join(".adlc/config.json"),
@@ -1837,7 +1837,8 @@ fn dispatch_vectors_pass() {
 
 #[test]
 fn serve_adapter_vectors_pass() {
-    core::run_serve_vectors(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")));
+    let base = adlc_conformance::target_scratch!("serve-vectors");
+    core::run_serve_vectors(Path::new(BIN), &base);
 }
 
 #[test]
@@ -1848,15 +1849,17 @@ fn serve_undo_conformance() {
         "serve.undo-ambiguous",
         "serve.undo-invalid",
     ] {
-        core::run_serve_vector(Path::new(BIN), Path::new(env!("CARGO_TARGET_TMPDIR")), id);
+        let base = adlc_conformance::target_scratch!("serve-undo");
+        core::run_serve_vector(Path::new(BIN), &base, id);
     }
 }
 
 #[test]
 fn serve_turn_identity_conformance() {
+    let base = adlc_conformance::target_scratch!("serve-turn-identity");
     core::run_serve_vector(
         Path::new(BIN),
-        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &base,
         "serve.turn-ended-deduplicates-identities",
     );
 }
@@ -1890,7 +1893,7 @@ fn command_text_with_arguments_starts_a_run() {
 }
 #[test]
 fn command_text_without_arguments_resumes() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     let r = ask(&e, "s-1", "command", json!({}));
     assert_eq!(r["ok"], true, "{r}");
     assert!(r["text"].as_str().unwrap().contains("next"));
@@ -2048,7 +2051,12 @@ fn nudge_handover_confirmation_io_error_is_silent() {
     assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
 }
 
-fn nudge_expiry_fixture() -> (std::path::PathBuf, Engine, Value, std::path::PathBuf) {
+fn nudge_expiry_fixture() -> (
+    adlc_conformance::fixture::Scratch,
+    Engine,
+    Value,
+    std::path::PathBuf,
+) {
     let (repo, e) = engine();
     let run = started(&e);
     spend_nudges(&e);
@@ -2233,7 +2241,7 @@ fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
         }),
     }])
     .unwrap();
-    let e = Engine::new(repo.clone(), table);
+    let e = Engine::new(repo.path.clone(), table);
     let run = started(&e);
     for _ in 0..3 {
         assert!(turn(&e, "s-1")["nudge"].is_string());
@@ -2269,12 +2277,11 @@ fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
 #[test]
 fn nudge_handover_excludes_eval_run() {
     let repo = scratch_repo("nudge-eval");
-    let folder = repo.with_extension("eval");
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = adlc_conformance::target_scratch!("nudge-eval-config");
     let path = folder.join("config.json");
     std::fs::write(&path, json!({"schema":"adlc.eval/1"}).to_string()).unwrap();
     let mode = adlc_core::eval::EvalMode::load(&repo, &path).unwrap();
-    let e = Engine::new(repo.clone(), steps::builtin()).with_eval(Some(mode));
+    let e = Engine::new(repo.path.clone(), steps::builtin()).with_eval(Some(mode));
     let run = started(&e);
     spend_nudges(&e);
     assert!(turn(&e, "s-1")["nudge"].is_null());
@@ -2297,7 +2304,7 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
             dispatch: None,
         }])
         .unwrap();
-        let e = Engine::new(repo.clone(), table);
+        let e = Engine::new(repo.path.clone(), table);
         let run = started(&e);
         for _ in 0..NUDGE_LIMIT {
             assert!(turn(&e, "s-1")["nudge"].is_string());
@@ -2403,7 +2410,7 @@ fn turn_ended_retries_a_nudge_after_a_log_failure() {
     assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&1));
     std::fs::remove_dir(&log).unwrap();
     std::fs::rename(&backup, &log).unwrap();
-    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let restarted = Engine::new(repo.path.clone(), steps::builtin());
     let retry = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
     assert!(retry["nudge"].is_string(), "{retry}");
     let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
@@ -2641,7 +2648,7 @@ fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
 fn turn_ended_does_not_replay_a_nudge_after_progress_resets_the_budget() {
     let repo = scratch_repo("adapter-stale-turn-progress");
     let e = Engine::new(
-        repo.clone(),
+        repo.path.clone(),
         steps::StepTable::new(vec![steps::Step {
             id: "mutation",
             instruction: "Continue.",
@@ -2727,7 +2734,7 @@ fn turn_ended_remembers_silent_identities_after_restart() {
     let (_, mut state) = nudge_state(&repo, &run);
     state.waiting_for = adlc_core::state::WaitingFor::Agent;
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let restarted = Engine::new(repo.clone(), steps::builtin());
+    let restarted = Engine::new(repo.path.clone(), steps::builtin());
     let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
     assert_eq!(duplicate["duplicate"], true, "{duplicate}");
     assert!(duplicate["nudge"].is_null(), "{duplicate}");
@@ -2753,7 +2760,7 @@ fn turn_ended_duplicate_does_not_count_a_saved_refusal() {
 
 #[test]
 fn turn_ended_wake_does_not_consume_an_identity() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     let wake = ask(
         &e,
@@ -2768,7 +2775,7 @@ fn turn_ended_wake_does_not_consume_an_identity() {
 
 #[test]
 fn turn_ended_nudges_only_the_owner() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     let started = started(&e);
     assert_eq!(started["step"], "plan");
     assert_eq!(turn(&e, "other"), json!({"ok":true,"nudge":null}));
@@ -2879,7 +2886,7 @@ fn two_ended_turns_after_one_counted_refusal_open_a_handover() {
     started(&e);
     let refused = counted_plan_refusal(&e);
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
-    let e = Engine::new(repo, steps::builtin());
+    let e = Engine::new(repo.path.clone(), steps::builtin());
     assert!(turn(&e, "s-1")["nudge"].is_string());
     let handover = turn(&e, "s-1");
     let packet = ask(&e, "s-1", "next", json!({}));
@@ -2948,7 +2955,7 @@ fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
     std::fs::write(top.join("draft.md"), "Draft after refusal.\n").unwrap();
     assert!(turn(&e, "s-1")["nudge"].is_string());
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
-    let e = Engine::new(top, steps::builtin());
+    let e = Engine::new(top.path.clone(), steps::builtin());
     assert!(turn(&e, "s-1")["nudge"].is_string());
     let status = ask(&e, "s-1", "status", json!({}));
     assert_eq!(status["flail"]["count"], 2, "{status}");
@@ -2987,7 +2994,7 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
         },
     }])
     .unwrap();
-    let e = Engine::new(top.clone(), table);
+    let e = Engine::new(top.path.clone(), table);
     let started = started(&e);
     ask(&e, "s-1", "done", json!({}));
     turn(&e, "s-1");
@@ -3032,7 +3039,7 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
 fn turn_ended_nudges_again_after_progress() {
     let repo = scratch_repo("adapter-mutation-progress");
     let e = Engine::new(
-        repo.clone(),
+        repo.path.clone(),
         steps::StepTable::new(vec![steps::Step {
             id: "mutation",
             instruction: "Call done to continue the saved mutation run.",
@@ -3071,7 +3078,7 @@ fn turn_ended_nudges_again_after_progress() {
 
 #[test]
 fn turn_ended_nudges_again_after_owner_retry() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     for _ in 0..3 {
         let reply = turn(&e, "s-1");
@@ -3130,7 +3137,7 @@ fn turn_ended_keeps_count_after_uncommitted_changes() {
 }
 #[test]
 fn turn_ended_after_resume_nudges_the_new_session() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     ask(&e, "s-2", "next", json!({}));
     assert!(turn(&e, "s-1")["nudge"].is_null());
@@ -3347,7 +3354,7 @@ fn assert_silent_when_discovered_run_disappears(remove_folder: bool) {
 }
 #[test]
 fn turn_ended_while_waiting_for_owner_is_silent() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     started(&e);
     counted_plan_refusal(&e);
     for _ in 1..3 {
@@ -3389,7 +3396,7 @@ fn configured_builder_effort_reaches_the_harness_model_variant() {
             json!({"models":models}).to_string(),
         )
         .unwrap();
-        let e = Engine::new(repo, steps::build_steps());
+        let e = Engine::new(repo.path.clone(), steps::build_steps());
         let reply = ask(
             &e,
             "s-1",
@@ -3444,7 +3451,7 @@ fn harness_report_maps_start_and_is_replaced_on_next() {
 
 #[test]
 fn next_repairs_a_run_without_a_harness_report() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     let r = ask(
         &e,
         "s-1",
@@ -3503,7 +3510,7 @@ fn bad_harness_reports_refuse_without_changing_state() {
 }
 #[test]
 fn start_refuses_capabilities_that_are_not_booleans() {
-    let (_, e) = engine();
+    let (_repo, e) = engine();
     let r = ask(
         &e,
         "s-1",
@@ -3515,7 +3522,7 @@ fn start_refuses_capabilities_that_are_not_booleans() {
 #[test]
 fn start_refuses_unknown_capabilities_and_non_objects() {
     for caps in [json!({"invented":true}), json!([]), json!(null)] {
-        let (_, e) = engine();
+        let (_repo, e) = engine();
         let r = ask(
             &e,
             "s-1",
@@ -3528,11 +3535,7 @@ fn start_refuses_unknown_capabilities_and_non_objects() {
 #[test]
 fn turn_ended_outside_a_repository_is_silent() {
     // Cargo's target folder is inside the checkout, so it is not outside git.
-    let scratch = adlc_conformance::fixture::Scratch::new(
-        &std::env::temp_dir().join("opencode"),
-        "turn-outside-repository",
-    )
-    .unwrap();
+    let scratch = adlc_conformance::fixture::Scratch::temp("turn-outside-repository");
     assert!(adlc_core::git::discover(&scratch.path).is_err());
     let e = Engine::new(scratch.path.clone(), steps::builtin());
     assert_eq!(turn(&e, "s-1"), json!({"ok":true,"nudge":null}));

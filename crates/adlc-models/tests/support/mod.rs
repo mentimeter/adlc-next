@@ -1,9 +1,9 @@
 #![allow(dead_code)]
 
+use adlc_conformance::fixture::Scratch;
 use adlc_models::*;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn secret() -> String {
     format!(
@@ -49,28 +49,21 @@ pub fn completion() -> serde_json::Value {
     json!({"id":"generation-1","model":"acme/small","choices":[{"message":{"content":"{\"answer\":\"pong\"}"}}],"usage":{"prompt_tokens":10,"completion_tokens":4,"cost":0.02}})
 }
 
-pub fn spend_path() -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    // The time keeps a reused process id from reaching an old spend file, and
-    // create_dir fails rather than append to one.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "spend-{}-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
-    dir.join("spend.jsonl")
+/// A spend file path in a new, empty folder. Keep the folder alive until the
+/// test ends.
+pub fn spend_path() -> (Scratch, PathBuf) {
+    let dir = adlc_conformance::target_scratch!("spend");
+    let path = dir.join("spend.jsonl");
+    (dir, path)
 }
 
+/// A fake `curl` in a new folder. Keep the folder alive until the test ends.
 #[cfg(unix)]
-pub fn fake_curl(script: &str) -> PathBuf {
-    let path = spend_path().with_file_name("curl");
+pub fn fake_curl(script: &str) -> (Scratch, PathBuf) {
+    let (dir, spend) = spend_path();
+    let path = spend.with_file_name("curl");
     write_executable(&path, &format!("#!/bin/sh\n{script}\n"));
-    path
+    (dir, path)
 }
 
 #[cfg(unix)]

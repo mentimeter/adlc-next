@@ -73,7 +73,7 @@ fn timing_fields_do_not_change_the_snapshot() {
 fn sample() -> RunState {
     serde_json::from_value(json!({"run":RUN,"request":"Add a synthetic note","branch":"topic","session":"child","open":1,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
 }
-fn fixture(label: &str) -> (PathBuf, PathBuf, RunState) {
+fn fixture(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, RunState) {
     let path = support::scratch_repo(label);
     let common = git::discover(&path).unwrap().common_dir;
     let st = sample();
@@ -133,7 +133,7 @@ fn repo_list_adds_once_dedupes_and_skips_missing() {
 #[test]
 fn repo_list_concurrent_adds_keep_both() {
     let (path, first, _) = fixture("dashboard-concurrent");
-    let (_, second, _) = fixture("dashboard-other");
+    let (_other, second, _) = fixture("dashboard-other");
     let list = path.join("repos.json");
     std::thread::scope(|scope| {
         for common in [&first, &second] {
@@ -171,7 +171,7 @@ fn start_registers_repo() {
     std::fs::write(&blocked_parent, "Synthetic non-directory").unwrap();
     let blocked_list = blocked_parent.join("repos.json");
     assert!(
-        blocked_list.starts_with(&other) && blocked_list != other,
+        blocked_list.starts_with(&other) && blocked_list != other.path,
         "the failure fixture must keep the list and its lock inside the scratch folder"
     );
     let out = support::command()
@@ -707,7 +707,7 @@ fn default_test_starts_do_not_register_repositories() {
         assert!(out.status.success(), "{out:?}");
 
         let path = support::scratch_repo("dashboard-default-engine");
-        let engine = adlc_core::engine::Engine::new(path, adlc_core::steps::stubs());
+        let engine = adlc_core::engine::Engine::new(path.path.clone(), adlc_core::steps::stubs());
         let reply = support::handle(
             &engine,
             &json!({"session":"fixture","op":"start","request":"Synthetic in-process request"}),
@@ -728,7 +728,7 @@ fn default_test_starts_do_not_register_repositories() {
         let path = support::scratch_repo("dashboard-explicit-engine-list");
         let common = git::discover(&path).unwrap().common_dir;
         let list = home.join("opt-in/repos.json");
-        let engine = adlc_core::engine::Engine::new(path, adlc_core::steps::stubs())
+        let engine = adlc_core::engine::Engine::new(path.path.clone(), adlc_core::steps::stubs())
             .with_repo_list(Some(list.clone()));
         let reply = support::handle(
             &engine,
