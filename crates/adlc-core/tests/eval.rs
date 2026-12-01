@@ -3069,6 +3069,7 @@ fn signed_config(name: &str) -> (Scratch, PathBuf, Scratch) {
 
 fn signers_files(pid: u32) -> Vec<PathBuf> {
     let prefix = format!("adlc-eval-signers-{pid}-");
+    // scratch: allow: the test reads the folder where production writes signer files.
     std::fs::read_dir(std::env::temp_dir())
         .unwrap()
         .flatten()
@@ -3083,6 +3084,7 @@ fn start_removes_only_stale_signer_files() {
     let mut gone = Command::new("true").spawn().unwrap();
     gone.wait().unwrap();
     let dead = gone.id();
+    // scratch: allow: the test plants synthetic files where production writes, and removes them itself.
     let dir = std::env::temp_dir();
     let stale = dir.join(format!("adlc-eval-signers-{dead}-1-0"));
     let live = dir.join(format!("adlc-eval-signers-{}-1-9", std::process::id()));

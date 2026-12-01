@@ -327,6 +327,7 @@ impl EvalMode {
             #[cfg(unix)]
             if let Ok(meta) = file.metadata() {
                 use std::os::unix::fs::MetadataExt;
+                // scratch: allow: production code; the sweep removes only stale signer files here.
                 remove_stale_signers(&std::env::temp_dir(), meta.uid());
             }
             Some(Arc::new(EvalKey {
