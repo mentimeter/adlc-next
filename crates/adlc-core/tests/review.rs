@@ -2129,3 +2129,16 @@ fn why_reviewer_errors_name_why_as_the_retry_action() {
     );
     assert!(!reply.to_string().contains("done"), "{reply}");
 }
+
+#[test]
+fn review_rerun_also_runs_the_dependents_of_a_covering_scope() {
+    let (repo, engine, _) = scoped_fix(
+        json!([
+            {"paths":["tests/**"],"command":TEST_FILE_TESTS,"name":"tests"},
+            {"paths":["src/**"],"command":SRC_TESTS,"name":"src","dependents":["tests"]}
+        ]),
+        &["src/a.rs"],
+    );
+    assert_eq!(ask(&engine, "done")["ok"], true);
+    assert_eq!(rerun_commands(&repo), ["tests", "src"]);
+}

@@ -7690,7 +7690,10 @@ Before re-review, the core tests the diff of the fix. The diff includes changed 
 excludes run data under `.adlc/changes/` (§5).
 
 - When any path is uncovered or `.adlc/config.json` changed, the core runs `test.command` once.
-- Otherwise, the core runs each covering command once, in config order.
+- Otherwise, the core selects each covering scope. It then adds each scope that a selected scope names in
+  `dependents`, until no scope is added. Each scope is selected at most once, so the walk ends.
+- The core runs the command of each selected scope once, in config order.
+- Without `dependents`, the core runs only the covering scopes.
 
 A changed frozen config still refuses the check. A fix that reaches the rounds limit skips the quick rerun. If
 review later passes, the final full build covers that fix.
@@ -8211,10 +8214,19 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command` and `scopes`. Each scope accepts exactly two keys:
+Repository `test` accepts only `command` and `scopes`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
+
+Each scope accepts two optional keys:
+
+- `name`: a nonempty string, unique among the scopes;
+- `dependents`: a list of the names of other scopes whose tests depend on this scope.
+
+The config reader refuses a `dependents` name that no scope has, a repeated `name`, and dependents that form a cycle.
+A scope that names itself is a cycle. The refusal names the key or the cycle and the action to fix it. Only the quick
+test rerun before re-review reads `dependents` (§11).
 
 Patterns follow the other path settings. A pattern cannot have empty, dot or parent components, a leading slash,
 backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.

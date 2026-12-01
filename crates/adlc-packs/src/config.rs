@@ -144,6 +144,8 @@ pub fn check_repo_test_settings(top: &Path) -> Result<(), PackError> {
 struct ScopedCommand {
     paths: Vec<String>,
     command: String,
+    /// Indexes of the scopes that `dependents` names. Only review reruns read them.
+    dependents: Vec<usize>,
 }
 struct TestSettings {
     command: String,
@@ -344,9 +346,13 @@ pub fn select_review_tests(
             full: true,
         }));
     }
+    let covering: Vec<usize> = (0..test.scopes.len())
+        .filter(|&index| files.iter().any(|file| covers(&test.scopes[index], file)))
+        .collect();
+    let selected = with_dependents(&test.scopes, covering);
     let mut commands = Vec::new();
-    for scope in test.scopes {
-        if files.iter().any(|file| covers(&scope, file)) && !commands.contains(&scope.command) {
+    for (index, scope) in test.scopes.into_iter().enumerate() {
+        if selected[index] && !commands.contains(&scope.command) {
             commands.push(scope.command);
         }
     }
@@ -354,6 +360,26 @@ pub fn select_review_tests(
         commands,
         full: false,
     }))
+}
+
+/// Mark `start` and every scope that depends on one of them, transitively. Each scope is
+/// visited at most once, so the walk ends after at most one step per scope, even if a
+/// cycle got past the config reader.
+fn with_dependents(scopes: &[ScopedCommand], start: Vec<usize>) -> Vec<bool> {
+    let mut selected = vec![false; scopes.len()];
+    let mut pending = start;
+    while let Some(index) = pending.pop() {
+        if std::mem::replace(&mut selected[index], true) {
+            continue;
+        }
+        pending.extend(
+            scopes[index]
+                .dependents
+                .iter()
+                .filter(|&&dependent| !selected[dependent]),
+        );
+    }
+    selected
 }
 
 fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
@@ -417,6 +443,8 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         }
     };
     let mut scopes = Vec::new();
+    let mut names: Vec<Option<String>> = Vec::new();
+    let mut dependent_names: Vec<Vec<String>> = Vec::new();
     if let Some(value) = test.get("scopes") {
         let list = value
             .as_array()
@@ -426,11 +454,56 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             let entry = value
                 .as_object()
                 .ok_or_else(|| scope_error(format!("{key} must be an object.")))?;
-            if entry.len() != 2 || !entry.contains_key("paths") || !entry.contains_key("command") {
+            if !entry.contains_key("paths")
+                || !entry.contains_key("command")
+                || entry.keys().any(|field| {
+                    !["paths", "command", "name", "dependents"].contains(&field.as_str())
+                })
+            {
                 return Err(scope_error(format!(
-                    "{key} accepts exactly paths and command."
+                    "{key} accepts paths and command, and optionally name and dependents."
                 )));
             }
+            let name = match entry.get("name") {
+                None => None,
+                Some(Value::String(name)) if !name.trim().is_empty() => {
+                    if names.iter().flatten().any(|known| known == name) {
+                        return Err(dependents_error(format!(
+                            "{key}.name repeats the scope name `{name}`."
+                        )));
+                    }
+                    Some(name.clone())
+                }
+                Some(_) => {
+                    return Err(dependents_error(format!(
+                        "{key}.name must be a nonempty string."
+                    )));
+                }
+            };
+            let dependents = match entry.get("dependents") {
+                None => Vec::new(),
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .map(|dependent| {
+                        dependent
+                            .as_str()
+                            .filter(|dependent| !dependent.trim().is_empty())
+                            .map(str::to_owned)
+                            .ok_or_else(|| {
+                                dependents_error(format!(
+                                    "{key}.dependents must be a list of scope names."
+                                ))
+                            })
+                    })
+                    .collect::<Result<_, _>>()?,
+                Some(_) => {
+                    return Err(dependents_error(format!(
+                        "{key}.dependents must be a list of scope names."
+                    )));
+                }
+            };
+            names.push(name);
+            dependent_names.push(dependents);
             let paths = entry["paths"]
                 .as_array()
                 .filter(|paths| !paths.is_empty())
@@ -457,8 +530,89 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             scopes.push(ScopedCommand {
                 paths,
                 command: command.to_owned(),
+                dependents: Vec::new(),
             });
         }
     }
+    for (index, dependents) in dependent_names.iter().enumerate() {
+        for dependent in dependents {
+            let target = names
+                .iter()
+                .position(|name| name.as_deref() == Some(dependent.as_str()))
+                .ok_or_else(|| {
+                    dependents_error(format!(
+                        "test.scopes[{index}].dependents names `{dependent}`, and no scope has that name."
+                    ))
+                })?;
+            if !scopes[index].dependents.contains(&target) {
+                scopes[index].dependents.push(target);
+            }
+        }
+    }
+    if let Some(cycle) = dependents_cycle(&scopes) {
+        let path = cycle
+            .iter()
+            .map(|&index| match &names[index] {
+                Some(name) => format!("`{name}`"),
+                None => format!("test.scopes[{index}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        return Err(PackError::new(
+            format!(".adlc/config.json: test.scopes dependents form a cycle: {path}."),
+            "Remove one name from the dependents in that cycle, then call done.",
+        ));
+    }
     Ok(Some(TestSettings { command, scopes }))
+}
+
+fn dependents_error(message: String) -> PackError {
+    PackError::new(
+        format!(".adlc/config.json: {message}"),
+        "Give each test.scopes entry a unique nonempty name, and list in dependents only the names of other entries, then call done.",
+    )
+}
+
+/// The first cycle in the dependents graph, as scope indexes that end where they start.
+fn dependents_cycle(scopes: &[ScopedCommand]) -> Option<Vec<usize>> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        New,
+        Open,
+        Done,
+    }
+    fn visit(
+        scopes: &[ScopedCommand],
+        index: usize,
+        marks: &mut [Mark],
+        path: &mut Vec<usize>,
+    ) -> Option<Vec<usize>> {
+        marks[index] = Mark::Open;
+        path.push(index);
+        for &next in &scopes[index].dependents {
+            match marks[next] {
+                Mark::Open => {
+                    let start = path.iter().position(|&seen| seen == next).unwrap_or(0);
+                    let mut cycle = path[start..].to_vec();
+                    cycle.push(next);
+                    return Some(cycle);
+                }
+                Mark::New => {
+                    if let Some(cycle) = visit(scopes, next, marks, path) {
+                        return Some(cycle);
+                    }
+                }
+                Mark::Done => {}
+            }
+        }
+        path.pop();
+        marks[index] = Mark::Done;
+        None
+    }
+    let mut marks = vec![Mark::New; scopes.len()];
+    (0..scopes.len()).find_map(|index| {
+        (marks[index] == Mark::New)
+            .then(|| visit(scopes, index, &mut marks, &mut Vec::new()))
+            .flatten()
+    })
 }
