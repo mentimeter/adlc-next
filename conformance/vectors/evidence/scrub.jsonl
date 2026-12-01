@@ -50,3 +50,4 @@
 {"id":"scrub.type-shapes","section":"9.4","issue":133,"input":["token: string; api_key: u128) let password: &Secret = x; \"password\": ","string"],"output":["token: string; api_key: u128) let password: &Secret = x; \"password\": [redacted]"]}
 {"id":"scrub.match-arm","section":"9.4","issue":133,"input":["password => action; token => ","synthetic-value"],"output":["password => action; token => [redacted]"]}
 {"id":"scrub.private-key-label","section":"9.4","issue":133,"input":["before\n-----BEGIN ","PRIVATE KEY 2","-----\nsynthetic-body\n-----END ","PRIVATE KEY 2","-----\nafter"],"output":["before\n[redacted]\nafter"]}
+{"id":"scrub.joined-key-names","section":"9.4","issue":133,"input":["dbpassword","=hunter22; accessToken",": abc-123; xtoken","=abc12345"],"output":["dbpassword=[redacted]; accessToken: [redacted]; xtoken=[redacted]"]}

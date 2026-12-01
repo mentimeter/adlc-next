@@ -380,3 +380,47 @@ fn every_credential_value_in_the_environment_is_scrubbed() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
+
+/// Review markers name a kind. Compare them with the evidence form.
+fn plain_markers(text: &str) -> String {
+    let mut output = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<redacted:") {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start + "<redacted:".len()..];
+        let kind = tail
+            .bytes()
+            .take_while(|b| b.is_ascii_lowercase() || *b == b'-')
+            .count();
+        assert_eq!(tail.as_bytes().get(kind), Some(&b'>'), "{text}");
+        output.push_str("[redacted]");
+        rest = &tail[kind + 1..];
+    }
+    output.push_str(rest);
+    output
+}
+
+#[test]
+fn evidence_scrub_vectors_give_the_same_result_in_review_packets() {
+    let mut checked = 0;
+    for line in include_str!("../../../conformance/vectors/evidence/scrub.jsonl").lines() {
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        // Known values come from the environment in review; the evidence tests run those.
+        if vector.get("known").is_some() {
+            continue;
+        }
+        let join = |field: &str| {
+            vector[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|piece| piece.as_str().unwrap())
+                .collect::<String>()
+        };
+        let scrubbed = adlc_review::scrub::scrub(&join("input"));
+        assert_eq!(plain_markers(&scrubbed), join("output"), "{}", vector["id"]);
+        assert_eq!(adlc_review::scrub::scrub(&scrubbed), scrubbed);
+        checked += 1;
+    }
+    assert!(checked >= 40, "{checked}");
+}

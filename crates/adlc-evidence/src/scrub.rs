@@ -290,8 +290,9 @@ fn horizontal(bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn field(text: &str, i: usize, key: &str, header: bool) -> Option<(usize, usize)> {
-    let key_boundary = boundary(text, i) || (!header && text[..i].ends_with('_'));
-    if !key_boundary || !starts_case(&text[i..], key) {
+    // A key name may end a longer name, as in `DB_PASSWORD` or `dbpassword`, but a
+    // header name must stand alone.
+    if (header && !boundary(text, i)) || !starts_case(&text[i..], key) {
         return None;
     }
     let bytes = text.as_bytes();

@@ -477,3 +477,99 @@ fn wrapped_scrub_redacts_indented_continuations_without_joining_prose() {
         format!("[redacted] {right}, {first} {second}.")
     );
 }
+
+#[test]
+fn every_prefix_and_key_form_is_scrubbed_in_evidence() {
+    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
+    for prefix in [
+        ["gh", "p_"],
+        ["github", "_pat_"],
+        ["gh", "o_"],
+        ["gh", "u_"],
+        ["gh", "s_"],
+        ["gh", "r_"],
+        ["s", "k-"],
+        ["xox", "b-"],
+        ["xox", "p-"],
+        ["xox", "a-"],
+        ["xox", "r-"],
+        ["xox", "s-"],
+        ["AK", "IA"],
+        ["AS", "IA"],
+        ["AI", "za"],
+        ["np", "m_"],
+        ["gl", "pat-"],
+    ] {
+        let token = [prefix.concat(), payload.clone(), "-x.y_z".into()].concat();
+        let input = format!("value {token} after");
+        let scrubbed = adlc_evidence::scrub(&input, &[]);
+        assert_eq!(scrubbed, "value [redacted] after", "{token}");
+        assert_eq!(adlc_evidence::scrub(&scrubbed, &[]), scrubbed);
+    }
+    let value = ["synthetic", "private", "value"].join("-");
+    for key in [
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "api_key",
+        "api-key",
+        "apikey",
+        "private_key",
+        "credential",
+        "credentials",
+        "X-Api-Key",
+        "CLIENT_SECRET",
+        "dbpassword",
+        "accessToken",
+    ] {
+        for separator in ["=", ": ", " = "] {
+            let input = format!("{key}{separator}{value}\n");
+            assert_eq!(
+                adlc_evidence::scrub(&input, &[]),
+                format!("{key}{separator}[redacted]\n"),
+            );
+        }
+    }
+    for label in [
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+        "PRIVATE KEY 2",
+    ] {
+        let block = [
+            "-----BEGIN ",
+            label,
+            "-----\nsynthetic body\n-----END ",
+            label,
+            "-----",
+        ]
+        .concat();
+        assert_eq!(
+            adlc_evidence::scrub(&format!("a\n{block}\nb"), &[]),
+            "a\n[redacted]\nb"
+        );
+    }
+}
+
+#[test]
+fn kind_markers_use_the_same_rules_and_stay_opaque() {
+    let token = ["gh", "p_", &"A".repeat(36)].concat();
+    let known = ["synthetic", "known", "value"].join("-");
+    let input = format!("{token} {known} password={known}x");
+    let plain = adlc_evidence::scrub(&input, &[&known]);
+    assert_eq!(plain, "[redacted] [redacted] password=[redacted]x");
+    let kinds = adlc_evidence::scrub_with_kinds(&input, &[("gateway-key", &known)]);
+    assert_eq!(
+        kinds,
+        "<redacted:token> <redacted:gateway-key> password=<redacted:gateway-key>x"
+    );
+    assert_eq!(
+        adlc_evidence::scrub_with_kinds(&kinds, &[("gateway-key", &known)]),
+        kinds
+    );
+    assert_eq!(adlc_evidence::scrub(&kinds, &[]), kinds);
+    assert_eq!(adlc_evidence::scrub_with_kinds(&plain, &[]), plain);
+}

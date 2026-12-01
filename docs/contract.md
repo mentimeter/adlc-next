@@ -7189,9 +7189,9 @@ Key values:
   A type ends the text or comes before one of `<,)>;|[&` or a spaced `=`. So `token: string;`, `api_key: u128)` and
   `password: &Secret = x` stay. A quoted key, as in `"password": string`, has a value, not a type.
 - After `=>` and whitespace, a plain name of letters and underscores is code, as in `password => action`.
-- An underscore before a key name also starts a match. So names such as `OPENAI_API_KEY`, `client_secret`,
-  `GITHUB_TOKEN` and `DB_PASSWORD` count.
-- Longer, unrelated key names without a matching underscore-separated suffix are not secrets.
+- A key name may end a longer name. So names such as `OPENAI_API_KEY`, `client_secret`, `GITHUB_TOKEN`,
+  `DB_PASSWORD`, `dbpassword` and `accessToken` count.
+- A name that goes on after the key name is not a key, for example `tokenizer`, `password_policy` or `tokens`.
 - Bare token prefixes are not secrets.
 - Header names, `Bearer` and these key names are case-insensitive.
 
