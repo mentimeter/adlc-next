@@ -6,7 +6,8 @@ query rules. It knows no language itself.
 ## Use it
 
 1. Load the pack's grammars and its `rules.json` text with `Mutator::load`.
-2. Pass the files and their changed lines to `generate`.
+2. Pass the files and their changed lines to `generate`. It also returns `code_lines`: the selected lines that hold
+   code, not only comments. Changed code with no mutant is a gap that the caller reports.
 3. Call `run` with the mutants and a `Runner` that runs the tests. It applies each mutant, then restores the source.
 4. After a crash, call `recover` to restore the file that a mutant left changed.
 

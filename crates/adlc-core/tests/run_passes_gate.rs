@@ -4565,3 +4565,52 @@ fn retry_after_base_changes_appends_new_full_digest() {
         .unwrap()
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
+    if fixture::isolated("mutation_without_mutants_records_a_not_run_statement_before_it_asks") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline"}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), u32::MAX); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "build");
+    // No mutation rule matches a path constant, so the changed line has no mutant.
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 {\n    u32::MAX\n}\n");
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "{packet}");
+    }
+    let asked = run.call(&["done"]);
+    assert_eq!(asked["questions"][0]["id"], "not-run-mutation", "{asked}");
+    let not_run = |run: &Run| {
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "mutation")
+            .map(|(_, st)| st.predicate.result.clone())
+            .collect::<Vec<_>>()
+    };
+    let recorded = not_run(&run);
+    let [StepResult::NotRun { reason }] = recorded.as_slice() else {
+        panic!("expected one not-run mutation statement: {recorded:?}");
+    };
+    assert!(
+        reason.starts_with("No mutants on changed lines:") && reason.contains("from src/lib.rs:1."),
+        "{reason}"
+    );
+    let answered = run.call(&["answer", "not-run-mutation", "continue"]);
+    assert_eq!(answered["ok"], true, "{answered}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "{packet}");
+    // Continuing writes no second statement and no pass.
+    assert_eq!(not_run(&run), recorded);
+}

@@ -670,6 +670,15 @@ pub fn check_with_totals(ctx: &Ctx) -> Result<Value, Verdict> {
 }
 
 #[cfg(test)]
+pub(crate) fn check_totals_with_packs(
+    ctx: &Ctx,
+    packs: &[Pack],
+    mut read: impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
+) -> Result<Value, Verdict> {
+    check_inner(ctx, packs, &mut read).map_err(Verdict::from)
+}
+
+#[cfg(test)]
 pub(crate) fn check_with_packs(
     ctx: &Ctx,
     packs: &[Pack],
@@ -1383,10 +1392,12 @@ fn check_inner(
             generated.mutants.extend(out.mutants);
             generated.skipped.extend(out.skipped);
             generated.unmatched.extend(out.unmatched);
+            generated.code_lines.extend(out.code_lines);
         }
         generated
             .mutants
             .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
+        let no_mutants = no_mutants_reason(&generated);
         {
             let syntax_packs = packs
                 .iter()
@@ -1490,7 +1501,7 @@ fn check_inner(
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::BINARY_VERSION,
             "baselineMs":baseline.as_millis(),"testCommand":command,"relatedBaselines":related_baselines,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
-            "skipped":generated.skipped,"unmatched":generated.unmatched
+            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
         });
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
         let recorded_before = generated
@@ -1593,10 +1604,19 @@ fn check_inner(
         })
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
+    let not_run = result["noMutants"]
+        .as_str()
+        .filter(|_| mutants.is_empty())
+        .map(str::to_owned);
+    let verdict = if not_run.is_some() {
+        "Mutation not run: no mutants on changed lines."
+    } else {
+        "Mutation passed:"
+    };
     summary(
         ctx,
         &format!(
-            "Mutation passed: {} selected, {} run, {} carried over, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}. Ignored explanations: {}.",
+            "{verdict} {} selected, {} run, {} carried over, {} ms total. {} killed, {} survived (explained), {} invalid, {} unviable, {} timeout. Unmatched: {}. Skipped files by reason: {}. Skipped: {}. Ignored explanations: {}.",
             totals["selected"],
             totals["run"],
             totals["carriedOver"],
@@ -1614,7 +1634,37 @@ fn check_inner(
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
-    Ok(checked_totals(totals, ctx))
+    let mut totals = checked_totals(totals, ctx);
+    if let Some(reason) = not_run {
+        totals["notRun"] = json!(reason);
+    }
+    Ok(totals)
+}
+
+/// The not-run reason when changed code lines produced no mutant at all.
+/// Comment-only and blank changes hold no code, so they give no reason.
+fn no_mutants_reason(generated: &Generated) -> Option<String> {
+    if !generated.mutants.is_empty() {
+        return None;
+    }
+    let lines = generated
+        .code_lines
+        .iter()
+        .flat_map(|(file, lines)| lines.iter().map(move |line| (file, *line)))
+        .collect::<Vec<_>>();
+    let (file, line) = lines.first()?;
+    let files = generated
+        .code_lines
+        .values()
+        .filter(|lines| !lines.is_empty())
+        .count();
+    let plural =
+        |count: usize, word: &str| format!("{count} {word}{}", if count == 1 { "" } else { "s" });
+    Some(format!(
+        "No mutants on changed lines: no mutation rule matches {} of changed code in {}, from {file}:{line}. Mutation cannot show that tests check them.",
+        plural(lines.len(), "line"),
+        plural(files, "file")
+    ))
 }
 
 #[cfg(test)]

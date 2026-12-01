@@ -93,6 +93,9 @@ pub struct Generated {
     pub mutants: Vec<Mutant>,
     pub skipped: Vec<serde_json::Value>,
     pub unmatched: Vec<String>,
+    /// For each parsed file, the selected lines that hold code: a token that is not a comment or other
+    /// grammar extra. A caller compares these with the mutants to find changed code that no rule mutates.
+    pub code_lines: std::collections::BTreeMap<String, BTreeSet<usize>>,
 }
 pub struct Mutator {
     grammars: Vec<grammar::Loaded>,

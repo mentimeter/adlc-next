@@ -1899,6 +1899,36 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
 
+#### Mutation: changed code without mutants
+
+A changed line holds code when it holds a token outside every comment and other grammar extra. When changed code lines
+in mutated files give no mutant at all, mutation does not pass. It finishes its other work and reports `not-run`:
+
+- `result.json` saves the reason under `noMutants`. The reason names the count of such lines, the count of files and
+  the first file and line.
+- The summary starts with `Mutation not run: no mutants on changed lines.`
+- In a run that writes statements, the core records a `not-run` mutation statement with that reason first. Then it
+  asks the owner `not-run-mutation`, with options `continue` and `stop`.
+- `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
+  with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
+- A change only to comments or blank lines, or to files that no grammar matches, gives no reason.
+
+The pinning tests are:
+
+- `code_lines_name_changed_code_but_not_comments_or_blank_lines` in
+  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+- `mutation_with_changed_code_but_no_mutant_reports_not_run` and
+  `mutation_with_only_a_changed_comment_passes_without_not_run` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs),
+- `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+
+The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
+mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
+deletion compiles and that a test kills it.
+
 #### Mutation: evidence
 
 The step-input key covers every file in the run folder except `mutation.json`. The carry-over check needs that file left

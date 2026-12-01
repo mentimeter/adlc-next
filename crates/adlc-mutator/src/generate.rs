@@ -1,7 +1,32 @@
 use crate::{Generated, Input, Mutant, Mutator, MutatorError};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use tree_sitter::{QueryCursor, StreamingIterator};
+use tree_sitter::{QueryCursor, StreamingIterator, Tree};
+
+/// The 1-based lines that hold a token outside every grammar extra, such as a comment.
+fn code_lines(tree: &Tree, lines: Option<&BTreeSet<usize>>) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut cursor = tree.walk();
+    'walk: loop {
+        let node = cursor.node();
+        let skip = node.is_extra();
+        if !skip && node.child_count() == 0 && node.start_byte() < node.end_byte() {
+            out.extend(node.start_position().row + 1..=node.end_position().row + 1);
+        }
+        if !skip && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                break 'walk;
+            }
+        }
+    }
+    if let Some(lines) = lines {
+        out.retain(|line| lines.contains(line));
+    }
+    out
+}
 impl Mutator {
     pub fn generate(&mut self, mut inputs: Vec<Input>) -> Result<Generated, MutatorError> {
         inputs.sort_by(|a, b| a.file.cmp(&b.file));
@@ -32,6 +57,8 @@ impl Mutator {
                 );
                 continue;
             }
+            out.code_lines
+                .insert(input.file.clone(), code_lines(&tree, input.lines.as_ref()));
             let mut edits = Vec::new();
             let mut seen = BTreeSet::new();
             for (rule_index, rule) in self.rules.iter().enumerate() {
