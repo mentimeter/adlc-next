@@ -51,6 +51,11 @@ pub(crate) const JOINED_TEST_INSTRUCTION: &str = concat!(
     done_checks_note!()
 );
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
+/// Build reopens after a passing review only to rerun the checks on the reviewed code.
+pub(crate) const REVIEW_REBUILD_INSTRUCTION: &str = concat!(
+    "The review passed, so nothing needs to change. Do not dispatch a builder. Call done to rerun the checks on the reviewed code: the core runs the full test command and every Appendix check itself. If a check fails, dispatch the builder to fix the implementation without changing frozen tests, commit only the files it changed, then call done again. ",
+    done_checks_note!()
+);
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
 pub(crate) fn test_first_brief(joined: bool, at_start: bool) -> &'static str {
@@ -151,6 +156,16 @@ fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
 }
 fn builder(_: &CheckCtx) -> Option<Dispatch> {
     dispatch(BUILD_BRIEF)
+}
+/// Whether the build at `open` only reruns the checks after a passing review.
+/// Such a build has nothing to change, so it offers no dispatch to track.
+pub(crate) fn reopened_after_review(dir: &std::path::Path, open: usize) -> bool {
+    crate::signals::load(dir).is_ok_and(|signals| {
+        signals.is_some_and(|signals| {
+            signals.derived.steps.get(open).map(String::as_str) == Some("build")
+                && crate::signals::build_after_review(&signals.derived.steps, open)
+        })
+    })
 }
 fn dispatch(brief: &'static str) -> Option<Dispatch> {
     Some(Dispatch {

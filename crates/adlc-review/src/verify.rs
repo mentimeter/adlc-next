@@ -48,36 +48,55 @@ struct Reply {
     verdicts: Vec<ReplyDecision>,
 }
 pub fn parse_verdicts(value: &Value, findings: &[Finding]) -> Result<Vec<Decision>> {
-    let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| "Invalid verifier reply. Write review-verdicts.json with exactly one verdict, reason and checked object per finding.".to_string())?;
-    let mut ids = BTreeSet::new();
-    if reply.verdicts.len() != findings.len()
-        || reply.verdicts.iter().any(|v| {
-            !ids.insert(&v.id)
-                || v.reason.trim().is_empty()
-                || !findings.iter().any(|f| f.id == v.id)
-        })
-    {
-        return Err("Missing, repeated or unknown verifier verdict. Write exactly one verdict and reason per finding, then call done.".into());
-    }
+    const FIX: &str = "Write exactly one verdict, reason and checked object per finding in the verdict file, then call done.";
+    let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
+        format!(
+            "Invalid verifier reply: {}. {FIX}",
+            reply_problems(value).join("; ")
+        )
+    })?;
+    let mut problems = Vec::new();
+    let mut seen = BTreeSet::new();
     for v in &reply.verdicts {
-        let finding = findings.iter().find(|f| f.id == v.id).expect("checked id");
+        let Some(finding) = findings.iter().find(|f| f.id == v.id) else {
+            problems.push(format!("verdict {} names no finding", shown(&v.id)));
+            continue;
+        };
+        if !seen.insert(v.id.as_str()) {
+            problems.push(format!("verdict {} is repeated", v.id));
+            continue;
+        }
+        if v.reason.trim().is_empty() {
+            problems.push(format!("verdict {} has an empty reason", v.id));
+        }
         if v.checked.paths.iter().any(|p| p.trim().is_empty())
             || v.checked
                 .commands
                 .iter()
                 .any(|c| c.command.trim().is_empty())
         {
-            return Err(format!(
-                "Verdict {} has an empty checked path or command. Name each path read and each command run in review-verdicts.json, then call done.",
+            problems.push(format!(
+                "verdict {} has an empty checked path or command; name each path read and each command run",
                 v.id
             ));
         }
         if !v.checked.paths.iter().any(|p| p == &finding.path) {
-            return Err(format!(
-                "Verdict {} does not cite the finding's path {} in checked.paths. Read that file, add its path, then call done.",
+            problems.push(format!(
+                "verdict {} does not cite the finding's path {} in checked.paths; read that file and add its path",
                 v.id, finding.path
             ));
         }
+    }
+    for finding in findings {
+        if !seen.contains(finding.id.as_str()) {
+            problems.push(format!("finding {} has no verdict", finding.id));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(format!(
+            "The verifier reply has these problems: {}. {FIX}",
+            problems.join("; ")
+        ));
     }
     Ok(reply
         .verdicts
@@ -89,4 +108,140 @@ pub fn parse_verdicts(value: &Value, findings: &[Finding]) -> Result<Vec<Decisio
             checked: v.checked,
         })
         .collect())
+}
+
+/// A verifier-written id, cut so that a long one cannot flood the refusal.
+fn shown(id: &str) -> String {
+    const LIMIT: usize = 64;
+    match id.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!("{}…", &id[..end]),
+        None => id.to_string(),
+    }
+}
+
+/// Names each verdict that does not match the reply schema, by position and id.
+/// Only schema field names are quoted, never the verifier's own values.
+fn reply_problems(value: &Value) -> Vec<String> {
+    let Some(verdicts) = value
+        .as_object()
+        .filter(|object| object.len() == 1)
+        .and_then(|object| object.get("verdicts"))
+        .and_then(Value::as_array)
+    else {
+        return vec!["the file must be one object with only a verdicts list".into()];
+    };
+    let problems: Vec<String> = verdicts
+        .iter()
+        .enumerate()
+        .filter_map(|(index, verdict)| {
+            let error = serde_json::from_value::<ReplyDecision>(verdict.clone()).err()?;
+            let name = match verdict["id"].as_str() {
+                Some(id) => format!("verdict {} ({})", index + 1, shown(id)),
+                None => format!("verdict {}", index + 1),
+            };
+            let text = error.to_string();
+            let field = ["id", "verdict", "reason", "checked", "paths", "commands", "command", "exit"]
+                .into_iter()
+                .find(|field| text.starts_with(&format!("missing field `{field}`")));
+            Some(match field {
+                Some(field) => format!("{name} has no {field} field"),
+                None if text.starts_with("unknown field") => {
+                    format!("{name} has a field outside the schema")
+                }
+                None => format!("{name} has a value of the wrong type or a verdict other than confirmed or dismissed"),
+            })
+        })
+        .collect();
+    if problems.is_empty() {
+        vec!["the reply does not match the verdict schema".into()]
+    } else {
+        problems
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_verdicts;
+    use crate::findings::{Finding, Severity};
+    use serde_json::json;
+
+    fn finding(id: &str, path: &str) -> Finding {
+        Finding {
+            id: id.into(),
+            reviewer: "correctness".into(),
+            severity: Severity::High,
+            path: path.into(),
+            line: 1,
+            text: "Synthetic claim".into(),
+        }
+    }
+
+    fn verdict(id: &str, path: &str) -> serde_json::Value {
+        json!({"id":id,"verdict":"dismissed","reason":"Read it","checked":{"paths":[path],"commands":[]}})
+    }
+
+    #[test]
+    fn verdict_errors_name_each_bad_id_and_reason() {
+        let findings = [
+            finding("F1", "src/a.rs"),
+            finding("F2", "src/b.rs"),
+            finding("F3", "src/c.rs"),
+        ];
+        let mut empty = verdict("F2", "src/b.rs");
+        empty["reason"] = json!(" ");
+        let reply = json!({"verdicts":[
+            verdict("F1", "src/other.rs"),
+            empty,
+            verdict("F2", "src/b.rs"),
+            verdict("F9", "src/a.rs"),
+        ]});
+        let error = parse_verdicts(&reply, &findings).unwrap_err();
+        for part in [
+            "verdict F1 does not cite the finding's path src/a.rs in checked.paths",
+            "verdict F2 has an empty reason",
+            "verdict F2 is repeated",
+            "verdict F9 names no finding",
+            "finding F3 has no verdict",
+        ] {
+            assert!(error.contains(part), "{part}: {error}");
+        }
+        assert!(error.ends_with("then call done."), "{error}");
+    }
+
+    #[test]
+    fn schema_errors_name_the_verdict_and_field_without_its_values() {
+        let findings = [finding("F1", "src/a.rs"), finding("F2", "src/b.rs")];
+        let reply = json!({"verdicts":[
+            {"id":"F1","verdict":"dismissed","reason":"Read it"},
+            {"id":"F2","verdict":"maybe","reason":"private-value","checked":{"paths":["src/b.rs"],"commands":[]}},
+        ]});
+        let error = parse_verdicts(&reply, &findings).unwrap_err();
+        assert!(
+            error.contains("verdict 1 (F1) has no checked field"),
+            "{error}"
+        );
+        assert!(
+            error.contains("verdict 2 (F2) has a value of the wrong type"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("maybe") && !error.contains("private-value"),
+            "{error}"
+        );
+        let long = "x".repeat(200);
+        let reply = json!({"verdicts":[{"id":long,"verdict":"dismissed"}]});
+        let error = parse_verdicts(&reply, &findings).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "verdict 1 ({}…) has no reason field",
+                "x".repeat(64)
+            )),
+            "{error}"
+        );
+        let error = parse_verdicts(&json!([]), &findings).unwrap_err();
+        assert!(
+            error.contains("one object with only a verdicts list"),
+            "{error}"
+        );
+    }
 }
