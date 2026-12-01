@@ -9067,7 +9067,10 @@ So a newer binary may add, remove or change steps after the open step. It may al
   (the saved table) and `to` (the binary's table). Then the core replaces `step-table.json` with the binary's table.
 - If the core cannot write the log or the file, it refuses `table-mismatch` and asks for a writable run folder.
 - A `step-table.json` without `binds` comes from a binary that did not name what its steps bind. The core cannot
-  prove a move for it, so it refuses as before.
+  prove a move for it, so it refuses as before. So a run started by such a binary still refuses after an upgrade that
+  changes its steps. The owner stops and restarts that run once. Runs that later binaries start can move.
+- The log event comes before the file. `step-table.json` is replaced in one rename. So a crash leaves the old table
+  or the new one, never a mix. After a crash between the two writes, the next request moves the run again.
 - Anything that the core cannot read or prove refuses with `table-mismatch`. It never guesses a step's meaning.
 
 When the saved table has the binary's `name` and a step up to the open step changed, the refusal message names those

@@ -95,6 +95,7 @@ fn run_whose_passed_step_changed_meaning_still_refuses() {
     })
     .to_string();
     std::fs::write(dir.join("step-table.json"), &older).unwrap();
+    let state = std::fs::read(dir.join("state.json")).unwrap();
 
     for op in ["next", "status", "done"] {
         let (code, reply) = run(&repo, &[op]);
@@ -112,10 +113,14 @@ fn run_whose_passed_step_changed_meaning_still_refuses() {
             "{reply}"
         );
     }
+    // A refused move leaves the run's files as they were and logs no move.
     assert_eq!(
         std::fs::read_to_string(dir.join("step-table.json")).unwrap(),
         older
     );
+    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), state);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    assert!(!log.contains("step-table-carried"), "{log}");
 }
 
 #[test]
