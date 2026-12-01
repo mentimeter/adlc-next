@@ -4696,30 +4696,38 @@ Only `done` may make owner-model calls. `start`, `status`, `next` and adapter op
 tell the agent to call `done`, without exposing an owner prompt. Internally the question stays open. Deferral is not an
 intervention.
 
+The core does not end a deferred run. If the agent never calls `done` again, the run waits. The harness time limit
+ends it.
+
 Limits on owner-model calls:
 
 - Each `done` gets one owner-call deadline: 120 seconds from request entry. This includes the time spent checking the
   step.
 - A call's limit is the smaller of 60 seconds and the time left. The same deadline caps curl's wall-clock backstop.
-- Expiry uses `provider-call-failed`.
+- If no time is left before a call starts, and no call failed in that settlement, the core defers the remaining
+  questions. The reply tells the agent to call `done` again. The next `done` gets a new deadline.
+- A call that the deadline cuts off uses `provider-call-failed`.
 - After the first failed provider call, each remaining owner-model question in that settlement uses `otherwise` with
   the same cause. The core makes no other call.
 - Bad provider replies and spend failures also disable further calls in that settlement.
 - Invalid answer shapes or options still use `otherwise`.
 - A serialized packet over 64 KiB uses `packet-too-large` and `otherwise`, before any provider call.
 
-For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of these startup inputs:
+For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of the run id, the eval config digest
+and these startup inputs:
 
 - the gateway URL, including the default;
 - the credential environment value;
 - the curl selection;
 - `ADLC_JUDGE_URL` and `ADLC_JUDGE_MODEL`.
 
-The judge key is not included. The core never records raw credentials. A later process with different inputs refuses
-`eval-config-changed` before it sends anything.
+The run id is a per-run salt, so the same credential gives a different pin in each run. The judge key is not included.
+The core never records raw credentials.
 
-- Resuming or verifying these runs needs the same inputs.
-- Owner-model records without this pin must be restarted.
+- Only `done` checks the pin, because only `done` can send. A process with different inputs refuses
+  `eval-config-changed` before it sends anything.
+- Other operations and `verify --chain` do not need the credential.
+- Owner-model records without this pin, or with a pin from before the salt, must be restarted before `done`.
 
 #### Provenance of simulated answers
 
