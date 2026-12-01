@@ -260,7 +260,7 @@
       "requires": [
         {
           "relation": "inside",
-          "query": "(\n (for_in_statement left: (identifier) @loopKey operator: \"in\") @context\n)\n(\n (for_in_statement left: [(identifier) @loopKey (array_pattern . (identifier) @loopKey)] operator: \"of\"\n   right: (call_expression function: (member_expression object: (identifier) @object property: (property_identifier) @method))) @context\n (#eq? @object \"Object\") (#match? @method \"^(keys|entries|getOwnPropertyNames)$\")\n)",
+          "query": "(\n (for_in_statement left: (identifier) @loopKey operator: \"in\") @context\n)\n(\n (for_in_statement left: [(identifier) @loopKey (array_pattern . (identifier) @loopKey)] operator: \"of\"\n   right: (call_expression function: (member_expression object: (identifier) @object property: (property_identifier) @method))) @context\n (#eq? @object \"Object\") (#match? @method \"^(keys|entries|getOwnPropertyNames)$\")\n)\n(\n (call_expression function: (member_expression object: (call_expression function: (member_expression object: (identifier) @object property: (property_identifier) @method)) property: (property_identifier) @each)\n   arguments: (arguments . [(arrow_function parameter: (identifier) @loopKey) (arrow_function parameters: (formal_parameters . (required_parameter pattern: [(identifier) @loopKey (array_pattern . (identifier) @loopKey)]))) (function_expression parameters: (formal_parameters . (required_parameter pattern: [(identifier) @loopKey (array_pattern . (identifier) @loopKey)])))])) @context\n (#eq? @object \"Object\") (#match? @method \"^(keys|entries|getOwnPropertyNames)$\") (#eq? @each \"forEach\")\n)",
           "same": {
             "key": "loopKey"
           }
