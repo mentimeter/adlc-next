@@ -914,6 +914,31 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/approval-digest.jsonl",
+        id_prefix: "signing.approval-digest.",
+        fields: &[
+            req("schema", Ty::OneOf(&["adlc.approval/2", "adlc.approval/3"])),
+            opt("tests", Ty::Obj),
+            req("expect", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            let tests = &v["tests"];
+            if !tests.is_null()
+                && (!tests["required"].is_boolean()
+                    || !(tests["skipReason"].is_null() || tests["skipReason"].is_string()))
+            {
+                return Err("tests needs a bool required and a null or string skipReason".into());
+            }
+            if !v["expect"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("sha256:"))
+            {
+                return Err("expect must be a sha256: digest".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "signing/local-signature.jsonl",
         id_prefix: "signing.local.",
         fields: &[

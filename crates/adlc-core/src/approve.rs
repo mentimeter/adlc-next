@@ -127,6 +127,9 @@ pub fn prompt_body(covered: &Covered) -> String {
                 .join("\n")
         ));
     }
+    if let Some(tests) = &covered.tests {
+        blocks.push(format!("#### Tests\n{}", listed(&tests.text(), false)));
+    }
     blocks.push(approval::APPENDIX_NOTE.into());
     blocks.join("\n\n")
 }

@@ -404,7 +404,8 @@ work.
 An approval covers:
 
 - the text of every section above the line, including `Known gaps` for existing work;
-- the answers in the ticket's `decisions`.
+- the answers in the ticket's `decisions`;
+- the ticket's `tests.required` and `tests.skipReason`.
 
 Rules for the approval:
 
@@ -427,14 +428,48 @@ timestamps, review counts and subjects are not in this added part.
 
 The approval prompt for existing work also shows the base, head, commit count, owner and intent source.
 
-**Known limit:** the approval digest does not cover the ticket's `tests.required` and `tests.skipReason`.
+#### Tests in the approval
 
-- The core derives them from signals and seals the whole ticket.
+The approval request shows the ticket's `tests` field under `Tests`:
+
+- `Failing test required: yes` or `no`, from `tests.required`;
+- `Skip reason:` and the text of `tests.skipReason`, or `none`.
+
+A change to either field after approval voids the approval. The owner approves again. The next request shows the
+change under `Tests`.
+
+- The core derives both fields from signals and seals the whole ticket.
 - Mutation verifies that seal before it reads `tests.required`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
-- The pinning check is `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
+- The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
+  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
+  `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs),
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+  `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
-- Not built yet: binding these fields to the approval.
+
+#### Approval schema
+
+The approval digest is [`Covered::hash`](../crates/adlc-ticket/src/approval.rs). It is SHA-256 over the schema name,
+then each covered part, each prefixed with its length.
+
+| Schema | Covers | Written |
+|---|---|---|
+| `adlc.approval/3` | Every part above, including `tests` | By every current approval |
+| `adlc.approval/2` | Every part above except `tests` | Only by approvals made before schema 3 |
+
+How the tool treats an approval with a schema 2 digest:
+
+- In a run that is still open, the approval covers nothing. The core asks the owner to approve again. The request
+  shows the full plan, or what changed since the older request.
+- An older approval request file has no `schema` field and a schema 2 hash. The core still reads it to show what
+  changed. It never approves the current plan.
+- The gate accepts a schema 2 digest only when the statement `time` is before the cutoff (§10, "Approval schema").
+  So chains certified under schema 2 keep their result.
+- [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
+  `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
+  `a_schema_2_request_approves_nothing_and_shows_what_changed` in
+  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
 
 #### Checks freeze at approval
 
@@ -4925,8 +4960,8 @@ Who commits:
 - The core commits the test command, when it asked the owner for it.
 - The core commits a safe start ignore repair.
 
-The approval digest covers the spec's covered sections, the decision answers and the `existingWork` binding in §4. It
-does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
+The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `existingWork`
+binding in §4. It does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
 
 #### Rules for `done`: dirty working tree
 
@@ -8411,6 +8446,23 @@ Plan approval freezes the Appendix checks (§4). The gate reads the latest passi
 - Known gap: an approval made by an older tool before the cutoff has no entry and counts as older.
 - A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
 - The same rules apply to the plan approval that a config-only exception reads (§6).
+
+#### Approval schema
+
+The gate compares the `approved-plan` digest with the plan at head: the spec at head and the ticket at head (§4).
+
+| `approved-plan` | Result |
+|---|---|
+| Equals the schema 3 digest | The approval covers the plan |
+| Equals the schema 2 digest, statement `time` before `2026-12-08T00:00:00Z` | The approval covers the plan |
+| Any other digest or time | A finding: the approval does not cover the plan |
+
+- The cutoff is `APPROVAL_V3_SINCE` in [`checks.rs`](../crates/adlc-gate/src/checks.rs). Approvals from that time on
+  must cover the ticket's `tests` field.
+- A `time` that is not `YYYY-MM-DDTHH:MM:SSZ` is never before the cutoff.
+- The same rules apply to the plan approval that a config-only exception reads (§6).
+- The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract` and
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 
 The finding for changed checks is:
 
