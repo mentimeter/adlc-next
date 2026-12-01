@@ -201,6 +201,66 @@ fn nudge_handover_question_contract() {
     assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
 }
 
+/// Contract 7.2: with spent nudges, a running child's record wakes the holder on expiry, and that wake reaches the
+/// owner.
+#[test]
+fn spent_nudge_running_child_wakes_and_reaches_the_owner_contract() {
+    let Some(bin) =
+        core::bin_or_skip("spent_nudge_running_child_wakes_and_reaches_the_owner_contract")
+    else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Add a note"}),
+    );
+    assert_eq!(started["dispatch"]["role"], "planner", "{started}");
+    for _ in 0..3 {
+        let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+        assert!(turn["nudge"].is_string(), "{turn}");
+    }
+    id += 1;
+    let child = serve
+        .ask(
+            &json!({"id":id,"op":"tool-before","session":"planner-child","parentSession":"owner",
+                "tool":"read","args":{"filePath":"note.txt"}})
+            .to_string(),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(child["decision"], "allow", "{child}");
+    let turn = ask(&mut serve, &mut id, "turn-ended", json!({}));
+    assert!(turn["nudge"].is_null(), "{turn}");
+    assert!(turn["wakeAfterMs"].is_u64(), "{turn}");
+    let run = started["run"].as_str().unwrap();
+    let record = repo
+        .0
+        .join(format!(".git/adlc-next/runs/{run}/dispatch.json"));
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    value["lastSeen"] = json!(1);
+    std::fs::write(&record, value.to_string()).unwrap();
+    let woken = ask(&mut serve, &mut id, "turn-ended", json!({"wake":true}));
+    assert_eq!(
+        woken["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-plan`.",
+        "{woken}"
+    );
+    let packet = ask(&mut serve, &mut id, "next", json!({}));
+    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
+    assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
+}
+
 /// Contract 7.2: repeated identical dirty planning refusals reach the owner.
 #[test]
 fn planning_dirty_handover_contract() {

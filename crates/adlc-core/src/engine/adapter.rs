@@ -3,6 +3,10 @@ use super::*;
 
 pub const ADAPTER_OPS: [&str; 4] = ["command", "turn-ended", "usage", "session-reverted"];
 pub const NUDGE_LIMIT: u32 = 3;
+/// Silent turn ends at a review-like step after its nudges are spent, before
+/// the owner handover opens. A verifier is not tracked, so this bounds the
+/// wait by turns without progress instead.
+pub const REVIEW_TURN_LIMIT: u32 = 10;
 pub const CAPABILITIES: [&str; 11] = [
     "toolHook",
     "subagents",
@@ -175,6 +179,25 @@ fn expiry_warning(role: &str) -> String {
 fn expired_spent_nudges_text(step: &str, role: &str) -> String {
     format!(
         "The agent ended its turn at step `{step}` after {NUDGE_LIMIT} reminders without calling done.\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\nReply with one choice:\n\n- `retry`: give the agent {NUDGE_LIMIT} more reminders. The next packet can offer to dispatch that {role} again.\n- `stop`: end the run. The core does not stop a {role} that is still running."
+    )
+}
+
+/// The spent-nudges question at a review-like step, after
+/// `REVIEW_TURN_LIMIT` more silent turn ends without progress.
+fn review_turns_text(step: &str) -> String {
+    let turns = NUDGE_LIMIT + REVIEW_TURN_LIMIT + 1;
+    format!(
+        "The agent ended {turns} turns at step `{step}` without progress. A verifier may still be running.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run."
+    )
+}
+
+/// The spent-nudges question when away answers could not be taken.
+fn away_failure_text(step: &str, message: &str, next: &str) -> String {
+    handover::owner_text(
+        &format!("Away answers could not be taken at step `{step}` after {NUDGE_LIMIT} reminders."),
+        message,
+        next,
+        &format!("give the agent {NUDGE_LIMIT} more reminders."),
     )
 }
 
@@ -1051,7 +1074,29 @@ impl Engine {
                 };
                 let count = st.nudges.entry(step.id.to_string()).or_default();
                 if *count >= NUDGE_LIMIT {
-                    return Ok(titled_open(st, silent));
+                    // Open the handover once. The open question stops a repeat
+                    // until the owner answers it; `retry` starts new nudges.
+                    let id = format!("{HANDOVER_PREFIX}{}", step.id);
+                    if st.questions.iter().any(|question| question.id == id) {
+                        return Ok(titled_open(st, silent));
+                    }
+                    let text = away_failure_text(step.id, &error.message, &error.next);
+                    let (id, _) = Self::open_handover(st, step.id, text);
+                    let mut reply = titled_open(
+                        st,
+                        json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")}),
+                    );
+                    stage_turn_reply(st, session, commit, &mut reply);
+                    notifications.persist(
+                        repo,
+                        dir,
+                        st,
+                        &Value::Object(obj.clone()),
+                        &mut reply,
+                        None,
+                    )?;
+                    finish_turn_reply(dir, st, session, commit)?;
+                    return Ok(reply);
                 }
                 *count += 1;
                 let saved = if taken.is_empty() {
@@ -1194,18 +1239,24 @@ impl Engine {
                 }
             }
         }
-        let count = st.nudges.entry(step.id.to_string()).or_default();
-        if *count >= NUDGE_LIMIT {
-            if st.builder.as_deref() != Some(session)
-                && self.eval.is_none()
+        // A live record of this session for the open step holds the handover
+        // back. Another session's record does not: no wake reaches it.
+        let running_here = running && held.is_some_and(|flight| flight.step == step.id);
+        let spent = st.nudges.get(step.id).copied().unwrap_or_default();
+        if spent >= NUDGE_LIMIT {
+            let review = crate::second_opinion_step::review_like(step.id);
+            let eligible = self.eval.is_none()
                 && !st.eval
                 && st.questions.is_empty()
                 && !crate::confirm::pending(repo, session)
-                && !running
-                && !crate::second_opinion_step::review_like(step.id)
-                && !fingerprint_changed
-            {
+                && !running_here
+                && !fingerprint_changed;
+            // A review-like step waits for a verifier that is not tracked.
+            // Count silent turn ends without progress, then hand over.
+            let waits = eligible && review && spent < NUDGE_LIMIT + REVIEW_TURN_LIMIT;
+            if eligible && !waits {
                 let text = match expired_flight {
+                    _ if review => review_turns_text(step.id),
                     Some(flight) => expired_spent_nudges_text(step.id, &flight.role),
                     None => format!(
                         "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
@@ -1229,14 +1280,26 @@ impl Engine {
                 finish_turn_reply(dir, st, session, commit)?;
                 return Ok(reply);
             }
+            if waits {
+                st.nudges.insert(step.id.to_string(), spent + 1);
+            }
             let mut silent = titled_open(st, silent);
-            if fingerprint_changed {
+            // The record's expiry wakes the holder, so a child that never
+            // reports a turn end cannot leave the run silent.
+            if running_here
+                && st.waiting_for == WaitingFor::Agent
+                && let Some(wake) = held.and_then(|flight| flight.wake_after_ms(now))
+            {
+                silent["wakeAfterMs"] = json!(wake);
+            }
+            if fingerprint_changed || waits {
                 stage_turn_reply(st, session, commit, &mut silent);
                 persist(dir, st, &Value::Object(obj.clone()), &silent, None)?;
                 finish_turn_reply(dir, st, session, commit)?;
             }
             return Ok(silent);
         }
+        let count = st.nudges.entry(step.id.to_string()).or_default();
         *count += 1;
         let mut instruction = step.instruction_for(&st.run);
         if step.id == "pull-request" && !st.eval {

@@ -963,11 +963,15 @@ fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
             serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
         assert_eq!(state["nudges"]["questions"], count);
     }
+    assert_eq!(
+        model.one(Call::send("turn-ended"))["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-questions`."
+    );
     assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
 }
 
 #[test]
-fn spent_away_failure_waits_for_the_owner_without_a_handover() {
+fn spent_away_failure_opens_one_owner_handover() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("spent-away-settings", "5m");
     model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
@@ -987,19 +991,29 @@ fn spent_away_failure_waits_for_the_owner_without_a_handover() {
         assert_eq!(state["nudges"]["questions"], count);
     }
     let reply = model.one(Call::send("turn-ended"));
-    assert!(reply["nudge"].is_null(), "{reply}");
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-questions`.",
+        "{reply}"
+    );
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let questions = state["questions"].as_array().unwrap();
     assert!(
         questions.iter().any(|question| question["id"] == "D1"),
         "{state}"
     );
+    let handovers: Vec<_> = questions
+        .iter()
+        .filter(|question| question["id"] == "handover-questions")
+        .collect();
+    assert_eq!(handovers.len(), 1, "{state}");
+    let text = handovers[0]["text"].as_str().unwrap();
     assert!(
-        questions
-            .iter()
-            .all(|question| !question["id"].as_str().unwrap().starts_with("handover-")),
-        "{state}"
+        text.starts_with("Away answers could not be taken at step `questions` after 3 reminders."),
+        "{text}"
     );
+    assert!(text.contains("Cannot read settings at "), "{text}");
+    assert_eq!(handovers[0]["options"], json!(["retry", "stop"]), "{state}");
     assert!(state["answers"].as_array().unwrap().is_empty(), "{state}");
     assert_eq!(state["waiting_for"], "owner", "{state}");
     assert_eq!(
@@ -1007,6 +1021,19 @@ fn spent_away_failure_waits_for_the_owner_without_a_handover() {
         adlc_core::engine::adapter::NUDGE_LIMIT,
         "{state}"
     );
+    // The open handover stops a repeat.
+    for _ in 0..3 {
+        let again = model.one(Call::send("turn-ended"));
+        assert!(again["nudge"].is_null(), "{again}");
+    }
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let count = state["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|question| question["id"] == "handover-questions")
+        .count();
+    assert_eq!(count, 1, "{state}");
     let answer = model.one(Call::send_with(
         "answer",
         json!({"question":"D1","text":"TSV"}),
@@ -1045,7 +1072,11 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
         assert_eq!(state["nudges"]["questions"], count);
     }
     let reply = model.one(Call::send("turn-ended"));
-    assert!(reply["nudge"].is_null(), "{reply}");
+    assert_eq!(
+        reply["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-questions`.",
+        "{reply}"
+    );
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(state["waiting_for"], "owner", "{state}");
     assert!(state["answers"].as_array().unwrap().is_empty(), "{state}");
@@ -1057,13 +1088,19 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
             .any(|q| q["id"] == "D1"),
         "{state}"
     );
+    // The handover keeps the owner's repair step.
+    let handover = state["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["id"] == "handover-questions")
+        .unwrap_or_else(|| panic!("no handover: {state}"));
     assert!(
-        state["questions"]
-            .as_array()
+        handover["text"]
+            .as_str()
             .unwrap()
-            .iter()
-            .all(|q| !q["id"].as_str().unwrap().starts_with("handover-")),
-        "{state}"
+            .contains("This run's step-table.json names no known step table."),
+        "{handover}"
     );
     let answer = model.one(Call::send_with(
         "answer",
@@ -2153,14 +2190,17 @@ fn nudge_handover_waits_for_running_planner() {
         serde_json::from_slice(&std::fs::read(dir.join("dispatch.json")).unwrap()).unwrap();
     assert_eq!(before["child"], "child", "{before}");
     assert!(before["startedAt"].is_number(), "{before}");
-    assert!(turn(&e, "s-1")["nudge"].is_null());
+    let reply = turn(&e, "s-1");
+    assert!(reply["nudge"].is_null(), "{reply}");
+    // The record's expiry wakes the holder.
+    assert!(reply["wakeAfterMs"].is_u64(), "{reply}");
     assert!(dir.join("dispatch.json").exists());
     let (_, state) = nudge_state(&repo, &run);
     assert!(state.questions.is_empty());
 }
 
 #[test]
-fn nudge_handover_excludes_builder_and_scheduled_wake() {
+fn nudge_handover_excludes_scheduled_wake_and_opens_for_a_builder() {
     let (repo, e) = engine();
     let run = started(&e);
     spend_nudges(&e);
@@ -2203,9 +2243,20 @@ fn nudge_handover_excludes_builder_and_scheduled_wake() {
     let (_, state) = nudge_state(&repo, &run);
     assert_eq!(state.session, "child");
     assert_eq!(state.builder.as_deref(), Some("child"));
+    // The builder's spent-nudge turn end reaches the owner.
+    assert_eq!(
+        turn(&e, "child")["nudge"],
+        "Call adlc_next with action next to see the owner question `handover-build`."
+    );
+    let (_, state) = nudge_state(&repo, &run);
+    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
+    assert_eq!(state.questions.len(), 1);
+    assert_eq!(state.questions[0].id, "handover-build");
+    assert_eq!(state.questions[0].options, ["retry", "stop"]);
+    assert!(state.flail.is_empty(), "no try");
     assert!(turn(&e, "child")["nudge"].is_null());
     let (_, state) = nudge_state(&repo, &run);
-    assert!(state.questions.is_empty());
+    assert_eq!(state.questions.len(), 1);
 }
 
 #[test]
@@ -2226,7 +2277,8 @@ fn nudge_handover_excludes_eval_run() {
 }
 
 #[test]
-fn nudge_handover_excludes_review_like_steps() {
+fn review_like_handover_opens_after_bounded_silent_turns() {
+    use adlc_core::engine::adapter::{NUDGE_LIMIT, REVIEW_TURN_LIMIT};
     for id in ["review", "second-opinion"] {
         let repo = scratch_repo("nudge-review");
         let table = steps::StepTable::new(vec![steps::Step {
@@ -2240,12 +2292,54 @@ fn nudge_handover_excludes_review_like_steps() {
         .unwrap();
         let e = Engine::new(repo.clone(), table);
         let run = started(&e);
-        for _ in 0..3 {
+        for _ in 0..NUDGE_LIMIT {
             assert!(turn(&e, "s-1")["nudge"].is_string());
         }
-        assert!(turn(&e, "s-1")["nudge"].is_null());
+        for count in 1..=REVIEW_TURN_LIMIT {
+            assert!(turn(&e, "s-1")["nudge"].is_null(), "{id}");
+            let (_, state) = nudge_state(&repo, &run);
+            assert!(state.questions.is_empty(), "{id}");
+            assert_eq!(state.nudges.get(id), Some(&(NUDGE_LIMIT + count)), "{id}");
+        }
+        // A scheduled wake neither counts nor opens it.
+        assert!(ask(&e, "s-1", "turn-ended", json!({"wake":true}))["nudge"].is_null());
         let (_, state) = nudge_state(&repo, &run);
         assert!(state.questions.is_empty(), "{id}");
+        let reply = turn(&e, "s-1");
+        assert_eq!(
+            reply["nudge"],
+            format!("Call adlc_next with action next to see the owner question `handover-{id}`."),
+            "{id}: {reply}"
+        );
+        let (_, state) = nudge_state(&repo, &run);
+        assert_eq!(
+            state.waiting_for,
+            adlc_core::state::WaitingFor::Owner,
+            "{id}"
+        );
+        assert_eq!(state.questions.len(), 1, "{id}");
+        assert_eq!(
+            state.questions[0].text,
+            format!(
+                "The agent ended 14 turns at step `{id}` without progress. A verifier may still be running.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
+            )
+        );
+        assert_eq!(state.questions[0].options, ["retry", "stop"], "{id}");
+        assert!(state.flail.is_empty(), "{id}: no try");
+        assert!(turn(&e, "s-1")["nudge"].is_null(), "{id}: no repeat");
+        let answer = ask(
+            &e,
+            "s-1",
+            "answer",
+            json!({"question":format!("handover-{id}"),"text":"retry"}),
+        );
+        assert_eq!(answer["ok"], true, "{answer}");
+        let (_, state) = nudge_state(&repo, &run);
+        assert!(
+            !state.nudges.contains_key(id),
+            "{id}: retry starts a new count"
+        );
+        assert!(turn(&e, "s-1")["nudge"].is_string(), "{id}");
     }
 }
 
