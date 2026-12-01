@@ -1116,7 +1116,8 @@ fn opencode_broken_core_allows_tools_without_a_run() {
 }
 
 #[test]
-fn opencode_checks_run_state_again_during_an_outage() {
+fn opencode_outage_blocks_writes_while_any_run_entry_exists() {
+    // The adapter cannot validate saved run state, so even a finished or stopped run blocks.
     let repo = scratch_repo("shim-changing-run");
     write_state(&repo, r#"{"status":"finished"}"#);
     let path = run_state(&repo);
@@ -1132,16 +1133,19 @@ fn opencode_checks_run_state_again_during_an_outage() {
             json!({"tool":"write"}),
             json!({"kind":"write-file","path":path,"content":r#"{"status":"stopped"}"#}),
             json!({"tool":"write"}),
+            json!({"tool":"read"}),
+            json!({"kind":"remove-path","path":path.parent().unwrap()}),
+            json!({"tool":"write"}),
         ],
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "allow", "finished: {r:?}");
-    for i in [2, 4] {
+    for i in [0, 2, 4, 6] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
         assert_install_message(&r[i]["message"]);
     }
-    assert_eq!(r[6]["decision"], "allow", "stopped: {r:?}");
+    assert_eq!(r[7]["decision"], "allow", "a known read: {r:?}");
+    assert_eq!(r[9]["decision"], "allow", "no run entry: {r:?}");
 }
 
 #[cfg(unix)]
@@ -1276,14 +1280,11 @@ fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
     assert_install_message(&r[0]["message"]);
     assert_eq!(r[1]["decision"], "allow", "{r:?}");
     assert_eq!(r[2], json!([]), "{r:?}");
-    assert_eq!(
-        r[4]["decision"], "allow",
-        "stopped in the common dir: {r:?}"
-    );
+    assert_eq!(r[4]["decision"], "deny", "stopped in the common dir: {r:?}");
 }
 
 #[test]
-fn opencode_outage_blocks_only_the_run_of_this_checkouts_branch() {
+fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
     // scratch_repo starts on `master`; a linked worktree on `other` has its own HEAD.
     let repo = scratch_repo("shim-run-branch");
     let other = repo.join("other");
@@ -1318,15 +1319,14 @@ fn opencode_outage_blocks_only_the_run_of_this_checkouts_branch() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "allow", "another branch's run: {r:?}");
-    for i in [2, 4] {
+    for i in [0, 2, 4] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
         assert_install_message(&r[i]["message"]);
     }
 }
 
 #[test]
-fn opencode_outage_keeps_other_branch_run_sessions_guarded() {
+fn opencode_outage_blocks_unrelated_sessions_of_another_branch_run() {
     let repo = request_lifecycle_repo("shim-outage-session-chain");
     let other = repo.join("other");
     let output = std::process::Command::new("git")
@@ -1364,8 +1364,7 @@ fn opencode_outage_keeps_other_branch_run_sessions_guarded() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "allow", "{r:?}");
-    for i in [1, 2, 3, 4, 5, 6, 8, 10] {
+    for i in [0, 1, 2, 3, 4, 5, 6, 8, 10] {
         assert_eq!(r[i]["decision"], "deny", "{r:?}");
     }
 }
@@ -1450,7 +1449,7 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
             json!({"kind":"advance-clock","ms":6000}),
             json!({"kind":"parallel","actions":[{"tool":"write"},{"tool":"write"}]}),
             json!({"kind":"core"}),
-            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"stopped"}"#}),
+            json!({"kind":"remove-path","path":run_state(&repo).parent().unwrap()}),
             json!({"tool":"bash"}),
             json!({"kind":"prompts"}),
             json!({"kind":"serve-spawns"}),

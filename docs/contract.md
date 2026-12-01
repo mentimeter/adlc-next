@@ -5254,32 +5254,34 @@ comparison, not a judgment of the requests' meaning.
 
 #### When the core cannot start
 
-When the core cannot start or fails, known reads still pass. Other tools pass or block by the check below. The adapter
-holds this logic because the core is down.
+When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
+by the check below. The adapter holds this logic because the core is down.
 
-The OpenCode adapter reads only these facts:
+The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
+entry exists, whatever that run's status or branch. It reads only these facts:
 
 - The Git common directory. It starts at the real path of `ctx.location.directory`, the core's working directory. It
   does not start at each session's folder.
-- The status in `state.json` for each ticket-id run entry there. A status is `open`, `finished` or `stopped`.
-- The checkout's branch from `HEAD`.
-- Each run's branch and session members, and its recorded parent links.
-- The harness's session parents.
+- The names of the entries in the `adlc-next/runs` folder there. A **run entry** is an entry whose name is a ticket id.
 
 The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
 
-- a run with a status other than `finished` or `stopped` is on this branch;
-- such a run is on another branch, and the caller's session chain intersects a run member's chain;
+- a run entry exists, as a folder or as any other kind of entry;
 - `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- a ticket-id entry or its state is unreadable, or the state is invalid;
-- the project path or the `.git` entry does not resolve, or the runs directory is unreadable;
-- `HEAD` is detached or unreadable;
-- a branch or a session is missing;
-- a parent is unreadable, or the recorded and harness parents disagree;
-- a session chain is invalid or loops.
+- the project path or the `.git` entry does not resolve, or the runs folder is unreadable.
 
-A run proven unrelated does not block. Otherwise other tools pass. The adapter shows one repair notice per session per
-outage.
+Otherwise other tools pass. This trades availability for safety:
+
+| Case during an outage | Other tools |
+|---|---|
+| No Git checkout, no runs folder, or only entries that are not ticket ids | Pass |
+| An open run, on any branch, for any session | Blocked |
+| Only finished or stopped runs | Blocked |
+| A run that belongs to another worktree of the same repository | Blocked |
+| A run entry or state that is unreadable or invalid | Blocked |
+
+The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
+notice per session per outage when it lets other tools pass.
 
 - The `adlc_next` tool and the `/adlc-next` commands still need the core.
 - The adapter retries the core on a later call, at least five seconds after the failure.
