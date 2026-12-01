@@ -270,3 +270,22 @@ fn timed_out_format_check_is_refused_before_the_step_deadline() {
         .is_err()
     );
 }
+
+#[test]
+fn head_and_tail_keeps_short_output_whole() {
+    assert_eq!(super::head_and_tail("one\ntwo"), "one\ntwo");
+}
+
+#[test]
+fn head_and_tail_cuts_usage_text_to_its_edges_and_says_so() {
+    let usage = (1..=200)
+        .map(|n| format!("  --option-{n}   Usage text line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cut = super::head_and_tail(&usage);
+    assert!(cut.starts_with("  --option-1 "), "{cut}");
+    assert!(cut.ends_with("Usage text line 200"), "{cut}");
+    assert!(cut.contains("188 lines omitted"), "{cut}");
+    assert!(cut.contains("usage text"), "{cut}");
+    assert!(cut.len() < 1000, "{} bytes", cut.len());
+}
