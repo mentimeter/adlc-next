@@ -478,8 +478,7 @@ fn beyond_symlink(top: &Path, path: &[u8]) -> io::Result<bool> {
 }
 
 /// A disposable index and ignore worktree, with no clone-local attributes,
-/// configured excludes, filters or hooks. The object store is shared and
-/// info/exclude is copied for compatibility.
+/// configured excludes, info/exclude, filters or hooks. The object store is shared.
 struct CommittedRules {
     git: Git,
 }
@@ -546,23 +545,7 @@ impl CommittedRules {
         ])?;
         let objects = objects.strip_suffix(b"\n").unwrap_or(&objects);
         rules.git.objects = Some(PathBuf::from(os_string(objects)?));
-        // Local info/exclude remains honored outside the scope of #61.
-        // Resolve through Git so linked worktrees use the common directory.
-        let exclude = reader.run(&[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "info/exclude",
-        ])?;
-        let exclude = exclude.strip_suffix(b"\n").unwrap_or(&exclude);
-        match std::fs::read(PathBuf::from(os_string(exclude)?)) {
-            Ok(bytes) => {
-                std::fs::create_dir(gitdir.join("info"))?;
-                std::fs::write(gitdir.join("info/exclude"), bytes)?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        // No info/exclude: an agent can write it, so it must not hide a change.
         let tree = reader.run(&["rev-parse", "--verify", &format!("{base}^{{tree}}")])?;
         let tree = std::str::from_utf8(&tree).map_err(io::Error::other)?;
         rules.git.run(&["read-tree", tree.trim()])?;
@@ -1181,6 +1164,10 @@ fn complete_raw_diff(
     let mut candidates = vec![];
     let mut links = vec![];
     let mut submodule_heads = HashMap::new();
+    let mut mismatches = vec![];
+    let mut stamps = vec![];
+    // Taken before any file is read, so a later write cannot match a stored stamp.
+    let started = std::time::SystemTime::now();
     for entry in tree.split(|b| *b == 0).filter(|b| !b.is_empty()) {
         let tab = entry.iter().position(|b| *b == b'\t').ok_or_else(|| {
             io::Error::other("Invalid base tree entry; repair the clone and retry the diff.")
@@ -1233,13 +1220,25 @@ fn complete_raw_diff(
                 }
                 submodule_heads.insert(name, head.trim().to_string());
             }
-        } else if meta.as_ref().is_some_and(|m| m.is_file()) {
+        } else if let Some(meta) = meta.as_ref().filter(|m| m.is_file()) {
+            let stamp = Stamp::of(meta);
+            // A hash of another object format is not used.
+            if let Some(hash) = stamp
+                .and_then(|stamp| cached_hash(&disk_path, stamp))
+                .filter(|hash| hash.len() == parts[2].len())
+            {
+                if hash != parts[2].as_bytes() {
+                    mismatches.push((parts[0], parts[2], path));
+                }
+                continue;
+            }
             // Prefixing ./ avoids hash-object's quoted-path syntax even for a
             // filename beginning with a double quote. Newlines are refused above.
             batch.extend_from_slice(b"./");
             batch.extend_from_slice(path);
             batch.push(b'\n');
             candidates.push((parts[0], parts[2], path));
+            stamps.push((disk_path, stamp));
         } else if parts[0] == "120000" && meta.is_some_and(|m| m.file_type().is_symlink()) {
             links.push((parts[0], parts[2], path));
         } else {
@@ -1297,22 +1296,24 @@ fn complete_raw_diff(
                 "Cannot hash all tracked paths; check the working tree and retry the diff.",
             ));
         }
-        let mismatches: Vec<_> = candidates
-            .into_iter()
-            .zip(hashes)
-            .filter(|((_, oid, _), hash)| *hash != oid.as_bytes())
-            .map(|(candidate, _)| candidate)
-            .collect();
+        for ((candidate, hash), (disk_path, stamp)) in
+            candidates.into_iter().zip(hashes).zip(stamps)
+        {
+            if let Some(stamp) = stamp.filter(|stamp| stamp.settled(started)) {
+                cache_hash(disk_path, stamp, hash);
+            }
+            if hash != candidate.1.as_bytes() {
+                mismatches.push(candidate);
+            }
+        }
+    }
+    if !mismatches.is_empty() {
         let mut paths = vec![];
         for (_, _, path) in &mismatches {
             paths.extend_from_slice(path);
             paths.push(0);
         }
-        let transformed = if paths.is_empty() {
-            HashMap::new()
-        } else {
-            rules.attributes(&paths)?
-        };
+        let transformed = rules.attributes(&paths)?;
         for (mode, oid, path) in mismatches {
             if !transformed.get(path).is_some_and(|a| a.transformed) {
                 if reader.autocrlf && !transformed.get(path).is_some_and(|a| a.binary) {
@@ -1329,6 +1330,83 @@ fn complete_raw_diff(
         }
     }
     Ok(submodule_heads)
+}
+
+/// A file's stat fields that change whenever its bytes change. Unix only: the
+/// change time cannot be set back by a process, unlike Windows file times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    #[cfg(unix)]
+    fn of(meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            mode: meta.mode(),
+            size: meta.size(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn of(_: &std::fs::Metadata) -> Option<Self> {
+        None
+    }
+
+    /// Both times are well before the read started. A coarse file clock then
+    /// cannot give a later write the same stamp as the bytes that were hashed.
+    fn settled(&self, started: std::time::SystemTime) -> bool {
+        let Some(limit) = started
+            .checked_sub(SETTLE)
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        else {
+            return false;
+        };
+        let Ok(secs) = i64::try_from(limit.as_secs()) else {
+            return false;
+        };
+        let limit = (secs, i64::from(limit.subsec_nanos()));
+        self.mtime < limit && self.ctime < limit
+    }
+}
+
+const SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+const CACHE_LIMIT: usize = 1 << 20;
+
+type HashCache = HashMap<PathBuf, (Stamp, Vec<u8>)>;
+
+/// Raw blob hashes of tracked files, kept in this process only. A file on disk
+/// can be written by the agent, so no stored cache may vouch for a file.
+fn hash_cache() -> Option<std::sync::MutexGuard<'static, HashCache>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashCache>> = std::sync::OnceLock::new();
+    // A poisoned cache is not used: every file is hashed again.
+    CACHE.get_or_init(Default::default).lock().ok()
+}
+
+fn cached_hash(path: &Path, stamp: Stamp) -> Option<Vec<u8>> {
+    match hash_cache()?.get(path) {
+        Some((stored, hash)) if *stored == stamp => Some(hash.clone()),
+        _ => None,
+    }
+}
+
+fn cache_hash(path: PathBuf, stamp: Stamp, hash: &[u8]) {
+    if let Some(mut cache) = hash_cache() {
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(path, (stamp, hash.to_vec()));
+    }
 }
 
 fn list_plain_files(top: &Path, directory: &Path, paths: &mut Vec<u8>) -> io::Result<()> {
@@ -1464,10 +1542,10 @@ fn read_path(top: &Path, path: &str) -> io::Result<Vec<u8>> {
     }
     let path = checked_join(top, path.as_bytes())?;
     if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+        // The raw target bytes, as the base blob holds them; never a lossy decode.
         Ok(std::fs::read_link(path)?
-            .to_string_lossy()
-            .as_bytes()
-            .to_vec())
+            .into_os_string()
+            .into_encoded_bytes())
     } else {
         std::fs::read(path)
     }
@@ -1536,5 +1614,80 @@ mod tests {
             checked_join(Path::new("clone"), path).unwrap(),
             Path::new("clone").join(os_string(path).unwrap())
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
+        let top = std::env::temp_dir().join(format!(
+            "adlc-stat-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&top).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(&top)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        git(&["init", "--quiet"]);
+        std::fs::write(top.join("a.rs"), "aaaa\n").unwrap();
+        std::fs::write(top.join("b.rs"), "bbbb\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "base"]);
+        // Every base path is a candidate when the raw diff lists none.
+        let scan = || {
+            let reader = Git::new(&top).unwrap();
+            let rules = CommittedRules::new(&reader, "HEAD").unwrap();
+            let mut fallback = HashSet::new();
+            complete_raw_diff(
+                &reader,
+                &rules,
+                "HEAD",
+                &mut vec![],
+                &mut fallback,
+                &HashSet::new(),
+            )
+            .unwrap();
+            fallback
+        };
+        let stamp = |name: &str| {
+            let path = absolute_top(&top).unwrap().join(name);
+            (
+                path.clone(),
+                Stamp::of(&std::fs::symlink_metadata(path).unwrap()).unwrap(),
+            )
+        };
+        // A file written within the settle time is not stored.
+        assert!(scan().is_empty());
+        let (a, a_stamp) = stamp("a.rs");
+        assert!(cached_hash(&a, a_stamp).is_none());
+        std::thread::sleep(SETTLE + std::time::Duration::from_millis(100));
+        assert!(scan().is_empty());
+        assert!(cached_hash(&a, a_stamp).is_some());
+        // A stored hash under a matching stamp is used as is.
+        let (b, b_stamp) = stamp("b.rs");
+        cache_hash(b, b_stamp, &[b'0'; 40]);
+        assert_eq!(scan(), HashSet::from(["b.rs".to_string()]));
+        // A same-size rewrite with its modified time put back gets a new stamp.
+        let modified = std::fs::metadata(&a).unwrap().modified().unwrap();
+        std::fs::write(&a, "AAAA\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_ne!(stamp("a.rs").1, a_stamp);
+        assert!(scan().contains("a.rs"));
+        let _ = std::fs::remove_dir_all(&top);
     }
 }
