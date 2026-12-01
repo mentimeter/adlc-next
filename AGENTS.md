@@ -17,6 +17,11 @@ Write every file, commit message, issue and pull request as if it were public to
 
 - Each change starts from a GitHub issue with a short plan and its done-when checks.
 - Keep a pull request to one change. Do not merge; the owner merges.
+- Write the pull request title as `type(scope): summary`.
+  See [pull request titles](CONTRIBUTING.md#pull-request-titles).
+  - The type is `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `build` or `chore`.
+  - The scope is the main area, without the `adlc-` prefix. Leave out the scope only when no single area fits.
+  - Write the summary in lowercase and in the imperative mood. Do not end it with a period.
 - **Protected areas** need the owner's approval: tests and rule vectors, CI workflows, certificate and gate code, release
   configuration, and `docs/contract.md`. Never weaken a test, a check or a vector to make a build pass. If a check is
   wrong, say so in the pull request and leave it failing.
