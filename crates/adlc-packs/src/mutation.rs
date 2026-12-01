@@ -666,9 +666,19 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
     if survivors.is_empty() {
         return None;
     }
-    let text = survivors
+    let mut sources: Vec<&str> = survivors
         .iter()
-        .map(|m| {
+        .filter_map(|m| m["file"].as_str())
+        .collect();
+    sources.sort_unstable();
+    sources.dedup();
+    // Suggestions come first, so a cut of a long survivor list keeps them.
+    let lines = suggested_test_files(top, &sources)
+        .into_iter()
+        .map(|(source, neighbor, name)| {
+            format!("New test file for {source}: {name}, named after {neighbor}.")
+        })
+        .chain(survivors.iter().map(|m| {
             format!(
                 "{} {}:{} {} → {}",
                 m["id"].as_str().unwrap_or(""),
@@ -677,10 +687,103 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
                 m["original"],
                 m["replacement"]
             )
+        }));
+    Some((lines.collect::<Vec<_>>().join("\n"), file))
+}
+
+/// Suggest one new test file name per source, after the tracked test file that names
+/// that source. Returns `(source, neighbor, suggestion)`; a source without a neighbor
+/// gets no entry. Mutation accepts only new test files, so the name follows the
+/// neighbor's convention and must still match a pack's `testFiles` globs.
+pub fn suggested_test_files(top: &Path, sources: &[&str]) -> Vec<(String, String, String)> {
+    let Ok(packs) = manifest::builtin() else {
+        return vec![];
+    };
+    let Ok(output) = changes::git(top, &["ls-files", "-z"]) else {
+        return vec![];
+    };
+    if !output.status.success() {
+        return vec![];
+    }
+    let tracked: Vec<String> = output
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| String::from_utf8(p.to_vec()).ok())
+        .collect();
+    let is_test = |path: &str| packs.iter().any(|pack| pack.is_test(path));
+    sources
+        .iter()
+        .filter_map(|source| {
+            let neighbor = neighbor_test(source, tracked.iter().map(String::as_str), is_test)?;
+            let name = new_test_name(neighbor, |path| {
+                is_test(path) && !tracked.iter().any(|t| t == path)
+            })?;
+            Some(((*source).to_owned(), neighbor.to_owned(), name))
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some((text, file))
+        .collect()
+}
+
+fn split_name(path: &str) -> (&str, &str) {
+    path.rfind('/')
+        .map_or(("", path), |at| (&path[..at], &path[at + 1..]))
+}
+
+/// The test file whose name, before its first dot, is the source's stem with a common
+/// test affix. The nearest folder wins, then the first path in sorted order.
+fn neighbor_test<'a>(
+    source: &str,
+    tracked: impl Iterator<Item = &'a str>,
+    is_test: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let (folder, name) = split_name(source);
+    let stem = name.split('.').next().filter(|stem| !stem.is_empty())?;
+    let names_source = |head: &str| {
+        head == stem
+            || ["test_", "test-"]
+                .iter()
+                .any(|affix| head.strip_prefix(affix) == Some(stem))
+            || ["_test", "-test", "Test", "Tests", "_spec", "-spec", "Spec"]
+                .iter()
+                .any(|affix| head.strip_suffix(affix) == Some(stem))
+    };
+    let shared = |other: &str| {
+        folder
+            .split('/')
+            .zip(other.split('/'))
+            .take_while(|(a, b)| a == b)
+            .count()
+    };
+    tracked
+        .filter(|path| *path != source && is_test(path))
+        .filter(|path| names_source(split_name(path).1.split('.').next().unwrap_or("")))
+        .min_by_key(|path| {
+            let other = split_name(path).0;
+            (other != folder, usize::MAX - shared(other), *path)
+        })
+}
+
+/// Insert `mutation` after the neighbor's name before its first dot, joined the way the
+/// neighbor joins words. Add a number when the name is taken.
+fn new_test_name(neighbor: &str, free: impl Fn(&str) -> bool) -> Option<String> {
+    let (folder, name) = split_name(neighbor);
+    let (head, rest) = name
+        .split_once('.')
+        .map_or((name, String::new()), |(head, rest)| {
+            (head, format!(".{rest}"))
+        });
+    let joiner = if head.contains('-') { '-' } else { '_' };
+    let prefix = if folder.is_empty() {
+        String::new()
+    } else {
+        format!("{folder}/")
+    };
+    (1..10)
+        .map(|n| {
+            let number = if n == 1 { String::new() } else { n.to_string() };
+            format!("{prefix}{head}{joiner}mutation{number}{rest}")
+        })
+        .find(|path| free(path))
 }
 pub fn check(ctx: &Ctx) -> Verdict {
     check_with_totals(ctx).err().unwrap_or(Verdict::Pass)
@@ -1700,3 +1803,6 @@ fn no_mutants_reason(generated: &Generated) -> Option<String> {
 
 #[cfg(test)]
 mod command_runner_tests;
+
+#[cfg(test)]
+mod name_tests;

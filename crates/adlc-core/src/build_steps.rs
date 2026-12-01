@@ -94,7 +94,7 @@ pub(crate) const EXISTING_REQUEST_BUILD_BRIEF: &str = concat!(
 );
 macro_rules! mutation_brief {
     ($label:literal) => {
-        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants, or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
+        concat!("Strengthen tests for run {run}. Keep implementation and frozen tests, .adlc/config.json and ticket.json unchanged. Add tests in new test files to kill surviving mutants; name each one after the neighboring test of the mutated file, as the input suggests. Or give a reason for each in .adlc/changes/{run}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
     };
 }
 macro_rules! continue_mutation_brief {
@@ -1200,6 +1200,14 @@ mod tests {
             json!({"mutants":mutants}).to_string(),
         )
         .unwrap();
+        std::fs::create_dir(top.join("tests")).unwrap();
+        std::fs::write(top.join("tests/lib.rs"), "// synthetic neighbor\n").unwrap();
+        let status = std::process::Command::new("git")
+            .args(["add", "--", "tests/lib.rs"])
+            .current_dir(&top)
+            .status()
+            .unwrap();
+        assert!(status.success());
         let ctx = CheckCtx {
             top: &top,
             run: "T-00000000000000000000000000",
@@ -1219,6 +1227,8 @@ mod tests {
         );
         for required in [
             "Continue as the builder",
+            "neighboring test of the mutated file",
+            "New test file for src/lib.rs: tests/lib_mutation.rs, named after tests/lib.rs.",
             "synthetic-0",
             "adlc.mutation-notes/1",
             "{mutant, reason}",
