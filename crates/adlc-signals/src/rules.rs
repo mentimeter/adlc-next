@@ -177,7 +177,8 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
         ));
     }
     let built_in = built_in(path, mode_changed);
-    if built_in || matched(&repo.trust_root, path) {
+    let policy = repo.human_gates && repo.policy.iter().any(|policy| policy == path);
+    if built_in || policy || matched(&repo.trust_root, path) {
         out.push(signal(
             SignalId::TrustRootChange,
             if request {
@@ -190,7 +191,28 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
             format!("{path} is a trust-root path"),
         ));
     }
+    if repo.human_gates && (policy || floor(path) || matched(&repo.floor, path)) {
+        out.push(signal(
+            SignalId::GatePolicyChange,
+            if request {
+                Source::Request
+            } else {
+                Source::RepoConfig
+            },
+            format!("{path} holds adlc-next configuration or policy"),
+        ));
+    }
     out
+}
+/// The fixed floor of the human gate policy: `.adlc/**` at the repository root, except
+/// `.adlc/changes/`. The root folds case and Windows names, as the built-in trust roots do.
+/// The exemption matches only the exact spelling, as the run-data exemption does.
+fn floor(path: &str) -> bool {
+    if path.starts_with(".adlc/changes/") {
+        return false;
+    }
+    let folded = fold_windows_names(&fold_case(path));
+    folded == ".adlc" || folded.starts_with(".adlc/")
 }
 fn text_path_signals<'a>(
     words: impl Iterator<Item = &'a str>,
@@ -336,7 +358,10 @@ pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<
         .flatten()
         .filter_map(|entry| {
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
-            if matches!(id, SignalId::ExistingWork | SignalId::ExistingTestChange) {
+            if matches!(
+                id,
+                SignalId::ExistingWork | SignalId::ExistingTestChange | SignalId::GatePolicyChange
+            ) {
                 return None;
             }
             // Only the run's saved provenance can identify a repeated chain hint.
