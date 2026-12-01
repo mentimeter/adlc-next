@@ -2,10 +2,21 @@ use crate::{
     ErrorKind, PackError, command,
     manifest::{self, Pack},
 };
-use std::{fs, io::Read, path::Path, time::Duration};
+use std::{collections::BTreeMap, fs, io::Read, path::Path, time::Duration};
 
-fn error(pack: Option<&Pack>, message: String, static_check: bool) -> PackError {
+/// `folder` is the repository-relative folder where the tools belong; `""` is the root.
+fn error(
+    pack: Option<&Pack>,
+    message: String,
+    static_check: bool,
+    folder: Option<&str>,
+) -> PackError {
     let mut next = "To fix setup, install the missing tools.".to_owned();
+    match folder {
+        Some("") => next.push_str(" Install them in the repository root folder."),
+        Some(folder) => next.push_str(&format!(" Install them in the `{folder}` folder.")),
+        None => {}
+    }
     if let Some(pack) = pack {
         if let Some(setup) = &pack.setup {
             next.push(' ');
@@ -52,10 +63,140 @@ pub(crate) fn preflight(
                 message.push_str(&format!(" The `{dir}` directory is missing entirely."));
             }
             crate::trace::command(limits, Duration::ZERO, None);
-            return Err(error(Some(pack), message, static_check));
+            return Err(error(Some(pack), message, static_check, Some("")));
         }
     }
     Ok(())
+}
+
+/// One `syntaxCheck` run: the repository-relative folder it starts in (`""` is the
+/// root) and its files, relative to that folder.
+#[derive(Debug, PartialEq)]
+pub(crate) struct SyntaxRun {
+    pub dir: String,
+    pub files: Vec<String>,
+}
+
+fn join(dir: &str, path: &str) -> String {
+    if dir.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{dir}/{path}")
+    }
+}
+
+/// Whether `folder` is a real folder inside the repository, not a link out of it.
+/// A run never starts outside the repository.
+fn inside(top: &Path, folder: &str) -> bool {
+    if folder.is_empty() {
+        return true;
+    }
+    match (top.canonicalize(), top.join(folder).canonicalize()) {
+        (Ok(top), Ok(folder)) => folder.starts_with(&top) && folder != top,
+        _ => false,
+    }
+}
+
+/// The folders from the nearest package of `file` up to the root, nearest first.
+/// The nearest package is the nearest folder that holds `package_file`; without
+/// one, it is the root.
+fn package_folders(top: &Path, package_file: &str, file: &str) -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    let mut dir = file;
+    while let Some((parent, _)) = dir.rsplit_once('/') {
+        folders.push(parent.to_owned());
+        dir = parent;
+    }
+    folders.push(String::new());
+    let nearest = folders
+        .iter()
+        .position(|folder| top.join(join(folder, package_file)).is_file())
+        .unwrap_or(folders.len() - 1);
+    folders.split_off(nearest)
+}
+
+/// Plan the `syntaxCheck` runs for `files`. Without `setup.packageFile`, or
+/// when the command names no setup tool, one run starts at the root after the
+/// root preflight. Otherwise each file runs in the nearest folder, from its
+/// nearest package up to the root, that holds every tool the command names.
+/// When no such folder exists, the core refuses as `setup` and names the
+/// nearest package.
+pub(crate) fn syntax_runs(
+    top: &Path,
+    pack: &Pack,
+    label: &str,
+    command: &str,
+    files: &[String],
+    limits: &command::Limits,
+) -> Result<Vec<SyntaxRun>, PackError> {
+    let words = command::words(command);
+    let named: Vec<&String> = pack
+        .setup
+        .iter()
+        .flat_map(|setup| &setup.tools)
+        .filter(|tool| {
+            words.iter().any(|word| {
+                let word = word.replace('\\', "/");
+                word.strip_prefix("./").unwrap_or(&word) == tool.as_str()
+            })
+        })
+        .collect();
+    let package_file = pack
+        .setup
+        .as_ref()
+        .and_then(|setup| setup.package_file.as_deref());
+    let (Some(package_file), false, false) = (package_file, named.is_empty(), files.is_empty())
+    else {
+        preflight(top, pack, label, command, false, limits)?;
+        return Ok(vec![SyntaxRun {
+            dir: String::new(),
+            files: files.to_vec(),
+        }]);
+    };
+    let mut runs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for file in files {
+        let folders = package_folders(top, package_file, file);
+        let Some(dir) = folders.iter().find(|folder| {
+            inside(top, folder)
+                && named
+                    .iter()
+                    .all(|tool| top.join(join(folder, tool)).is_file())
+        }) else {
+            let nearest = &folders[0];
+            let tool = named
+                .iter()
+                .find(|tool| !top.join(join(nearest, tool)).is_file())
+                .unwrap_or(&named[0]);
+            let place = if nearest.is_empty() {
+                "the repository root".to_owned()
+            } else {
+                format!("`{nearest}`")
+            };
+            let mut message = format!(
+                "{label} needs `{tool}` for `{file}`, which is missing. The nearest package of `{file}` is {place}, and no folder from there up to the root holds the tool."
+            );
+            if let Some((first, _)) = tool.split_once('/')
+                && !top.join(join(nearest, first)).exists()
+            {
+                message.push_str(&format!(
+                    " The `{}` directory is missing entirely.",
+                    join(nearest, first)
+                ));
+            }
+            crate::trace::command(limits, Duration::ZERO, None);
+            return Err(error(Some(pack), message, false, Some(nearest)));
+        };
+        let relative = if dir.is_empty() {
+            file.clone()
+        } else {
+            file[dir.len() + 1..].to_owned()
+        };
+        runs.entry(dir.clone()).or_default().push(relative);
+    }
+    Ok(runs
+        .into_iter()
+        .map(|(dir, files)| SyntaxRun { dir, files })
+        .collect())
 }
 
 pub(crate) fn program(
@@ -69,6 +210,7 @@ pub(crate) fn program(
             pack,
             format!("{label}: {}", error_from_command.message),
             static_check,
+            None,
         )
     } else {
         error_from_command
@@ -163,7 +305,11 @@ pub(crate) fn failed_output(
             Some(pack),
             format!("{label} reported a missing tool: `{tool}`."),
             static_check,
+            None,
         )),
         None => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;

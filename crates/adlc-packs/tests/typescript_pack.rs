@@ -317,6 +317,94 @@ fn mutation_preflights_the_baseline_syntax_tool() {
     setup_refusal(outcome, "baseline syntaxCheck");
 }
 
+/// A scenario whose `src` folder is a nested package, as in a repository whose
+/// root `package.json` has no dependencies. Mutation reaches the baseline.
+fn nested_package_mutation(label: &str, tool: Option<&str>) -> (Scenario, Verdict) {
+    let s = Scenario::with_files(
+        label,
+        true,
+        "node --test test/strong.test.ts",
+        json!({"typescript/typecheck":"node --version"}),
+        &[
+            (
+                "src/package.json",
+                "{\"name\":\"nested\",\"private\":true}\n",
+            ),
+            ("src/.gitignore", "node_modules/\n"),
+        ],
+    );
+    if let Some(tool) = tool {
+        let path = s.top.join("src/node_modules/typescript/bin/tsc");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, tool).unwrap();
+    }
+    let source = s.top.join("src/shipping.ts");
+    let original = std::fs::read_to_string(&source).unwrap();
+    std::fs::write(&source, original.replace(">=", "<")).unwrap();
+    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(
+        &source,
+        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
+    )
+    .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let outcome = steps::mutation(&s.ctx());
+    (s, outcome)
+}
+
+#[test]
+fn mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package() {
+    if !support::needs_node(
+        "mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package",
+        false,
+    ) {
+        return;
+    }
+    let (_s, outcome) = nested_package_mutation("mutation-nested-missing", None);
+    let Verdict::Setup { message, next } = outcome else {
+        panic!("expected setup, got {outcome:?}");
+    };
+    for text in [
+        "baseline syntaxCheck",
+        "nearest package of `src/shipping.ts` is `src`",
+        "The `src/node_modules` directory is missing entirely.",
+    ] {
+        assert!(message.contains(text), "{message}");
+    }
+    assert!(next.contains("Install them in the `src` folder."), "{next}");
+    assert!(next.contains("npm ci"), "{next}");
+    assert!(!next.contains("repository root"), "{next}");
+}
+
+#[test]
+fn mutation_runs_the_syntax_tool_of_the_nearest_package() {
+    if !support::needs_node(
+        "mutation_runs_the_syntax_tool_of_the_nearest_package",
+        false,
+    ) {
+        return;
+    }
+    let (s, outcome) = nested_package_mutation(
+        "mutation-nested-tool",
+        Some(
+            "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n",
+        ),
+    );
+    assert!(
+        !matches!(outcome, Verdict::Setup { .. }),
+        "the nested tool must satisfy setup, got {outcome:?}"
+    );
+    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
+        .expect("the nested syntaxCheck tool ran");
+    let first = std::path::Path::new(ran.lines().next().unwrap());
+    assert_eq!(
+        first.canonicalize().unwrap(),
+        s.top.join("src").canonicalize().unwrap(),
+        "syntaxCheck must start in the nested package"
+    );
+}
+
 #[test]
 fn typescript_static_checks_refuse_type_errors_and_accept_valid_code() {
     if !support::needs_node(
