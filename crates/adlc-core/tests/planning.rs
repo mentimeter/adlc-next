@@ -3335,7 +3335,7 @@ fn done_when_edit_voids_approval_and_shows_only_its_diff() {
         "## Done when",
         "- Rows are exported.",
         "+ Rows are saved.",
-        "Unchanged: Intent, Behavior choices, Out of scope, Decision D1.",
+        "Unchanged: Intent, Behavior choices, Out of scope, Decision D1, Tests.",
         adlc_ticket::approval::APPENDIX_NOTE,
     ] {
         assert!(text.contains(included), "{text}");

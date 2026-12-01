@@ -23,7 +23,46 @@ pub struct Covered {
     pub decisions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
     pub existing_work: Option<Value>,
+    /// The ticket's `tests` field: whether a failing test is required, and why
+    /// not. `None` only when the covered plan was read without a ticket.
+    pub tests: Option<Tests>,
 }
+
+/// The ticket's `tests.required` and `tests.skipReason`, as the owner approves them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tests {
+    pub required: bool,
+    pub skip_reason: Option<String>,
+}
+
+impl Tests {
+    /// Reads the ticket's `tests` field. A missing field gives `None`.
+    pub fn from_ticket(ticket: &Value) -> Option<Self> {
+        let tests = ticket.get("tests")?;
+        Some(Self {
+            required: tests["required"] == true,
+            skip_reason: tests["skipReason"].as_str().map(canonical),
+        })
+    }
+    /// The two fields as the owner reads them, one per line.
+    pub fn text(&self) -> String {
+        format!(
+            "Failing test required: {}\nSkip reason: {}",
+            if self.required { "yes" } else { "no" },
+            self.skip_reason
+                .as_deref()
+                .filter(|reason| !reason.is_empty())
+                .unwrap_or("none")
+        )
+    }
+}
+
+/// The approval schema that `Covered::hash` writes. Version 3 adds the
+/// ticket's `tests` field to the digest.
+pub const SCHEMA: &str = "adlc.approval/3";
+/// The approval schema before `tests` entered the digest. Only an approval
+/// made before the change may carry it.
+pub const SCHEMA_V2: &str = "adlc.approval/2";
 #[derive(Debug)]
 pub enum State {
     Approved,
@@ -194,6 +233,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect(),
         existing_work: None,
+        tests: None,
     }
     .normalized()
 }
@@ -202,6 +242,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
 pub fn covered_ticket(spec: &Spec, ticket: &Value) -> Covered {
     let mut result = covered(spec, &ticket::decisions(ticket));
     result.existing_work = ticket.get("existingWork").cloned();
+    result.tests = Tests::from_ticket(ticket);
     result
 }
 
@@ -223,6 +264,10 @@ impl Covered {
             outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
             existing_work: self.existing_work.clone(),
+            tests: self.tests.as_ref().map(|tests| Tests {
+                required: tests.required,
+                skip_reason: tests.skip_reason.as_deref().map(canonical),
+            }),
         }
     }
     /// The human sections in spec order, with their headings.
@@ -280,6 +325,9 @@ impl Covered {
 "
             ));
         }
+        if let Some(tests) = &now.tests {
+            text.push_str(&format!("## Tests\n{}\n\n", tests.text()));
+        }
         let existing = now.existing_work_text();
         if !existing.is_empty() {
             text.push_str(&existing);
@@ -288,10 +336,19 @@ impl Covered {
         text.push_str(APPENDIX_NOTE);
         text
     }
+    /// The approval digest under the current schema, [`SCHEMA`].
     pub fn hash(&self) -> String {
+        self.digest(SCHEMA)
+    }
+    /// The digest under [`SCHEMA_V2`], which leaves out `tests`. The gate
+    /// reads it only for an approval made before version 3 existed.
+    pub fn hash_v2(&self) -> String {
+        self.digest(SCHEMA_V2)
+    }
+    fn digest(&self, schema: &str) -> String {
         let normalized = self.normalized();
         let mut hash = Sha256::new();
-        hash.update(b"adlc.approval/2");
+        hash.update(schema.as_bytes());
         let mut field = |text: &str| {
             hash.update(format!("{}:", text.len()).as_bytes());
             hash.update(text.as_bytes());
@@ -338,6 +395,23 @@ impl Covered {
             }
             field(work["intent"]["source"].as_str().unwrap_or_default());
         }
+        if schema != SCHEMA_V2
+            && let Some(tests) = &normalized.tests
+        {
+            field("tests");
+            field(if tests.required {
+                "required"
+            } else {
+                "not-required"
+            });
+            match &tests.skip_reason {
+                Some(reason) => {
+                    field("skip-reason");
+                    field(reason);
+                }
+                None => field("no-skip-reason"),
+            }
+        }
         format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
@@ -353,6 +427,9 @@ impl Covered {
         }
         if let Some(work) = &self.existing_work {
             value["existingWork"] = work.clone();
+        }
+        if let Some(tests) = &self.tests {
+            value["tests"] = json!({"required":tests.required,"skipReason":tests.skip_reason});
         }
         value
     }
@@ -396,6 +473,16 @@ impl Covered {
                 })
                 .collect::<io::Result<_>>()?,
             existing_work: value.get("existingWork").cloned(),
+            tests: match value.get("tests") {
+                None => None,
+                Some(tests) => Some(Tests {
+                    required: tests["required"].as_bool().ok_or_else(invalid)?,
+                    skip_reason: match &tests["skipReason"] {
+                        Value::Null => None,
+                        reason => Some(reason.as_str().ok_or_else(invalid)?.into()),
+                    },
+                }),
+            },
         })
     }
 
@@ -471,7 +558,19 @@ fn request(state_dir: &Path, id: &str) -> io::Result<Covered> {
     let value: Value =
         serde_json::from_str(&std::fs::read_to_string(path)?).map_err(io::Error::other)?;
     let covered = Covered::from_json(&value["covered"])?;
-    if value["hash"] != covered.hash() || self::id(&covered) != id {
+    // A request saved before schema 3 has no schema field and a version 2
+    // hash. It stays readable, so the next request can show what changed,
+    // but its hash never equals a current one, so it approves nothing.
+    let hash = match value.get("schema") {
+        None => covered.hash_v2(),
+        Some(schema) if schema == SCHEMA => covered.hash(),
+        Some(_) => {
+            return Err(io::Error::other(
+                "Unknown approval request schema. Restore the run's approval request before continuing.",
+            ));
+        }
+    };
+    if value["hash"] != hash || format!("approval-{}", &hash[7..19]) != id {
         return Err(io::Error::other(
             "Approval hash mismatch. Restore the run's approval request before continuing.",
         ));
@@ -550,9 +649,10 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
                 "Approval id collision. Ask the owner to start a new run.",
             ));
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            ticket::write_json(&path, &json!({"hash":now.hash(),"covered":now.json()}))?
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ticket::write_json(
+            &path,
+            &json!({"schema":SCHEMA,"hash":now.hash(),"covered":now.json()}),
+        )?,
         Err(e) => return Err(e),
     }
     current(state_dir, &id, "ask")?;

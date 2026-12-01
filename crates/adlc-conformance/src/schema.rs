@@ -26,6 +26,8 @@ pub enum Ty {
     OneOf(&'static [&'static str]),
     /// Only `null`.
     Null,
+    /// A whole number, zero or more, or `null`.
+    CountOrNull,
 }
 
 /// One field of an object.
@@ -327,6 +329,30 @@ pub const SPECS: &[Spec] = &[
                 None if !missing => Ok(()),
                 _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
             }
+        },
+    },
+    Spec {
+        file: "run-state/spend-line.jsonl",
+        id_prefix: "spend-line.",
+        fields: &[
+            // The role that answers: `premortem` is a judgment check, `judge` is not.
+            req("role", Ty::OneOf(&["judge", "premortem"])),
+            // The model's answer.
+            req("answer", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Every key of the spend line, in any order.
+                    req("keys", Ty::StrList),
+                    opt("check", Ty::NonEmptyStr),
+                    // A count, or null for an unusable answer.
+                    opt("items", Ty::CountOrNull),
+                ],
+                "expect",
+            )
         },
     },
     Spec {
@@ -912,6 +938,31 @@ pub const SPECS: &[Spec] = &[
                 if v["statements"].as_array().is_none_or(|s| s.len() != 1) {
                     return Err("usageFixture needs exactly one statement".into());
                 }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signing/approval-digest.jsonl",
+        id_prefix: "signing.approval-digest.",
+        fields: &[
+            req("schema", Ty::OneOf(&["adlc.approval/2", "adlc.approval/3"])),
+            opt("tests", Ty::Obj),
+            req("expect", Ty::NonEmptyStr),
+        ],
+        check: |v| {
+            let tests = &v["tests"];
+            if !tests.is_null()
+                && (!tests["required"].is_boolean()
+                    || !(tests["skipReason"].is_null() || tests["skipReason"].is_string()))
+            {
+                return Err("tests needs a bool required and a null or string skipReason".into());
+            }
+            if !v["expect"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("sha256:"))
+            {
+                return Err("expect must be a sha256: digest".into());
             }
             Ok(())
         },
@@ -1595,6 +1646,7 @@ fn check_type(value: &Value, ty: Ty) -> Result<(), String> {
         Ty::NonEmptyStr => value.as_str().is_some_and(|s| !s.is_empty()),
         Ty::Bool => value.is_boolean(),
         Ty::Count => value.as_u64().is_some(),
+        Ty::CountOrNull => value.is_null() || value.as_u64().is_some(),
         Ty::Obj => value.is_object(),
         Ty::List => value.is_array(),
         Ty::LintText => {
