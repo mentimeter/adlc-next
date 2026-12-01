@@ -1,4 +1,4 @@
-use crate::{Finding, Ignore, Input, ListedFinding, Report, Severity, report::Hit};
+use crate::{Finding, Ignore, Input, ListedFinding, PathIgnore, Report, Severity, report::Hit};
 use std::collections::BTreeSet;
 
 pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
@@ -51,6 +51,7 @@ pub(crate) fn scan(path: &str, bytes: &[u8]) -> Vec<Ignore> {
             rules,
             reason: reason.into(),
             used: false,
+            paths: Vec::new(),
         });
     }
     out
@@ -116,7 +117,18 @@ pub(crate) fn relevant(ignore: &Ignore, input: &Input) -> bool {
         || (ignore.scope == "file" && file_changed(input))
 }
 
-pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, report: &mut Report) {
+pub(crate) fn apply(
+    input: &Input,
+    hits: Vec<Hit>,
+    known: &BTreeSet<String>,
+    path_ignores: &[PathIgnore],
+    report: &mut Report,
+) {
+    let covering: Vec<_> = path_ignores
+        .iter()
+        .filter(|ignore| adlc_paths::glob::any_match(&ignore.paths, &input.path))
+        .collect();
+    let mut covering_used = vec![false; covering.len()];
     let mut ignores = scan(&input.path, &input.bytes);
     let valid: Vec<_> = ignores
         .iter()
@@ -145,6 +157,12 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
                 && (ignore.scope == "file" || ignore.target == hit.finding.line)
             {
                 ignore.used = true;
+                suppressed = true;
+            }
+        }
+        for (ignore, used) in covering.iter().zip(&mut covering_used) {
+            if !cannot_ignore(&hit.finding.rule) && ignore.rules.contains(&hit.finding.rule) {
+                *used = true;
                 suppressed = true;
             }
         }
@@ -188,8 +206,22 @@ pub(crate) fn apply(input: &Input, hits: Vec<Hit>, known: &BTreeSet<String>, rep
             report.ignores.push(ignore);
         }
     }
+    if file_changed(input) {
+        for (ignore, used) in covering.into_iter().zip(covering_used) {
+            report.ignores.push(Ignore {
+                path: input.path.clone(),
+                line: 0,
+                target: 0,
+                scope: "config".into(),
+                rules: ignore.rules.clone(),
+                reason: ignore.reason.clone(),
+                used,
+                paths: ignore.paths.clone(),
+            });
+        }
+    }
 }
 
-fn cannot_ignore(id: &str) -> bool {
+pub(crate) fn cannot_ignore(id: &str) -> bool {
     matches!(id, "ignore-needs-reason" | "lint-incomplete")
 }

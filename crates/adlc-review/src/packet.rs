@@ -94,7 +94,19 @@ impl Lint {
     }
     fn build(top: &Path, tree: &str, files: &[(String, BTreeSet<usize>)]) -> Result<Self> {
         let report = adlc_packs::lint::for_review(top, tree, files).map_err(|e| e.to_string())?;
-        let mut ignores: Vec<_> = report.ignores.into_iter().map(|i| json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":i.rules.iter().map(|r| scrub(r)).collect::<Vec<_>>(),"reason":scrub(&i.reason)})).collect();
+        let mut ignores: Vec<_> = report
+            .ignores
+            .into_iter()
+            .map(|i| {
+                let rules: Vec<_> = i.rules.iter().map(|r| scrub(r)).collect();
+                if i.scope == "config" {
+                    let paths: Vec<_> = i.paths.iter().map(|p| scrub(p)).collect();
+                    json!({"kind":"config","path":i.path,"paths":paths,"rules":rules,"reason":scrub(&i.reason)})
+                } else {
+                    json!({"kind":"adlc-lint","path":i.path,"line":i.line,"target":i.target,"scope":i.scope,"rules":rules,"reason":scrub(&i.reason)})
+                }
+            })
+            .collect();
         ignores.extend(
             report
                 .listed

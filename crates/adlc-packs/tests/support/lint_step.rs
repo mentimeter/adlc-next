@@ -336,3 +336,52 @@ fn lint_failures_show_fifty_errors_and_count_the_rest() {
         serde_json::from_slice(&std::fs::read(s.state.join("lint.json")).unwrap()).unwrap();
     assert_eq!(report["findings"].as_array().unwrap().len(), 53);
 }
+
+fn set_lint_ignore(s: &Scenario, ignore: Value) {
+    let path = s.top.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["lint"] = json!({ "ignore": ignore });
+    std::fs::write(path, config.to_string()).unwrap();
+}
+
+fn synthetic_value() -> String {
+    let alphabet: Vec<char> = ('a'..='z').chain('A'..='Z').chain('0'..='9').collect();
+    (0..24)
+        .map(|i| alphabet[(i * 17 + 5) % alphabet.len()])
+        .collect()
+}
+
+#[test]
+fn config_lint_ignore_covers_json_and_needs_a_reason_and_a_narrow_glob() {
+    let s = scenario(false);
+    write(
+        &s,
+        "fixtures/keys.json",
+        &format!("{{\"api_key\":\"{}\"}}\n", synthetic_value()),
+    );
+    refusal(check(&s), "secret-assigned-value");
+    let entry = |paths: Value, reason: &str| json!([{"rules":["secret-assigned-value"],"paths":paths,"reason":reason}]);
+    set_lint_ignore(
+        &s,
+        entry(
+            json!(["fixtures/*.json"]),
+            "Fixture keys here are synthetic test data",
+        ),
+    );
+    assert_eq!(check(&s), Verdict::Pass);
+    set_lint_ignore(&s, entry(json!(["fixtures/*.json"]), "false positive"));
+    refusal(check(&s), "lint.ignore[0].reason");
+    set_lint_ignore(
+        &s,
+        entry(
+            json!(["**/*.json"]),
+            "Fixture keys here are synthetic test data",
+        ),
+    );
+    refusal(check(&s), "matches too broadly");
+    set_lint_ignore(
+        &s,
+        json!([{"rules":["no-such-rule"],"paths":["fixtures/*.json"],"reason":"Fixture keys here are synthetic test data"}]),
+    );
+    refusal(check(&s), "unknown rule `no-such-rule`");
+}

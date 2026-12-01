@@ -8,7 +8,9 @@
 {"section":"11.3","issue":182,"id":"common.secret.yaml","for":"secret-assigned-value","file":"settings.yaml","text":["service_auth: ",{"gen":24}],"changed":null,"expect":[{"rule":"secret-assigned-value","line":1}]}
 {"section":"11.3","issue":182,"id":"common.secret.placeholder","for":"secret-assigned-value","file":"settings.env","text":"SERVICE_TOKEN=your_placeholder_1234567890","changed":null,"expect":[]}
 {"section":"11.3","issue":182,"id":"common.secret.public","for":"secret-assigned-value","file":"settings.env","text":["PUBLIC_API_KEY=",{"gen":24}],"changed":null,"expect":[]}
-{"section":"11.3","issue":182,"id":"common.secret.json","for":"secret-assigned-value","file":"settings.json","text":["{\"api_key\":\"",{"gen":24},"\"}"],"changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.secret.json","for":"secret-assigned-value","file":"settings.json","text":["{\"api_key\":\"",{"gen":24},"\"}"],"changed":null,"expect":[{"rule":"secret-assigned-value","line":1}]}
+{"section":"11.3","issue":182,"id":"common.secret.json-lockfile","for":"secret-assigned-value","file":"web/package-lock.json","text":["{\"api_key\":\"",{"gen":24},"\"}"],"changed":null,"expect":[]}
+{"section":"11.3","issue":182,"id":"common.secret.json-nested","for":"secret-assigned-value","file":"config/service.json","text":["{\n  \"service\": {\n    \"accessToken\": \"",{"gen":24},"\"\n  }\n}"],"changed":null,"expect":[{"rule":"secret-assigned-value","line":3}]}
 {"section":"11.3","issue":182,"id":"common.secret.test","for":"secret-assigned-value","file":"tests/config.js","text":["const api_key = \"",{"gen":24},"\";"],"changed":null,"expect":[]}
 {"section":"11.3","issue":182,"id":"common.url.http","for":"url-with-password","file":"notes.txt","text":["http://user:","s3cureValue","@example.invalid/path"],"changed":null,"expect":[{"rule":"url-with-password","line":1}]}
 {"section":"11.3","issue":182,"id":"common.url.https","for":"url-with-password","file":"notes.txt","text":["https://worker:","anotherValue9","@example.invalid"],"changed":null,"expect":[{"rule":"url-with-password","line":1}]}

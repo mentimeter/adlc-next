@@ -597,6 +597,20 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
                 format!("{} adds a comment that turns off a check.", f.path),
             )]);
         }
+        if !set.contains(SignalId::LintIgnore)
+            && f.path == ".adlc/config.json"
+            && let Some(new) = f.new.as_deref()
+            && lint_ignore::added_config_entry(f.old.as_deref().unwrap_or_default(), new)
+        {
+            set.merge([signal(
+                SignalId::LintIgnore,
+                Source::Diff,
+                format!(
+                    "{} adds a lint.ignore entry that turns off a check.",
+                    f.path
+                ),
+            )]);
+        }
         if !ignored(&f.path) && dependency::version_only(f) {
             set.merge([signal(
                 SignalId::DependencyChange,

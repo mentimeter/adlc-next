@@ -1,4 +1,5 @@
 //! Data-only lint rules over sandboxed syntax trees and raw text.
+mod config;
 mod grammar;
 mod ignores;
 mod query;
@@ -7,6 +8,7 @@ mod report;
 mod rules;
 mod text;
 
+pub use config::{PathIgnore, path_ignores, too_broad};
 pub use report::{Finding, Ignore, Listed, ListedFinding, Report, Severity, Skipped};
 use std::{
     collections::BTreeSet,
@@ -295,6 +297,21 @@ impl Linter {
     /// or an internal grammar/query preparation invariant is broken. Recreate the
     /// linter with all input selectors before linting. [`Self::load`] has no input restriction.
     pub fn lint(&mut self, inputs: &[Input], known: &BTreeSet<String>, limits: &Limits) -> Report {
+        self.lint_with(inputs, known, limits, &[])
+    }
+
+    /// [`Self::lint`] with the checked `lint.ignore` entries of the repository config.
+    /// Check the entries with [`path_ignores`] first.
+    ///
+    /// # Panics
+    /// Panics as [`Self::lint`] does.
+    pub fn lint_with(
+        &mut self,
+        inputs: &[Input],
+        known: &BTreeSet<String>,
+        limits: &Limits,
+        path_ignores: &[PathIgnore],
+    ) -> Report {
         if let Some(prepared) = &self.prepared {
             assert!(
                 inputs
@@ -453,7 +470,7 @@ impl Linter {
                     });
                 }
             }
-            ignores::apply(input, hits, &known, &mut input_report);
+            ignores::apply(input, hits, &known, path_ignores, &mut input_report);
             if expired(limits.deadline) {
                 report.cut = Some(input.path.clone());
                 break;

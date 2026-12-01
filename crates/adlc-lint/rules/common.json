@@ -35,7 +35,7 @@
       ],
       "value": {"capture": "value", "minLength": 20, "minEntropy": 3.5, "letterAndDigit": true, "notMatch": "(?i)^[a-f0-9]+$|://|^(?:/|\\./)|[.\\s\\\\$]|\\{\\{|<|example|changeme|placeholder|xxx|dummy|fake|redacted|your_|\\*\\*\\*|(?-i:^[a-z]+(?:-[a-z]+)*(?:-[0-9]+)?$)"},
       "unlessLine": "(?i)(NEXT_PUBLIC_|PUBLIC_|VITE_PUBLIC_|EXPO_PUBLIC_|PUBLISHABLE)|(?:design_?token|color_?token|theme)[A-Za-z0-9_]*[\"']?\\s*[:=]",
-      "exclude": ["**/*.json", "**/*.lock", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
+      "exclude": ["**/*.lock", "**/package-lock.json", "**/npm-shrinkwrap.json", "**/pnpm-lock.yaml", "**/bun.lockb", "**/*.min.js", "**/*.min.css", "**/*.map", "**/*.png", "**/*.jpg", "**/*.jpeg", "**/*.gif", "**/*.webp", "**/*.ico", "**/*.wasm", "**/*.pdf", "**/*.woff", "**/*.woff2", "**/*.zip", "**/*.gz"]
     },
     {
       "id": "url-with-password",

@@ -612,6 +612,13 @@ A diff raises `lint-ignore` when it adds a line that turns off a check. The revi
 - The rule skips run data, binary files, symbolic link changes and generated paths that the generated-file rule
   exempts.
 
+A change to `.adlc/config.json` also raises `lint-ignore` when its `lint.ignore` list (§11.3) gains an entry.
+
+- An entry counts as new when the old config has no equal entry. So a changed entry, such as a wider glob, counts.
+- A second copy of an existing entry counts.
+- New config text that is not JSON, or a `lint.ignore` that is not a list, counts.
+- A removed entry adds nothing.
+
 #### `dependency-change`
 
 A file that changes only dependency versions raises `dependency-change` from the diff, instead of `behavior-change`.
@@ -7704,6 +7711,39 @@ These produce an unsuppressible `ignore-needs-reason` error:
 Invalid ignores never suppress a finding. An unused ignore produces advice. The core computes usage before
 changed-line filtering.
 
+#### Path ignores
+
+Some files, such as JSON, cannot hold a comment. The `lint.ignore` list in `.adlc/config.json` ignores rules for
+named paths instead:
+
+```json
+{"lint": {"ignore": [
+  {"rules": ["secret-assigned-value"], "paths": ["fixtures/keys/*.json"],
+   "reason": "These fixture keys are synthetic test data"}
+]}}
+```
+
+Each entry has exactly three fields:
+
+| Field | Content |
+|---|---|
+| `rules` | A nonempty list of known rule ids, without repeats. |
+| `paths` | A nonempty list of relative path globs with slash separators, without repeats. |
+| `reason` | A reason that passes the reason rule of ignore comments. |
+
+- A path ignore covers every line of a file that one of its globs matches. It suppresses findings of its rules there.
+- `lint` accepts only `ignore`. Invalid JSON or a wrong shape is refused.
+- `ignore-needs-reason` and `lint-incomplete` cannot be named.
+- A glob in which every slash-separated part has a `*` is too broad, such as `**`, `*.json` or `**/*.json`. Name a
+  directory or a file in it.
+- A glob that starts with `/`, has an empty, `.` or `..` part, or holds `\`, `:` or a NUL byte is refused.
+
+Any invalid entry refuses static checks and the review packet. The refusal names the entry and the next action. The
+setting is part of `.adlc/config.json`, so it freezes with that file after `test-first`. An unused path ignore
+produces no advice.
+
+The core lists a path ignore once for each changed file that it covers.
+
 #### Changed lines
 
 Checks inspect the whole file but count findings only on the run's trusted changed lines:
@@ -7786,17 +7826,19 @@ repository replaced that check.
 
 | Field | Content |
 |---|---|
-| `ignores` | Own ignores and listed disable findings, each with its path. See below. |
+| `ignores` | Own ignores, path ignores and listed disable findings, each with its path. See below. |
 | `advice` | Rule, path, line and message. |
 | `ignoresMore` | The count of omitted other ignores. |
 | `adviceMore` | The count of omitted advice. |
 
-An `ignores` entry is one of two kinds:
+An `ignores` entry is one of three kinds:
 
 - An own ignore: `kind: "adlc-lint"`, rules, reason, line, target and scope.
+- A path ignore: `kind: "config"`, the covered path, its `paths` globs, rules and reason. The core reads it from
+  `.adlc/config.json` in the reviewed tree.
 - A listed disable finding: `kind: "other-tool"`, rule and line.
 
-- Rule names and reasons use the existing secret scrub.
+- Rule names, globs and reasons use the existing secret scrub.
 - Every listed ignore that names `run-data-reference` comes first, with its reason. The two-hundred-entry cap never
   cuts these ignores. Their place in the list raises no signal. An added ignore raises `lint-ignore` (§5).
 - Other ignores fill any room left under that cap.

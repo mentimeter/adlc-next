@@ -27,6 +27,9 @@ pub struct Ignore {
     pub rules: Vec<String>,
     pub reason: String,
     pub used: bool,
+    /// The globs of a `config` ignore from `lint.ignore`. Empty for a comment ignore.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
