@@ -39,6 +39,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Dispatch, in process | `cargo test -p adlc-core --test adapter_ops dispatch_vectors` |
 | Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
 | Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
+| Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test step_table_vectors` |
 | Signals that an approval covers | `cargo test -p adlc-signals --test vectors approval_vectors_pass` |
@@ -101,6 +102,7 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 | Area | Contract | Tests |
 |---|---|---|
 | Existing work | 3, 6, 7.2, 10 | [`adlc-core/tests/existing_work.rs`](../crates/adlc-core/tests/existing_work.rs), [`adlc-packs/tests/base_proof.rs`](../crates/adlc-packs/tests/base_proof.rs), [`adlc-gate/tests/existing_work.rs`](../crates/adlc-gate/tests/existing_work.rs), [`adlc-ticket/tests/existing_work.rs`](../crates/adlc-ticket/tests/existing_work.rs) |
+| Stacked pull requests | 3, 10 | [`adlc-gate/tests/stack.rs`](../crates/adlc-gate/tests/stack.rs), [`adlc-ticket/tests/run_fields.rs`](../crates/adlc-ticket/tests/run_fields.rs) |
 | Spec and approval | 3, 4 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`adlc-ticket/tests/approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`adlc-core/tests/approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) |
 | Planning | 4, 6, 7.2 | [`adlc-core/tests/planning.rs`](../crates/adlc-core/tests/planning.rs), [`adlc-core/tests/run_hygiene_vectors.rs`](../crates/adlc-core/tests/run_hygiene_vectors.rs), [`adlc-core/tests/plan_hygiene_stages.rs`](../crates/adlc-core/tests/plan_hygiene_stages.rs) |
 | Review rounds | 6 | [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/harness.rs`](../crates/adlc-review/tests/harness.rs), [`adlc-core/tests/review.rs`](../crates/adlc-core/tests/review.rs) |

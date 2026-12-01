@@ -114,6 +114,13 @@ pub fn set_run_fields(
                 .ok_or_else(invalid)?
                 .insert("issue".into(), issue["url"].clone());
         }
+        // The core records the stack parent; a planner's draft cannot set it.
+        if let Some(parent) = baseline.get("stackParent") {
+            ticket["links"]
+                .as_object_mut()
+                .ok_or_else(|| std::io::Error::other("Fix /links to be an object in ticket.json."))?
+                .insert("stack".into(), serde_json::json!({"parent": parent}));
+        }
     }
     ticket["tests"] = if behavior {
         serde_json::json!({"required":true,"skipReason":null})
