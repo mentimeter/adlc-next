@@ -1,0 +1,13 @@
+{
+  "name": "web",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "web", "version": "1.0.0" },
+    "node_modules/a": { "version": "1.0.0", "resolved": "https://registry.example.test/a/-/a-1.0.0.tgz", "integrity": "sha512-synthetic-a" },
+    "node_modules/a/node_modules/@s/b": { "version": "2.0.0", "integrity": "sha512-synthetic-b" },
+    "node_modules/c": { "link": true, "resolved": "packages/c" },
+    "packages/c": { "name": "c", "version": "0.1.0" },
+    "node_modules/alias": { "name": "real", "version": "3.0.0", "resolved": "https://registry.example.test/real/-/real-3.0.0.tgz" },
+    "node_modules/d": { "version": "file:../d", "resolved": "file:../d" }
+  }
+}
