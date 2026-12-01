@@ -2818,7 +2818,9 @@ impl Engine {
                     let signing = crate::signing::for_run(repo, st, self.eval.as_ref())?;
                     let usage = crate::statements::usage_evidence(repo, st);
                     before_publish();
-                    let report = timing::phase("certificate", || {
+                    let held = self.table.index_of("pull-request").is_some()
+                        && !remaining.iter().any(|step| step == "pull-request");
+                    let mut report = timing::phase("certificate", || {
                         adlc_evidence::close_run_with_usage(
                             &adlc_evidence::CloseRun {
                                 repo: &repo.top,
@@ -2831,6 +2833,10 @@ impl Engine {
                             usage.as_deref(),
                         )
                     });
+                    if held && report.event == "certificate" && report.pushed {
+                        // The hold ends the run here, so no pull request follows.
+                        report.next = "The pull request is on hold, so the run finishes without one. Tell the owner the run is finished.".into();
+                    }
                     let mut certificate = json!(report);
                     certificate["ts"] = json!(now_millis());
                     state::append_log(&dir, &certificate).map_err(|e| state_io(&dir, &e))?;
@@ -2855,8 +2861,7 @@ impl Engine {
                     if st.open + 1 >= remaining.len() {
                         st.status = RunStatus::Finished;
                         // A signal-driven table schedules its pull-request tail unless held.
-                        st.pull_request_held = self.table.index_of("pull-request").is_some()
-                            && !remaining.iter().any(|step| step == "pull-request");
+                        st.pull_request_held = held;
                         st.waiting_for = WaitingFor::Owner;
                     }
                     if report.pushed {
@@ -3613,6 +3618,41 @@ impl Engine {
         (!st.eval && st.status == RunStatus::Open).then(Settings::load)
     }
 
+    /// The finished reply names why the run is not certified and what a held pull request needs next.
+    fn finished_instruction(&self, st: &RunState) -> String {
+        let mut text = if st.eval {
+            let mut text = "Tell the owner the run is finished and not certified. Reason: it is an eval run, and eval runs are never certified.".to_string();
+            if self.eval.as_ref().is_some_and(|mode| !mode.signs()) {
+                text.push_str(
+                    " Its statements are also unsigned, because the eval config has no `signing.key`.",
+                );
+            }
+            text
+        } else {
+            "Tell the owner the run is finished.".to_string()
+        };
+        if st.status == RunStatus::Finished && st.pull_request_held {
+            let policy = if st.eval {
+                "The eval `pullRequest` policy is `hold`"
+            } else {
+                "Personal `pullRequest.hold` is true"
+            };
+            let branch = st
+                .branch
+                .as_deref()
+                .map_or("the run's branch".to_string(), |b| format!("branch `{b}`"));
+            text.push_str(&format!(
+                " {policy}, so no pull request was opened. Next action: the owner opens a pull request from {branch} by hand"
+            ));
+            text.push_str(if st.eval {
+                ", or sets the policy to `open` and starts a new run."
+            } else {
+                ", or sets `pullRequest.hold` to false before the next run."
+            });
+        }
+        text
+    }
+
     fn packet_inner(
         &self,
         st: &RunState,
@@ -3632,11 +3672,7 @@ impl Engine {
                     .to_string(),
                 Vec::new(),
             ),
-            None => (
-                Value::Null,
-                "Tell the owner the run is finished.".to_string(),
-                Vec::new(),
-            ),
+            None => (Value::Null, self.finished_instruction(st), Vec::new()),
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let finished = st.status == RunStatus::Finished;

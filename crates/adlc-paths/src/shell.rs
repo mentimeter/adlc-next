@@ -3367,6 +3367,9 @@ pub fn names_setting_only_as_data(command: &str) -> bool {
             if READ_ONLY.contains(&name) {
                 return true;
             }
+            if name == "gh" {
+                return gh_list_query(&cmd.words[1..]);
+            }
             if name != "git"
                 || cmd
                     .words
@@ -3382,6 +3385,52 @@ pub fn names_setting_only_as_data(command: &str) -> bool {
                 .iter()
                 .all(|word| !word.text.starts_with('-'))
         })
+}
+
+/// `gh issue list` or `gh pr list` with only search, filter and output
+/// options, each with a literal value. Any other option, such as `--web`, and
+/// any operand give `false`.
+fn gh_list_query(args: &[Word]) -> bool {
+    let [group, command, rest @ ..] = args else {
+        return false;
+    };
+    if !matches!(group.text.as_str(), "issue" | "pr") || command.text != "list" {
+        return false;
+    }
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let (option, inline) = word
+            .text
+            .split_once('=')
+            .filter(|(option, _)| option.starts_with("--"))
+            .map_or((word.text.as_str(), false), |(option, _)| (option, true));
+        if !matches!(
+            option,
+            "--search"
+                | "-S"
+                | "--state"
+                | "-s"
+                | "--limit"
+                | "-L"
+                | "--label"
+                | "-l"
+                | "--author"
+                | "-A"
+                | "--assignee"
+                | "-a"
+                | "--json"
+                | "--jq"
+                | "-q"
+                | "--repo"
+                | "-R"
+        ) {
+            return false;
+        }
+        if !inline && words.next().is_none() {
+            return false;
+        }
+    }
+    true
 }
 
 /// Planning may inspect files, but not use assignments or a runner.

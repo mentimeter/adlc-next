@@ -191,7 +191,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Appendix` | The parts below, in this order | No |
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
-| `### Test plan` | Optional. The tests to write. The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
+| `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
 | `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line | No |
 
 #### Checks that repeat the test command
@@ -481,6 +481,18 @@ asks what the code must do in each state.
 - Omit the section when the changed code reaches no outside dependency, even if the signal was raised.
 - At `plan`, each `Test:` path must match a language pack's `testFiles` globs and use `/` separators.
 - A present section requires plan approval. A spec without it keeps its approval digest.
+
+#### New test files
+
+`test-first` may write only files that match a language pack's `testFiles` globs. The planner brief lists these globs
+and says that new tests go only there.
+
+- Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
+- At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
+  globs. The refusal's next action names the allowed globs.
+- The core does not add a refused path to the run's scope. The planner moves the test to an allowed file.
+
+For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
 
 #### Concerns about the request
 
@@ -8840,8 +8852,10 @@ No gate enforces a worktree mode. Outside git, only personal choices and default
 The settings guard may treat a guarded key as data in a narrowly parsed shell command. This skips only the extra
 key-mention match. The normal tool guard still checks the command, its workdir, runners, links and write scope.
 
-This does not prove that the command has no side effects. These do not qualify: unknown commands, GitHub CLI calls,
-Git options, redirects, assignments and shell expansions.
+This does not prove that the command has no side effects. These do not qualify: unknown commands, Git options,
+redirects, assignments and shell expansions. A GitHub CLI call qualifies only as `gh issue list` or `gh pr list` with
+no operand and only these options, each with a value: `--search`, `--state`, `--limit`, `--label`, `--author`,
+`--assignee`, `--json`, `--jq`, `--repo` and their short forms.
 
 A confirmed setting change uses the same settings writer and policy checks as the terminal command. A change to
 the shown setting or its lock after the prompt refuses.

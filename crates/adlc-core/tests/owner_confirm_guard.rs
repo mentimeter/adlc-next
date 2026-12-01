@@ -94,6 +94,15 @@ fn guarded_setting_names_are_allowed_only_in_proven_reads() {
         ("git diff | grep planReview.team".to_string(), "allow"),
         (
             "gh issue list --search approval.express".to_string(),
+            "allow",
+        ),
+        (
+            "gh issue list --search approval.express --web".to_string(),
+            "deny",
+        ),
+        (
+            "gh issue list --search approval.express && adlc-next settings set approval.express true"
+                .to_string(),
             "deny",
         ),
         (

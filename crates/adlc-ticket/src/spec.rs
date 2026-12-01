@@ -465,6 +465,54 @@ impl Spec {
             })
             .collect()
     }
+    /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.
+    pub fn test_plan_paths(&self) -> Vec<(usize, &str)> {
+        let Some(appendix) = self.section(Section::Appendix) else {
+            return Vec::new();
+        };
+        let start = self.starts[&Section::Appendix];
+        let mut in_test_plan = false;
+        let mut paths = Vec::new();
+        for (offset, line) in appendix.lines().enumerate() {
+            if let Some(name) = line.strip_prefix("### ") {
+                in_test_plan = name == "Test plan";
+                continue;
+            }
+            if !in_test_plan {
+                continue;
+            }
+            let mut rest = line;
+            while let Some(index) = rest.find("Test: `") {
+                rest = &rest[index + "Test: `".len()..];
+                let Some(end) = rest.find('`') else { break };
+                let path = &rest[..end];
+                // An unfilled `<path>` placeholder names no file.
+                if !(path.starts_with('<') && path.ends_with('>')) {
+                    paths.push((start + offset, path));
+                }
+                rest = &rest[end + 1..];
+            }
+        }
+        paths
+    }
+
+    /// Refuses a `### Test plan` that puts a new test where test-first may not write.
+    /// `globs` names the allowed test-file globs for the next action.
+    pub fn check_test_plan_paths(
+        &self,
+        is_test: impl Fn(&str) -> bool,
+        globs: &str,
+    ) -> Vec<Problem> {
+        self.test_plan_paths()
+            .into_iter()
+            .filter(|(_, path)| !is_test(path))
+            .map(|(line, path)| problem(
+                Some(line),
+                format!("### Test plan puts a new test in `{path}`. That path does not match any pack's testFiles globs, so test-first may not write it."),
+                format!("Put each new test in a file that matches one of these globs: {globs}. Name it as Test: `<path>` under ### Test plan, then call done."),
+            ))
+            .collect()
+    }
     /// The caller supplies the core-owned run kind, never a claim in the spec.
     pub fn check_existing_work(&self, existing_work: bool) -> Vec<Problem> {
         let gaps = self.section(Section::KnownGaps);

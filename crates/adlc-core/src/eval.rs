@@ -385,6 +385,10 @@ impl EvalMode {
     pub fn holds_pull_request(&self) -> bool {
         !matches!(self.config.pull_request, Some(PullRequest::Open {}))
     }
+    /// Whether the config names a signing key; without one, eval statements are unsigned.
+    pub fn signs(&self) -> bool {
+        self.key.is_some()
+    }
     pub fn verification(&self) -> adlc_evidence::Verify<'_> {
         self.key
             .as_ref()
