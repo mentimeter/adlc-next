@@ -5455,7 +5455,7 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Reads (`--get`, `--get-all`, `--get-regexp`, `--list`, `get`, `list`) stay allowed. Unset and remove-section forms
     stay allowed, because they cannot add a value.
   - `-c`, `--config-env` and `GIT_CONFIG_*` set a program key for one git process only. The core never inherits them,
-    so the check allows them for program keys.
+    so the check allows them for program keys. Steps that allow only reads still deny them ("`git -c` display keys").
   - `gpg.ssh.allowedSignersFile` stays allowed. Core verification sets its own allowed signers file and SSH program.
 - **Harness replies:**
   - The check denies text that names a form or permission reply. That is `/form/` or `/permission/` followed later by
@@ -5671,7 +5671,8 @@ commit forms are the exception.
 - Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
   and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
   sandbox.
-- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks` and `-C .` or `-C ''`.
+- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C .` or `-C ''`, and `-c` with a
+  display key ("`git -c` display keys").
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
   later argument that looks like an option can be denied when the core cannot prove that it is data.
 - No leading `NAME=value` assignments.
@@ -6208,13 +6209,33 @@ Git commands may use a literal `-C <folder>` before the subcommand, repeated `-C
 - A relative folder is resolved from the previous one. An absolute folder replaces it. An empty folder changes
   nothing.
 - The core also recognizes `-P`, `--no-pager` and `--no-optional-locks` before the subcommand.
-- Attached `-Cfolder`, `-c` and other global options stay unknown, apart from the scoped commit forms.
+- Attached `-Cfolder`, `-c` with any other key, `--config-env` and other global options stay unknown, apart from the
+  scoped commit forms.
 - The shell opens redirects in its own folder, not in Git's `-C` folder.
 - Known read-only Git commands can read from another directory, outside the worktree too. Their redirects still get
   the normal write checks.
 - Git can run programs from its configuration. So this read classification is not a sandbox.
 - On Windows roots, a `-C` folder that begins with `/` or `\` without a drive is denied. Use a drive-qualified or
   relative path.
+
+#### `git -c` display keys
+
+Git commands may use `-c <key>=<value>` or `-c <key>` before the subcommand when the key is a display key. A display
+key only changes how git shows its output. Git runs no program for it.
+
+- The display keys are every `color.*` key, `core.quotePath`, `log.abbrevCommit`, `log.date`, `log.decorate` and
+  `log.showRoot`.
+- The core compares the key without case. The `-c` value must be a separate literal word.
+- This is an allow-list. Many keys make git run a program, such as `core.pager`, `core.fsmonitor`, `gpg.program`,
+  `diff.<driver>.textconv` and `alias.*`. An allow-list stays closed when git adds such a key.
+- Any other key stays unknown. So steps that allow only reads deny it, such as `plan`, `questions` and
+  `plan-approval`.
+- `--config-env` stays unknown, because the core cannot read the value. `GIT_CONFIG_*` assignments are denied, like all
+  Git environment assignments before a command.
+- The read-only substitution proof runs no git, so a substitution cannot reach these forms.
+
+The `tool-before.*-git-c-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
 
 For `git rm`, `mv`, `restore` and `checkout`, every `-C` folder must resolve inside the worktree. It must be outside
 the worktree's `.git` folder and outside any nested or bare repository. When the root exists on disk, each folder must
