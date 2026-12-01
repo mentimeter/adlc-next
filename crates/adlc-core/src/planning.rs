@@ -96,7 +96,7 @@ spec.md:
 ## Behavior choices
 - <visible-to-users/APIs/teams/CI>
 ## Out of scope
-<exclusions>
+- <exclusion>
 
 ---
 
@@ -1285,7 +1285,7 @@ pub(crate) mod tests {
         std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             change.join("spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+            include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
         )
         .unwrap();
         adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();

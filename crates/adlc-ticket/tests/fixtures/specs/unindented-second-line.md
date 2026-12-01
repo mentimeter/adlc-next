@@ -8,7 +8,7 @@ Keep exported rows readable.
 B
 
 ## Out of scope
-Remote storage.
+- Remote storage.
 
 ---
 

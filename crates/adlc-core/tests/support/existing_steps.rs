@@ -180,7 +180,7 @@ impl Run {
         std::fs::write(
             folder.join("spec.md"),
             if request.is_some() {
-                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\nOther answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
+                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
             } else {
                 support::planning::SPEC.replace("cargo test", "git version")
             }.replace("\n---", "\n## Known gaps\nNone.\n\n---")

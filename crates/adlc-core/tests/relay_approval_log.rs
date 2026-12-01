@@ -44,7 +44,7 @@ fn setup() -> (Engine, std::path::PathBuf, String, String) {
     std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         folder.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let done = || engine.handle(&json!({"session":"owner", "op":"done"}));

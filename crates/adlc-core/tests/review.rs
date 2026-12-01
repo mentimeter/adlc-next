@@ -107,7 +107,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     );
     adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     let spec_path = format!(".adlc/changes/{run}/spec.md");
-    let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\nOther changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let spec = if case == "long-approved" {
         spec.replace(
             "Rename a check.\n\n## Done when",
@@ -258,7 +258,7 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
         &ticket.to_string(),
     );
     adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
-    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\nOther work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
+    let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
     commit(&repo);
     let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();

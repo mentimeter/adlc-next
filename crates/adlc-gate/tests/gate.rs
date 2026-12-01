@@ -981,7 +981,7 @@ fn gate_allow_eval_reports_eval_and_checks_the_plan() {
     let mut f = Fixture::new(
         r#"{"signing":{"mode":"git","emailDomain":"example.org"},"gate":{"allowEval":true}}"#,
     );
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
@@ -1572,7 +1572,7 @@ fn subject_before_pr_merge_base_fails() {
 #[test]
 fn plan_approval_on_base_passes() {
     let mut f = Fixture::standard();
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     let mut steps = vec!["plan-approval"];
@@ -1603,7 +1603,7 @@ fn express_report(config: &str, policy: Option<&str>) -> Report {
         f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
         f.base = base;
     }
-    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\nNothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let covered = adlc_ticket::approval::covered(&adlc_ticket::spec::parse(spec).unwrap(), &[]);
     let mut steps = vec!["plan-approval"];

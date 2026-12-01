@@ -697,7 +697,7 @@ mod absence_tests {
 
     #[test]
     fn recognizes_only_listed_absence_checks() {
-        let original = include_str!("../tests/fixtures/specs/good.md")
+        let original = include_str!("../tests/fixtures/specs/listed.md")
             .replace(
                 "Rows are exported.\nEmpty input works.",
                 "The old output is gone.",

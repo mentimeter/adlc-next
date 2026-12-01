@@ -119,7 +119,7 @@ fn prepare_review(repo: &Repo, run: &str) {
     std::fs::write(plan.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         plan.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/good.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let digest = crate::planning::covered_plan(&repo.top, run)
