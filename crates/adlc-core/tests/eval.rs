@@ -1168,6 +1168,40 @@ fn serve_refuses_to_start_with_a_bad_eval_config() {
     assert!(out.stdout.is_empty());
 }
 #[test]
+fn serve_names_a_missing_ssh_keygen_without_usage_text() {
+    let repo = support::scratch_repo("eval-no-ssh-keygen");
+    let (_, path, _eval) = config(&repo, json!({"schema":"adlc.eval/1"}));
+    let key = path.parent().unwrap().join("eval_key");
+    // The program lookup fails before the key is read, so the key needs no real content.
+    std::fs::write(&key, "synthetic key").unwrap();
+    std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.eval/1","signing":{"key":key}}).to_string(),
+    )
+    .unwrap();
+    // A PATH folder that holds git and nothing else.
+    let bin = Scratch::under(&std::env::temp_dir(), "only-git");
+    let git = String::from_utf8(Command::new("which").arg("git").output().unwrap().stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    std::os::unix::fs::symlink(git, bin.join("git")).unwrap();
+    let out = support::command()
+        .current_dir(&repo)
+        .env("PATH", &*bin)
+        .env("ADLC_NEXT_EVAL", &path)
+        .arg("serve")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("ssh-keygen"), "{text}");
+    assert!(text.contains("adlc-next doctor"), "{text}");
+    assert!(!text.contains("ADLC_NEXT_EVAL"), "{text}");
+    assert!(!text.contains("Usage:"), "{text}");
+}
+#[test]
 fn eval_plan_approval_is_signed_as_eval() {
     let repo = support::scratch_repo("eval-plan");
     let (_, path, _eval) = config(

@@ -1184,6 +1184,11 @@ impl Engine {
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args) {
             let mut reply = denial.to_json();
+            // The step-scope or frozen reason comes first; the decision is deny either way.
+            let step = decide_for_session(&runs, session, tool, args).to_json();
+            if step["decision"] == "deny" {
+                reply = step;
+            }
             reply["ok"] = json!(true);
             return Ok(reply);
         }

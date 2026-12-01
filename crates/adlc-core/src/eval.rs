@@ -28,6 +28,27 @@ fn invalid(message: impl Into<String>) -> Refusal {
     )
 }
 
+/// The program name in a "Cannot find a trusted <tool> executable." message.
+fn missing_tool(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("Cannot find a trusted ")?;
+    rest.split_once(" executable")
+        .map(|(tool, _)| tool)
+        .filter(|tool| !tool.is_empty() && !tool.contains(char::is_whitespace))
+}
+
+/// Code of the refusal for a program that the process needs and cannot find.
+pub const MISSING_TOOL: &str = "missing-tool";
+
+fn missing_tool_refusal(tool: &str) -> Refusal {
+    Refusal::new(
+        MISSING_TOOL,
+        format!("Cannot find a trusted {tool} executable."),
+        format!(
+            "Run `adlc-next doctor` to see where {tool} is missing or not trusted, then restart the process."
+        ),
+    )
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Config {
@@ -226,8 +247,12 @@ impl EvalMode {
         }
         let key = if let Some(key) = config.signing.as_mut().and_then(|s| s.key.as_mut()) {
             *key = checked_file(&repo, key, EvalFile::Key)?;
-            let public_key = adlc_evidence::eval_public_key(&repo.top, key)
-                .map_err(|e| invalid(format!("{} {}", e.message, e.next)))?;
+            let public_key = adlc_evidence::eval_public_key(&repo.top, key).map_err(|e| {
+                match missing_tool(&e.message) {
+                    Some(tool) => missing_tool_refusal(tool),
+                    None => invalid(format!("{} {}", e.message, e.next)),
+                }
+            })?;
             let digest = adlc_evidence::sha256(
                 &std::fs::read(&*key).map_err(|_| invalid("Cannot read the eval key."))?,
             );
