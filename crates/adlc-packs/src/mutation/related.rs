@@ -111,12 +111,90 @@ fn scoped_file<'a>(top: &Path, dir: &str, file: &'a str) -> Option<&'a str> {
     Some(relative)
 }
 
+/// Reads `key = "value"` from the `[table]` section of the nearest manifest above `file`.
+/// Any form it does not know gives no name, so the mutant runs the selected command.
+fn package_name(top: &Path, file: &str, package: &manifest::PackageKey) -> Option<String> {
+    // Do not rely on Windows canonical paths to verify the no-symlink rule.
+    if cfg!(windows) {
+        return None;
+    }
+    let top = top.canonicalize().ok()?;
+    let mut dir = Path::new(file).parent();
+    while let Some(folder) = dir {
+        let path = top.join(folder).join(&package.manifest);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if top.join(folder).canonicalize().ok()? != top.join(folder) {
+                    return None;
+                }
+                return manifest_value(&fs::read_to_string(path).ok()?, package);
+            }
+            Ok(_) => return None,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        dir = folder.parent();
+    }
+    None
+}
+
+fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> {
+    let header = format!("[{}]", package.table);
+    let mut inside = false;
+    let mut found = None;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line == header;
+            continue;
+        }
+        let Some(value) = line
+            .strip_prefix(package.key.as_str())
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+        else {
+            continue;
+        };
+        if !inside {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+        if value.is_empty()
+            || value.starts_with('-')
+            || !value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return None;
+        }
+        found = Some(value.to_owned());
+    }
+    found
+}
+
+/// The related command for one file, and the pair of commands that must agree first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub command: String,
+    pub require_test: bool,
+    pub same_build: Vec<SameBuild>,
+}
+
+/// One pair of commands whose outputs must agree, with the lines that both ignore.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SameBuild {
+    pub selected: String,
+    pub related: String,
+    pub ignore: Option<String>,
+}
+
 pub(crate) fn planned(
     top: &Path,
     packs: &[Pack],
     selected: &str,
     mutants: &[Mutant],
-) -> BTreeMap<String, (String, bool)> {
+) -> BTreeMap<String, Planned> {
     let Ok(words) = words(selected) else {
         return BTreeMap::new();
     };
@@ -132,22 +210,49 @@ pub(crate) fn planned(
         .filter_map(|file| {
             let pack = packs.iter().find(|pack| pack.owns(file))?;
             let (start, rule, dir) = form(pack, &words[program..])?;
-            let mut command = render_prefix(&words[..=program + start], program)?;
-            let relative = if let Some(dir) = dir {
-                scoped_file(top, dir, file)?
+            let prefix = render_prefix(&words[..=program + start], program)?;
+            let (placeholder, value) = if let Some(package) = &rule.package {
+                ("{package}", package_name(top, file, package)?)
             } else {
-                file
-            };
-            let file_arg = if relative.starts_with('-') {
-                format!("./{relative}")
-            } else {
-                relative.into()
+                let relative = if let Some(dir) = dir {
+                    scoped_file(top, dir, file)?
+                } else {
+                    file
+                };
+                let file_arg = if relative.starts_with('-') {
+                    format!("./{relative}")
+                } else {
+                    relative.into()
+                };
+                ("{file}", file_arg)
             };
             // Keep the matched executable and replace only its trailing arguments.
-            for word in &rule.args {
-                command.push(literal(if word == "{file}" { &file_arg } else { word })?);
-            }
-            Some((file.into(), (command.join(" "), rule.require_test)))
+            let render = |args: &[String]| -> Option<String> {
+                let mut command = prefix.clone();
+                for word in args {
+                    command.push(literal(if word == placeholder { &value } else { word })?);
+                }
+                Some(command.join(" "))
+            };
+            let same_build = rule
+                .same_build
+                .iter()
+                .map(|same| {
+                    Some(SameBuild {
+                        selected: render(&same.selected)?,
+                        related: render(&same.related)?,
+                        ignore: same.ignore_lines_ending_with.clone(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((
+                file.into(),
+                Planned {
+                    command: render(&rule.args)?,
+                    require_test: rule.require_test,
+                    same_build,
+                },
+            ))
         })
         .collect()
 }
@@ -177,6 +282,52 @@ pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
             })
 }
 
+/// Output above this size may be cut, so it cannot show that two builds agree.
+const SAME_BUILD_OUTPUT: usize = 8 * 1024 * 1024;
+
+fn output_lines(
+    top: &Path,
+    command: &str,
+    ignore: Option<&str>,
+    deadline: Instant,
+) -> Option<BTreeSet<String>> {
+    let timeout = super::time_left(deadline);
+    if timeout.is_zero() {
+        return None;
+    }
+    let limits = Limits {
+        kind: Kind::Baseline,
+        id: "same-build".into(),
+        timeout,
+        tail_bytes: SAME_BUILD_OUTPUT,
+        log: None,
+    };
+    let ran = crate::trace::without_causes(|| command::run_test(top, command, &limits)).ok()?;
+    // Lossy decoding never shrinks text, so cut output stays within 3 bytes of the cap.
+    (ran.passed() && ran.tail.len() + 3 < SAME_BUILD_OUTPUT).then(|| {
+        ran.tail
+            .lines()
+            .filter(|line| !line.trim().is_empty() && ignore.is_none_or(|end| !line.ends_with(end)))
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+type Outputs = BTreeMap<(String, Option<String>), Option<BTreeSet<String>>>;
+
+/// True when every kept line of the related output is also a line of the selected output.
+fn same_build(top: &Path, same: &SameBuild, deadline: Instant, outputs: &mut Outputs) -> bool {
+    let ignore = same.ignore.as_deref();
+    // Each selected output serves every package, so it runs once per call.
+    let selected = outputs
+        .entry((same.selected.clone(), same.ignore.clone()))
+        .or_insert_with(|| output_lines(top, &same.selected, ignore, deadline))
+        .clone();
+    selected
+        .zip(output_lines(top, &same.related, ignore, deadline))
+        .is_some_and(|(selected, related)| !related.is_empty() && related.is_subset(&selected))
+}
+
 pub(crate) fn prepare(
     top: &Path,
     packs: &[Pack],
@@ -190,10 +341,12 @@ pub(crate) fn prepare(
     // Commands that serve more than one file need the strongest requirement.
     let require_test: BTreeSet<_> = candidates
         .values()
-        .filter_map(|(command, require)| require.then_some(command.as_str()))
+        .filter_map(|plan| plan.require_test.then_some(plan.command.as_str()))
         .collect();
+    let mut outputs = BTreeMap::new();
     let mut related = BTreeMap::new();
-    for (file, (command, _)) in &candidates {
+    for (file, plan) in &candidates {
+        let command = &plan.command;
         // A previous call may have run out of time before trying this command.
         if !baselines.records.contains_key(command) {
             let left = super::time_left(deadline);
@@ -201,17 +354,31 @@ pub(crate) fn prepare(
                 break;
             }
             let started = Instant::now();
-            let passed = crate::trace::without_causes(|| {
-                run_tests(top, command, left, Kind::Baseline, None)
-            })
-            .is_ok_and(|ran| {
-                ran.passed()
-                    && (!require_test.contains(command.as_str())
-                        || test_report::reports_passing_test(&ran.tail))
-            });
+            let same = plan
+                .same_build
+                .iter()
+                .all(|same| same_build(top, same, deadline, &mut outputs));
+            let passed = same
+                && crate::trace::without_causes(|| {
+                    run_tests(
+                        top,
+                        command,
+                        super::time_left(deadline),
+                        Kind::Baseline,
+                        None,
+                    )
+                })
+                .is_ok_and(|ran| {
+                    ran.passed()
+                        && (!require_test.contains(command.as_str())
+                            || test_report::reports_passing_test(&ran.tail))
+                });
             let ms = started.elapsed().as_millis();
             verify()?;
             let mut record = json!({"baselineMs":ms,"passed":passed});
+            if !plan.same_build.is_empty() {
+                record["sameBuild"] = json!(same);
+            }
             // Only a passing run vouches for this key and exact command.
             if passed {
                 record["key"] = json!(baselines.key);

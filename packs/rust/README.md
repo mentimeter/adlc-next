@@ -75,6 +75,11 @@ The [mutator crate](../../crates/adlc-mutator/README.md) loads the grammar and t
 - return values and boolean literals
 - removed `!`, negated conditions and removed early returns
 
+When the test command is exactly `cargo test`, each mutant runs `cargo test -p <package>` for the package that holds
+the mutated file. This happens only when `cargo tree` shows the same packages and features for both commands. Otherwise
+the mutant runs the test command. [Related tests](../../docs/contract.md#mutation-related-tests) in the contract give
+the rules.
+
 The engine reparses each mutant. A mutant that does not compile is `unviable`, not killed. The outcomes are in
 [contract 6](../../docs/contract.md#mutation-outcomes).
 

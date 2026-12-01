@@ -214,3 +214,81 @@ fn built_in_test_patterns_cover_component_tests_and_rust_tests_rs() {
         assert!(missing.is_empty(), "{missing:?}");
     }
 }
+
+/// Writes a small offline workspace. `unified` makes `app` turn on a feature of `base`.
+#[cfg(unix)]
+fn cargo_workspace(name: &str, unified: bool) -> adlc_conformance::fixture::Scratch {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), name).unwrap();
+    let top = &scratch.path;
+    for dir in ["base/src", "app/src"] {
+        fs::create_dir_all(top.join(dir)).unwrap();
+    }
+    fs::write(
+        top.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"base\", \"app\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("base/Cargo.toml"),
+        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nextra = []\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("base/src/lib.rs"),
+        "pub fn fee(weight: u32) -> u32 {\n    if weight > 30 {\n        return 9;\n    }\n    4\n}\n\n#[cfg(test)]\nmod checks {\n    #[test]\n    fn heavy() {\n        assert_eq!(super::fee(31), 9);\n        assert_eq!(super::fee(30), 4);\n    }\n}\n",
+    )
+    .unwrap();
+    let features = if unified {
+        ", features = [\"extra\"]"
+    } else {
+        ""
+    };
+    fs::write(
+        top.join("app/Cargo.toml"),
+        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = {{ path = \"../base\"{features} }}\n"),
+    )
+    .unwrap();
+    fs::write(top.join("app/src/lib.rs"), "pub use base::fee;\n").unwrap();
+    scratch
+}
+
+#[cfg(unix)]
+fn cargo_mutation(top: &Path) -> serde_json::Value {
+    let result = mutate_reply(&json!({"repo":top,"pack":"rust","testCommand":"cargo test",
+        "changed":[{"file":"base/src/lib.rs","lines":null}]}));
+    assert!(
+        result["mutants"].as_array().is_some_and(|m| !m.is_empty()),
+        "{result}"
+    );
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_runs_the_package_when_cargo_reports_the_same_features() {
+    let scratch = cargo_workspace("related-cargo-same", false);
+    let result = cargo_mutation(&scratch.path);
+    let related = "cargo test -p base";
+    let baseline = &result["relatedBaselines"][related];
+    assert_eq!(baseline["sameBuild"], true, "{result}");
+    assert_eq!(baseline["passed"], true, "{result}");
+    for mutant in result["mutants"].as_array().unwrap() {
+        assert_eq!(mutant["command"], related, "{result}");
+        assert_eq!(mutant["tests"], "related", "{result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_falls_back_when_the_workspace_turns_on_other_features() {
+    let scratch = cargo_workspace("related-cargo-unified", true);
+    let result = cargo_mutation(&scratch.path);
+    let baseline = &result["relatedBaselines"]["cargo test -p base"];
+    assert_eq!(baseline["sameBuild"], false, "{result}");
+    assert_eq!(baseline["passed"], false, "{result}");
+    for mutant in result["mutants"].as_array().unwrap() {
+        assert_eq!(mutant["command"], "cargo test", "{result}");
+        assert_eq!(mutant["tests"], "selected", "{result}");
+    }
+}

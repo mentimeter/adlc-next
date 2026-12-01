@@ -1744,15 +1744,46 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
-Other packs, including Rust, run the selected command.
+The Rust pack names related tests only when the selected test command is exactly `cargo test`, with optional variable
+assignments before it. Any other word, such as a feature flag, `--workspace` or a toolchain, runs the selected command.
+The pack runs `cargo test -p <package>` for the nearest package:
+
+- The core walks up from the mutated file's folder to the repository root. The first folder with a `Cargo.toml` file
+  holds the package.
+- The package name is the `name = "<name>"` line in that file's `[package]` table. The name has only ASCII letters,
+  digits, `-` and `_`, and does not start with `-`.
+- If the file has no such line, the line appears twice, or the manifest or its folder is a symbolic link, the mutant runs
+  the selected command. On Windows, this check always fails.
+
+A Rust related command must also build with the same features as the selected command. A package-only build can turn
+off features that other packages turn on, so its tests can see code that the selected command never builds. Before the
+related baseline, the core runs two pairs of commands once on the unmutated tree, under the same deadline:
+
+| Check | Selected form | Related form | Ignored lines |
+|---|---|---|---|
+| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | lines that end with ` (*)` |
+| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | none |
+
+Each line names a package and its enabled features. For each pair:
+
+- Both commands must pass, and neither output may reach 8 MiB.
+- The related output must have at least one kept line.
+- Each kept nonblank line of the related output must also be a kept line of the selected output.
+
+The roots check also makes sure that the selected command tests the package itself. If any check fails, the core records
+`sameBuild: false` with the baseline and the mutant runs the selected command. The core runs each selected form once per
+call, for all packages.
+
+Other packs run the selected command.
 
 Before any mutant uses a related command, that command runs once on the unmutated tree, under the same deadline. It must
 pass. For TypeScript, it must also find a test. Otherwise the mutant runs the selected test command. Every other command
 also runs the selected test command.
 
-The core saves the related baselines with `baselineMs` under the cache key. A related run is a subset of the selected
-command's tests. So a mutant it does not kill is `survived`, and this can add survivors. A kill needs a related command
-that passed on the unmutated tree.
+The core saves the related baselines with `baselineMs` under the cache key. A form with same-build checks also saves
+`sameBuild`. A related run is a subset of the selected command's tests, so a mutant it does not kill is `survived`.
+
+This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
 Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
 
@@ -1782,10 +1813,15 @@ runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
 
-Packs are data. The TypeScript forms live in the pack's `pack.json`:
+Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
   word.
+- `mutation.related[].package`, with `manifest`, `table` and `key`. It names where the core reads the package name. A
+  form with `package` uses `{package}` in place of `{file}`.
+- `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
+  `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
+  contain the form's placeholder once.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.addedTestNames`,
