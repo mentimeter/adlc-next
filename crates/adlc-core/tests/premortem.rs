@@ -155,7 +155,7 @@ fn outside_done_the_step_makes_no_call() {
 #[test]
 fn without_a_key_a_harness_subagent_answers_and_no_owner_is_asked() {
     let f = Fixture::new("keyless");
-    let outcome = premortem_step::check_with_provider(&f.ctx(true), None);
+    let outcome = premortem_step::check_with(&f.ctx(true), None, true);
     let Outcome::Waiting { message } = outcome else {
         panic!("expected a harness wait, got {outcome:?}");
     };
@@ -177,12 +177,12 @@ fn without_a_key_a_harness_subagent_answers_and_no_owner_is_asked() {
     );
     // Until the subagent writes its file, done keeps waiting.
     assert!(matches!(
-        premortem_step::check_with_provider(&f.ctx(true), None),
+        premortem_step::check_with(&f.ctx(true), None, true),
         Outcome::Waiting { .. }
     ));
     f.harness_answer(&two_items().to_string());
     assert_eq!(
-        premortem_step::check_with_provider(&f.ctx(true), None),
+        premortem_step::check_with(&f.ctx(true), None, true),
         Outcome::Pass
     );
     assert_eq!(saved(&f.state)["source"], "harness");
@@ -192,7 +192,7 @@ fn without_a_key_a_harness_subagent_answers_and_no_owner_is_asked() {
 #[test]
 fn an_invalid_harness_answer_names_the_redispatch() {
     let f = Fixture::new("invalid");
-    premortem_step::check_with_provider(&f.ctx(true), None);
+    premortem_step::check_with(&f.ctx(true), None, true);
     for answer in [
         "not json".to_string(),
         json!({"items":[{"kind":"ambiguity","text":"a"},{"kind":"ambiguity","text":"b"},{"kind":"ambiguity","text":"c"},{"kind":"ambiguity","text":"d"}]}).to_string(),
@@ -202,7 +202,7 @@ fn an_invalid_harness_answer_names_the_redispatch() {
         json!({"items":[{"kind":"ambiguity","text":"a","why":"b"}]}).to_string(),
     ] {
         f.harness_answer(&answer);
-        let outcome = premortem_step::check_with_provider(&f.ctx(true), None);
+        let outcome = premortem_step::check_with(&f.ctx(true), None, true);
         let Outcome::NotReady { message, .. } = outcome else {
             panic!("expected not-ready for {answer}, got {outcome:?}");
         };
@@ -224,7 +224,7 @@ fn a_failed_call_hands_over_to_the_harness() {
             body: "down".into(),
         }),
     ]);
-    let outcome = premortem_step::check_with_provider(&f.ctx(true), Some(&provider));
+    let outcome = premortem_step::check_with(&f.ctx(true), Some(&provider), true);
     let Outcome::Waiting { message } = outcome else {
         panic!("expected a harness wait, got {outcome:?}");
     };
@@ -293,4 +293,38 @@ fn spend_line_vectors_pass() {
         let text = serde_json::to_string(&lines[0]).unwrap();
         assert!(!text.contains("empty list"), "{id}: {text}");
     }
+}
+
+#[test]
+fn without_a_key_or_subagents_the_step_records_not_run_and_passes() {
+    let f = Fixture::new("not-run");
+    assert_eq!(
+        premortem_step::check_with(&f.ctx(true), None, false),
+        Outcome::Pass
+    );
+    let saved = saved(&f.state);
+    assert_eq!(saved["source"], "not-run");
+    assert_eq!(saved["reason"], premortem_step::NOT_RUN);
+    assert_eq!(saved["items"], json!([]));
+    assert!(f.spend_lines().is_empty());
+    assert!(premortem_step::dispatch(&f.ctx(false)).is_none());
+}
+
+#[test]
+fn a_failed_call_without_subagents_records_not_run() {
+    let f = Fixture::new("failed-no-subagents");
+    let provider = ScriptedProvider::new(vec![]);
+    assert_eq!(
+        premortem_step::check_with(&f.ctx(true), Some(&provider), false),
+        Outcome::Pass
+    );
+    let saved = saved(&f.state);
+    assert_eq!(saved["source"], "not-run");
+    assert!(
+        saved["reason"]
+            .as_str()
+            .unwrap()
+            .contains("reports no subagents"),
+        "{saved}"
+    );
 }

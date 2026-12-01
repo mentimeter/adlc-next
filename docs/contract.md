@@ -994,10 +994,15 @@ Not built yet: the smaller steps named in the signal table. They are `consumer-l
   orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
 - **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
   packet-only roles (§7.4).
-- **Without a key, or after a failed call or an unusable reply.** The core writes the packet and names a fresh-context
-  harness subagent. The subagent reads only the packet and writes `.adlc/changes/<run>/premortem.json`. The agent
-  commits that file and calls `done`. An invalid file refuses and names the new dispatch.
+- **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
+  writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
+  `.adlc/changes/<run>/premortem.json`. The agent commits that file and calls `done`. An invalid file refuses and
+  names the new dispatch.
+- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
+  It writes no statement.
 - **No question.** The step never asks the owner. A missing key never stops a run.
+- **No agent work.** When the step passes at once (not run, or passed before), the core passes it in the `done` that
+  opened it. The agent sees the next step.
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
   failing test, or says in its commit message why an item needs none.

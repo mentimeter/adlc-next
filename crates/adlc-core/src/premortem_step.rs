@@ -161,6 +161,18 @@ fn save_items(dir: &Path, items: &[Value], source: &str) -> Result<(), String> {
     }
 }
 
+/// Record that the check did not run, with its reason. The step passes; no person is asked.
+fn not_run(dir: &Path, reason: &str) -> Outcome {
+    let value =
+        json!({"schema": "adlc.premortem/1", "source": "not-run", "reason": reason, "items": []});
+    match crate::state::save_json_atomic(dir, ITEMS_FILE, &value) {
+        Ok(()) => Outcome::Pass,
+        Err(e) => not_ready(format!(
+            "Cannot save {ITEMS_FILE} ({e}). Make the run folder writable, then call done."
+        )),
+    }
+}
+
 fn not_ready(message: String) -> Outcome {
     Outcome::NotReady {
         message,
@@ -173,13 +185,47 @@ fn check(ctx: &CheckCtx) -> Outcome {
     check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
 }
 
+/// The reason a keyless run on a harness without subagents does not run the check.
+pub const NOT_RUN: &str =
+    "premortem not run: no gateway key is set and the harness reports no subagents";
+
+/// The `done` budget of a step with a key: one cheap call and one fallback call.
+pub fn call_budget() -> std::time::Duration {
+    adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Cheap) * 2
+}
+
+fn subagents(state_dir: &Path) -> bool {
+    std::fs::read(state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|state| state["capabilities"]["subagents"] == true)
+}
+
+/// Whether the step passes at once, with no model call and no subagent: it already passed, or
+/// the run has no key and its harness has no subagents.
+pub(crate) fn runs_inline(
+    state_dir: &Path,
+    capabilities: &std::collections::BTreeMap<String, bool>,
+) -> bool {
+    state_dir.join(ITEMS_FILE).is_file()
+        || (GatewayProvider::from_env().is_err() && capabilities.get("subagents") != Some(&true))
+}
+
 /// The step's check with an injected provider; `None` means no gateway key.
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
+    check_with(ctx, provider, subagents(ctx.state_dir))
+}
+
+/// The step's check with an injected provider and the harness's `subagents` capability.
+pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bool) -> Outcome {
     if ctx.state_dir.join(ITEMS_FILE).is_file() {
         return Outcome::Pass;
     }
     if !ctx.on_done {
         return Outcome::Continue;
+    }
+    if provider.is_none() && !subagents && !ctx.state_dir.join(HARNESS_MARKER).is_file() {
+        return not_run(ctx.state_dir, NOT_RUN);
     }
     if ctx.state_dir.join(HARNESS_MARKER).is_file() {
         return harness_answer(ctx);
@@ -200,6 +246,12 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             Err(reason) => reason,
         },
     };
+    if !subagents {
+        return not_run(
+            ctx.state_dir,
+            &format!("premortem not run: {reason}, and the harness reports no subagents"),
+        );
+    }
     let marker = json!({"reason": reason});
     if let Err(e) = crate::state::save_json_atomic(ctx.state_dir, HARNESS_MARKER, &marker) {
         return not_ready(format!(
