@@ -1499,6 +1499,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.lint-ignore-adds-review",
         &["correctness", "security"],
     ),
+    ("steps.gate-policy-change-adds-approval", &[]),
 ];
 
 #[test]

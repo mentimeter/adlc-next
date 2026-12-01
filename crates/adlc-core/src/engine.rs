@@ -1126,7 +1126,8 @@ impl Engine {
                 ));
             }
         };
-        let runs = StoreLookup::new(repo, &self.table, session, parent);
+        let runs =
+            StoreLookup::new(repo, &self.table, session, parent).with_eval(self.eval.as_ref());
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -3770,6 +3771,10 @@ impl Engine {
                 .map(|glob| crate::steps::fill(glob, &st.run))
                 .collect();
         }
+        if step == "test-first" {
+            // List only the test globs of the packs this repository uses.
+            may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
+        }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
         {
@@ -3953,6 +3958,9 @@ impl Engine {
         } else {
             dispatch
         };
+        if step == "test-first" {
+            instruction = crate::build_steps::without_missing_formatter(instruction, &repo.top);
+        }
         let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
             dispatch.as_ref().is_some_and(|d| {
                 matches!(d.role.as_str(), "planner" | "builder")
@@ -4014,6 +4022,16 @@ impl Engine {
                     }
                 } else {
                     d.brief.into()
+                };
+                let template = if template.contains("{testFiles}") {
+                    template.replace(
+                        "{testFiles}",
+                        &crate::planning::test_file_globs_in_use(&repo.top),
+                    )
+                } else if step == "test-first" {
+                    crate::build_steps::without_missing_formatter(template.into_owned(), &repo.top)
+                } else {
+                    template.into_owned()
                 };
                 let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
                     settings.pull_request_title_rule.as_str()

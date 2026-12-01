@@ -229,6 +229,9 @@ pub(crate) fn check(
     } else {
         false
     };
+    if express_signed && signals.contains(SignalId::GatePolicyChange) {
+        findings.push("The express lane approved a plan that changes adlc-next configuration or policy (gate-policy-change); a person must approve the plan in a new run.".into());
+    }
     if report.signatures.summary != "certified" && !report.eval {
         findings.push(format!(
             "Signatures: {}. Ask an allowed maintainer to certify every step.",

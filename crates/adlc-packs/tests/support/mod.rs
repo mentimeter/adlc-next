@@ -140,7 +140,22 @@ pub struct TypeScriptScenario {
 }
 impl TypeScriptScenario {
     pub fn new(label: &str, required: bool, command: &str, overrides: serde_json::Value) -> Self {
+        Self::with_files(label, required, command, overrides, &[])
+    }
+    /// Like [`Self::new`], with `extra` files committed at the base.
+    pub fn with_files(
+        label: &str,
+        required: bool,
+        command: &str,
+        overrides: serde_json::Value,
+        extra: &[(&str, &str)],
+    ) -> Self {
         let top = scratch(label);
+        for (file, text) in extra {
+            let target = top.join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
         for file in [
             ".gitignore",
             "package.json",

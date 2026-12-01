@@ -18,7 +18,11 @@ pub const TAIL: &[&str] = &["pull-request"];
 
 /// Signals that a plan approval covers only when its statement records them
 /// (contract §5 and §9.3). A later approval must record each one that the run has.
-pub const APPROVAL_RECORDED: &[SignalId] = &[SignalId::SensitiveCode, SignalId::TrustRootChange];
+pub const APPROVAL_RECORDED: &[SignalId] = &[
+    SignalId::SensitiveCode,
+    SignalId::TrustRootChange,
+    SignalId::GatePolicyChange,
+];
 
 /// The signals in `present` that must be recorded by an approval and that
 /// `approved` (the signal ids of a plan-approval statement) does not record.
@@ -148,6 +152,8 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::WideChange => &["review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
         SignalId::LintIgnore => &["review"],
+        // A change to adlc-next's own configuration or policy always needs a person (contract §12).
+        SignalId::GatePolicyChange => &["plan-approval"],
     }
 }
 #[derive(Serialize)]
