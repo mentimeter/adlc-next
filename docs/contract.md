@@ -6981,6 +6981,32 @@ Rules:
 - The core resolves all push URLs first. A remote that mixes local and network URLs refuses. The next action names
   using one kind of push URL before retrying.
 
+#### Trusted git for evidence writes
+
+Local evidence writes use trusted git with its filtered PATH (§7.3, trusted programs). They do not use git from the
+clone. These writes are `hash-object -w`, `mktree`, `commit-tree`, `update-ref` and the other evidence commands that are
+not object reads or publication.
+
+Each write runs with the object-reader pins (§7.3). Examples are `core.hooksPath` and `core.fsmonitor`. It also
+disables config-defined hooks (`hook.<name>`) from every config scope. It clears the environment, then keeps only what
+identity and signing need, such as `HOME`, `GNUPGHOME`, `SSH_AUTH_SOCK` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
+identity.
+
+Before each write, trusted git reads these keys from every config scope, including included files:
+
+- `user.name`, `user.email`, `user.signingKey` and `user.useConfigOnly`.
+- `author.name`, `author.email`, `committer.name` and `committer.email`.
+- `gpg.format`, `gpg.program`, `gpg.<format>.program` and `gpg.ssh.defaultKeyCommand`.
+
+The write gets them in the same order, so clone config still overrides global config. No other key from system or
+global config reaches the write.
+
+Limits:
+
+- A signed write runs the signing program that config names, also when clone-local config names it. This keeps the
+  owner's per-clone signing setup. A bare program name resolves on the filtered PATH.
+- Eval signing pins its own `ssh-keygen` and key, so clone config cannot change the eval signer.
+
 #### Clone-local config
 
 A build runs project code that can write `.git/config`. So clone-local config counts as the change's config.
@@ -7108,9 +7134,6 @@ URL credentials:
 - Scrub does not recognise call-wrapped values such as `Some("…")`, or types containing quotes.
 - Scrub misses unspaced typed assignments such as `password:string=value`. Telling a type from a padded value needs
   language knowledge.
-- Local evidence writes in `git.rs` and `sign.rs` still use git from PATH with clone hooks. These writes are
-  `update-ref`, `mktree`, `hash-object -w` and commit.
-- Not built yet: trusted git for those local evidence writes, without a change to the owner's signing setup.
 
 ### 9.5 Protection
 
