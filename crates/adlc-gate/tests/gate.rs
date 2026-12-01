@@ -1590,6 +1590,142 @@ fn plan_approval_on_base_passes() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 }
 
+const CHECKS_SPEC: &str = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n";
+
+/// A chain whose plan approval, at `time`, carries `evidence`. The head spec is
+/// `head_spec`; `evidence` gets the plan digest of the head spec and the checks
+/// digest of `approved_spec`.
+fn approved_checks_report(
+    approved_spec: &str,
+    head_spec: &str,
+    time: &str,
+    evidence: impl Fn(String, String) -> Vec<EvidenceRef>,
+) -> Report {
+    let mut f = Fixture::standard();
+    f.head = f
+        .repo
+        .commit(&format!(".adlc/changes/{ID}/spec.md"), head_spec);
+    let parse = |text| adlc_ticket::spec::parse(text).unwrap();
+    let plan = adlc_ticket::approval::covered(&parse(head_spec), &[]).hash();
+    let checks = adlc_ticket::approval::checks_hash(&parse(approved_spec));
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    f.chain_steps(&steps, true, |_, st| {
+        if st.predicate.step == "plan-approval" {
+            st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+            st.predicate.time = time.into();
+            st.predicate.evidence = evidence(plan.clone(), checks.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+fn entry(name: &str, digest: String) -> EvidenceRef {
+    EvidenceRef {
+        name: name.into(),
+        digest,
+    }
+}
+
+fn plan_and_checks(plan: String, checks: String) -> Vec<EvidenceRef> {
+    vec![
+        entry("approved-plan", plan),
+        entry("approved-checks", checks),
+    ]
+}
+
+const AFTER_CHECKS: &str = "2026-12-02T00:00:00Z";
+const BEFORE_CHECKS: &str = "2026-12-01T23:59:59Z";
+const CHECKS_NOTE: &str = "Plan approved before approvals recorded the Appendix checks";
+const CHECKS_DIFFER: &str =
+    "The Appendix checks in spec.md differ from the checks the owner approved";
+const CHECKS_MISSING: &str = "Plan approval does not record the approved Appendix checks";
+
+#[test]
+fn approved_checks_that_match_the_head_spec_pass_contract() {
+    let r = approved_checks_report(CHECKS_SPEC, CHECKS_SPEC, AFTER_CHECKS, plan_and_checks);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(!r.text.contains(CHECKS_NOTE), "{}", r.text);
+}
+
+#[test]
+fn a_check_changed_after_approval_fails_the_gate_contract() {
+    let changed = CHECKS_SPEC.replace("Check 1: `cargo test`", "Check 1: `true`");
+    let added = format!("{CHECKS_SPEC}Check 2: `true`\n");
+    let removed = CHECKS_SPEC.replace("Check 1: `cargo test`\n", "");
+    for head in [changed.as_str(), added.as_str(), removed.as_str()] {
+        let r = approved_checks_report(CHECKS_SPEC, head, AFTER_CHECKS, plan_and_checks);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains(CHECKS_DIFFER), "{}", r.text);
+        // An old approval time does not excuse a recorded digest that differs.
+        let r = approved_checks_report(CHECKS_SPEC, head, BEFORE_CHECKS, plan_and_checks);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains(CHECKS_DIFFER), "{}", r.text);
+    }
+}
+
+#[test]
+fn a_new_approval_without_approved_checks_fails_contract() {
+    // Any time that is not an older approval's keeps the entry required.
+    for time in [AFTER_CHECKS, "2027-01-01T00:00:00Z", "", "t", "2026-11-12"] {
+        let r = approved_checks_report(CHECKS_SPEC, CHECKS_SPEC, time, |plan, _| {
+            vec![entry("approved-plan", plan)]
+        });
+        assert_eq!(r.verdict, Verdict::Fail, "{time}: {}", r.text);
+        assert!(r.text.contains(CHECKS_MISSING), "{time}: {}", r.text);
+        assert!(!r.text.contains(CHECKS_NOTE), "{time}: {}", r.text);
+    }
+}
+
+#[test]
+fn an_older_approval_without_approved_checks_passes_with_a_note_contract() {
+    let changed = CHECKS_SPEC.replace("Check 1: `cargo test`", "Check 1: `true`");
+    let r = approved_checks_report(CHECKS_SPEC, &changed, BEFORE_CHECKS, |plan, _| {
+        vec![entry("approved-plan", plan)]
+    });
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(r.text.contains(CHECKS_NOTE), "{}", r.text);
+}
+
+#[test]
+fn approval_evidence_of_another_shape_fails_contract() {
+    let shapes: [fn(String, String) -> Vec<EvidenceRef>; 5] = [
+        |plan, checks| {
+            vec![
+                entry("approved-checks", checks),
+                entry("approved-plan", plan),
+            ]
+        },
+        |plan, checks| {
+            vec![
+                entry("approved-plan", plan),
+                entry("approved-checks", checks.clone()),
+                entry("approved-checks", checks),
+            ]
+        },
+        |plan, checks| {
+            vec![
+                entry("approved-plan", plan.clone()),
+                entry("approved-checks", checks),
+                entry("approved-plan", plan),
+            ]
+        },
+        |plan, checks| vec![entry("approved-plan", plan), entry("other", checks)],
+        |_, checks| vec![entry("approved-checks", checks)],
+    ];
+    for time in [AFTER_CHECKS, BEFORE_CHECKS] {
+        for shape in shapes {
+            let r = approved_checks_report(CHECKS_SPEC, CHECKS_SPEC, time, shape);
+            assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+            assert!(
+                r.text.contains("Plan approval does not cover"),
+                "{}",
+                r.text
+            );
+        }
+    }
+}
+
 fn express_report(config: &str, policy: Option<&str>) -> Report {
     let mut f = Fixture::new(config);
     if let Some(policy) = policy {

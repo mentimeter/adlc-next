@@ -345,15 +345,6 @@ pub fn append_person_from(
     check_entries(repo, ticket, &Verify::Unsigned, &entries)?;
     if let Some((commit, bytes)) = entries.last() {
         let last = statement::decode(commit, bytes)?;
-        let approved = |st: &Statement| {
-            st.predicate
-                .evidence
-                .iter()
-                .filter(|e| e.name == "approved-plan")
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        let evidence = approved(&st);
         if last.predicate.step == "plan-approval"
             && last.predicate.result == crate::StepResult::Pass
             && st.predicate.result == crate::StepResult::Pass
@@ -361,8 +352,9 @@ pub fn append_person_from(
             && st._type == STATEMENT_TYPE
             && st.predicate_type == PREDICATE_TYPE
             && last.subject == st.subject
-            && evidence.len() == 1
-            && approved(&last) == evidence
+            // The same plan and the same checks: approved-checks binds them too.
+            && statement::approval_evidence(&st.predicate.evidence).is_some()
+            && last.predicate.evidence == st.predicate.evidence
             && sign::actor(repo, commit)? == "person"
             && same_person(repo, commit)?
             && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)
