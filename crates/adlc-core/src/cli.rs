@@ -626,9 +626,16 @@ fn confirm_waiver(text: &str) -> bool {
     io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::waive::CONFIRM_WORD
 }
 
+/// The terminal approval prompt says that the terminal check alone does not prove a person.
+const APPROVE_KEY_NOTE: &str = concat!(
+    "Note: unless your signing key needs a touch or a passphrase for each signature, ",
+    "an agent with a terminal could approve in your name. See ",
+    "docs/signing-keys.md."
+);
+
 impl crate::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
-        println!("{text}\n\nDigest: {digest}\nType approve to sign this plan:");
+        println!("{text}\n\nDigest: {digest}\n{APPROVE_KEY_NOTE}\nType approve to sign this plan:");
         if io::stdout().flush().is_err() {
             return false;
         }

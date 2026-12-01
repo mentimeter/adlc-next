@@ -117,3 +117,33 @@ fn schema_refuses_an_empty_main_query() {
             .is_empty()
     );
 }
+
+#[test]
+fn refuses_invalid_nested_unless() {
+    let context = |extra: serde_json::Value| {
+        let mut relation = json!({"relation":"in-file", "query":"(identifier) @context"});
+        relation
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        relation
+    };
+    for nested in [
+        context(json!({"unless":[context(json!({}))]})),
+        context(json!({"same":{"absent":"context"}})),
+        context(json!({"same":{"context":"absent"}})),
+        json!({"relation":"in-file", "query":"(identifier) @other"}),
+        json!({"relation":"before", "query":"(identifier) @context"}),
+    ] {
+        let r = rule(json!({
+            "query":"(identifier) @finding",
+            "unless":[context(json!({"unless":[nested]}))]
+        }));
+        let id = r["id"].as_str().unwrap().to_string();
+        let error = Linter::load(vec![doc(vec![r.clone()], true)])
+            .err()
+            .expect("must refuse");
+        assert!(error.message.contains(&id), "{}: {r}", error.message);
+        assert!(error.next.contains("Fix the rule data against adlc.lint/1"));
+    }
+}

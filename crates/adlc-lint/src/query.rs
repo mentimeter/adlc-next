@@ -13,8 +13,20 @@ use tree_sitter::{Node, Query, QueryCursor, QueryCursorOptions, StreamingIterato
 
 pub(crate) struct Compiled {
     main: Query,
-    requires: Vec<Query>,
+    requires: Vec<Context>,
+    unless: Vec<Context>,
+}
+
+/// A relation's context query and the queries of its nested exceptions.
+struct Context {
+    query: Query,
     unless: Vec<Query>,
+}
+
+/// The matches of one relation's context query and of its nested exceptions.
+struct Found<'a> {
+    matches: Vec<Captures<'a>>,
+    unless: Vec<Vec<Captures<'a>>>,
 }
 
 impl Compiled {
@@ -25,19 +37,28 @@ impl Compiled {
             grammar,
             "finding",
         )?;
-        let relations = |relations: &[crate::rules::Relation]| -> Result<Vec<Query>, LintError> {
+        let context = |relation: &crate::rules::Relation, outer: &Query| {
+            let query = compile_query(rule, &relation.query, grammar, "context")?;
+            for (left, right) in &relation.same {
+                if outer.capture_index_for_name(left).is_none()
+                    || query.capture_index_for_name(right).is_none()
+                {
+                    return Err(rule.error("same must name main and context captures."));
+                }
+            }
+            Ok(query)
+        };
+        let relations = |relations: &[crate::rules::Relation]| -> Result<Vec<Context>, LintError> {
             relations
                 .iter()
                 .map(|relation| {
-                    let query = compile_query(rule, &relation.query, grammar, "context")?;
-                    for (left, right) in &relation.same {
-                        if main.capture_index_for_name(left).is_none()
-                            || query.capture_index_for_name(right).is_none()
-                        {
-                            return Err(rule.error("same must name main and context captures."));
-                        }
-                    }
-                    Ok(query)
+                    let query = context(relation, &main)?;
+                    let unless = relation
+                        .unless
+                        .iter()
+                        .map(|nested| context(nested, &query))
+                        .collect::<Result<_, _>>()?;
+                    Ok(Context { query, unless })
                 })
                 .collect()
         };
@@ -72,16 +93,23 @@ impl Compiled {
         budget: Duration,
     ) -> Result<Vec<Hit>, ()> {
         // Context queries run once, not once per finding.
-        let required = self
-            .requires
-            .iter()
-            .map(|q| matches(q, tree, &input.bytes, start, budget))
-            .collect::<Result<Vec<_>, _>>()?;
-        let excluded = self
-            .unless
-            .iter()
-            .map(|q| matches(q, tree, &input.bytes, start, budget))
-            .collect::<Result<Vec<_>, _>>()?;
+        let found = |contexts: &[Context]| {
+            contexts
+                .iter()
+                .map(|c| {
+                    Ok(Found {
+                        matches: matches(&c.query, tree, &input.bytes, start, budget)?,
+                        unless: c
+                            .unless
+                            .iter()
+                            .map(|q| matches(q, tree, &input.bytes, start, budget))
+                            .collect::<Result<_, _>>()?,
+                    })
+                })
+                .collect::<Result<Vec<_>, ()>>()
+        };
+        let required = found(&self.requires)?;
+        let excluded = found(&self.unless)?;
         let main = matches(&self.main, tree, &input.bytes, start, budget)?;
         let mut out = Vec::new();
         for matched in main {
@@ -89,13 +117,24 @@ impl Compiled {
                 if start.elapsed() >= budget {
                     return Err(());
                 }
-                let holds = |relation: &crate::rules::Relation, contexts: &Vec<Captures<'_>>| {
-                    contexts.iter().any(|context| {
+                let holds = |relation: &crate::rules::Relation, contexts: &Found<'_>| {
+                    contexts.matches.iter().any(|context| {
                         context.get("context").into_iter().flatten().any(|node| {
-                            relates(relation.relation, *finding, *node, &rule.scope)
-                                && relation.same.iter().all(|(left, right)| {
-                                    same(&matched, left, context, right, &input.bytes)
-                                })
+                            related(relation, *finding, &matched, *node, context, rule, input)
+                                && !relation.unless.iter().zip(&contexts.unless).any(
+                                    |(nested, found)| {
+                                        found.iter().any(|inner| {
+                                            inner.get("context").into_iter().flatten().any(
+                                                |other| {
+                                                    related(
+                                                        nested, *node, context, *other, inner,
+                                                        rule, input,
+                                                    )
+                                                },
+                                            )
+                                        })
+                                    },
+                                )
                         })
                     })
                 };
@@ -180,6 +219,23 @@ fn same(
     left.iter()
         .map(|n| &bytes[n.byte_range()])
         .eq(right.iter().map(|n| &bytes[n.byte_range()]))
+}
+
+/// Whether `node` from the `context` captures relates to `subject` from the `outer` captures.
+fn related(
+    relation: &crate::rules::Relation,
+    subject: Node<'_>,
+    outer: &Captures<'_>,
+    node: Node<'_>,
+    context: &Captures<'_>,
+    rule: &Rule,
+    input: &Input,
+) -> bool {
+    relates(relation.relation, subject, node, &rule.scope)
+        && relation
+            .same
+            .iter()
+            .all(|(left, right)| same(outer, left, context, right, &input.bytes))
 }
 
 fn scope<'a>(mut node: Node<'a>, kinds: &[String]) -> Option<Node<'a>> {

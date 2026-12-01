@@ -102,6 +102,7 @@ struct CommandRunner<'a> {
     setup_error: Option<PackError>,
 }
 pub(crate) mod carry;
+pub mod lint_worker;
 pub(crate) mod related;
 pub(crate) mod test_report;
 
@@ -826,21 +827,14 @@ fn lint_new_tests(
     }
     let began_with_half_budget =
         ctx.deadline.saturating_duration_since(Instant::now()) >= crate::steps::STEP_BUDGET / 2;
-    let linted_this_call = std::cell::Cell::new(false);
-    let current_path = std::cell::Cell::new(paths[0].as_str());
-    let cut = || {
-        lint_cut(
-            current_path.get(),
-            began_with_half_budget && !linted_this_call.get(),
-        )
-    };
     let deadline = ctx
         .deadline
         .checked_sub(Duration::from_secs(2))
         .unwrap_or_else(Instant::now);
+    let cut = |path: &str, linted: bool| lint_cut(path, began_with_half_budget && !linted);
     let check_deadline = || {
         if Instant::now() >= deadline {
-            Err(cut())
+            Err(cut(&paths[0], false))
         } else {
             Ok(())
         }
@@ -896,7 +890,7 @@ fn lint_new_tests(
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
-    let mut clean: BTreeMap<String, String> = if saved["key"] == key {
+    let clean: BTreeMap<String, String> = if saved["key"] == key {
         serde_json::from_value(saved["files"].clone()).unwrap_or_default()
     } else {
         BTreeMap::new()
@@ -917,20 +911,17 @@ fn lint_new_tests(
             .or_default()
             .push(path.clone());
     }
-    let mut prepared = BTreeMap::<Vec<usize>, crate::lint::PreparedNewTests>::new();
-    let check_handoff = |linted| {
-        if linted
-            && ctx.deadline.saturating_duration_since(lint_handoff_now()) < LINT_HANDOFF_RESERVE
-        {
-            Err(cut())
-        } else {
-            Ok(())
-        }
+    // Only files without a clean record for their current bytes go to the linter.
+    let mut work = lint_worker::Work {
+        top: ctx.top.to_path_buf(),
+        groups: Vec::new(),
+        files: Vec::new(),
+        #[cfg(test)]
+        hold: None,
     };
+    let mut group_index = BTreeMap::<Vec<usize>, usize>::new();
     for path in paths {
-        current_path.set(path);
         check_deadline()?;
-        check_handoff(linted_this_call.get())?;
         let digest = before["files"]
             .as_array()
             .into_iter()
@@ -941,81 +932,126 @@ fn lint_new_tests(
         if clean.get(path).is_some_and(|saved| saved == digest) {
             continue;
         }
-        freeze::no_symlink(ctx.top, path).map_err(|_| {
-            PackError::new(
-                format!("New test `{path}` has a symlink or cannot be inspected."),
-                "Replace the symlink or make the test path readable, then call done again.",
-            )
-        })?;
-        let group = group_for(path);
-        if !prepared.contains_key(&group) {
-            check_deadline()?;
-            check_handoff(linted_this_call.get())?;
-            let docs = group
-                .iter()
-                .flat_map(|&index| selected[index].1.iter().cloned())
-                .collect();
-            let preparation_deadline = if linted_this_call.get() {
-                ctx.deadline
-                    .checked_sub(LINT_HANDOFF_RESERVE)
-                    .unwrap_or(deadline)
-                    .min(deadline)
-            } else {
-                deadline
-            };
-            let Some(linter) =
-                crate::lint::prepare_new_tests(docs, &groups[&group], preparation_deadline)?
-            else {
-                return Err(cut());
-            };
-            prepared.insert(group.clone(), linter);
-        }
-        let report = crate::lint::run_new_test(
-            ctx.top,
-            prepared.get_mut(&group).expect("prepared lint group"),
-            path,
-            digest,
-            deadline,
-        )?;
-        if report.cut.is_some() {
-            return Err(cut());
-        }
-        if let Some(message) = crate::lint::failure(&report) {
-            return Err(
-                PackError::new(message, "Fix the new test files, then call done again.")
-                    .with_cause("lint-failed"),
-            );
-        }
-        #[cfg(test)]
-        if GROW_TEST_AFTER_LINT.with(std::cell::Cell::get) {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(ctx.top.join(path))
-                .unwrap()
-                .set_len(adlc_lint::Limits::default().text_bytes as u64 + 1)
-                .unwrap();
-        }
-        let Some(bytes) = crate::lint::read_new_test(ctx.top, path, deadline)? else {
-            return Err(cut());
-        };
-        if adlc_evidence::lower_hex(&Sha256::digest(bytes)) != digest {
-            return Err(error(format!("New test `{path}` changed while lint ran."))
-                .with_cause("code-changed"));
-        }
-        check_deadline()?;
-        clean.insert(path.clone(), digest.to_owned());
-        fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
-        fs::write(
-            state.join("lint-clean.json.tmp"),
-            json!({"key": key, "files": clean}).to_string(),
-        )
-        .and_then(|()| fs::rename(state.join("lint-clean.json.tmp"), &cache_path))
-        .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
-        linted_this_call.set(true);
+        let members = group_for(path);
+        let group = *group_index.entry(members.clone()).or_insert_with(|| {
+            work.groups.push(lint_worker::Group {
+                docs: members
+                    .iter()
+                    .flat_map(|&index| {
+                        let (pack, docs) = &selected[index];
+                        docs.iter().map(|doc| lint_worker::GroupDoc {
+                            pack: pack.id.clone(),
+                            doc: doc.clone(),
+                        })
+                    })
+                    .collect(),
+                selectors: groups[&members].clone(),
+            });
+            work.groups.len() - 1
+        });
+        work.files.push(lint_worker::File {
+            path: path.clone(),
+            digest: digest.to_owned(),
+            group,
+        });
     }
-    check_deadline()?;
-    check_handoff(linted_this_call.get())?;
+    let mut record = LintProgress {
+        ctx,
+        key,
+        clean,
+        state,
+        cache_path,
+        current: paths[0].clone(),
+        linted: false,
+        deadline,
+    };
+    let reserve = ctx
+        .deadline
+        .checked_sub(LINT_HANDOFF_RESERVE)
+        .unwrap_or(deadline)
+        .min(deadline);
+    let end = if work.files.is_empty() {
+        lint_worker::End::Done
+    } else if let Some(command) = lint_worker::worker_command() {
+        lint_worker::run(command, &work, deadline, reserve, &mut record)?
+    } else {
+        lint_worker::lint_files(&work, deadline, reserve, &mut record)?
+    };
+    if matches!(end, lint_worker::End::Cut)
+        || Instant::now() >= deadline
+        || (record.linted && lint_worker::Sink::reserve_spent(&record))
+    {
+        return Err(cut(&record.current, record.linted));
+    }
     Ok(())
+}
+
+/// The parent's progress for one call. Only the parent writes `lint-clean.json`.
+struct LintProgress<'a> {
+    ctx: &'a Ctx<'a>,
+    key: String,
+    clean: BTreeMap<String, String>,
+    state: PathBuf,
+    cache_path: PathBuf,
+    current: String,
+    linted: bool,
+    deadline: Instant,
+}
+
+impl LintProgress<'_> {
+    fn save(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
+        self.clean.insert(file.path.clone(), file.digest.clone());
+        fs::create_dir_all(&self.state).map_err(|e| error(e.to_string()))?;
+        fs::write(
+            self.state.join("lint-clean.json.tmp"),
+            json!({"key": self.key, "files": self.clean}).to_string(),
+        )
+        .and_then(|()| fs::rename(self.state.join("lint-clean.json.tmp"), &self.cache_path))
+        .map_err(|e| error(format!("Cannot save clean lint progress: {e}.")))?;
+        self.linted = true;
+        Ok(())
+    }
+}
+
+impl lint_worker::Sink for LintProgress<'_> {
+    fn file(&mut self, path: &str) {
+        self.current = path.to_owned();
+    }
+    fn reserve_spent(&self) -> bool {
+        self.ctx
+            .deadline
+            .saturating_duration_since(lint_handoff_now())
+            < LINT_HANDOFF_RESERVE
+    }
+    fn clean(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
+        self.save(file)
+    }
+}
+
+impl lint_worker::Parent for LintProgress<'_> {
+    fn file(&mut self, path: &str) {
+        self.current = path.to_owned();
+    }
+    fn kill_at(&self) -> Instant {
+        if self.linted {
+            let reserve = self
+                .ctx
+                .deadline
+                .checked_sub(LINT_HANDOFF_RESERVE)
+                .unwrap_or(self.deadline);
+            // The test clock moves the handoff check, so it moves the kill too.
+            let shift = lint_handoff_now().saturating_duration_since(Instant::now());
+            reserve
+                .checked_sub(shift)
+                .unwrap_or_else(Instant::now)
+                .min(self.deadline)
+        } else {
+            self.deadline
+        }
+    }
+    fn clean(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
+        self.save(file)
+    }
 }
 
 fn check_inner(
