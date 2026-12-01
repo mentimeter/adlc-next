@@ -2265,7 +2265,30 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "questions.json",
         r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
+    // A recorded answer keeps the planner dispatch, which reads the models
+    // config. An open question would make the run wait for the owner, and
+    // then the packet has no planner dispatch.
+    let mut value = ticket(&model, &run);
+    value["decisions"] = json!([{
+        "id":"D1","question":"Which format?","answer":"CSV","by":"owner",
+        "specSection":null,"noChange":true
+    }]);
+    save_ticket(&mut model, &run, &value);
     support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    let discovered = adlc_core::git::discover(&model.repo).unwrap();
+    let mut state = adlc_core::state::load(&discovered.common_dir, &run).unwrap();
+    state.answers.push(adlc_core::state::Answer {
+        question: "D1".into(),
+        text: "CSV".into(),
+        reply: None,
+        by: adlc_core::state::AnswerBy::Owner,
+        at: 1,
+    });
+    adlc_core::state::save_atomic(
+        &adlc_core::state::run_dir(&discovered.common_dir, &run),
+        &state,
+    )
+    .unwrap();
     let state_path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
@@ -2294,7 +2317,8 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         json!({"step":"plan", "session":"s-retry"}),
     ));
     support::model::assert_untitled_packet(&reply, "questions", [2, 7]);
-    assert_eq!(reply["questions"][0]["id"], "D1");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     assert_eq!(model.one(Call::send("status"))["flail"]["count"], 0);
 }
 
