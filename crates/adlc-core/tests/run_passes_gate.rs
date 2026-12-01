@@ -452,6 +452,9 @@ impl Run {
         self.repo.0.join(".git/adlc-next/runs").join(&self.id)
     }
     fn call_with_env(&self, args: &[&str], extra: Option<(&str, &std::ffi::OsStr)>) -> Value {
+        self.call_with_envs(args, extra.as_slice())
+    }
+    fn call_with_envs(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Value {
         let mut command = support::command();
         command
             .current_dir(&self.repo.0)
@@ -461,7 +464,7 @@ impl Run {
             .env("ADLC_NEXT_STEP_TABLE", "builtin")
             .env(adlc_models::GatewayProvider::BASE_ENV, self.models.url())
             .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"));
-        if let Some((key, value)) = extra {
+        for (key, value) in extra {
             command.env(key, value);
         }
         let output = command.output().unwrap();
@@ -470,7 +473,7 @@ impl Run {
         if args.first() == Some(&"done")
             && support::planning::commit_after_refusal(&self.repo.0, &reply)
         {
-            return self.call_with_env(args, extra);
+            return self.call_with_envs(args, extra);
         }
         reply
     }
@@ -1774,7 +1777,17 @@ fn done_reads_each_statement_object_once() {
     assert!(!chain.is_empty());
     let expected = fixture::chain_objects(&run.repo.0, &chain);
     let trace = run.repo.0.join(".git/object-reads.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    // The machine-wide lock lives in TMPDIR. A parallel test that holds it makes
+    // the check wait and start again, which is one more read phase. A private
+    // TMPDIR keeps this count free of other tests.
+    let temp = adlc_conformance::fixture::Scratch::temp("statement-reads-lock");
+    let reply = run.call_with_envs(
+        &["done"],
+        &[
+            ("GIT_TRACE2_EVENT", trace.as_os_str()),
+            ("TMPDIR", temp.as_os_str()),
+        ],
+    );
     assert_eq!(reply["step"], "static-checks", "{reply}");
     // State checks, step setup and recording are separated by command boundaries.
     // Immutable raw bytes survive those boundaries: each statement object is

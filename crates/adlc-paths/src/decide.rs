@@ -697,14 +697,10 @@ fn check_line_writes(
                         .chain(&ctx.harness_owned)
                         .any(|pattern| glob::covers_below(pattern, path))
                     {
-                        let place = if path.is_empty() {
-                            "the whole worktree".into()
-                        } else {
-                            format!("`{path}`")
-                        };
                         return Some(deny(
                             format!(
-                                "A checkout or restore of {place} can write paths outside step `{}`, which may write only {}.",
+                                "A checkout or restore of {} can write paths outside step `{}`, which may write only {}.",
+                                place(path),
                                 ctx.step,
                                 list_or_none(&ctx.may_write)
                             ),
@@ -719,7 +715,52 @@ fn check_line_writes(
             }
         }
     }
+    // Last, so that the rule-specific denials above name their own risk.
+    let Some(line) = line else {
+        return targets
+            .iter()
+            .find_map(|target| check_held_frozen(ctx, target, false));
+    };
+    for cmd in &line.commands {
+        for target in &cmd.targets {
+            // A transfer into an existing folder writes the new entry, which
+            // has its own target. It does not write the folder itself.
+            if transfer_folder(ctx, cmd, target) {
+                continue;
+            }
+            // A transfer moves or reads a source. A link source stays a link.
+            let lexical = cmd.sources.contains(target);
+            if let Some(denial) = check_held_frozen(ctx, target, lexical) {
+                return Some(denial);
+            }
+        }
+        for target in &cmd.redirects {
+            if let Some(denial) = check_held_frozen(ctx, target, false) {
+                return Some(denial);
+            }
+        }
+    }
     None
+}
+
+/// Whether `target` is an existing folder that this command puts an entry into.
+fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Target) -> bool {
+    let folder = target.raw.trim_end_matches('/');
+    !folder.is_empty()
+        && cmd.targets.iter().any(|entry| {
+            entry.cwd == target.cwd
+                && entry
+                    .raw
+                    .strip_prefix(folder)
+                    .is_some_and(|rest| rest.starts_with('/') && rest.len() > 1)
+        })
+        && resolve(&ctx.root, target.cwd.as_deref(), &target.raw).is_ok_and(|paths| {
+            !paths.written.is_empty()
+                && paths.written.iter().all(|path| {
+                    std::fs::metadata(std::path::Path::new(&ctx.root).join(path))
+                        .is_ok_and(|metadata| metadata.is_dir())
+                })
+        })
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
@@ -746,15 +787,12 @@ enum Origin {
     Restored,
 }
 
-fn restored_link_denial(path: &str, place: &str) -> Decision {
-    let place = if place.is_empty() {
-        "the whole worktree".into()
-    } else {
-        format!("`{place}`")
-    };
+fn restored_link_denial(path: &str, at: &str) -> Decision {
     deny(
         format!(
-            "`{path}` may go through {place}, which `git restore`/`checkout` in this call may bring back as a link."
+            "{} may go through {}, which `git restore`/`checkout` in this call may bring back as a link.",
+            place_first(path),
+            place(at)
         ),
         SEPARATE_RESTORE_COMMANDS.into(),
     )
@@ -1246,7 +1284,8 @@ fn check_commit_paths(
             {
                 return deny(
                     format!(
-                        "`{path}` is frozen or may contain frozen paths in step `{}`.",
+                        "{} is frozen or may contain frozen paths in step `{}`.",
+                        place_first(&path),
                         ctx.step
                     ),
                     next.into(),
@@ -1266,9 +1305,10 @@ fn check_commit_paths(
             }) {
                 return deny(
                     format!(
-                        "Step `{}` may commit only {}; `{path}` is outside it.",
+                        "Step `{}` may commit only {}; {} is outside it.",
                         ctx.step,
-                        list_or_none(&ctx.may_write)
+                        list_or_none(&ctx.may_write),
+                        place(path)
                     ),
                     next.into(),
                 );
@@ -1313,7 +1353,7 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
                     || frozen.iter().any(|pattern| glob::matches(pattern, &path))
                 {
                     return deny(
-                        format!("This commit would include frozen `{path}` in step `minimal`."),
+                        format!("This commit would include frozen {} in step `minimal`.", place(&path)),
                         "Name the unfrozen paths to commit: git commit -m \"<message>\" -- <paths>. Paths named this way leave other staged files out of the commit.".into(),
                     );
                 }
@@ -1508,6 +1548,93 @@ fn frozen_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String>
     all
 }
 
+/// How a denial names a path: the root itself is "the repository root".
+fn place(path: &str) -> String {
+    if path.is_empty() {
+        "the repository root".into()
+    } else {
+        format!("`{path}`")
+    }
+}
+
+/// [`place`] at the start of a sentence.
+fn place_first(path: &str) -> String {
+    if path.is_empty() {
+        "The repository root".into()
+    } else {
+        place(path)
+    }
+}
+
+fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
+    let next = if ctx.may_write.is_empty() {
+        format!(
+            "Leave {} unchanged; this step writes no files; do its work without writing, then call done; call next to reread the step.",
+            place(path)
+        )
+    } else {
+        format!(
+            "Leave {} unchanged and change files inside {}, then call done.",
+            place(path),
+            ctx.may_write.join(", ")
+        )
+    };
+    deny(reason, next)
+}
+
+/// The denial for a written folder that holds a frozen path. Such a folder is
+/// frozen too: a write to it, such as `chmod -R`, can change what it holds.
+/// With `lexical`, only the path as written counts, not a link's target.
+fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Option<Decision> {
+    let mut paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
+        Ok(paths) => paths,
+        Err(error) => return Some(resolution_denial(ctx, error)),
+    };
+    if lexical && paths.text.is_some() {
+        paths.written.clear();
+    }
+    let frozen = frozen_spellings(ctx, true);
+    for path in &frozen_paths(ctx, &paths) {
+        if let Some(pattern) = frozen
+            .iter()
+            .find(|pattern| holds_frozen(&ctx.root, pattern, path))
+        {
+            return Some(frozen_denial(
+                ctx,
+                path,
+                format!(
+                    "{} holds frozen {}, so it is frozen in step `{}` too; frozen files stay as they are.",
+                    place_first(path),
+                    place(pattern),
+                    ctx.step
+                ),
+            ));
+        }
+    }
+    None
+}
+
+/// Whether the folder `path` holds a path that the frozen `pattern` matches.
+/// The literal folders above a pattern always count, the root included. A
+/// glob counts below any folder on disk where it could match.
+fn holds_frozen(root: &str, pattern: &str, path: &str) -> bool {
+    if pattern.is_empty() {
+        return false;
+    }
+    if path.is_empty() {
+        return true;
+    }
+    match std::fs::symlink_metadata(std::path::Path::new(root).join(path)) {
+        // A file or a link holds nothing. Links get their own checks.
+        Ok(metadata) => metadata.is_dir() && glob::may_match_below(pattern, path),
+        // A missing path, or a root that is not on disk: the literal folders
+        // above the pattern still count.
+        Err(_) => pattern
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.starts_with('/')),
+    }
+}
+
 fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
     check_write_target(ctx, target, directory, TestConfigRepair::Inactive)
 }
@@ -1524,26 +1651,17 @@ fn check_write_target(
     };
     let frozen = frozen_spellings(ctx, true);
     for path in &frozen_paths(ctx, &paths) {
-        if !glob::any_match(&frozen, path) && !crate::broad::is_git_dir(path) {
-            continue;
+        if glob::any_match(&frozen, path) || crate::broad::is_git_dir(path) {
+            return Some(frozen_denial(
+                ctx,
+                path,
+                format!(
+                    "{} is frozen in step `{}`; frozen files stay as they are.",
+                    place_first(path),
+                    ctx.step
+                ),
+            ));
         }
-        let next = if ctx.may_write.is_empty() {
-            format!(
-                "Leave `{path}` unchanged; this step writes no files; do its work without writing, then call done; call next to reread the step."
-            )
-        } else {
-            format!(
-                "Leave `{path}` unchanged and change files inside {}, then call done.",
-                ctx.may_write.join(", ")
-            )
-        };
-        return Some(deny(
-            format!(
-                "`{path}` is frozen in step `{}`; frozen files stay as they are.",
-                ctx.step
-            ),
-            next,
-        ));
     }
     match repair_path(ctx, &paths, test_config_repair) {
         Ok(true) => return None,
@@ -1707,30 +1825,17 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         if let Some(pattern) = frozen.iter().find(|pattern| {
             subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
         }) {
-            let place = if path.is_empty() {
-                "the whole worktree".into()
-            } else {
-                format!("`{path}`")
-            };
-            let frozen_place = if pattern.is_empty() {
-                "the whole worktree".into()
-            } else {
-                format!("`{pattern}`")
-            };
+            let at = place_first(path);
+            let frozen_place = place(pattern);
             let reason = match action {
                 SubtreeAction::Transfer => format!(
-                    "{} may hold frozen `{pattern}`; a folder copy or move there can overwrite or remove it.",
-                    if path.is_empty() {
-                        "the worktree root".into()
-                    } else {
-                        format!("`{path}`")
-                    }
+                    "{at} may hold frozen {frozen_place}; a folder copy or move there can overwrite or remove it."
                 ),
                 SubtreeAction::Remove => format!(
-                    "{place} may hold frozen {frozen_place}; a recursive removal can remove it."
+                    "{at} may hold frozen {frozen_place}; a recursive removal can remove it."
                 ),
                 SubtreeAction::Restore { .. } => format!(
-                    "{place} may hold frozen {frozen_place}; a checkout or restore can overwrite it."
+                    "{at} may hold frozen {frozen_place}; a checkout or restore can overwrite it."
                 ),
             };
             return Some(deny(reason, action.next().into()));
@@ -1738,7 +1843,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
     }
     if let SubtreeAction::Restore { whole_worktree } = action {
         return (whole_worktree && is_narrow(&ctx.may_write)).then(|| deny(
-            format!("A checkout or restore of the whole worktree can write outside step `{}`, which may write only {}.", ctx.step, list_or_none(&ctx.may_write)),
+            format!("A checkout or restore of the repository root can write outside step `{}`, which may write only {}.", ctx.step, list_or_none(&ctx.may_write)),
             action.next().into(),
         ));
     }
@@ -1750,14 +1855,10 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
             .any(|pattern| glob::covers_below(pattern, path))
         {
             if matches!(action, SubtreeAction::Remove) {
-                let place = if path.is_empty() {
-                    "the whole worktree".into()
-                } else {
-                    format!("`{path}`")
-                };
                 return Some(deny(
                     format!(
-                        "A recursive removal of {place} can remove paths outside step `{}`, which may write only {}.",
+                        "A recursive removal of {} can remove paths outside step `{}`, which may write only {}.",
+                        place(path),
                         ctx.step,
                         list_or_none(&ctx.may_write)
                     ),
@@ -1774,8 +1875,9 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
     let (reason, next) = if ctx.may_write.is_empty() {
         (
             format!(
-                "Step `{}` may write no files; `{path}` is outside it.",
-                ctx.step
+                "Step `{}` may write no files; {} is outside it.",
+                ctx.step,
+                place(path)
             ),
             "This step writes no files; do its work without writing, then call done; call next to reread the step.".to_string(),
         )
@@ -1783,8 +1885,9 @@ fn outside_step(ctx: &StepContext, path: &str) -> Decision {
         let allowed = ctx.may_write.join(", ");
         (
             format!(
-                "Step `{}` may write only {allowed}; `{path}` is outside it.",
-                ctx.step
+                "Step `{}` may write only {allowed}; {} is outside it.",
+                ctx.step,
+                place(path)
             ),
             format!("Write only inside {allowed}, or call next to see the open step."),
         )

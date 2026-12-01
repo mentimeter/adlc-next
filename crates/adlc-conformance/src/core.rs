@@ -44,6 +44,12 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "ADLC_NEXT_STEP_TABLE",
         "ADLC_NEXT_EVAL",
         "ADLC_NEXT_CARGO_TEST_WRAPPER",
+        // A developer may run the suite inside Claude Code.
+        "ADLC_NEXT_HARNESS",
+        "ADLC_NEXT_SESSION",
+        "ADLC_NEXT_HARNESS_MODEL",
+        "CLAUDE_ENV_FILE",
+        "CLAUDE_PROJECT_DIR",
     ] {
         command.env_remove(name);
     }

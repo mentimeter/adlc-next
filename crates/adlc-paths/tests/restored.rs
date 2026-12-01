@@ -165,7 +165,7 @@ fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
             (Decision::Allow, "allow") => true,
             (Decision::Deny { reason, next }, "deny") => {
                 reason.contains("may bring back as a link")
-                    && reason.contains("the whole worktree")
+                    && reason.contains("repository root")
                     && next
                         == "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back."
             }
@@ -205,7 +205,7 @@ fn whole_worktree_denial_names_the_place() {
         &json!({"command": "git checkout main && echo x > src/a.rs"}),
     );
     assert!(
-        matches!(decision, Decision::Deny { reason, .. } if reason.contains("the whole worktree") && !reason.contains("``"))
+        matches!(decision, Decision::Deny { reason, .. } if reason.contains("repository root") && !reason.contains("``"))
     );
 }
 
@@ -324,7 +324,7 @@ fn frozen_restore_denied(ctx: &StepContext, command: &str, whole: bool) {
         "{command}: {reason}"
     );
     if whole {
-        assert!(reason.contains("the whole worktree"), "{command}: {reason}");
+        assert!(reason.contains("repository root"), "{command}: {reason}");
         assert!(!reason.contains("``"), "{command}: {reason}");
     }
     assert_eq!(

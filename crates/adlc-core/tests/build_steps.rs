@@ -314,6 +314,129 @@ fn build_refuses_a_check_changed_after_approval_contract() {
     );
 }
 
+/// Commits the scenario as the approved plan and logs its plan commit.
+#[cfg(unix)]
+fn approve_at_head(s: &Scenario) {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&s.top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
+    let plan_commit = git(&["rev-parse", "HEAD"]);
+    log_approval(s, json!({"event":"plan-approved","planCommit":plan_commit}));
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_a_check_script_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-frozen-script", false, "Synthetic check-only change");
+    let script = "#!/bin/sh\nprintf 'ran\\n' >> .git/frozen-script-runs\n";
+    std::fs::create_dir_all(s.top.join("scripts")).unwrap();
+    std::fs::write(s.top.join("scripts/check.sh"), script).unwrap();
+    s.spec("sh scripts/check.sh", "git --version");
+    approve_at_head(&s);
+    std::fs::write(s.top.join("scripts/check.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "Check 1 runs `scripts/check.sh`, which changed after the owner approved the plan."
+        ),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("Restore `scripts/check.sh` with `git checkout "),
+        "{reply}"
+    );
+    assert!(
+        !s.top.join(".git/frozen-script-runs").exists(),
+        "no check may run"
+    );
+
+    std::fs::remove_file(s.top.join("scripts/check.sh")).unwrap();
+    let reply = s.done();
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "Check 1 runs `scripts/check.sh`, which was removed after the owner approved the plan."
+        ),
+        "{reply}"
+    );
+
+    std::fs::write(s.top.join("scripts/check.sh"), script).unwrap();
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/frozen-script-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_a_check_script_added_after_approval_contract() {
+    let mut s = Scenario::new("build-added-script", false, "Synthetic check-only change");
+    s.spec("./scripts/new.sh", "git --version");
+    approve_at_head(&s);
+    std::fs::create_dir_all(s.top.join("scripts")).unwrap();
+    evidence_support::write_executable(
+        &s.top.join("scripts/new.sh"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/added-script-runs\n",
+        0o755,
+    );
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains(
+            "Check 1 runs `scripts/new.sh`, which was added after the owner approved the plan."
+        ),
+        "{reply}"
+    );
+    assert!(
+        !s.top.join(".git/added-script-runs").exists(),
+        "no check may run"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_a_check_whose_files_the_core_cannot_name_contract() {
+    let mut s = Scenario::new("build-unnamed-script", false, "Synthetic check-only change");
+    s.spec("sh -s", "git --version");
+    approve_at_head(&s);
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("Check 1 runs a file that the core cannot name"),
+        "{reply}"
+    );
+    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("Ask the owner to approve the plan again with Check 1 rewritten"),
+        "{reply}"
+    );
+}
+
 #[cfg(unix)]
 fn log_approval(s: &Scenario, entry: Value) {
     let mut log = std::fs::OpenOptions::new()

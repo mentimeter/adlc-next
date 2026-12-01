@@ -6,6 +6,7 @@ pub mod approve;
 pub mod away;
 pub mod build_info;
 mod build_steps;
+pub mod claude_code;
 pub mod cli;
 mod commit_hooks;
 pub mod completion;

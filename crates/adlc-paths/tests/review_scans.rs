@@ -79,6 +79,6 @@ fn folder_transfer_denial_names_the_worktree_root() {
     else {
         panic!("allowed a folder copy into the root");
     };
-    assert!(reason.contains("the worktree root"), "{reason}");
+    assert!(reason.contains("The repository root"), "{reason}");
     assert!(!reason.contains("``"), "{reason}");
 }

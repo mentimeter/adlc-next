@@ -61,6 +61,8 @@ Tests never install tools. A missing tool prints a named skip locally. When `CI`
 - **Node.** The binary-missing adapter check runs the [OpenCode shim](../adapters/opencode/index.ts). It uses a fake
   plugin context and a binary path that does not exist. It needs Node, not `ADLC_NEXT_BIN`. Without Node, it prints
   `skipped: node not found (<test>)`. The npm uninstall detection test also needs Node.
+- **Node for Claude Code.** The Claude Code vectors run the [hook file](../adapters/claude-code/hook.mjs) with Node,
+  as Claude Code does. The binary-missing ones need no `ADLC_NEXT_BIN`; the others need it.
 - **`/usr/bin/script`.** The lifecycle terminal check needs it on macOS and Linux.
 - **TypeScript fixture.** Install Node 24. Then install the fixture dependencies before the pack scenarios and the
   binary mutation vectors:
@@ -84,7 +86,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding | 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
-| [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary | 7.3, 8 |
+| [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape | 9.3, 12 |
 | [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub, re-freeze evidence | 6, 9.2, 9.4 |
 | [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
@@ -128,7 +130,7 @@ Each new adapter must add its own scripted run to the Adapter row.
 | Existing work | [`adlc-core/tests/existing_work_vectors.rs::entry_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-core/tests/existing_work_vectors.rs::owner_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-core/tests/existing_work_vectors.rs::intent_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-signals/tests/config_only_vectors.rs::config_only_vectors_pass`](../crates/adlc-signals/tests/config_only_vectors.rs), [`adlc-packs/tests/base_proof.rs::base_proof_vectors_run_in_process`](../crates/adlc-packs/tests/base_proof.rs), [`adlc-core/tests/existing_work.rs::first_done_reads_owner_and_intent_once`](../crates/adlc-core/tests/existing_work.rs), [`adlc-core/tests/existing_work_steps.rs::base_proof_statement_has_base_proof_evidence_and_existing_work_evidence`](../crates/adlc-core/tests/existing_work_steps.rs), [`adlc-gate/tests/existing_work.rs::existing_work_chain_passes`](../crates/adlc-gate/tests/existing_work.rs), [`adlc-core/tests/run_passes_gate.rs::existing_work_run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) |
 | Packs | [`adlc-conformance/tests/rust_test_repo.rs::run_tests_vectors_hold_on_the_test_repo`](../crates/adlc-conformance/tests/rust_test_repo.rs), [`adlc-conformance/tests/core.rs::mutator_test_repos`](../crates/adlc-conformance/tests/core.rs), [`adlc-packs/tests/typescript_test_repo.rs::typescript_fixture_tests_have_their_declared_outcomes`](../crates/adlc-packs/tests/typescript_test_repo.rs), [`adlc-packs/tests/typescript_mutation.rs::fixture_hollow_and_strong_mutation_vectors`](../crates/adlc-packs/tests/typescript_mutation.rs) |
 | Lint rules | [`adlc-lint/tests/engine/rust_rules.rs::rust_rules_compile_match_exactly_and_cover_the_table`](../crates/adlc-lint/tests/engine/rust_rules.rs), [`adlc-lint/tests/engine/typescript_rules.rs::typescript_cases_match_exactly_on_both_grammars`](../crates/adlc-lint/tests/engine/typescript_rules.rs), [`adlc-lint/tests/engine/rule_cases.rs::ignore_vectors_match_engine_behavior`](../crates/adlc-lint/tests/engine/rule_cases.rs) |
-| Adapter | [`adlc-conformance/tests/core.rs::adapter_serve`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-core/tests/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/opencode_adapter.rs) |
+| Adapter | [`adlc-conformance/tests/core.rs::adapter_serve`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_claude_code`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_claude_code_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-core/tests/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/opencode_adapter.rs) |
 | The whole run | [Live run with real models](live-run.md) |
 
 ## How the runner calls the binary

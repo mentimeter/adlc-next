@@ -2,6 +2,7 @@
 
 pub mod base_proof;
 pub mod changes;
+mod check_files;
 pub mod command;
 pub mod config;
 pub mod freeze;

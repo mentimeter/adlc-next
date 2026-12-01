@@ -113,6 +113,7 @@ The other signals stay. [The contract](docs/contract.md) holds the exact rule.
 |---|---|
 | [`crates/`](crates) | The Rust core and its libraries: signals, steps, checks, evidence, review, the gate. |
 | [`adapters/opencode/`](adapters/opencode) | The OpenCode plugin. It forwards events to the core and holds no logic. |
+| [`adapters/claude-code/`](adapters/claude-code) | The Claude Code hooks and `/adlc-next` command. They forward to the core and hold no logic. |
 | [`packs/`](packs) | Language packs for Rust and TypeScript, and review rule packs. |
 | [`conformance/`](conformance) | The conformance tests: rule vectors and test repositories. |
 | [`release/`](release) | Release and distribution tooling. |

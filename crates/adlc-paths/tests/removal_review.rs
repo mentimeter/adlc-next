@@ -33,7 +33,7 @@ fn parent_segments_after_a_glob_check_the_whole_worktree() {
     ] {
         let decision = decide(&ctx, "bash", &json!({"command": command}));
         assert!(
-            matches!(decision, Decision::Deny { reason, next } if reason.contains("the whole worktree") && !reason.contains("``") && !next.is_empty()),
+            matches!(decision, Decision::Deny { reason, next } if reason.contains("repository root") && !reason.contains("``") && !next.is_empty()),
             "{command}"
         );
     }
@@ -106,7 +106,7 @@ fn a_root_only_freeze_has_a_readable_restore_denial() {
     let mut ctx = context();
     ctx.frozen = vec!["".into()];
     assert!(
-        matches!(decide(&ctx, "bash", &json!({"command": "git checkout main"})), Decision::Deny { reason, .. } if reason.contains("the whole worktree") && !reason.contains("``"))
+        matches!(decide(&ctx, "bash", &json!({"command": "git checkout main"})), Decision::Deny { reason, .. } if reason.contains("repository root") && !reason.contains("``"))
     );
 }
 

@@ -1,0 +1,51 @@
+# Claude Code adapter
+
+This folder connects Claude Code to the `adlc-next` core through Claude Code hooks. The files hold no workflow
+logic. Each hook runs `adlc-next hook <event>`, and the core decides. The exact rules are in
+[the contract](../../docs/contract.md#the-claude-code-adapter).
+
+## Install
+
+Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
+
+| File | Copy it to |
+|---|---|
+| [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
+| [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
+| The `hooks` of [`settings.json`](settings.json) | Merge them into `~/.claude/settings.json` |
+
+Then restart Claude Code and run `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are
+in place.
+
+## What the hooks do
+
+| Claude Code event | What happens |
+|---|---|
+| `SessionStart` | The core tells the agent how to run the verbs, and saves the session id for later shell commands. |
+| `PreToolUse` | The core allows or denies every tool call, subagents' calls included. An allowed call still goes through Claude Code's own permission rules. |
+| `Stop` | The core can send a nudge. The agent then goes on with the nudge as its next instruction. |
+
+## Commands
+
+| In Claude Code | What it does |
+|---|---|
+| `/adlc-next <request>` | Starts a run for the request. |
+| `/adlc-next` | Continues the run on this branch. |
+
+The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` in the shell. The core treats a plain
+`adlc-next <verb>` command, with plain or single-quoted words only, as the agent's tool call. Other shell forms stay
+under the shell guard.
+
+## Limits
+
+- Claude Code cannot pick an exact model per subagent. Planners and builders run on the model that Claude Code picks.
+  The run records the session model when Claude Code reports it.
+- A hook cannot replace a tool result. So plan approval happens in the owner's terminal: `adlc-next approve`.
+- A hook cannot set a timer. A planning wait is reported at the next stop.
+- `/adlc-next` without a request cannot start a run for existing commits. Use `adlc-next start` with a request.
+
+## When the core is not available
+
+If `hook.mjs` cannot run the core, reads (`Read`, `Glob`, `Grep`, `LS`) still pass. Other tools are denied while a
+run entry exists in the repository, with a message that says how to install the binary. Restore the core with
+`adlc-next doctor`.

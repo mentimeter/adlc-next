@@ -75,10 +75,17 @@ fn known_file_gets_only_the_plain_check() {
 fn known_link_gets_only_the_plain_check() {
     let (_scratch, mut ctx) = context();
     std::os::unix::fs::symlink("unit", Path::new(&ctx.root).join("tests/link")).unwrap();
+    std::os::unix::fs::symlink("../src", Path::new(&ctx.root).join("tests/open")).unwrap();
     ctx.frozen = vec!["tests/unit/fee_test.rs".into()];
     assert_eq!(
-        decide(&ctx, "bash", &json!({"command": "rm -rf tests/link"})),
+        decide(&ctx, "bash", &json!({"command": "rm -rf tests/open"})),
         Decision::Allow
+    );
+    // The plain check still sees the folder behind the link, which holds a frozen file.
+    let decision = decide(&ctx, "bash", &json!({"command": "rm -rf tests/link"}));
+    assert!(
+        matches!(&decision, Decision::Deny { reason, .. } if reason.contains("`tests/unit` holds frozen") && !reason.contains("recursive removal")),
+        "{decision:?}"
     );
 }
 
@@ -88,10 +95,17 @@ fn earlier_command_makes_a_missing_operand_a_possible_folder() {
     removed_denied(&ctx, "echo ready && rm -r tests/missing/..");
     let mut ctx = ctx;
     ctx.frozen = vec!["src/missing/child".into()];
+    // Alone, the missing operand gets the plain check. Its literal folder
+    // above a frozen path still counts as frozen.
+    assert!(
+        matches!(decide(&ctx, "bash", &json!({"command": "rm -r src/missing"})), Decision::Deny { reason, .. } if reason.contains("`src/missing` holds frozen") && !reason.contains("recursive removal"))
+    );
+    ctx.frozen = vec!["src/other/child".into()];
     assert_eq!(
         decide(&ctx, "bash", &json!({"command": "rm -r src/missing"})),
         Decision::Allow
     );
+    ctx.frozen = vec!["src/missing/child".into()];
     assert!(
         matches!(decide(&ctx, "bash", &json!({"command": "echo ready && rm -r src/missing"})), Decision::Deny { reason, .. } if reason.contains("recursive removal"))
     );
@@ -100,11 +114,19 @@ fn earlier_command_makes_a_missing_operand_a_possible_folder() {
 #[test]
 fn nonrecursive_options_and_rmdir_keep_plain_checks() {
     let (_scratch, ctx) = context();
-    for command in ["rm -d tests", "rm -f tests", "rmdir tests", "rm -- -r"] {
+    for command in ["rm -d src", "rm -f src", "rmdir src", "rm -- -r"] {
         assert_eq!(
             decide(&ctx, "bash", &json!({"command": command})),
             Decision::Allow,
             "{command}"
+        );
+    }
+    // The plain check treats a folder that holds a frozen file as frozen.
+    for command in ["rm -d tests", "rm -f tests", "rmdir tests"] {
+        let decision = decide(&ctx, "bash", &json!({"command": command}));
+        assert!(
+            matches!(&decision, Decision::Deny { reason, .. } if reason.contains("`tests` holds frozen") && !reason.contains("recursive removal")),
+            "{command}: {decision:?}"
         );
     }
 }
