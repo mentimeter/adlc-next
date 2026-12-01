@@ -210,6 +210,7 @@ pub(crate) enum SigningDenial {
     GitEnvironment,
     HiddenCode,
     TooDeep,
+    ProgramConfig,
 }
 
 /// Program names use the same spelling on case-insensitive hosts and Windows.
@@ -1329,6 +1330,7 @@ struct SigningRead {
     parse_error: bool,
     hidden_code: bool,
     too_deep: bool,
+    program_config: bool,
 }
 
 pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
@@ -1496,7 +1498,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                             })
                         })
             }) || args.first().is_some_and(|word| word.literal().is_ok())
-                && signing_git(args);
+                && (signing_git(args) || program_config(args, state));
             let hidden = piped || facts.markers || signal;
             state.hidden_code |= hidden;
             return hidden;
@@ -1674,7 +1676,7 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                         .join(" "),
                 ) || facts.markers && args.iter().any(|word| word.literal().is_err())
             }
-            "git" => facts.names.git_config() || signing_git(args),
+            "git" => facts.names.git_config() || signing_git(args) || program_config(args, state),
             "busybox" => program(args, depth + 1, state, facts, piped, redirects),
             "." | "source" => {
                 let hidden = script_operand(&name, None, args) == Some(PROCESS_PATH)
@@ -1995,7 +1997,9 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
                     ..Word::new()
                 }];
                 git_args.extend_from_slice(args);
-                facts.names.git_config() || signing_git(&git_args)
+                facts.names.git_config()
+                    || signing_git(&git_args)
+                    || program_config(&git_args, state)
             }
             _ => false,
         }
@@ -2054,6 +2058,8 @@ pub(crate) fn signing_denial(command: &str) -> Option<SigningDenial> {
             SigningDenial::ParseError
         } else if state.hidden_code {
             SigningDenial::HiddenCode
+        } else if state.program_config {
+            SigningDenial::ProgramConfig
         } else if tokenise(command)
             .and_then(split_commands)
             .is_ok_and(|commands| git_environment_redirect(&commands))
@@ -2232,6 +2238,164 @@ fn signing_git(args: &[Word]) -> bool {
                     .any(|word| word.text.to_ascii_lowercase().contains("refs/adlc"))
         }
     }
+}
+
+/// Records an agent `git config` write that can name a program, then reports it.
+fn program_config(args: &[Word], state: &mut SigningRead) -> bool {
+    let found = git_program_config_write(args);
+    state.program_config |= found;
+    found
+}
+
+/// A persistent `git config` write that can store a program key (`program_config_key`).
+///
+/// Unset and remove forms cannot introduce a value, so they stay allowed. Reads stay
+/// allowed. Edit forms are refused, because the guard cannot read what the editor
+/// writes. `-c`, `--config-env` and `GIT_CONFIG_*` last for one git process only, and
+/// the core's trusted git never inherits them, so they are not persistent writes.
+fn git_program_config_write(args: &[Word]) -> bool {
+    let mut i = 0;
+    while i < args.len() && args[i].text.starts_with('-') {
+        if [
+            "-c",
+            "-C",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--config-env",
+        ]
+        .contains(&args[i].text.as_str())
+        {
+            i += 1;
+        }
+        i += 1;
+    }
+    if !args
+        .get(i)
+        .is_some_and(|sub| sub.text.eq_ignore_ascii_case("config"))
+    {
+        return false;
+    }
+    let args = &args[i + 1..];
+    let verb = args
+        .first()
+        .map(|word| word.text.to_ascii_lowercase())
+        .filter(|verb| {
+            [
+                "get",
+                "list",
+                "set",
+                "unset",
+                "rename-section",
+                "remove-section",
+                "edit",
+            ]
+            .contains(&verb.as_str())
+        });
+    let verb = verb.as_deref();
+    // Split options from operands. Words after `--` are operands. An option that
+    // takes a value consumes the next word. Git accepts a unique prefix of a long
+    // option, such as `--com` for `--comment`, so a prefix counts as that option.
+    let mut flags = Vec::new();
+    let mut operands = Vec::new();
+    let mut every_flag = Vec::new();
+    let mut at = usize::from(verb.is_some());
+    let mut after_dashes = false;
+    while at < args.len() {
+        let text = args[at].text.as_str();
+        if !after_dashes && text == "--" {
+            after_dashes = true;
+        } else if !after_dashes && text.starts_with('-') && text.len() > 1 {
+            every_flag.push(text);
+            let takes_value = text == "-f"
+                || text.len() >= 3
+                    && !text.contains('=')
+                    && [
+                        "--file",
+                        "--blob",
+                        "--type",
+                        "--default",
+                        "--comment",
+                        "--value",
+                        "--url",
+                    ]
+                    .iter()
+                    .any(|name| name.starts_with(text));
+            if takes_value {
+                // The value may itself look like an option, such as `-e`.
+                if let Some(value) = args.get(at + 1) {
+                    every_flag.push(value.text.as_str());
+                }
+                at += 1;
+            } else {
+                flags.push(text);
+            }
+        } else {
+            operands.push(&args[at]);
+        }
+        at += 1;
+    }
+    let long = |words: &[&str], name: &str, shortest: usize| {
+        words.iter().any(|word| {
+            let text = word.split('=').next().unwrap_or_default();
+            text.len() >= shortest && name.starts_with(text)
+        })
+    };
+    // A short option group such as `-le`. `-f` takes the rest as its value.
+    let short = |words: &[&str], flag: char| {
+        words.iter().any(|word| {
+            word.len() > 1
+                && word.starts_with('-')
+                && !word.starts_with("--")
+                && word[1..]
+                    .chars()
+                    .take_while(|&c| c != 'f')
+                    .any(|c| c == flag)
+        })
+    };
+    // Edit is checked on every option-like word, so a misread value never hides it.
+    if verb == Some("edit") || long(&every_flag, "--edit", 3) || short(&every_flag, 'e') {
+        return true;
+    }
+    if verb == Some("rename-section") || long(&flags, "--rename-section", 5) {
+        return args.iter().any(|word| {
+            let section = word.text.to_ascii_lowercase();
+            ["gpg", "core", "credential"].iter().any(|name| {
+                section == *name
+                    || section
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+        });
+    }
+    // Reads and removals come from parsed options only. A misread option value
+    // then counts as a write, which refuses more.
+    let reads = matches!(verb, Some("get" | "list"))
+        || flags
+            .iter()
+            .any(|word| word.starts_with("--get") || *word == "--list")
+        || short(&flags, 'l');
+    let removes = matches!(verb, Some("unset" | "remove-section"))
+        || long(&flags, "--unset-all", 5)
+        || long(&flags, "--remove-section", 5);
+    if reads || removes {
+        return false;
+    }
+    // The first operand is the key. A key the guard cannot read is refused.
+    operands.first().is_some_and(|key| key.literal().is_err())
+        || args.iter().any(|word| program_config_key(&word.text))
+}
+
+/// A git config key that names a program that git or the core's signer runs later.
+///
+/// Git compares section and key names without case. The subsection keeps its case in
+/// git, but the guard compares it without case too, which refuses more.
+fn program_config_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == "core.sshcommand"
+        || key == "gpg.ssh.defaultkeycommand"
+        || key.starts_with("gpg.") && key.ends_with(".program")
+        || key.starts_with("credential.") && key.ends_with(".helper")
 }
 
 fn signing_config_key(key: &str) -> bool {
