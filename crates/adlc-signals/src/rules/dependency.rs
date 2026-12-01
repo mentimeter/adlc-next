@@ -42,6 +42,7 @@ pub(super) fn version_only(file: &FileChange) -> bool {
 }
 
 /// Only string values inside the dependency maps differ, and the keys stay the same.
+/// The version of `packageManager` and the string values of `engines` count the same way.
 fn package_json(old: &str, new: &str) -> bool {
     let (Ok(old), Ok(new)) = (
         serde_json::from_str::<Value>(old),
@@ -64,6 +65,19 @@ fn blank_package(mut value: Value) -> Value {
             .and_then(|pnpm| pnpm.get_mut("overrides"))
         {
             blank_strings(overrides);
+        }
+        if let Some(engines) = root.get_mut("engines").and_then(Value::as_object_mut) {
+            for version in engines.values_mut() {
+                if version.is_string() {
+                    blank_strings(version);
+                }
+            }
+        }
+        if let Some(Value::String(manager)) = root.get_mut("packageManager") {
+            // `pnpm@9.1.0` keeps `pnpm@`. Without a tool name before the `@`, the text stays whole.
+            if let Some(at) = manager.find('@').filter(|at| *at > 0) {
+                manager.truncate(at + 1);
+            }
         }
     }
     value
@@ -272,6 +286,42 @@ mod tests {
                 "{new}"
             );
         }
+    }
+
+    #[test]
+    fn package_manager_and_engines_versions_count_and_names_do_not() {
+        let base = r#"{"name":"app","packageManager":"pnpm@9.1.0","engines":{"node":">=20.1.0","pnpm":"9.x"}}"#;
+        for new in [
+            base.replace("pnpm@9.1.0", "pnpm@9.2.0+sha512.abc"),
+            base.replace(">=20.1.0", ">=22"),
+            base.replace("9.x", "10.x"),
+        ] {
+            assert!(version_only(&modified("package.json", base, &new)), "{new}");
+        }
+        for new in [
+            base.replace("pnpm@9.1.0", "yarn@9.1.0"),
+            base.replace("pnpm@9.1.0", "pnpm"),
+            base.replace(r#""node":">=20.1.0""#, r#""bun":">=20.1.0""#),
+            base.replace(r#""pnpm":"9.x""#, r#""pnpm":"9.x","npm":"10""#),
+            base.replace(r#""packageManager":"pnpm@9.1.0","#, ""),
+            base.replace(r#""name":"app""#, r#""name":"other""#),
+            base.replace(r#""node":">=20.1.0""#, r#""node":{"min":"20"}"#),
+        ] {
+            assert!(
+                !version_only(&modified("package.json", base, &new)),
+                "{new}"
+            );
+        }
+        let bare = r#"{"packageManager":"pnpm"}"#;
+        let other = r#"{"packageManager":"yarn"}"#;
+        assert!(!version_only(&modified("package.json", bare, other)));
+        let at_start = r#"{"packageManager":"@9.1.0"}"#;
+        let at_start_new = r#"{"packageManager":"@9.2.0"}"#;
+        assert!(!version_only(&modified(
+            "package.json",
+            at_start,
+            at_start_new
+        )));
     }
 
     #[test]
