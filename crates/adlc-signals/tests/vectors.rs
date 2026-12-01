@@ -68,6 +68,13 @@ fn why_vectors_pass() {
     );
 }
 #[test]
+fn grant_vectors_pass() {
+    check(
+        include_str!("../../../conformance/vectors/signals/grants.jsonl"),
+        adlc_signals::conformance::grants_reply,
+    );
+}
+#[test]
 fn human_gate_vectors_pass() {
     check(
         include_str!("../../../conformance/vectors/signals/gates.jsonl"),

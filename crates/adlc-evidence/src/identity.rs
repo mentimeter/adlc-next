@@ -45,6 +45,11 @@ pub struct HostVerification {
 }
 pub trait HostVerifier {
     fn verify(&self, sha: &str) -> Result<HostVerification, Error>;
+    /// The `<owner>/<repo>` that the host checks for. A run grant binds to it. `None`
+    /// when unknown; no grant then applies.
+    fn repository(&self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

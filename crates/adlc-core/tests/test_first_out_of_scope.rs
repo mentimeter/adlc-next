@@ -63,10 +63,14 @@ impl Fixture {
             {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
             {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
         ]});
-        let stub = Stub::start(vec![Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        )]);
+        let stub = Stub::start(vec![
+            Response::json(
+                200,
+                json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+            ),
+            // The behavior change runs one premortem call after planning.
+            Response::json(200, support::premortem_completion()),
+        ]);
         let key = ["synthetic", "key"].join("-");
         let serve = Serve::start_with_env(
             std::path::Path::new(support::BIN),
@@ -104,6 +108,8 @@ impl Fixture {
             support::planning::commit_after_refusal(&f.repo, &first),
             "{first}"
         );
+        let planned = f.ask("done", json!({}));
+        assert_eq!(planned["step"], "premortem", "{planned}");
         let planned = f.ask("done", json!({}));
         assert_eq!(planned["step"], "test-first", "{planned}");
         f

@@ -282,6 +282,20 @@ fn origin_destinations(top: &Path) -> Result<Vec<String>, DestinationError> {
     Ok(urls)
 }
 
+/// The `<owner>/<repo>` that origin names, when all its fetch and push URLs name the same
+/// repository on github.com. Run grants bind to it (contract §12, "Run grants").
+pub(crate) fn origin_repository(top: &Path) -> Option<String> {
+    let urls = origin_destinations(top).ok()?;
+    let mut bindings = urls.iter().map(|url| origin_parts(url));
+    let (host, repository) = bindings.next().flatten()?;
+    let same = bindings.all(|candidate| {
+        candidate.is_some_and(|(other_host, other_repo)| {
+            host.eq_ignore_ascii_case(&other_host) && repository.eq_ignore_ascii_case(&other_repo)
+        })
+    });
+    (same && host.eq_ignore_ascii_case("github.com")).then_some(repository)
+}
+
 fn resolve_destination(
     top: &Path,
     explicit_repo: Option<String>,

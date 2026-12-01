@@ -3421,7 +3421,7 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
     assert_eq!(
         text,
         format!(
-            "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\n{}\n\nApprove this plan? {}.",
+            "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\n#### Tests\n- Failing test required: yes\n- Skip reason: none\n\n{}\n\nApprove this plan? {}.",
             adlc_ticket::approval::APPENDIX_NOTE,
             approve::link(
                 "See the full spec",
@@ -3460,11 +3460,38 @@ fn chat_prompt_keeps_list_items_and_shows_decisions() {
         behavior_choices: "Rows keep their order.".into(),
         out_of_scope: "- Remote storage.".into(),
         decisions: vec![("D1".into(), "Use plain text".into())],
+        tests: None,
     };
     assert_eq!(
         approve::prompt_body(&covered),
         format!(
             "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text\n\n{}",
+            adlc_ticket::approval::APPENDIX_NOTE
+        )
+    );
+}
+
+#[test]
+fn chat_prompt_shows_the_tests_fields() {
+    let covered = adlc_ticket::approval::Covered {
+        existing_work: None,
+        known_gaps: None,
+        changed_tests: None,
+        outside_states: None,
+        intent: "Fix a label.".into(),
+        done_when: "The label reads Save.".into(),
+        behavior_choices: "".into(),
+        out_of_scope: "".into(),
+        decisions: vec![],
+        tests: Some(adlc_ticket::approval::Tests {
+            required: false,
+            skip_reason: Some("Copy change only.".into()),
+        }),
+    };
+    assert_eq!(
+        approve::prompt_body(&covered),
+        format!(
+            "#### Intent\nFix a label.\n\n#### Done when\n1. The label reads Save.\n\n#### Tests\n- Failing test required: no\n- Skip reason: Copy change only.\n\n{}",
             adlc_ticket::approval::APPENDIX_NOTE
         )
     );
@@ -3502,6 +3529,7 @@ fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![],
+        tests: None,
     };
     assert_eq!(
         approve::prompt_body(&covered),
