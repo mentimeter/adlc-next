@@ -201,6 +201,8 @@ pub const SPECS: &[Spec] = &[
                 Ty::OneOf(&["Out of scope", "Behavior choices", "Done when"]),
             ),
             req("existingWork", Ty::Bool),
+            opt("checks", Ty::Count),
+            opt("message", Ty::Str),
             req(
                 "expect",
                 Ty::OneOf(&[
