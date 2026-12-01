@@ -64,7 +64,7 @@ pub(crate) fn mask_quoted_globs(text: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-enum Piece<'a> {
+pub(crate) enum Piece<'a> {
     Word(&'a str),
     Boundary,
     Quote,
@@ -72,7 +72,7 @@ enum Piece<'a> {
 }
 
 /// Braces never hide whitespace, quotes or command boundaries in code.
-fn pieces(text: &str) -> Vec<Piece<'_>> {
+pub(crate) fn pieces(text: &str) -> Vec<Piece<'_>> {
     let mut result = Vec::new();
     let mut start = 0;
     for (at, c) in text.char_indices() {

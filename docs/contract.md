@@ -5172,7 +5172,8 @@ The config and the key must:
 - not traverse symlinks;
 - sit in dedicated eval folders outside the repository and its git folders, and not in their ancestors.
 
-The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally.
+The guard's eval-folder check is lexical. It refuses tool paths and command text that name either folder literally,
+also after a literal folder change (§8).
 File contents are data, not path operands. This includes a `write` tool's content. The check is not a filesystem
 access boundary.
 
@@ -5971,11 +5972,20 @@ The guard refuses command text that names `ADLC_NEXT_EVAL` literally. This holds
 The eval-folder check is lexical. The guard refuses tool paths and command text that name either dedicated eval
 folder (§7.5) literally. This holds for reads as well as writes.
 
+The check joins each operand with every folder that the call may run from. It folds `.` and `..` before it compares.
+
+- The folders are the tool's `workdir` or `cwd`, and each literal `cd`, `pushd` or `chdir` target.
+- The folder options `-C`, `--chdir`, `--directory` and `--cwd` add their value as a folder, for any program.
+- A later folder change is joined with every earlier folder. A failed `cd` can leave any of them current.
+- Some folders cannot be named: a variable, a glob, `~`, `-`, `+N`, a bare `cd`, a split folder, `CDPATH` or more
+  than 16 folders. Then the check fails closed. It refuses a relative operand that has a `..` part, or that starts
+  with the last parts of an eval folder, such as `eval/key` for `/outside/eval`.
+
 The check does not evaluate:
 
 - folder names split with quotes;
 - shell globs or `~`;
-- an inherited folder used by `cd` followed by a relative read;
+- a `cd` to a folder that the check cannot name, followed by a relative read with no `..` part and no eval folder name;
 - inline-language indirection or script files.
 
 Other guard rules may deny such commands on their own. The `tool-before.eval-*` and `tool-before.limit-eval-*`
@@ -6521,9 +6531,9 @@ Known gaps: config-file options, inherited environment values, and encoded separ
 
 #### Unlisted programs in build steps
 
-A **listed program** has a rule in the guard: `cd`, the link commands, the file writers, `git`, `gh`, `adlc-next`,
-the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`, `make` or a
-repository script.
+A **listed program** has a rule in the guard: `cd`, `pushd`, `popd`, the link commands, the file writers, `git`,
+`gh`, `adlc-next`, the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`,
+`make` or a repository script.
 
 `test-first`, `build`, `static-checks` and `mutation` are narrow or have frozen files. The core checks their result
 again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these four steps a
@@ -6612,6 +6622,13 @@ A hard link to a frozen file is a known gap. `{files}` can still match the link.
 - A command that does not split is not listed.
 - A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
+
+#### `pushd` and `popd`
+
+The core reads a literal `pushd` folder as it reads a `cd` folder. Later relative write targets join that folder.
+
+- `popd` returns to a folder from an earlier command. The core cannot tell which, so the line's writes are unknown.
+- `pushd +N` rotates the folder stack. The line's writes are unknown too.
 
 #### Redirects on `cd` and `CDPATH`
 
