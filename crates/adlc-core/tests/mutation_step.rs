@@ -423,7 +423,8 @@ fn changed_code_without_mutants_asks_before_mutation_continues_as_not_run() {
     assert_eq!(question["options"], json!(["continue", "stop"]));
     let text = question["text"].as_str().unwrap();
     assert!(
-        text.starts_with("No mutants on changed lines:") && text.contains("src/lib.rs:13"),
+        text.starts_with("No mutants on changed lines:")
+            && text.contains("src/lib.rs:13, src/lib.rs:14, src/lib.rs:15."),
         "{text}"
     );
     let summary: Value =

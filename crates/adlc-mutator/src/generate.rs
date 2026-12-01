@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Query, QueryCursor, StreamingIterator, Tree};
 
 /// Add the 1-based lines of every token in `node` that is outside a grammar extra.
-fn token_lines(node: Node, out: &mut BTreeSet<usize>) {
-    let mut cursor = node.walk();
+fn token_lines(root: Node, out: &mut BTreeSet<usize>) {
+    let mut cursor = root.walk();
     'walk: loop {
         let node = cursor.node();
         let skip = node.is_extra();
@@ -16,7 +16,7 @@ fn token_lines(node: Node, out: &mut BTreeSet<usize>) {
             continue;
         }
         loop {
-            if cursor.node() == node {
+            if cursor.node() == root {
                 break 'walk;
             }
             if cursor.goto_next_sibling() {

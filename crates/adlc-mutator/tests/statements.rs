@@ -105,3 +105,16 @@ fn a_code_query_without_its_capture_is_refused() {
     .expect("a code query needs @code");
     assert!(error.message.contains("@code"), "{error}");
 }
+
+#[test]
+fn code_lines_cover_every_line_of_a_multi_line_expression() {
+    let source = "pub fn fee(weight: u32) -> u32 {\n    weight\n        .checked_ilog2()\n        .map_or(u32::MIN, |_| u32::MAX)\n}\n";
+    let out = support::load()
+        .generate(vec![Input {
+            file: "src/fee.rs".into(),
+            bytes: source.as_bytes().to_vec(),
+            lines: None,
+        }])
+        .unwrap();
+    assert_eq!(out.code_lines["src/fee.rs"], BTreeSet::from([2, 3, 4]));
+}
