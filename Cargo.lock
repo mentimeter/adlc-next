@@ -47,6 +47,7 @@ dependencies = [
 name = "adlc-evidence"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-conformance",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -82,6 +83,7 @@ dependencies = [
 name = "adlc-models"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-conformance",
  "adlc-evidence",
  "adlc-models",
  "serde_json",
@@ -129,6 +131,7 @@ dependencies = [
 name = "adlc-review"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-conformance",
  "adlc-evidence",
  "adlc-models",
  "adlc-packs",
@@ -156,6 +159,7 @@ dependencies = [
 name = "adlc-ticket"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "adlc-conformance",
  "adlc-evidence",
  "serde",
  "serde_json",

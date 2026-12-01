@@ -9,7 +9,7 @@ fn truncated_success_counts_with_unknown_cost() {
     )]);
     let provider =
         GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let error = call_role(
         &provider,
         &resolve(&support::config(), &Role::Judge),
@@ -40,7 +40,7 @@ fn spend_error_keeps_io_and_unusable_reply_causes() {
     completion["id"] = json!(raw);
     let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
     let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), &stub.url()).unwrap();
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     std::fs::create_dir(&path).unwrap();
     let cause = std::fs::OpenOptions::new()
         .create(true)
@@ -88,7 +88,7 @@ fn error_next_actions() {
     assert!(provider.requests().is_empty());
 
     // A directory is an unwritable file target on every platform, even as root.
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     std::fs::create_dir(&path).unwrap();
     let error = call_role(
         &provider,
@@ -131,7 +131,7 @@ fn billed_reply_with_unusable_content_still_counts() {
     let stub = stub::Stub::start(vec![stub::Response::json(200, completion)]);
     let provider =
         GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     assert!(
         call_role(
             &provider,
@@ -159,7 +159,7 @@ fn oversized_success_counts_with_unknown_cost() {
     )]);
     let provider =
         GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let error = call_role(
         &provider,
         &resolve(&support::config(), &Role::Judge),
@@ -184,7 +184,7 @@ fn non_json_success_counts_with_unknown_cost() {
     let stub = stub::Stub::start(vec![stub::Response::text(200, "not JSON".into())]);
     let provider =
         GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     assert!(
         call_role(
             &provider,
@@ -206,7 +206,7 @@ fn non_json_success_counts_with_unknown_cost() {
 
 #[test]
 fn spend_is_summed_per_step_and_run() {
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let provider = ScriptedProvider::new(vec![
         Ok(support::reply(Some(0.1))),
         Ok(support::reply(Some(0.2))),
@@ -243,7 +243,7 @@ fn spend_is_summed_per_step_and_run() {
 
 #[test]
 fn failed_call_records_no_spend() {
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let provider = ScriptedProvider::new(vec![Err(ProviderError::NoKey)]);
     assert!(
         call_role(

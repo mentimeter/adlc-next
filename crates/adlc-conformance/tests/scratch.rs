@@ -9,6 +9,7 @@ impl TestRoot {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         loop {
+            // scratch: allow: TestRoot removes itself on drop and tests Scratch itself.
             let path = std::env::temp_dir().join(format!(
                 "adlc-scratch-test-{}-{}",
                 std::process::id(),

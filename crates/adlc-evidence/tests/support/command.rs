@@ -20,6 +20,7 @@ struct Capture(PathBuf);
 impl Capture {
     fn new() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // scratch: allow: Capture removes this folder in Drop, also on Windows.
         let path = std::env::temp_dir().join(format!(
             "adlc-test-command-{}-{}-{}",
             std::process::id(),

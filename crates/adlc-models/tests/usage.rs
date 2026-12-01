@@ -106,14 +106,8 @@ fn missing_fields_zero_cost_and_failed_messages() {
 
 #[test]
 fn updates_win_and_old_runs_have_no_harness_record() {
-    let path = std::env::temp_dir().join(format!(
-        "adlc-usage-test-{}-{}.jsonl",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = adlc_conformance::fixture::Scratch::temp("adlc-usage-test");
+    let path = dir.join("usage.jsonl");
     let missing = usage::read(&path).unwrap();
     assert!(missing.is_none());
     let old = usage::summarize(

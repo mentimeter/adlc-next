@@ -252,6 +252,7 @@ impl View {
             top,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
         )?;
+        // scratch: allow: production code; View removes this folder in Drop.
         let path = std::env::temp_dir().join(format!(
             "adlc-gate-{}-{}-{}",
             std::process::id(),

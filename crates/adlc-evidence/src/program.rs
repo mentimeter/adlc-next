@@ -391,6 +391,7 @@ fn current_uid() -> Result<u32, Error> {
     };
     static UID: OnceLock<Result<u32, String>> = OnceLock::new();
     UID.get_or_init(|| {
+        // scratch: allow: production code; a probe file that is removed at once.
         let temp = std::env::temp_dir();
         for attempt in 0..16 {
             let stamp = std::time::SystemTime::now()

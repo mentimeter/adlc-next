@@ -532,6 +532,7 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .subsec_nanos();
+    // scratch: allow: a short path for the agent socket; GpgHome removes it.
     let home = std::env::temp_dir().join(format!("ag-{}-{}", std::process::id(), stamp % 100000));
     std::fs::create_dir(&home).unwrap();
     let _cleanup = GpgHome(home.clone());

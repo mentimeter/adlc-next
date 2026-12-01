@@ -5,7 +5,6 @@ use adlc_models::{
     stub::{Response, Stub},
 };
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn model_requests(stub: &Stub) -> Vec<String> {
     stub.requests()
@@ -20,13 +19,7 @@ fn model_requests(stub: &Stub) -> Vec<String> {
 }
 
 fn check(status: u16, pinned: bool, missing: bool) {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "model-contract-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = adlc_conformance::target_scratch!("model-contract");
     let roles = if pinned {
         json!({"reviewer.test":"acme/first"})
     } else {

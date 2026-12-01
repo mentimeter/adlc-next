@@ -50,7 +50,7 @@ fn parallel_role_calls_append_whole_spend_lines() {
     let provider = Arc::new(ScriptedProvider::new(
         (0..4).map(|_| Ok(support::reply(Some(0.1)))).collect(),
     ));
-    let path = support::spend_path();
+    let (_dir, path) = support::spend_path();
     let barrier = Arc::new(Barrier::new(4));
     let threads: Vec<_> = (0..4)
         .map(|_| {

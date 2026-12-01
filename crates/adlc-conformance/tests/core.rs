@@ -6,7 +6,7 @@ use adlc_conformance::core;
 use adlc_conformance::fixture;
 use adlc_conformance::vectors::{self, Case};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 const QUICK: Duration = Duration::from_secs(60);
@@ -332,7 +332,8 @@ fn usage_vectors() {
             continue;
         };
         assert_eq!(fixture["ref"], "present-empty");
-        let scratch = fixture::Scratch::new(&scratch_base(), "usage-vector").unwrap();
+        let base = scratch_base();
+        let scratch = fixture::Scratch::new(&base, "usage-vector").unwrap();
         let git = |args: &[&str], input: &[u8]| {
             let mut child = core::isolated_command("git")
                 .current_dir(&scratch.path)
@@ -490,8 +491,9 @@ fn signals_rules_and_steps() {
     }
 }
 
-fn scratch_base() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+/// A folder for one test's scratch folders. Keep it alive until the test ends.
+fn scratch_base() -> fixture::Scratch {
+    adlc_conformance::target_scratch!("core")
 }
 
 fn cases(file: &str) -> Vec<Case> {
@@ -530,13 +532,14 @@ fn run_area(
             }
         })
         .collect();
+    let base = scratch_base();
     let mut fixtures = Vec::new();
     let inputs: Vec<Value> = cases
         .iter()
         .map(|case| {
             let mut input = input_of(case, drop);
             fixtures.push(
-                fixture::materialise_paths(&scratch_base(), &mut input)
+                fixture::materialise_paths(&base, &mut input)
                     .unwrap_or_else(|e| panic!("{}: {e}", case.at())),
             );
             input
@@ -671,8 +674,9 @@ fn mutator_run_tests() {
     let Some(bin) = core::bin_or_skip("mutator_run_tests") else {
         return;
     };
+    let base = scratch_base();
     for pack in adlc_conformance::TEST_REPO_PACKS {
-        adlc_conformance::mutator::run_test_repo_vectors(&bin, pack, "run-tests", &scratch_base());
+        adlc_conformance::mutator::run_test_repo_vectors(&bin, pack, "run-tests", &base);
     }
 }
 
@@ -681,8 +685,9 @@ fn mutator_test_repos() {
     let Some(bin) = core::bin_or_skip("mutator_test_repos") else {
         return;
     };
+    let base = scratch_base();
     for pack in adlc_conformance::TEST_REPO_PACKS {
-        adlc_conformance::mutator::run_test_repo_vectors(&bin, pack, "mutate", &scratch_base());
+        adlc_conformance::mutator::run_test_repo_vectors(&bin, pack, "mutate", &base);
     }
 }
 
@@ -691,7 +696,8 @@ fn adapter_serve() {
     let Some(bin) = core::bin_or_skip("adapter_serve") else {
         return;
     };
-    core::run_serve_vectors(&bin, &scratch_base());
+    let base = scratch_base();
+    core::run_serve_vectors(&bin, &base);
 }
 
 #[test]
@@ -699,25 +705,31 @@ fn adapter_phased_start() {
     let Some(bin) = core::bin_or_skip("adapter_phased_start") else {
         return;
     };
-    core::run_serve_vector(&bin, &scratch_base(), "serve.reply-phases-opt-in");
+    let base = scratch_base();
+    core::run_serve_vector(&bin, &base, "serve.reply-phases-opt-in");
 }
 
 #[test]
 fn adapter_binary_missing() {
-    adlc_conformance::shim::binary_missing(&scratch_base(), "open-run");
+    let base = scratch_base();
+    adlc_conformance::shim::binary_missing(&base, "open-run");
 }
 
 #[test]
 fn adapter_binary_missing_no_run() {
-    adlc_conformance::shim::binary_missing(&scratch_base(), "no-run");
+    let base = scratch_base();
+    adlc_conformance::shim::binary_missing(&base, "no-run");
 }
 
 #[test]
 fn adapter_binary_missing_unreadable_run() {
-    adlc_conformance::shim::binary_missing(&scratch_base(), "unreadable-run");
+    let base = scratch_base();
+    adlc_conformance::shim::binary_missing(&base, "unreadable-run");
 }
 
 #[test]
 fn adapter_binary_missing_no_repo() {
-    adlc_conformance::shim::binary_missing(&std::env::temp_dir(), "no-repo");
+    // Outside every checkout, so the adapter finds no repository.
+    let base = fixture::Scratch::temp("core");
+    adlc_conformance::shim::binary_missing(&base, "no-repo");
 }

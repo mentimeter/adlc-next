@@ -252,7 +252,7 @@ mod tests {
 
     #[test]
     fn missing_fixture_tools_lists_only_absent_tools() {
-        let scratch = Scratch::new(&std::env::temp_dir(), "fixture-tools").unwrap();
+        let scratch = Scratch::temp("fixture-tools");
         std::fs::create_dir_all(scratch.path.join("a")).unwrap();
         std::fs::write(scratch.path.join("a/tool"), "").unwrap();
         let pack = json!({"setup": {"tools": ["a/tool", "b/tool"]}});

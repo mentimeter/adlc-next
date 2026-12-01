@@ -10,7 +10,7 @@ fn check_log(log: &str, os: &str) -> Output {
 }
 
 fn check_log_at(log: &str, os: &str, root: &Path) -> Output {
-    let scratch = Scratch::new(&std::env::temp_dir(), "ci-conformance-log").unwrap();
+    let scratch = Scratch::temp("ci-conformance-log");
     let path = scratch.path.join("conformance.log");
     fs::write(&path, log).unwrap();
     Command::new("bash")
@@ -73,7 +73,7 @@ fn dirs_only_and_unknown_symlink_skips_fail_on_windows() {
 
 #[test]
 fn empty_symlink_list_skip_fails_on_windows() {
-    let scratch = Scratch::new(&std::env::temp_dir(), "ci-empty-symlinks").unwrap();
+    let scratch = Scratch::temp("ci-empty-symlinks");
     let root = &scratch.path;
     fs::create_dir_all(root.join("scripts")).unwrap();
     fs::copy(

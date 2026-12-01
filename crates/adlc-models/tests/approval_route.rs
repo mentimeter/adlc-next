@@ -59,7 +59,7 @@ fn run_with(
     suffix: &str,
     model: &str,
 ) -> (Value, String) {
-    let spend = support::spend_path();
+    let (_dir, spend) = support::spend_path();
     let url = endpoint.url();
     let url = if suffix.is_empty() {
         url

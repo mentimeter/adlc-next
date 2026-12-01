@@ -1,14 +1,8 @@
 use adlc_ticket::{plan, program::Lookup};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let top = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "recommended-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    let top = adlc_conformance::target_scratch!("recommended");
     let run = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
     let change = top.join(format!(".adlc/changes/{run}"));
     let state = top.join("state");

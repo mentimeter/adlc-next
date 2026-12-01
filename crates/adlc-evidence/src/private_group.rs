@@ -169,34 +169,22 @@ fn only_user_in(gid: u32, user: u32, passwd: &str, group: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use adlc_conformance::fixture::Scratch;
 
     const NSSWITCH: &str = "passwd: files systemd\ngroup: files [SUCCESS=merge] systemd\n";
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\nalex:x:1000:1000::/home/alex:/bin/sh\nsam:x:1001:1001::/home/sam:/bin/sh\n";
     const GROUP: &str = "root:x:0:\nalex:x:1000:\nsam:x:1001:\nadm:x:4:alex,sam\n";
 
-    struct Root(PathBuf);
+    struct Root(Scratch);
 
     impl Root {
         fn new(nsswitch: &str, passwd: &str, group: &str) -> Self {
-            static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "adlc-private-group-{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            let _ = std::fs::remove_dir_all(&root);
+            let root = Scratch::temp("adlc-private-group");
             std::fs::create_dir_all(root.join("etc")).unwrap();
             std::fs::write(root.join("etc/nsswitch.conf"), nsswitch).unwrap();
             std::fs::write(root.join("etc/passwd"), passwd).unwrap();
             std::fs::write(root.join("etc/group"), group).unwrap();
             Self(root)
-        }
-    }
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
