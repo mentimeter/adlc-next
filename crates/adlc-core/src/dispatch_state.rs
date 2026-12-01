@@ -589,16 +589,32 @@ mod tests {
         assert!(!dir.join(ENDED_TURNS_FILE).exists());
     }
 
+    // A worker for `concurrent_processes_share_completion_history`. A busy
+    // lock is the documented skip (see `a_busy_lock_skips_tracking_without_waiting`),
+    // so the worker exits cleanly then. It leaves a mark only when it handled
+    // the completion, so the parent can prove that at least one worker did.
     #[test]
     fn dispatch_end_process_worker() {
-        if let Some(dir) = std::env::var_os("ADLC_DISPATCH_TEST_DIR") {
-            record_turn_end_with_id(Path::new(&dir), "child", Some("event-a")).unwrap();
+        let (Some(dir), Some(marks)) = (
+            std::env::var_os("ADLC_DISPATCH_TEST_DIR"),
+            std::env::var_os("ADLC_DISPATCH_TEST_MARKS"),
+        ) else {
+            return;
+        };
+        match record_turn_end_with_id(Path::new(&dir), "child", Some("event-a")) {
+            Ok(()) => {
+                fs::write(Path::new(&marks).join(std::process::id().to_string()), b"").unwrap()
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => panic!("{error}"),
         }
     }
 
     #[test]
     fn concurrent_processes_share_completion_history() {
-        fn replay_from_processes(dir: &Path) {
+        fn replay_from_processes(dir: &Path, round: &str) {
+            let marks = dir.join(format!("worker-marks-{round}"));
+            fs::create_dir(&marks).unwrap();
             let mut processes: Vec<_> = (0..8)
                 .map(|_| {
                     std::process::Command::new(std::env::current_exe().unwrap())
@@ -607,6 +623,7 @@ mod tests {
                             "dispatch_state::tests::dispatch_end_process_worker",
                         ])
                         .env("ADLC_DISPATCH_TEST_DIR", dir)
+                        .env("ADLC_DISPATCH_TEST_MARKS", &marks)
                         .stdout(std::process::Stdio::null())
                         .spawn()
                         .unwrap()
@@ -615,16 +632,18 @@ mod tests {
             for process in &mut processes {
                 assert!(process.wait().unwrap().success());
             }
+            let handled = fs::read_dir(&marks).unwrap().count();
+            assert!(handled >= 1, "no worker handled the completion");
         }
 
         let dir = crate::testutil::temp_dir("dispatch-process-end");
         record_offer(&dir, "build", 1, "builder", "holder").unwrap();
         record_start(&dir, "child", Some("holder"), "read").unwrap();
-        replay_from_processes(&dir);
+        replay_from_processes(&dir, "first");
         assert!(!dir.join(FILE).exists());
         record_offer(&dir, "build", 2, "builder", "holder").unwrap();
         record_start(&dir, "child", Some("holder"), "read").unwrap();
-        replay_from_processes(&dir);
+        replay_from_processes(&dir, "second");
         assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
         record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
         assert!(!dir.join(FILE).exists());
