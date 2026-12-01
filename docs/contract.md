@@ -610,6 +610,11 @@ General rules:
 - An unreadable or invalid current signal config adds `sensitive-code` from `repo-config`.
 - An unreadable base or base config can refuse `base-config-unreadable` at `plan` and `questions`.
 - During a run, a signal can be added, never dropped.
+- A plan approval covers `trust-root-change` and `sensitive-code` only when its statement records them (§9.3).
+- When the run has such a signal that the latest passing plan approval does not record, the core reopens
+  `plan-approval` as the next step. This happens, for example, when the build writes a trust-root path.
+- The reopened approval request names each such signal and the changed paths that raised it, under
+  `Raised after the last approval`. The owner approves again. The new approval records the signal.
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
@@ -1763,15 +1768,46 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
-Other packs, including Rust, run the selected command.
+The Rust pack names related tests only when the selected test command is exactly `cargo test`, with optional variable
+assignments before it. Any other word, such as a feature flag, `--workspace` or a toolchain, runs the selected command.
+The pack runs `cargo test -p <package>` for the nearest package:
+
+- The core walks up from the mutated file's folder to the repository root. The first folder with a `Cargo.toml` file
+  holds the package.
+- The package name is the `name = "<name>"` line in that file's `[package]` table. The name has only ASCII letters,
+  digits, `-` and `_`, and does not start with `-`.
+- If the file has no such line, the line appears twice, or the manifest or its folder is a symbolic link, the mutant runs
+  the selected command. On Windows, this check always fails.
+
+A Rust related command must also build with the same features as the selected command. A package-only build can turn
+off features that other packages turn on, so its tests can see code that the selected command never builds. Before the
+related baseline, the core runs two pairs of commands once on the unmutated tree, under the same deadline:
+
+| Check | Selected form | Related form | Ignored lines |
+|---|---|---|---|
+| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | lines that end with ` (*)` |
+| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | none |
+
+Each line names a package and its enabled features. For each pair:
+
+- Both commands must pass, and neither output may reach 8 MiB.
+- The related output must have at least one kept line.
+- Each kept nonblank line of the related output must also be a kept line of the selected output.
+
+The roots check also makes sure that the selected command tests the package itself. If any check fails, the core records
+`sameBuild: false` with the baseline and the mutant runs the selected command. The core runs each selected form once per
+call, for all packages.
+
+Other packs run the selected command.
 
 Before any mutant uses a related command, that command runs once on the unmutated tree, under the same deadline. It must
 pass. For TypeScript, it must also find a test. Otherwise the mutant runs the selected test command. Every other command
 also runs the selected test command.
 
-The core saves the related baselines with `baselineMs` under the cache key. A related run is a subset of the selected
-command's tests. So a mutant it does not kill is `survived`, and this can add survivors. A kill needs a related command
-that passed on the unmutated tree.
+The core saves the related baselines with `baselineMs` under the cache key. A form with same-build checks also saves
+`sameBuild`. A related run is a subset of the selected command's tests, so a mutant it does not kill is `survived`.
+
+This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
 Each attempted mutant records `tests` (`related` or `selected`) and the command it ran.
 
@@ -1801,10 +1837,15 @@ runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
 
-Packs are data. The TypeScript forms live in the pack's `pack.json`:
+Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 
 - `mutation.related`, with `endsWith`, `args` and `requireTest`. In `args`, `{file}` stands for the mutated file as one
   word.
+- `mutation.related[].package`, with `manifest`, `table` and `key`. It names where the core reads the package name. A
+  form with `package` uses `{package}` in place of `{file}`.
+- `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
+  `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
+  contain the form's placeholder once.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.addedTestNames`,
@@ -3027,11 +3068,11 @@ The fields follow these rules:
 - `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session.
 - `folder` is the worktree whose branch matches the run.
 - `open` is null without that folder or without a holder session.
-- `cost` comes from a running OpenCode server. Without one, it is null. `gone` and `busy` are always null: the
-  dashboard does not read them.
+- `cost`, `gone` and `busy` come from a running OpenCode server. Without one, they are null. Each one is about the
+  session that `--open` opens.
 
-**OpenCode session cost and name.** Every failure leaves `cost` null and the name unknown. The dashboard then works
-as without a server.
+**OpenCode session cost, name and activity.** Every failure leaves `cost`, `gone` and `busy` null and the name
+unknown. The dashboard then works as without a server.
 
 - The dashboard reads only `$XDG_STATE_HOME/opencode/service.json`, or `$HOME/.local/state/opencode/service.json`
   when `XDG_STATE_HOME` is unset or empty. A relative `XDG_STATE_HOME` gives no file.
@@ -3046,6 +3087,12 @@ as without a server.
 - `cost` is `data.cost` of a 200 reply when that is a finite number of zero or more. Any other reply sets nothing.
 - The session name is `data.title` of the same reply when it is text. Control characters become spaces, and the
   ends are trimmed. An empty name counts as unknown. Only the live view shows the name. JSON does not include it.
+- `gone` is false after a 200 reply whose `data` is an object. It is true after a 404 reply whose JSON body has
+  `_tag` `SessionNotFoundError` or `name` `NotFoundError`. Any other reply leaves it null.
+- After the session requests, it sends one `GET /session/status`, only when it asked about a session. A 200 reply
+  must be a JSON object keyed by session id. Any other reply leaves every `busy` null.
+- `busy` is true when the session's entry has `type` `busy` or `retry`. It is false when the `type` is `idle`. A
+  missing entry or any other `type` leaves it null.
 - It asks for at most 64 sessions per snapshot. Each request has a 500 ms limit. All requests of one snapshot share
   a 1.5 s limit. A reply over 1 MiB counts as no reply.
 
@@ -7523,8 +7570,8 @@ committer email is in the organisation's email domain. The project stores no key
 - An owner approval also carries `Adlc-Approval-Source: terminal` or `chat`, before `Adlc-Signer`. Agent-relayed
   approval uses `chat`. An owner approval without this trailer is from the terminal.
 - The source is a record. The gate accepts both sources.
-- When the same owner already approved the same plan with the same checks, the existing statement and its first source
-  stay.
+- When the same owner already approved the same plan with the same checks and the same signals, the existing statement
+  and its first source stay.
 - The run log also gets a `plan-approved` event with `source`, `commit`, `planCommit` and `digest`. `planCommit` is
   the repository HEAD at approval (§4).
 - A `plan-approval` without exactly one `person` actor is evidence only (`approval-by-run`).
@@ -7536,6 +7583,10 @@ committer email is in the organisation's email domain. The project stores no key
   is prefixed with its length.
 - An approval written before `approved-checks` existed has only `approved-plan`. Any other evidence shape is not a
   plan approval of the current text.
+- The approval's `signals` field records the run's signals at approval. These are the signals that the approval
+  covers. An existing-work approval always records `existing-work`.
+- An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
+  `sensitive-code` signal (§10, "Signals after approval").
 
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
 for plan approval.
@@ -7893,6 +7944,8 @@ steps:
    - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
    - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - The latest plan approval records each `trust-root-change` and `sensitive-code` signal of the chain (see
+     "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
 5. Reports.
 
@@ -8019,6 +8072,34 @@ The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+
+#### Signals after approval
+
+The gate reads the signals of the chain: the signals it computes from the diff, the ticket's signals and every
+statement's signals. The latest passing `plan-approval` statement must record each `trust-root-change` and
+`sensitive-code` signal among them in its `signals` field (§9.3).
+
+- For each such signal that the approval does not record, the gate gives one finding. The chain is not certified.
+- The approval's time does not matter. An older approval records no such signal, so a chain with one of these signals
+  and an older approval fails. The owner approves the plan again in a run of the current tool.
+- A chain without these signals is not affected.
+- Other signals that add `plan-approval` do not need to be recorded. The approved plan text covers them.
+
+The finding is:
+
+```text
+The latest plan approval does not record the <signal> signal; ask the owner to approve the plan again in the run, so that the approval covers it.
+```
+
+The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vectors in
+`conformance/vectors/signals/approval.jsonl` pin it. The pinning tests are
+`a_trust_root_change_after_approval_fails_the_gate_contract`,
+`an_approval_that_records_the_trust_root_change_passes_contract`,
+`a_sensitive_change_after_approval_fails_the_gate_contract`,
+`an_older_approval_does_not_cover_a_trust_root_change_contract` and
+`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+`late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### Frozen files
 

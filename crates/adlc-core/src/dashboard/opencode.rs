@@ -1,5 +1,5 @@
-//! Session cost and name from a running OpenCode server, for the dashboard. Best effort:
-//! every failure means "unknown" and never stops the dashboard.
+//! Session cost, name and activity from a running OpenCode server, for the dashboard. Best
+//! effort: every failure means "unknown" and never stops the dashboard.
 use super::Row;
 use serde_json::Value;
 use std::{
@@ -33,22 +33,34 @@ pub fn session_ids(rows: &[Row]) -> Vec<String> {
     ids
 }
 
-/// What one session reply gives: its cost and its name, each when known.
+/// What the server tells about one session: each field when known.
+/// `gone` comes from the session reply. `busy` comes from the status list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Info {
     pub cost: Option<f64>,
     pub title: Option<String>,
+    pub gone: Option<bool>,
+    pub busy: Option<bool>,
 }
 
-pub fn apply(rows: &mut [Row], costs: &BTreeMap<String, f64>) {
+impl Info {
+    fn is_empty(&self) -> bool {
+        self.cost.is_none() && self.title.is_none() && self.gone.is_none() && self.busy.is_none()
+    }
+}
+
+/// Copy the known cost, `gone` and `busy` of each session to its rows. Unknown fields stay as they are.
+pub fn apply(rows: &mut [Row], infos: &BTreeMap<String, Info>) {
     for row in rows {
-        if let Some(cost) = costs.get(&row.session.open) {
-            row.session.cost = Some(*cost);
+        if let Some(info) = infos.get(&row.session.open) {
+            row.session.cost = info.cost.or(row.session.cost);
+            row.session.gone = info.gone.or(row.session.gone);
+            row.session.busy = info.busy.or(row.session.busy);
         }
     }
 }
 
-/// The costs in `infos`, for `apply`.
+/// The costs in `infos`, keyed by session id.
 pub fn costs(infos: &BTreeMap<String, Info>) -> BTreeMap<String, f64> {
     infos
         .iter()
@@ -64,7 +76,7 @@ pub fn titles(infos: &BTreeMap<String, Info>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Costs and names of the sessions the server answered for. `None` means no usable server.
+/// What the server told about each session. `None` means no usable server.
 pub fn load(ids: &[String]) -> Option<BTreeMap<String, Info>> {
     let path = registration_path(
         std::env::var("XDG_STATE_HOME").ok().as_deref(),
@@ -78,17 +90,39 @@ pub fn load_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, f64>> {
     load_info_at(path, ids).map(|infos| costs(&infos))
 }
 
-/// One request per session gives both its cost and its name.
+/// One request per session gives its cost, name and `gone`. One status request gives `busy`.
 pub fn load_info_at(path: &Path, ids: &[String]) -> Option<BTreeMap<String, Info>> {
     let mut server = Server::discover_at(path)?;
-    Some(
-        ids.iter()
-            .filter_map(|id| {
-                let info = server.info(id)?;
-                (info.cost.is_some() || info.title.is_some()).then(|| (id.clone(), info))
-            })
-            .collect(),
-    )
+    let mut infos: BTreeMap<String, Info> = ids
+        .iter()
+        .filter_map(|id| Some((id.clone(), server.info(id)?)))
+        .collect();
+    if !ids.is_empty()
+        && let Some(statuses) = server.statuses()
+    {
+        for id in ids {
+            if let Some(busy) = busy(&statuses, id) {
+                infos.entry(id.clone()).or_default().busy = Some(busy);
+            }
+        }
+    }
+    infos.retain(|_, info| !info.is_empty());
+    Some(infos)
+}
+
+/// `busy` of one session in a `GET /session/status` reply. A session without an entry, or
+/// with an unknown type, is unknown.
+pub fn busy(statuses: &Value, id: &str) -> Option<bool> {
+    match statuses.get(id)?.get("type")?.as_str()? {
+        "busy" | "retry" => Some(true),
+        "idle" => Some(false),
+        _ => None,
+    }
+}
+
+/// `true` only for a 404 reply that names a missing session.
+fn names_missing_session(body: &Value) -> bool {
+    body["_tag"] == "SessionNotFoundError" || body["name"] == "NotFoundError"
 }
 
 /// The default OpenCode registration file. An empty `XDG_STATE_HOME` counts as unset.
@@ -172,25 +206,47 @@ impl Server {
             registration,
             deadline: Instant::now() + TOTAL_BUDGET,
         };
-        let info = server.get("/api/info")?;
+        let info = server.get_ok("/api/info")?;
         (info["version"].is_string() && info["pid"].as_u64() == Some(server.registration.pid))
             .then_some(server)
     }
 
     fn info(&mut self, id: &str) -> Option<Info> {
-        let session = self.get(&format!("/api/session/{id}"))?;
-        let data = &session["data"];
+        let (status, session) = self.get(&format!("/api/session/{id}"))?;
+        if status == 404 && names_missing_session(&session) {
+            return Some(Info {
+                gone: Some(true),
+                ..Info::default()
+            });
+        }
+        if status != 200 {
+            return None;
+        }
+        let data = session.get("data").filter(|data| data.is_object())?;
         Some(Info {
             cost: data["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0),
             title: data["title"]
                 .as_str()
                 .map(|title| super::width::clean(title).trim().to_owned())
                 .filter(|title| !title.is_empty()),
+            gone: Some(false),
+            busy: None,
         })
     }
 
-    /// The JSON body of a 200 reply. The password goes to curl on stdin, not argv.
-    fn get(&self, path: &str) -> Option<Value> {
+    /// The status of each session that the server lists, keyed by session id.
+    fn statuses(&self) -> Option<Value> {
+        self.get_ok("/session/status")
+            .filter(|statuses| statuses.is_object())
+    }
+
+    fn get_ok(&self, path: &str) -> Option<Value> {
+        let (status, body) = self.get(path)?;
+        (status == 200).then_some(body)
+    }
+
+    /// The status code and JSON body of a reply. The password goes to curl on stdin, not argv.
+    fn get(&self, path: &str) -> Option<(u16, Value)> {
         let limit = self
             .deadline
             .checked_duration_since(Instant::now())?
@@ -230,7 +286,10 @@ impl Server {
         read.ok()?;
         let text = String::from_utf8(out).ok()?;
         let (body, status) = text.rsplit_once('\n')?;
-        (status == "200" && text.len() as u64 <= MAX_REPLY)
-            .then(|| serde_json::from_str(body).ok())?
+        let status: u16 = status.parse().ok()?;
+        if text.len() as u64 > MAX_REPLY {
+            return None;
+        }
+        Some((status, serde_json::from_str(body).ok()?))
     }
 }

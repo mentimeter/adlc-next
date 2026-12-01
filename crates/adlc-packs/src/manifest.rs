@@ -39,6 +39,22 @@ pub(crate) struct RelatedForm {
     pub ends_with: Vec<String>,
     pub args: Vec<String>,
     pub require_test: bool,
+    pub package: Option<PackageKey>,
+    pub same_build: Vec<SameBuild>,
+}
+/// Where a related form reads the name of the package that holds a file.
+#[derive(Debug, Clone)]
+pub(crate) struct PackageKey {
+    pub manifest: String,
+    pub table: String,
+    pub key: String,
+}
+/// Two argument lists whose outputs must agree before a related form is used.
+#[derive(Debug, Clone)]
+pub(crate) struct SameBuild {
+    pub selected: Vec<String>,
+    pub related: Vec<String>,
+    pub ignore_lines_ending_with: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Mutation {
@@ -186,19 +202,77 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         for (index, form) in forms.iter().enumerate() {
             let ends_with = word_list(&format!("related/{index}/endsWith"), &form["endsWith"])?;
             let args = word_list(&format!("related/{index}/args"), &form["args"])?;
-            if args.iter().filter(|word| *word == "{file}").count() != 1
-                || args
-                    .iter()
-                    .any(|word| word != "{file}" && word.contains("{file}"))
-            {
+            let package = form.get("package").map(|package| PackageKey {
+                manifest: package["manifest"].as_str().unwrap().into(),
+                table: package["table"].as_str().unwrap().into(),
+                key: package["key"].as_str().unwrap().into(),
+            });
+            if package.as_ref().is_some_and(|package| {
+                package.manifest.contains(['/', '\\', '\0', '\r', '\n'])
+                    || matches!(package.manifest.as_str(), "." | "..")
+                    || [&package.table, &package.key].iter().any(|part| {
+                        !part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    })
+            }) {
                 return Err(error(format!(
-                    "/mutation/related/{index}/args must contain {{file}} exactly once as its own word."
+                    "/mutation/related/{index}/package must name a file without slashes and a plain table and key."
                 )));
+            }
+            let placeholder = if package.is_some() {
+                "{package}"
+            } else {
+                "{file}"
+            };
+            let placeholders =
+                |words: &[String]| words.iter().filter(|word| *word == placeholder).count();
+            let misplaced = |words: &[String]| {
+                words.iter().any(|word| {
+                    (word != placeholder && word.contains(placeholder))
+                        || (word.contains("{package}") && package.is_none())
+                        || (word.contains("{file}") && package.is_some())
+                })
+            };
+            if placeholders(&args) != 1 || misplaced(&args) {
+                return Err(error(format!(
+                    "/mutation/related/{index}/args must contain {placeholder} exactly once as its own word. Use {{package}} only with package, and {{file}} only without it."
+                )));
+            }
+            let mut same_build = Vec::new();
+            for (check, same) in form
+                .get("sameBuild")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                let field = format!("related/{index}/sameBuild/{check}");
+                let selected = word_list(&format!("{field}/selected"), &same["selected"])?;
+                let related = word_list(&format!("{field}/related"), &same["related"])?;
+                if placeholders(&selected) != 0
+                    || misplaced(&selected)
+                    || placeholders(&related) > 1
+                    || misplaced(&related)
+                {
+                    return Err(error(format!(
+                        "/mutation/{field}: only related may contain {placeholder}, once as its own word."
+                    )));
+                }
+                same_build.push(SameBuild {
+                    selected,
+                    related,
+                    ignore_lines_ending_with: same["ignoreLinesEndingWith"]
+                        .as_str()
+                        .map(String::from),
+                });
             }
             related.push(RelatedForm {
                 ends_with,
                 args,
                 require_test: form["requireTest"].as_bool().unwrap(),
+                package,
+                same_build,
             });
         }
     }

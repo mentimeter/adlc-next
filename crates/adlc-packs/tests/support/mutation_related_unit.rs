@@ -2,7 +2,7 @@ use crate::{
     manifest,
     mutation::{
         builtin,
-        related::{Baselines, prepare, verified_kill},
+        related::{Baselines, planned, prepare, verified_kill},
     },
 };
 use adlc_mutator::Input;
@@ -342,4 +342,261 @@ fn scoped_related_rejects_unsafe_folders_and_unmatched_prefixes() {
             "{command}: {commands:?} {records:?}"
         );
     }
+}
+
+const PACKAGE_LINE: &str = "core v0.1.0 (/w/crates/core) ";
+const SELECTED_TREE: &str = "core v0.1.0 (/w/crates/core) \nserde v1.0.0 default,derive,std\ncli v0.1.0 (/w/crates/cli) \nserde v1.0.0 default,derive,std (*)\n";
+const SELECTED_ROOTS: &str = "core v0.1.0 (/w/crates/core) \n\ncli v0.1.0 (/w/crates/cli) \n";
+
+/// A stand-in program that prints the tree files of the fixture and logs each call.
+fn package_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    let scratch = adlc_conformance::fixture::Scratch::new(&root, name).unwrap();
+    let top = &scratch.path;
+    fs::create_dir_all(top.join("crates/core/src/deep")).unwrap();
+    fs::write(
+        top.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"other\"\n",
+    )
+    .unwrap();
+    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\ncase \"$1\" in\n  tree)\n    case \"$*\" in *'--depth 0'*) set -- roots \"$@\";; *) set -- tree \"$@\";; esac\n    case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac\n    exit \"$(cat tree-exit 2>/dev/null || echo 0)\";;\n  test) printf 'test result: ok. 1 passed; 0 failed\\n';;\n  *) exit 2;;\nesac\n";
+    fs::write(top.join("cargo"), script).unwrap();
+    fs::set_permissions(top.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(top.join("tree-selected"), SELECTED_TREE).unwrap();
+    fs::write(top.join("roots-selected"), SELECTED_ROOTS).unwrap();
+    fs::write(
+        top.join("tree-related"),
+        format!(
+            "{PACKAGE_LINE}\nserde v1.0.0 default,derive,std\nserde v1.0.0 default,derive,std (*)\n"
+        ),
+    )
+    .unwrap();
+    fs::write(top.join("roots-related"), format!("{PACKAGE_LINE}\n")).unwrap();
+    scratch
+}
+
+fn rust_mutants(file: &str) -> Vec<adlc_mutator::Mutant> {
+    let mutants = builtin("rust")
+        .unwrap()
+        .generate(vec![Input {
+            file: file.into(),
+            bytes: b"pub fn answer() -> i32 {\n    42\n}\n".to_vec(),
+            lines: None,
+        }])
+        .unwrap()
+        .mutants;
+    assert!(!mutants.is_empty());
+    mutants
+}
+
+fn package_candidates(
+    top: &Path,
+    command: &str,
+    files: &[&str],
+) -> (
+    std::collections::BTreeMap<String, String>,
+    serde_json::Map<String, Value>,
+) {
+    let mutants: Vec<_> = files.iter().flat_map(|file| rust_mutants(file)).collect();
+    let mut records = serde_json::Map::new();
+    let result = prepare(
+        top,
+        manifest::builtin().unwrap(),
+        command,
+        &mutants,
+        Instant::now() + Duration::from_secs(15),
+        Baselines {
+            key: "key",
+            records: &mut records,
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    (result, records)
+}
+
+fn calls(top: &Path) -> Vec<String> {
+    fs::read_to_string(top.join("calls"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn package_form_runs_the_nearest_package_after_matching_builds() {
+    let scratch = package_fixture("related-package-match");
+    let top = &scratch.path;
+    let (commands, records) = package_candidates(
+        top,
+        "./cargo test",
+        &["crates/core/src/lib.rs", "crates/core/src/deep/mod.rs"],
+    );
+    let command = "./cargo test -p core";
+    assert_eq!(commands["crates/core/src/lib.rs"], command);
+    assert_eq!(commands["crates/core/src/deep/mod.rs"], command);
+    assert_eq!(records[command]["sameBuild"], true, "{records:?}");
+    let saved = json!({"key":"key","relatedBaselines":records});
+    assert!(verified_kill(
+        &saved,
+        &json!({"outcome":"killed","tests":"related","command":command})
+    ));
+    // Each selected tree and each related tree runs once, then the baseline runs once.
+    assert_eq!(
+        calls(top),
+        [
+            "tree -q --prefix none -f {p} {f}",
+            "tree -q --prefix none -f {p} {f} -p core",
+            "tree -q --depth 0 --prefix none -f {p} {f}",
+            "tree -q --depth 0 --prefix none -f {p} {f} -p core",
+            "test -p core",
+        ]
+    );
+}
+
+#[test]
+fn package_form_with_other_features_cannot_make_a_related_kill() {
+    for (name, file, text) in [
+        // The package build turns off a feature that the selected build turns on.
+        (
+            "related-package-features",
+            "tree-related",
+            format!("{PACKAGE_LINE}\nserde v1.0.0 default,std\n"),
+        ),
+        // The package has other features of its own.
+        (
+            "related-package-own-features",
+            "roots-related",
+            "core v0.1.0 (/w/crates/core) extra\n".to_owned(),
+        ),
+        // The selected command does not test the package itself.
+        (
+            "related-package-not-a-root",
+            "roots-selected",
+            "cli v0.1.0 (/w/crates/cli) \n".to_owned(),
+        ),
+        // An empty related output shows nothing.
+        ("related-package-empty", "tree-related", "\n".to_owned()),
+        // A failed comparison is unclear.
+        ("related-package-tree-fails", "tree-exit", "1".to_owned()),
+    ] {
+        let scratch = package_fixture(name);
+        let top = &scratch.path;
+        fs::write(top.join(file), text).unwrap();
+        let (commands, records) =
+            package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
+        let command = "./cargo test -p core";
+        assert!(commands.is_empty(), "{name}: {commands:?}");
+        assert_eq!(
+            records[command],
+            json!({"baselineMs":records[command]["baselineMs"],"passed":false,"sameBuild":false}),
+            "{name}"
+        );
+        assert!(
+            !calls(top).iter().any(|call| call.starts_with("test")),
+            "{name}: the related baseline must not run"
+        );
+        let saved = json!({"key":"key","relatedBaselines":records});
+        assert!(
+            !verified_kill(
+                &saved,
+                &json!({"outcome":"killed","tests":"related","command":command})
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn package_form_falls_back_for_flags_and_unclear_manifests() {
+    let scratch = package_fixture("related-package-unclear");
+    let top = &scratch.path;
+    for command in [
+        "./cargo test --features extra",
+        "./cargo test --all-features",
+        "./cargo test --workspace",
+        "./cargo +stable test",
+        "./cargo test -p core",
+        "./cargo nextest run",
+    ] {
+        let (commands, records) = package_candidates(top, command, &["crates/core/src/lib.rs"]);
+        assert!(
+            commands.is_empty() && records.is_empty(),
+            "{command}: {commands:?} {records:?}"
+        );
+    }
+    let packs = manifest::builtin().unwrap();
+    let plan = |file: &str| planned(top, packs, "./cargo test", &rust_mutants(file));
+    let unclear = [
+        ("virtual", "[workspace]\nmembers = []\n"),
+        ("inherited", "[package]\nname.workspace = true\n"),
+        ("twice", "[package]\nname = \"a\"\nname = \"b\"\n"),
+        ("quoted", "[package]\nname = 'single'\n"),
+        ("option", "[package]\nname = \"-p\"\n"),
+        ("spaces", "[package]\nname = \"two words\"\n"),
+        ("other-table", "[lib]\nname = \"lib\"\n"),
+    ];
+    for (folder, text) in unclear {
+        fs::create_dir_all(top.join(folder).join("src")).unwrap();
+        fs::write(top.join(folder).join("Cargo.toml"), text).unwrap();
+        let file = format!("{folder}/src/lib.rs");
+        assert!(plan(&file).is_empty(), "{folder}");
+    }
+    // A manifest in a nearer folder wins, even when it gives no name.
+    fs::create_dir_all(top.join("crates/core/src/deep")).unwrap();
+    fs::write(top.join("crates/core/src/deep/Cargo.toml"), "[workspace]\n").unwrap();
+    assert!(plan("crates/core/src/deep/mod.rs").is_empty());
+    assert_eq!(
+        plan("crates/core/src/lib.rs")["crates/core/src/lib.rs"].command,
+        "./cargo test -p core"
+    );
+    // A linked manifest or package folder is unclear.
+    fs::create_dir_all(top.join("linked/src")).unwrap();
+    std::os::unix::fs::symlink(
+        top.join("crates/core/Cargo.toml"),
+        top.join("linked/Cargo.toml"),
+    )
+    .unwrap();
+    assert!(plan("linked/src/lib.rs").is_empty());
+    std::os::unix::fs::symlink(top.join("crates/core"), top.join("alias")).unwrap();
+    assert!(plan("alias/src/lib.rs").is_empty());
+    // No manifest up to the repository root gives no package.
+    fs::remove_file(top.join("Cargo.toml")).unwrap();
+    assert!(plan("loose/src/lib.rs").is_empty());
+}
+
+#[test]
+fn package_form_keeps_variable_assignments_on_every_command() {
+    let scratch = package_fixture("related-package-assignments");
+    let top = &scratch.path;
+    let (commands, _) = package_candidates(
+        top,
+        "RUSTFLAGS='--cfg extra' ./cargo test",
+        &["crates/core/src/lib.rs"],
+    );
+    assert_eq!(
+        commands["crates/core/src/lib.rs"],
+        "RUSTFLAGS='--cfg extra' ./cargo test -p core"
+    );
+    let plan = &planned(
+        top,
+        manifest::builtin().unwrap(),
+        "RUSTFLAGS='--cfg extra' ./cargo test",
+        &rust_mutants("crates/core/src/lib.rs"),
+    )["crates/core/src/lib.rs"];
+    assert!(
+        plan.same_build.iter().all(|same| same
+            .selected
+            .starts_with("RUSTFLAGS='--cfg extra' ./cargo tree")
+            && same
+                .related
+                .starts_with("RUSTFLAGS='--cfg extra' ./cargo tree")
+            && same.related.ends_with(" -p core")),
+        "{plan:?}"
+    );
 }

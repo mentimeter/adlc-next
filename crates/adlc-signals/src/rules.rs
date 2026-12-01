@@ -676,6 +676,23 @@ pub(crate) fn generated_exempt(diff: &Diff) -> bool {
         !f.generated && !run_data
     })
 }
+/// The changed paths whose path rules raise `id`, in diff order. A rename
+/// counts by its new and its old path.
+pub fn paths_raising(diff: &Diff, repo: &RepoRules, id: SignalId) -> Vec<String> {
+    let mut paths: Vec<String> = vec![];
+    for f in &diff.files {
+        for path in std::iter::once(f.path.as_str()).chain(f.status.renamed_from()) {
+            if path_rules(path, repo, false, f.mode_changed)
+                .iter()
+                .any(|signal| signal.id == id)
+                && !paths.iter().any(|known| known == path)
+            {
+                paths.push(path.into());
+            }
+        }
+    }
+    paths
+}
 pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
     let mut set = SignalSet::default();
     let mut pending = vec![];

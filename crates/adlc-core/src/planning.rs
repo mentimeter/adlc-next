@@ -449,14 +449,24 @@ fn check_with_ticket_write(
     {
         return Outcome::Refused(error);
     }
+    // A reopened approval names the signals raised after the last one (contract §5).
+    let late = if is_approval {
+        late_notice(ctx)
+    } else {
+        String::new()
+    };
     match checked {
         Ok(Progress::Pass) => Outcome::Pass,
         Ok(Progress::Ask(questions)) => Outcome::Ask {
             questions: questions
                 .into_iter()
                 .map(|q| Question {
+                    text: if q.id.starts_with("approval-") {
+                        q.text + &late
+                    } else {
+                        q.text
+                    },
                     id: q.id,
-                    text: q.text,
                     options: q.options,
                     recommended: q.recommended,
                     reason: q.reason,
@@ -661,6 +671,15 @@ pub(crate) fn checked_plan(
     Ok(plan)
 }
 
+fn late_notice(ctx: &CheckCtx) -> String {
+    let Ok(repo) = crate::git::discover(ctx.top) else {
+        return String::new();
+    };
+    crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .and_then(|st| crate::signals::late_signal_notice(&repo, &st))
+        .unwrap_or_default()
+}
+
 /// The built-in packs' testFiles globs: the only places where test-first may write new tests.
 pub(crate) fn test_file_globs() -> String {
     adlc_packs::manifest::builtin().map_or_else(
@@ -703,11 +722,7 @@ pub fn approval_statement(
             ticket: run.into(),
             step: "plan-approval".into(),
             result: StepResult::Pass,
-            signals: if covered.existing_work.is_some() {
-                vec!["existing-work".into()]
-            } else {
-                vec![]
-            },
+            signals: approved_signals(top, run, covered),
             reviewers: vec![],
             missing_capabilities: vec![],
             evidence: vec![
@@ -728,6 +743,47 @@ pub fn approval_statement(
             time: adlc_evidence::timestamp(),
         },
     })
+}
+
+/// The signals that an approval covers: the run's signals at approval (contract §9.3).
+fn approved_signals(
+    top: &std::path::Path,
+    run: &str,
+    covered: &adlc_ticket::approval::Covered,
+) -> Vec<String> {
+    let mut signals = run_signal_ids(top, run);
+    if covered.existing_work.is_some() && !signals.iter().any(|id| id == "existing-work") {
+        signals.push("existing-work".into());
+        signals.sort();
+    }
+    signals
+}
+
+/// The run's recorded signal ids. Without a readable signal state there are none,
+/// so an approval written then records no signal that needs approval.
+fn run_signal_ids(top: &std::path::Path, run: &str) -> Vec<String> {
+    crate::git::discover(top)
+        .ok()
+        .and_then(|repo| {
+            crate::signals::load(&crate::state::run_dir(&repo.common_dir, run))
+                .ok()
+                .flatten()
+        })
+        .map_or_else(Vec::new, |state| state.signals.ids())
+}
+
+/// The run's signals that a plan approval must record and that `approved` lacks.
+pub(crate) fn not_approved(
+    top: &std::path::Path,
+    run: &str,
+    approved: &[String],
+) -> Vec<adlc_signals::SignalId> {
+    adlc_signals::steps::not_approved(
+        run_signal_ids(top, run)
+            .iter()
+            .filter_map(|id| adlc_signals::SignalId::parse(id)),
+        approved,
+    )
 }
 
 pub fn has_approval(top: &std::path::Path, run: &str) -> Result<bool, crate::refusal::Refusal> {
@@ -759,6 +815,9 @@ pub(crate) enum ApprovalCoverage {
     PolicyNotApprove,
     Missing,
     OtherText,
+    /// The approval covers the plan text but does not record a signal that
+    /// needs approval, such as a trust-root change raised after it.
+    LateSignals,
 }
 
 /// With no supplied digest, read the current plan only if there is an approval to compare.
@@ -806,6 +865,8 @@ pub(crate) fn approval_coverage(
             .is_none_or(|e| e.plan != expected)
         {
             coverage = ApprovalCoverage::OtherText;
+        } else if !not_approved(top, run, &st.predicate.signals).is_empty() {
+            coverage = ApprovalCoverage::LateSignals;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
             || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?
         {
