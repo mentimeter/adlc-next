@@ -7605,6 +7605,19 @@ repository override or a package script.
 - The run-folder diagnostic record is not evidence input.
 - Replacements do not change the result and do not produce a gate warning.
 
+#### Rule pack evidence
+
+A closing statement (`certificate` or `minimal`) has one evidence entry named `pack:<id>` for each active rule pack
+(§11.2), sorted by id.
+
+- Its digest pins raw JSON with these fields: `schema` (`adlc.rule-pack/1`), `pack` (the id), `digest` (`sha256:`
+  and the SHA-256 of the pack's data bytes) and `source`.
+- `source` is `recommended` when the run base's config has no `packs` key. It is `config` otherwise.
+- The core builds the entries from the config of the run base, never from the working tree.
+- The core stores the entries only when it writes a new closing statement. A close that fails leaves no rule pack
+  evidence.
+- The gate does not act on these entries. They let a reader compare the checks of two passes.
+
 #### Base proof evidence
 
 A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with these fields:
@@ -8942,8 +8955,46 @@ Packs come in three tiers: built in, add-on, and local to a repository.
 
 ### 11.2 Rule pack
 
-A rule pack is a named set of checks and prose that a directory can turn on, such as accessibility. Rule packs have
-the same three tiers as language packs.
+A rule pack is a named set of checks and prose that a repository can turn on, such as accessibility. Rule packs have
+the same three tiers as language packs. This version has only built-in rule packs.
+
+The built-in rule packs:
+
+| Id | Data |
+|---|---|
+| `accessibility` | The accessibility review prose below. |
+| `rust-lint` | The lint rules of the Rust language pack. |
+| `typescript-lint` | The lint rules of the TypeScript language pack. |
+
+The **recommended set** holds every built-in rule pack.
+
+#### Choosing rule packs
+
+`.adlc/config.json` may hold `packs`:
+
+```json
+{"packs": {"use": ["accessibility", "rust-lint", "typescript-lint"],
+  "off": [{"rule": "typescript-lint/sql-all-columns", "reason": "Our generated SQL layer pins every selected column"}]}}
+```
+
+| Key | Content |
+|---|---|
+| `use` | Required. A list of built-in rule pack ids, each once, in any order. |
+| `off` | Optional. A list of rules to turn off. Each entry has exactly `rule` and `reason`. |
+
+- An `off` rule is `<pack>/<rule-id>`. The pack must be in `use`, and the rule must be a rule of that pack.
+- An `off` rule appears once. Its `reason` passes the reason rule of ignore comments (§11.3).
+- Unknown keys, unknown packs, repeats and a wrong shape refuse `config`. The refusal names the key and the fix.
+- A config without `packs`, or no config, uses the recommended set.
+- Not built yet: turning off a built-in pack, and turning off one rule. The core refuses a `use` list without every
+  built-in pack, and a nonempty `off` list. The refusal names the pack or the rule to restore. So a run never drops a
+  check that it had before packs could be chosen.
+
+The core reads the choice from the config of the run base (§12, "Reading the config of the run base"). The working
+tree never changes the packs of its own run. `start` and `done` also check the `packs` key of the working tree, as
+for other repository keys.
+
+Each active pack is named in the closing statement, with the digest of its data (§9.2, "Rule pack evidence").
 
 Team prose stays in `REVIEW.md`. It goes to the planner, the builder and the reviewers for the directories that a
 change touches.
@@ -9241,7 +9292,7 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 #### `init`
 
-`init` owns only the top-level keys `test`, `signing` and `models`.
+`init` owns only the top-level keys `test`, `signing`, `models` and `packs`.
 
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
@@ -9263,6 +9314,7 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 - Git signing uses the lowercased domain of `user.email`, only when the domain policy accepts it. Otherwise `init`
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
+- `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
 
 #### Repository `test` settings
 

@@ -200,6 +200,8 @@ fn validate(text: &str) -> Result<(), Refusal> {
         )
     })?;
     adlc_packs::config::check_test_settings(text).map_err(|e| refused(e.message))?;
+    adlc_packs::rule_packs::choice(Some(text))
+        .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
     Ok(())
 }
 
@@ -362,6 +364,14 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
         ));
         lines.push("models: added".into());
     }
+    if object.contains_key("packs") {
+        lines.push("rule packs: kept".into());
+    } else {
+        let recommended = adlc_packs::rule_packs::recommended()
+            .map_err(|e| refused(format!("{} {}", e.message, e.next)))?;
+        lines.push(format!("rule packs: added ({})", recommended.join(", ")));
+        additions.push(("packs", json!({"use": recommended})));
+    }
     if !additions.is_empty() {
         let merged = append(
             original.as_deref().unwrap_or("{\n}\n"),
@@ -379,7 +389,7 @@ fn initialize(cwd: &Path) -> Result<Vec<String>, Refusal> {
     }
     let other_keys = object
         .keys()
-        .filter(|key| !["test", "signing", "models"].contains(&key.as_str()))
+        .filter(|key| !["test", "signing", "models", "packs"].contains(&key.as_str()))
         .count();
     let action = if additions.is_empty() {
         "unchanged".into()
