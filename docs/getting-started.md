@@ -168,7 +168,8 @@ It adds only the settings that are missing, and it never commits anything.
 Open `.adlc/config.json` and check it:
 
 - `test.command` must run your tests. Init skips it when it finds no test command, or more than one. Then add it
-  yourself: `"test": {"command": "npm test"}`.
+  yourself: `"test": {"command": "npm test"}`. If a run needs tests and the command is missing, the run asks you for
+  it at `plan` and commits your answer.
 - If init skipped signing, add `"signing": {"mode": "git", "emailDomain": "example.com"}` with the domain of your
   signing email, in lowercase.
 
