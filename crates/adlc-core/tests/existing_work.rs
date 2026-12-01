@@ -353,6 +353,30 @@ fn planner_brief_names_known_gaps() {
 }
 
 #[test]
+fn commits_brief_names_the_request_file_and_copies_none_of_it() {
+    let mut f = Fixture::new("existing-commits-request", "Add CSV export for invoices");
+    let run = f.start();
+    let reply = f.ask("done", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    assert_eq!(
+        f.state(&run)["existingWork"]["intent"]["source"],
+        "commits",
+        "{reply}"
+    );
+    let request = std::fs::read_to_string(f.dir(&run).join("request.txt")).unwrap();
+    assert_eq!(request, f.state(&run)["request"].as_str().unwrap());
+    let brief = reply["dispatch"]["brief"].as_str().unwrap();
+    assert!(!brief.contains(request.trim()), "{brief}");
+    assert!(!brief.contains("cut at"), "{brief}");
+    assert!(brief.contains("Request: request.txt beside it."), "{brief}");
+    assert!(brief.contains("Read the committed diff"), "{brief}");
+    assert!(
+        adlc_core::steps::word_count(brief) + 7 <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
+}
+
+#[test]
 fn plan_without_known_gaps_is_refused_for_existing_work_with_the_fix() {
     let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
     let run = f.start();

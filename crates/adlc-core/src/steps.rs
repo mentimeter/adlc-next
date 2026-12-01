@@ -97,6 +97,11 @@ impl Dispatch {
             }
         };
         let reserved = word_count(&render("")) + word_count(&marker(0));
+        if reserved > limit && word_count(&full) <= limit {
+            // A cut cannot make room here, so keep the text and shorten the title rule.
+            let suffix = title_rule_suffix(title_rule, limit - word_count(&full));
+            return full + &suffix;
+        }
         let suffix = title_rule_suffix(title_rule, limit.saturating_sub(reserved));
         let budget = limit.saturating_sub(reserved + word_count(&suffix));
         let (request, count) = word_prefix(request, budget);
@@ -628,6 +633,39 @@ mod tests {
         );
         std::fs::write(&file, "done\n").unwrap();
         assert_eq!((first.check)(&ctx), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_title_rule_never_pushes_a_fitting_brief_over_the_limit() {
+        let dispatch = Dispatch {
+            role: "planner".into(),
+            model: None,
+            effort: None,
+            brief: "x",
+            input: Some(DispatchInput {
+                label: "existing work",
+                text: "Read the committed diff b..h.".into(),
+                // Spaces make the cut marker longer than the core data.
+                file: PathBuf::from("/run one two three/intent.txt"),
+            }),
+        };
+        let rule = "Use a short imperative title ".repeat(6);
+        // Each brief fits without the rule: filler plus five words of core data.
+        for filler in 270..=MAX_BRIEF_WORDS - 5 {
+            let template = format!("{}{{request}}", "word ".repeat(filler));
+            let brief = dispatch.brief_with_context(
+                "T-0",
+                "",
+                Path::new("request.txt"),
+                "",
+                BriefText {
+                    template: &template,
+                    context: "",
+                    title_rule: &rule,
+                },
+            );
+            assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{filler}: {brief}");
+        }
     }
 
     #[test]
