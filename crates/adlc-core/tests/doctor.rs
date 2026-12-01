@@ -1419,7 +1419,7 @@ fn doctor_checks_the_eval_config_key_and_ssh_keygen() {
     assert_eq!(
         line.split(" Fix: ").next().unwrap(),
         format!(
-            "eval: missing: The eval key {} does not exist. It must be an absolute path to a regular file, not a symlink.",
+            "eval: missing: The eval key {} does not exist. Eval config and key must be absolute paths to regular files, not symlinks.",
             key.display()
         ),
         "{line}"
