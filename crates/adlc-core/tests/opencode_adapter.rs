@@ -2283,7 +2283,7 @@ fn committed_start_repo(label: &str) -> std::path::PathBuf {
 #[test]
 fn opencode_start_refuses_a_signaled_head_read() {
     let repo = committed_start_repo("signaled-head");
-    let wrapper = StuckGit::abort_read("rev-parse --verify HEAD", true);
+    let wrapper = StuckGit::abort_read("rev-parse --verify --quiet HEAD", true);
     let path = format!(
         "{}:{}",
         wrapper.dir.display(),
@@ -2318,9 +2318,9 @@ fn opencode_start_refuses_a_signaled_head_read() {
 
 #[cfg(unix)]
 #[test]
-fn legacy_start_keeps_its_behavior_after_a_signaled_head_read() {
+fn legacy_start_refuses_a_signaled_head_read() {
     let repo = committed_start_repo("legacy-signaled-head");
-    let wrapper = StuckGit::abort_read("rev-parse --verify HEAD", true);
+    let wrapper = StuckGit::abort_read("rev-parse --verify --quiet HEAD", true);
     let path = format!(
         "{}:{}",
         wrapper.dir.display(),
@@ -2343,7 +2343,13 @@ fn legacy_start_keeps_its_behavior_after_a_signaled_head_read() {
         wrapper.dir.join("pid").exists(),
         "HEAD read was not reached: {reply}"
     );
-    assert_eq!(reply["ok"], true, "{reply}");
+    // A killed read is not an unborn HEAD: refuse rather than skip the base rules.
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "signals-diff", "{reply}");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("starting commit"), "{message}");
+    let runs = repo.join(".git/adlc-next/runs");
+    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
 }
 
 #[cfg(unix)]
