@@ -116,6 +116,7 @@ impl Fixture {
                             confirmed: 0,
                             dismissed: 0,
                             needs_person: 0,
+                            follow_ups: 0,
                         }]
                     } else {
                         vec![]
