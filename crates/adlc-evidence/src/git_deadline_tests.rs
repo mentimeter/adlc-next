@@ -113,3 +113,52 @@ fn git_output_without_deadline_preserves_output_and_status() {
     assert_eq!(output.stdout, b"out");
     assert_eq!(output.stderr, b"err");
 }
+
+#[cfg(unix)]
+#[test]
+fn limited_output_kills_and_reaps_a_child_that_writes_too_much() {
+    for deadline in [None, Some(Instant::now() + Duration::from_secs(20))] {
+        let marker = std::env::temp_dir().join(format!(
+            "adlc-git-limit-{}-{}",
+            std::process::id(),
+            deadline.is_some()
+        ));
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("echo $$ > \"$1\"; exec yes synthetic")
+            .arg("sh")
+            .arg(&marker);
+        let started = Instant::now();
+        let (error, cut_off) = crate::with_git_deadline(deadline, || {
+            let error = crate::git_output_limited(&mut command, &[], 4096).unwrap_err();
+            (error, crate::git_deadline_expired())
+        });
+        assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
+        assert!(!cut_off, "a size limit is not a timeout");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = std::fs::read_to_string(&marker).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .unwrap();
+        std::fs::remove_file(marker).unwrap();
+        assert!(!alive.success(), "child {pid} is still alive");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn limited_output_keeps_output_within_the_limit_and_feeds_input() {
+    for deadline in [None, Some(Instant::now() + Duration::from_secs(20))] {
+        let mut command = Command::new("sh");
+        command.args(["-c", "cat; printf err >&2; exit 3"]);
+        let output = crate::with_git_deadline(deadline, || {
+            crate::git_output_limited(&mut command, b"exactly", 7)
+        })
+        .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"exactly");
+        assert_eq!(output.stderr, b"err");
+    }
+}
