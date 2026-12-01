@@ -1360,20 +1360,38 @@ pub fn packs_in_use(top: &Path) -> Vec<&'static manifest::Pack> {
         .collect();
     if in_use.is_empty() { all() } else { in_use }
 }
-/// The test-first globs of [`packs_in_use`], with their inline test module files. The guard
-/// still allows [`may_write_test_first_step`].
+/// The test-first globs of [`packs_in_use`]. The guard still allows
+/// [`may_write_test_first`] and [`test_module_files`].
 pub fn may_write_test_first_in_use(top: &Path) -> Vec<String> {
-    let packs = packs_in_use(top);
-    let mut globs: BTreeSet<String> = sorted_test_files(packs.iter().copied())
-        .into_iter()
-        .collect();
-    globs.extend(
-        packs
-            .iter()
-            .filter_map(|pack| pack.test_modules.as_ref())
-            .flat_map(|rule| rule.files.iter().cloned()),
-    );
-    globs.into_iter().collect()
+    sorted_test_files(packs_in_use(top))
+}
+/// The files that `test-first` may write besides `testFiles`: each file that a `testModules`
+/// rule covers and that holds a test module on disk now (contract 11.1). A file without a module
+/// stays closed to `test-first`. When the files cannot be listed, the list is empty.
+pub fn test_module_files(top: &Path) -> Vec<String> {
+    let globs = crate::test_modules::globs();
+    if globs.is_empty() {
+        return Vec::new();
+    }
+    // A fixed-string prefilter only narrows the files to parse; the grammar decides.
+    // Trusted git reads pathspecs literally, so the globs filter the listed paths here.
+    let Ok(out) = changes::git(top, &["grep", "-l", "-z", "--untracked", "-F", "cfg"]) else {
+        return Vec::new();
+    };
+    out.stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty() && crate::test_modules::rule_for(path).is_some())
+        .filter(|path| {
+            std::fs::read(top.join(path)).is_ok_and(|bytes| {
+                matches!(
+                    crate::test_modules::find(path, &bytes),
+                    Some(crate::test_modules::Modules::Parsed { spans, .. }) if !spans.is_empty()
+                )
+            })
+        })
+        .map(str::to_owned)
+        .collect()
 }
 /// Whether a pack in [`packs_in_use`] has a format check.
 pub fn formatter_in_use(top: &Path) -> bool {
@@ -1612,22 +1630,6 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     })
 }
 
-/// The globs that the `test-first` step may write: [`may_write_test_first`] and the files whose
-/// inline test modules count as tests. The core refuses a change outside those modules at done.
-pub fn may_write_test_first_step() -> &'static [&'static str] {
-    static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
-    GLOBS.get_or_init(|| {
-        let mut union: BTreeSet<String> = may_write_test_first()
-            .iter()
-            .map(|g| g.to_string())
-            .collect();
-        union.extend(crate::test_modules::globs());
-        union
-            .into_iter()
-            .map(|s| &*Box::leak(s.into_boxed_str()))
-            .collect()
-    })
-}
 /// Runtime manifests become static step globs once, not once per request.
 pub fn may_write_test_first() -> &'static [&'static str] {
     static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();

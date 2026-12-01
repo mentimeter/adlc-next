@@ -33,15 +33,7 @@ fn a_rust_only_repository_uses_only_rust_globs_and_its_formatter() {
     let scratch = support::scratch("test-first-rust");
     support::fixture(&scratch.path);
     let globs = steps::may_write_test_first_in_use(&scratch.path);
-    assert_eq!(
-        globs,
-        [
-            "**/*.rs",
-            "**/tests.rs",
-            "**/tests/**/*.rs",
-            "tests/**/*.rs"
-        ]
-    );
+    assert_eq!(globs, ["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]);
     assert!(steps::formatter_in_use(&scratch.path));
 }
 
@@ -50,10 +42,48 @@ fn a_repository_without_pack_files_keeps_every_pack() {
     let scratch = support::scratch("test-first-no-pack");
     std::fs::write(scratch.path.join("README.md"), "Synthetic notes\n").unwrap();
     support::commit(&scratch.path);
-    let all: Vec<String> = steps::may_write_test_first_step()
+    let all: Vec<String> = steps::may_write_test_first()
         .iter()
         .map(|glob| glob.to_string())
         .collect();
     assert_eq!(steps::may_write_test_first_in_use(&scratch.path), all);
     assert!(steps::formatter_in_use(&scratch.path));
+}
+
+#[test]
+fn test_first_may_write_only_rust_files_that_hold_a_test_module() {
+    let scratch = support::scratch("test-first-modules");
+    support::fixture(&scratch.path);
+    assert!(steps::test_module_files(&scratch.path).is_empty());
+    let module = "#[cfg(test)]\nmod tests {}\n";
+    std::fs::write(
+        scratch.path.join("src/with_module.rs"),
+        format!("pub fn one() {{}}\n{module}"),
+    )
+    .unwrap();
+    std::fs::write(scratch.path.join("root.rs"), module).unwrap();
+    std::fs::write(
+        scratch.path.join("src/path_module.rs"),
+        "#[cfg(test)]\n#[path = \"other.rs\"]\nmod tests {}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.path.join("src/cfg_only.rs"),
+        "// cfg(test) is text here.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        scratch.path.join("src/broken.rs"),
+        "#[cfg(test)]\nmod tests { fn ( }\n",
+    )
+    .unwrap();
+    let mut files = steps::test_module_files(&scratch.path);
+    files.sort();
+    assert_eq!(files, ["root.rs", "src/with_module.rs"]);
+    // The step's own globs stay the testFiles globs.
+    assert!(
+        steps::may_write_test_first_in_use(&scratch.path)
+            .iter()
+            .all(|glob| glob != "**/*.rs")
+    );
 }

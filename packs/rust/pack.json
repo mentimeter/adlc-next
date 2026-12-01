@@ -7,7 +7,8 @@
     "files": ["**/*.rs"],
     "item": "mod_item",
     "attributeItem": "attribute_item",
-    "attribute": "#[cfg(test)]"
+    "attribute": "#[cfg(test)]",
+    "excludeAttributes": ["#[path"]
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {

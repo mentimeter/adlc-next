@@ -165,6 +165,7 @@ fn collect(node: Node<'_>, rule: &TestModules, bytes: &[u8], spans: &mut Vec<Ran
             // The attributes right before the item, with comments between them.
             let mut start = None;
             let mut marked = false;
+            let mut excluded = false;
             for before in children[..index].iter().rev() {
                 if before.is_extra() {
                     continue;
@@ -179,8 +180,15 @@ fn collect(node: Node<'_>, rule: &TestModules, bytes: &[u8], spans: &mut Vec<Ran
                     .filter(|b| !b.is_ascii_whitespace())
                     .collect();
                 marked |= text == rule.attribute.as_bytes();
+                excluded |= rule
+                    .exclude_attributes
+                    .iter()
+                    .any(|prefix| text.starts_with(prefix.as_bytes()));
             }
-            if marked && let Some(start) = start {
+            if marked
+                && !excluded
+                && let Some(start) = start
+            {
                 spans.push(start..child.end_byte());
                 continue;
             }

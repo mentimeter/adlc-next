@@ -76,6 +76,8 @@ pub struct TestModules {
     pub attribute_item: String,
     /// The attribute text, without whitespace, that marks the item as a test.
     pub attribute: String,
+    /// Attribute text prefixes, without whitespace, that stop an item from being a test module.
+    pub exclude_attributes: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -399,6 +401,10 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     item: rule["item"].as_str().unwrap().into(),
                     attribute_item: rule["attributeItem"].as_str().unwrap().into(),
                     attribute: rule["attribute"].as_str().unwrap().into(),
+                    exclude_attributes: rule
+                        .get("excludeAttributes")
+                        .map(strings)
+                        .unwrap_or_default(),
                 })
             })
             .transpose()?,

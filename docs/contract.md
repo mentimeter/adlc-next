@@ -9123,7 +9123,8 @@ The manifest:
   "files": ["**/*.rs"],
   "item": "mod_item",
   "attributeItem": "attribute_item",
-  "attribute": "#[cfg(test)]"
+  "attribute": "#[cfg(test)]",
+  "excludeAttributes": ["#[path"]
 }
 ```
 
@@ -9133,6 +9134,10 @@ The core finds test modules with the pack's own tree-sitter grammar. It never us
   whole test file.
 - A **test module** is an `item` node with a `body` field. One of the `attributeItem` nodes right before the item must
   equal `attribute` when its whitespace is removed. Comments between these nodes do not count.
+- An item is not a test module when one of those attribute nodes, with its whitespace removed, starts with an entry
+  of `excludeAttributes`. In Rust, a `#[path]` module is not a test module.
+- Only the exact attribute counts. In Rust, `#[cfg_attr(test, …)]`, `#[cfg(any(test, …))]`, `#[cfg(test)]` on an item
+  that is not a module, and a module that a macro writes are not test modules.
 - The **span** of a test module runs from the first of those attribute nodes to the end of the item.
 - A test module inside a test module is part of the outer span. A declaration without a body, such as `mod tests;`,
   has no span.
@@ -9140,15 +9145,19 @@ The core finds test modules with the pack's own tree-sitter grammar. It never us
 
 At `test-first`:
 
-- The step may write the files that a `testModules` rule covers.
+- Besides `testFiles`, the edit guard lets `test-first` write each file that a rule covers and that holds a test
+  module on disk. A file without a test module stays closed to `test-first`, as before. So a file cannot gain its
+  first test module at `test-first`; put that test in a file that `testFiles` match.
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
 - When the core cannot parse either version, it cannot find the module. It treats the whole file as frozen, so it
   refuses with `code-changed` and names the file and the reason.
-- When neither version has a test module, the rule does not apply. The file is not a test.
-- Otherwise the core compares the tokens outside the spans. Whitespace between tokens does not count. Comments and
-  string text are tokens. When the tokens differ, `test-first` refuses with `code-changed`.
+- When neither version has a test module, the rule does not apply. The file is not a test, so the run still needs
+  another test that fails at HEAD.
+- Otherwise the core compares the tokens outside the spans. Whitespace between tokens does not count. Comments,
+  including doc comments, and string text are tokens. When the tokens differ, `test-first` refuses with
+  `code-changed`. So adding `#[cfg(test)]` to a code module, or removing it from a test module, is a code change.
 - When only the spans changed, the file counts as a test file. The format checks, static checks and lint run on it as
   on other changed tests.
 
@@ -9160,8 +9169,13 @@ Freezing a file with test modules:
   block the file. An edit inside a module refuses with `frozen-changed`.
 - When the file on disk cannot be parsed, the check compares the whole file with `sha256`. A refusal then says that the
   core treats the whole file as frozen.
-- The gate applies the same rule to each commit after `test-first`.
+- The gate classifies the files and compares the module digest of each commit after `test-first` with the same
+  functions.
 - `base-proof` treats only files that `testFiles` match as tests.
+
+The trade-off: the guard closes each file without a test module, but the core does not refuse a change to such a file
+at `test-first` when the change reaches it in another way. That change is not a test, and the test command must still
+fail at HEAD.
 
 The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests and the
 `test-first` change rule. The pinning tests are `test_first_freezes_only_the_inline_test_module`,

@@ -31,7 +31,9 @@ Test files match `testFiles` in [`pack.json`](pack.json): files under `tests/` a
 
 An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.json`](pack.json) names it.
 
-- At `test-first`, you may add or change a `#[cfg(test)] mod` with a body in any `.rs` file.
+- At `test-first`, you may change a `#[cfg(test)] mod` with a body in a `.rs` file that already holds one. To add
+  the first test module of a file, write the test under `tests/` instead.
+- Only the exact `#[cfg(test)]` attribute on a module counts. A `#[path]` module does not.
 - Do not change code outside the module at `test-first`. The core compares the tokens outside the module and refuses
   any change with `code-changed`.
 - `test-first` freezes only the exact span of the module: its attributes and its body. Later steps may change the code

@@ -3919,6 +3919,7 @@ impl Engine {
         if step == "test-first" {
             // List only the test globs of the packs this repository uses.
             may_write = adlc_packs::steps::may_write_test_first_in_use(&repo.top);
+            may_write.extend(adlc_packs::steps::test_module_files(&repo.top));
         }
         if step == "plan-approval"
             && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)

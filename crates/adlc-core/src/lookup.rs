@@ -502,6 +502,11 @@ impl StoreLookup<'_> {
                 && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
             {
                 paths
+            } else if step.id == "test-first" {
+                // A file that holds an inline test module may change inside that module.
+                let mut paths = step.may_write_for(&run.run);
+                paths.extend(adlc_packs::steps::test_module_files(&self.repo.top));
+                paths
             } else {
                 step.may_write_for(&run.run)
             },
@@ -656,7 +661,7 @@ mod tests {
         state.open = 1;
         crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, first_run), &state)
             .unwrap();
-        let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.ts", "content":"x"}}));
+        let alone = engine.handle(&json!({"session":"parent", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
         assert_eq!(alone["decision"], "allow", "{alone}");
         crate::state::record_parent(&repo.common_dir, "child", "parent").unwrap();
         crate::git::git(&top, &["symbolic-ref", "HEAD", "refs/heads/child-run"]).unwrap();
@@ -665,7 +670,7 @@ mod tests {
         assert_eq!(second["ok"], true, "{second}");
         let second_run = second["run"].as_str().unwrap();
         for session in ["parent", "sibling", "child"] {
-            let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("parent"), "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.ts", "content":"x"}}));
+            let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("parent"), "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
             assert_eq!(reply["decision"], "deny", "{session}: {reply}");
             assert!(
                 reply["reason"]
@@ -674,6 +679,26 @@ mod tests {
                     .starts_with(&format!("Run {second_run}: ")),
                 "{session}: {reply}"
             );
+        }
+    }
+
+    #[test]
+    fn test_first_may_write_a_rust_file_only_when_it_holds_a_test_module() {
+        let top = temp_repo("test-first-module-guard");
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(
+            top.join("src/with_module.rs"),
+            "pub fn one() {}\n#[cfg(test)]\nmod tests {}\n",
+        )
+        .unwrap();
+        std::fs::write(top.join("src/plain.rs"), "pub fn one() {}\n").unwrap();
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        let started =
+            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
+        assert_eq!(started["ok"], true, "{started}");
+        for (path, decision) in [("src/with_module.rs", "allow"), ("src/plain.rs", "deny")] {
+            let reply = engine.handle(&json!({"session":"root", "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
+            assert_eq!(reply["decision"], decision, "{path}: {reply}");
         }
     }
 
@@ -696,7 +721,7 @@ mod tests {
             &lookup,
             "child",
             "write",
-            &json!({"filePath":"src/lib.ts", "content":"x"}),
+            &json!({"filePath":"src/lib.rs", "content":"x"}),
         )
         .to_json();
         assert_eq!(reply["decision"], "deny", "{reply}");
@@ -713,7 +738,7 @@ mod tests {
         let repo = crate::git::discover(&top).unwrap();
         let table = steps::build_steps();
         let lookup = super::StoreLookup::new(&repo, &table, "child", None);
-        let args = json!({"filePath":"src/lib.ts", "content":"x"});
+        let args = json!({"filePath":"src/lib.rs", "content":"x"});
         let expected =
             adlc_paths::decide::decide(&lookup.step_of("child").unwrap(), "write", &args).to_json();
         let reply = engine

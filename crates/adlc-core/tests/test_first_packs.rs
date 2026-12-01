@@ -136,12 +136,7 @@ fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
     );
     assert_eq!(
         test_first["mayWrite"],
-        json!([
-            "**/*.rs",
-            "**/tests.rs",
-            "**/tests/**/*.rs",
-            "tests/**/*.rs"
-        ]),
+        json!(["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]),
         "{test_first}"
     );
     for text in texts(&test_first) {

@@ -1439,16 +1439,22 @@ fn frozen(
         .map(|f| f.path.clone())
         .collect();
     // Inline test modules count as tests at test-first (contract 11.1).
-    let modules: Vec<String> = if step == "test-first" {
-        diff.files
-            .iter()
-            .filter(|f| f.status != Status::Deleted)
-            .filter(|f| adlc_packs::test_modules::rule_for(&f.path).is_some())
-            .map(|f| f.path.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // The gate classifies them with the core's own function.
+    let mut modules: Vec<String> = Vec::new();
+    if step == "test-first" {
+        for f in diff.files.iter().filter(|f| f.status != Status::Deleted) {
+            if adlc_packs::test_modules::rule_for(&f.path).is_none() {
+                continue;
+            }
+            let before = git::file(top, &merge, &f.path)?;
+            let after = git::file(top, first, &f.path)?;
+            if adlc_packs::test_modules::change(&f.path, before.as_deref(), after.as_deref())
+                == Some(adlc_packs::test_modules::Change::Tests)
+            {
+                modules.push(f.path.clone());
+            }
+        }
+    }
     let needs_test = (step == "test-first" || tests_required)
         && modules.is_empty()
         && !diff
