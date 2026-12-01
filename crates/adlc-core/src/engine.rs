@@ -3580,6 +3580,9 @@ impl Engine {
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
+        if let Some(leftover) = crate::mutant_leftover::status(repo, st, &dir) {
+            reply["mutantLeftover"] = leftover;
+        }
         let follow_ups = crate::follow_ups::list(&dir);
         if !follow_ups.is_empty() {
             reply["followUps"] = json!(follow_ups);

@@ -89,6 +89,53 @@ fn save_synced(path: &Path, bytes: &[u8]) -> Result<(), MutatorError> {
     file.write_all(bytes).map_err(error)?;
     file.sync_all().map_err(error)
 }
+/// What a leftover restore journal would do to its source file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Leftover {
+    /// The source still holds the recorded mutant. Recovery restores the original.
+    Mutant,
+    /// The source already holds the original. Recovery only clears the journal.
+    Restored,
+    /// The source holds other bytes. Recovery refuses, so it overwrites no later edits.
+    Changed,
+    /// `restore.bin` does not match `originalSha256`. Recovery refuses and leaves the source alone.
+    BadBackup,
+}
+/// A restore journal left in `state`, and the file it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub file: String,
+    pub leftover: Leftover,
+}
+/// Read the restore journal in `state` without changing any file.
+/// `Ok(None)` means no journal is left.
+pub fn pending(top: &Path, state: &Path) -> Result<Option<Pending>, MutatorError> {
+    let bytes = match fs::read(state.join("restore.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(error(e)),
+    };
+    let journal: Value = serde_json::from_slice(&bytes).map_err(error)?;
+    let file = journal["file"]
+        .as_str()
+        .ok_or_else(|| error("journal needs file"))?
+        .to_owned();
+    let original = fs::read(state.join("restore.bin")).map_err(error)?;
+    let digest = |bytes: &[u8]| adlc_evidence::lower_hex(&Sha256::digest(bytes));
+    let leftover = if journal["originalSha256"].as_str() != Some(digest(&original).as_str()) {
+        Leftover::BadBackup
+    } else {
+        let current = fs::read(path(top, &file)?).map_err(error)?;
+        if current == original {
+            Leftover::Restored
+        } else if journal["mutantSha256"].as_str() == Some(digest(&current).as_str()) {
+            Leftover::Mutant
+        } else {
+            Leftover::Changed
+        }
+    };
+    Ok(Some(Pending { file, leftover }))
+}
 pub fn recover(top: &Path, state: &Path) -> Result<(), MutatorError> {
     let bytes = match fs::read(state.join("restore.json")) {
         Ok(bytes) => bytes,

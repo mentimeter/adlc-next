@@ -29,6 +29,7 @@ pub mod init;
 pub mod lookup;
 mod machine_lock;
 mod models;
+mod mutant_leftover;
 mod named_issue;
 mod plan_hygiene;
 #[cfg(test)]
