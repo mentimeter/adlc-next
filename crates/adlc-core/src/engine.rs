@@ -17,7 +17,7 @@ use adlc_paths::decide::{
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -3467,9 +3467,12 @@ impl Engine {
         } else {
             next
         };
-        let free = matches!(step, "plan" | "questions" | "plan-approval")
-            && adlc_packs::trace::noted("plan-rules")
-            && Self::free_plan_refusal(st, step, &message);
+        let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
+        let free = plan_step
+            && (adlc_packs::trace::noted("plan-rules")
+                && Self::free_plan_refusal(st, step, &message)
+                || adlc_packs::trace::noted(crate::affected_tests::HINT_CAUSE)
+                    && Self::free_hint_refusal(st, step, &message));
         let failure = state::CountedRefusal {
             step: step.into(),
             message: message.clone(),
@@ -3495,6 +3498,21 @@ impl Engine {
             problems.free += 1;
         }
         free
+    }
+
+    /// An existing-tests hint refusal adds no try when it names a test file that no
+    /// earlier hint refusal at this step named since the last `retry`. It has no limit:
+    /// each free refusal names a new file, and the files are finite.
+    fn free_hint_refusal(st: &mut RunState, step: &str, message: &str) -> bool {
+        let files: BTreeSet<String> = message
+            .lines()
+            .filter_map(|line| line.strip_prefix('`')?.split_once('`'))
+            .map(|(path, _)| format!("existing-tests-hint:{path}"))
+            .collect();
+        let problems = st.plan_problems.entry(step.into()).or_default();
+        let new = !files.is_subset(&problems.seen);
+        problems.seen.extend(files);
+        new
     }
 
     fn count_refusal(

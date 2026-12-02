@@ -621,12 +621,29 @@ fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
                 | "cargo"
         )
     });
-    // After a `cd`, a relative path can name the core: compare the parts below the home folder and the name.
+    // After a `cd`, a relative path can name the core: compare the parts below the home folder, and the file
+    // name as the last part of a word. The folder a `cd` names is not a write target, so a repository folder
+    // called adlc-next, or a run folder under it, does not count.
     let moved = words.iter().any(|word| *word == "cd" || *word == "pushd");
+    let names_core_file = |word: &str| {
+        let word = word
+            .trim_matches(|c| c == '\'' || c == '"')
+            .trim_end_matches('/');
+        let last = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        last == "adlc-next"
+            || paths
+                .iter()
+                .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+                .any(|name| name == last)
+    };
+    let file_named = words.iter().enumerate().any(|(at, word)| {
+        let cd_folder = at > 0 && matches!(words[at - 1], "cd" | "pushd");
+        !cd_folder && names_core_file(word)
+    });
     let relative = moved
         && paths.iter().any(|path| {
             let below = home.and_then(|home| path.strip_prefix(home).ok());
-            text.contains("adlc-next")
+            file_named
                 || below.is_some_and(|below| {
                     below
                         .parent()

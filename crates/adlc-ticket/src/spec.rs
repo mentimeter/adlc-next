@@ -361,6 +361,40 @@ pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
     .then_some((path, reason))
 }
 
+/// The files that each ``Unchanged: `<path>`, `<path>`: <reason>`` entry on one line keeps.
+/// Paths are separated by commas, `and` or spaces. An entry without a reason keeps no file.
+/// An unfilled `<path>` placeholder names no file.
+fn unchanged_entries(line: &str) -> Vec<&str> {
+    let mut kept = Vec::new();
+    let mut rest = line;
+    while let Some(index) = rest.find("Unchanged: `") {
+        rest = &rest[index + "Unchanged: ".len()..];
+        let mut paths = Vec::new();
+        while let Some(after) = rest.strip_prefix('`') {
+            let Some(end) = after.find('`') else {
+                rest = "";
+                break;
+            };
+            paths.push(&after[..end]);
+            rest = after[end + 1..].trim_start_matches([',', ' ']);
+            if let Some(more) = rest.strip_prefix("and ") {
+                rest = more.trim_start();
+            }
+        }
+        let reason = rest
+            .strip_prefix(':')
+            .map(|after| after.split("Unchanged: `").next().unwrap_or_default());
+        if reason.is_some_and(|reason| !reason.trim().is_empty()) {
+            kept.extend(
+                paths
+                    .into_iter()
+                    .filter(|path| !(path.starts_with('<') && path.ends_with('>'))),
+            );
+        }
+    }
+    kept
+}
+
 /// Items with their zero-based starting line offsets. Indented lines continue
 /// the item above, even across blank lines; item text keeps markers but joins whitespace.
 pub fn items(text: &str) -> Vec<(usize, String)> {
@@ -502,27 +536,32 @@ impl Spec {
     }
 
     /// The existing test files that `### Test plan` says stay unchanged, as
-    /// ``Unchanged: `<path>`: <reason>``. A line without a reason names no file.
+    /// ``Unchanged: `<path>`: <reason>``. One line may name several files before the
+    /// reason, as ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. A line without a
+    /// reason names no file.
     pub fn unchanged_test_paths(&self) -> Vec<&str> {
-        let mut paths = Vec::new();
-        for (_, line) in self.test_plan_lines() {
-            let mut rest = line;
-            while let Some(index) = rest.find("Unchanged: `") {
-                rest = &rest[index + "Unchanged: `".len()..];
-                let Some(end) = rest.find('`') else { break };
-                let path = &rest[..end];
-                rest = &rest[end + 1..];
-                let reason = rest
-                    .strip_prefix(':')
-                    .map(|after| after.split("Unchanged: `").next().unwrap_or_default());
-                if reason.is_some_and(|reason| !reason.trim().is_empty())
-                    && !(path.starts_with('<') && path.ends_with('>'))
-                {
-                    paths.push(path);
-                }
-            }
-        }
-        paths
+        self.test_plan_lines()
+            .into_iter()
+            .flat_map(|(_, line)| unchanged_entries(line))
+            .collect()
+    }
+
+    /// The `### Test plan` lines that say `Unchanged:` but keep no file, with their
+    /// line numbers. Such a line has no reason, or no file in backticks.
+    pub fn unread_unchanged_lines(&self) -> Vec<(usize, &str)> {
+        self.test_plan_lines()
+            .into_iter()
+            .filter(|(_, line)| line.contains("Unchanged:"))
+            .filter(|(_, line)| {
+                let named = line.matches("Unchanged:").count();
+                let read = line
+                    .split("Unchanged:")
+                    .skip(1)
+                    .filter(|part| !unchanged_entries(&format!("Unchanged:{part}")).is_empty())
+                    .count();
+                read < named
+            })
+            .collect()
     }
 
     /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.
@@ -557,7 +596,7 @@ impl Spec {
             .map(|(line, path)| problem(
                 Some(line),
                 format!("### Test plan puts a new test in `{path}`. That path does not match any pack's testFiles globs, so test-first may not write it."),
-                format!("Put each new test in a file that matches one of these globs: {globs}. Name it as Test: `<path>` under ### Test plan, then call done."),
+                format!("Put each new test in a file that matches one of these globs: {globs}. Name it as Test: `<path>` under ### Test plan. If `{path}` is an existing file that holds unit tests, such as a `#[cfg(test)]` module, do not name it on a Test: line: list it under ## Changed tests with a reason. Then call done."),
             ))
             .collect()
     }

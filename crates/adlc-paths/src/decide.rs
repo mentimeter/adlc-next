@@ -409,7 +409,9 @@ pub(crate) fn decide_guarded(
             .get("command")
             .and_then(Value::as_str)
             .is_some_and(|command| {
-                !crate::shell::read_only_programs(command) || !root_workdir(&ctx.root, args)
+                !(crate::shell::read_only_programs(command)
+                    || crate::read_only::proven_without_assignments(command))
+                    || !root_workdir(&ctx.root, args)
             })
     {
         if scoped_commit_attempt(ctx, tool, args) {
@@ -1543,6 +1545,17 @@ fn decide_unknown(
     } else {
         "has frozen files".to_string()
     };
+    // `git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`.
+    if why == "git fetch" {
+        return deny(
+            format!(
+                "`git fetch` writes refs and `FETCH_HEAD` under `.git`, and step `{}` {limit}.",
+                ctx.step
+            ),
+            "Ask the owner to run git fetch in their terminal. Then read the fetched refs with git log or git diff."
+                .into(),
+        );
+    }
     if scoped_commit_attempt(ctx, tool, args) {
         return deny(
             format!(

@@ -877,3 +877,33 @@ fn changed_and_unchanged_test_paths_are_read() {
         ["tests/other.rs", "tests/a.rs", "tests/b.rs"]
     );
 }
+
+#[test]
+fn one_unchanged_line_keeps_several_files() {
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs`, `tests/b.rs` and `tests/c.rs`: They do not set the flag.\n- Unchanged: `tests/d.rs` `tests/e.rs`, and `tests/f.rs`: Same.\n- Unchanged: `tests/g.rs`, `tests/h.rs`\n- Unchanged: tests/i.rs: No backticks.\n- Unchanged: `<test file>`, `tests/j.rs`: Kept.\n### Checks\nCheck 1: `git --version`\n";
+    let spec = spec::parse(text).unwrap();
+    assert_eq!(
+        spec.unchanged_test_paths(),
+        [
+            "tests/a.rs",
+            "tests/b.rs",
+            "tests/c.rs",
+            "tests/d.rs",
+            "tests/e.rs",
+            "tests/f.rs",
+            "tests/j.rs"
+        ]
+    );
+    let unread: Vec<_> = spec
+        .unread_unchanged_lines()
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+    assert_eq!(
+        unread,
+        [
+            "- Unchanged: `tests/g.rs`, `tests/h.rs`",
+            "- Unchanged: tests/i.rs: No backticks."
+        ]
+    );
+}
