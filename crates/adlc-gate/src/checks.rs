@@ -42,6 +42,8 @@ pub(crate) struct Checked {
     pub config_only_no_test: bool,
     /// The owner's reasons for each valid re-freeze of the tests at build.
     pub refrozen: Vec<String>,
+    /// One comment line per flaky pass at build, in chain order.
+    pub flaky: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
@@ -606,6 +608,7 @@ pub(crate) fn check(
     .into_iter()
     .map(|reason| secret.scrub(&reason))
     .collect();
+    let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -672,6 +675,7 @@ pub(crate) fn check(
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
         refrozen,
+        flaky,
         checks_not_frozen,
         waived,
     })
