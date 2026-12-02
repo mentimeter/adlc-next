@@ -135,6 +135,14 @@ pub(crate) enum StopSource<'a> {
     Signed {
         decision: &'a str,
     },
+    /// The owner's `Stop the run` in the native question prompt, bound by a one-time code
+    /// (contract §8, "Plan approval through the prompt"). `check` runs under the run lock,
+    /// rechecks the binding and uses the code up.
+    Prompt {
+        session: &'a str,
+        code: &'a str,
+        check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+    },
 }
 
 pub(crate) fn stop_confirmed(
@@ -168,9 +176,17 @@ pub(crate) fn stop_confirmed(
         StopSource::Signed { decision } => Some(*decision),
         _ => None,
     };
+    let code = match &source {
+        StopSource::Prompt { code, .. } => Some(*code),
+        _ => None,
+    };
     let (source, session, confirmation, words) = match source {
         StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
         StopSource::Signed { .. } => ("remote-signed", "remote", None, None),
+        StopSource::Prompt { session, check, .. } => {
+            check(&st)?;
+            ("prompt", session, None, None)
+        }
         StopSource::Remote { session, check } => {
             check(&st)?;
             ("remote-page", session, None, None)
@@ -225,6 +241,10 @@ pub(crate) fn stop_confirmed(
     if let Some(decision) = decision {
         request["decision"] = json!(decision);
     }
+    if let Some(code) = code {
+        request["code"] = json!(code);
+        request["holder"] = json!(st.session);
+    }
     if let Some(words) = words {
         request["words"] = json!(words);
     }
@@ -233,7 +253,7 @@ pub(crate) fn stop_confirmed(
     }
     if let Err(error) = persist(dir, &st, &request, &reply, None) {
         // A relayed or remote stop must say that the stop is saved even when its log entry is not.
-        if (words.is_some() || matches!(source, "remote-page" | "remote-signed"))
+        if (words.is_some() || matches!(source, "remote-page" | "remote-signed" | "prompt"))
             && state::load(&repo.common_dir, run)
                 .is_ok_and(|saved| saved.status == RunStatus::Stopped)
         {

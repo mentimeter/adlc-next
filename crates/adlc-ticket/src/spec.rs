@@ -365,7 +365,9 @@ pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
 
 /// The files that each ``Unchanged: `<path>`, `<path>`: <reason>`` entry on one line keeps.
 /// Paths are separated by commas, `and` or spaces. An entry without a reason keeps no file.
-/// An unfilled `<path>` placeholder names no file.
+/// An unfilled `<path>` placeholder names no file. Each path may have one short note in
+/// parentheses after it, as ``Unchanged: `<path>` (<note>): <reason>``. A note holds no
+/// backtick, colon or parenthesis, so it never names a file or starts the reason.
 fn unchanged_entries(line: &str) -> Vec<&str> {
     let mut kept = Vec::new();
     let mut rest = line;
@@ -378,7 +380,14 @@ fn unchanged_entries(line: &str) -> Vec<&str> {
                 break;
             };
             paths.push(&after[..end]);
-            rest = after[end + 1..].trim_start_matches([',', ' ']);
+            rest = after[end + 1..].trim_start_matches(' ');
+            if let Some(note) = rest.strip_prefix('(')
+                && let Some(close) = note.find(')')
+                && !note[..close].contains(['`', ':', '('])
+            {
+                rest = &note[close + 1..];
+            }
+            rest = rest.trim_start_matches([',', ' ']);
             if let Some(more) = rest.strip_prefix("and ") {
                 rest = more.trim_start();
             }

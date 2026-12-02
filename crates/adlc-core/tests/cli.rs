@@ -197,7 +197,14 @@ fn cli_verbs_round_trip() {
 #[test]
 fn usage_errors_exit_2() {
     let repo = scratch_repo("cli-usage");
-    for args in [&[][..], &["frobnicate"], &["start"], &["answer", "q"]] {
+    for args in [
+        &[][..],
+        &["frobnicate"],
+        &["start", "--grant"],
+        &["answer", "q"],
+        &["answer", "q", "--reply"],
+        &["answer", "q", "text", "--reply", "words"],
+    ] {
         let out = support::command()
             .args(args)
             .current_dir(&repo)
@@ -209,6 +216,29 @@ fn usage_errors_exit_2() {
             "usage errors say what to do: {args:?}"
         );
     }
+}
+
+/// `start` with no request text is the contract's `start` with no request: it reaches the
+/// core, which checks the branch for existing work. A branch with none is refused, not started.
+#[test]
+fn start_without_a_request_reaches_the_core() {
+    let repo = scratch_repo("cli-start-empty");
+    for args in [&["start"][..], &["start", "--grant", "grant-0123456789ab"]] {
+        let (code, reply) = run(&repo, args);
+        assert_eq!(code, 1, "{args:?}: {reply}");
+        assert_eq!(
+            reply["refusal"]["code"], "no-existing-work",
+            "{args:?}: {reply}"
+        );
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("call start with a request"),
+            "{args:?}: {reply}"
+        );
+    }
+    assert!(!repo.join(".adlc/changes").exists());
 }
 
 #[test]

@@ -1970,6 +1970,10 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     );
     assert!(line.contains("Fix: Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch"), "{line}");
     assert!(line.contains("stop this run and start a new one"), "{line}");
+    assert!(
+        line.contains("set humanGates.promptApproval to allowed on the default branch"),
+        "{line}"
+    );
 
     commit_config(
         &repo,
@@ -1980,6 +1984,13 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
         line_with(&run(true), "remote-approval:"),
         "remote-approval: ok (1 key in humanGates.grantKeys on refs/remotes/origin/master for adlc-next approve --remote)"
     );
+    // A base that allows prompt approvals leaves Claude's own prompt as a route.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"promptApproval":"allowed"}}"#,
+    );
+    let text = run(true);
+    assert!(!text.contains("remote-approval:"), "{text}");
 }
 
 #[test]
@@ -2011,4 +2022,62 @@ fn doctor_says_when_a_base_requires_remote_approvals_but_lists_no_key() {
         line.contains("lists no key, so no run can pass plan approval"),
         "{line}"
     );
+}
+
+/// The `remote-key` line resolves git's `user.signingkey` as git does: `~` is the `HOME` of the process.
+/// Unix only: git for Windows prints the expanded path with forward slashes.
+#[cfg(unix)]
+#[test]
+fn doctor_remote_key_reads_the_git_signing_key_under_home() {
+    let root = scratch_repo("doctor-remote-key-home");
+    let home = root.join("owner-home");
+    std::fs::create_dir_all(home.join("keys")).unwrap();
+    for (key, value) in [("gpg.format", "ssh"), ("user.signingkey", "~/keys/owner")] {
+        let status = std::process::Command::new("git")
+            .args(["config", "--local", key, value])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git config {key}");
+    }
+    let mut paths = vec![binary_dir().to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    let path = std::env::join_paths(paths).unwrap();
+    let run = || {
+        let output = support::command()
+            .arg("doctor")
+            .current_dir(&root)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env_remove("USERPROFILE")
+            .env_remove("GIT_CONFIG_GLOBAL")
+            .env_remove("GH_CONFIG_DIR")
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("AI_GATEWAY_API_KEY")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    // No public half under HOME: the line names the expanded path, not a fixed one.
+    let text = run();
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("remote-key:"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        line,
+        format!(
+            "remote-key: warning: cannot read the public half of {}; pass --key to approve, stop, archive, reopen or answer with --remote.",
+            home.join("keys/owner").display()
+        )
+    );
+    // With the public half under HOME, doctor reads it. This repository has no default
+    // branch to check against, so it prints no line rather than a warning.
+    let public = format!("ssh-ed25519 {} owner", "A".repeat(68));
+    std::fs::write(home.join("keys/owner.pub"), public).unwrap();
+    let text = run();
+    assert!(!text.contains("remote-key:"), "{text}");
 }

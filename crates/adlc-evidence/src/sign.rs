@@ -73,6 +73,9 @@ pub enum ApprovalSource {
     Chat,
     /// A signed decision from another machine (contract §7.2, "Remote decisions").
     Remote,
+    /// The harness's native question prompt, bound by a one-time code, where the trusted
+    /// base allows it (contract §8, "Plan approval through the prompt").
+    Prompt,
 }
 
 impl ApprovalSource {
@@ -81,6 +84,7 @@ impl ApprovalSource {
             Self::Terminal => "terminal",
             Self::Chat => "chat",
             Self::Remote => "remote",
+            Self::Prompt => "prompt",
         }
     }
 }
@@ -350,6 +354,7 @@ pub fn approval_source(repo: &Path, commit: &str) -> Result<Option<ApprovalSourc
         [] | ["terminal"] => Some(ApprovalSource::Terminal),
         ["chat"] => Some(ApprovalSource::Chat),
         ["remote"] => Some(ApprovalSource::Remote),
+        ["prompt"] => Some(ApprovalSource::Prompt),
         _ => None,
     })
 }

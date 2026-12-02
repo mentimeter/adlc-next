@@ -287,6 +287,16 @@ pub(crate) fn check(
     // A remote approval counts only when its owner's signed decision holds against the
     // trusted base (contract §10, "Remote approvals").
     if !eval {
+        // A prompt approval counts only where the trusted base allows it (contract §10,
+        // "Prompt approvals").
+        prompt_approvals(
+            top,
+            &statements,
+            &entries,
+            policy,
+            &report_name,
+            &mut violations,
+        );
         remote_approvals(
             reader,
             top,
@@ -929,6 +939,42 @@ fn run_grant(
         Err(reason) => {
             violations.push(fail(&reason));
             None
+        }
+    }
+}
+
+/// A plan approval with `Adlc-Approval-Source: prompt` holds only when the trusted base's
+/// `humanGates.promptApproval` is `allowed` (and `off` in no file). A person plan approval
+/// whose source cannot be read is a violation too, so an unknown source never passes.
+fn prompt_approvals(
+    top: &Path,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) {
+    let allowed = policy
+        .human_gates
+        .as_ref()
+        .is_some_and(|table| table.prompt_approval_allowed);
+    for (statement, (sha, _)) in statements.iter().zip(entries) {
+        if statement.predicate.step != "plan-approval" {
+            continue;
+        }
+        let source = adlc_evidence::approval_source(top, sha).ok().flatten();
+        if source.is_none() && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
+            violations.push(format!(
+                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                report_name(sha)
+            ));
+            continue;
+        }
+        if source == Some(adlc_evidence::ApprovalSource::Prompt) && !allowed {
+            violations.push(format!(
+                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                report_name(sha)
+            ));
         }
     }
 }

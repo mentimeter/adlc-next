@@ -90,9 +90,10 @@ record must hold what Claude Code started with, not what the agent's shell holds
 
 ### Plan approval in a cloud session
 
-The owner has no terminal in a cloud session, and Claude Code gives no chat approval. So the owner approves the plan
-with `adlc-next approve --remote` from their own clone. The signing key must be in `humanGates.grantKeys` of the run
-base. See [when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
+The owner has no terminal in a cloud session. Unless the base allows `humanGates.promptApproval`, Claude's question
+prompt cannot approve the plan either. Then the owner approves with `adlc-next approve --remote` from their own clone.
+The signing key must be in `humanGates.grantKeys` of the run base. See
+[when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
 
 1. Before the first run, add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
    default branch.
@@ -161,8 +162,16 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   still open. Otherwise it records nothing, and the agent asks again.
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
-- Plan approval: the prompt only tells you that the plan waits. It approves nothing. Approve with `adlc-next approve`
-  in a terminal, or with the `approve --remote` command that the agent gives you.
+- Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve with
+  `adlc-next approve` in a terminal, or with the `approve --remote` command that the agent gives you.
+- If you have no terminal and no signing key, for example in a cloud session from the Claude app, the run's trusted
+  base can set `"humanGates": {"promptApproval": "allowed"}` in `.adlc/config.json` or in the organisation policy
+  file. An `off` in either file wins. Then `Approve plan` in the prompt signs
+  the plan approval as you, and `Stop the run` stops the run. In a cloud container whose signing email is outside
+  `signing.emailDomain`, the gate still reports the approval, like the run's other statements, as evidence-only. Each prompt holds a one-time code for one plan and 30 minutes. The record is weaker than
+  `approve --remote`: it shows that the prompt was answered, not that a person answered it. A process in the container
+  that the guard does not see could forge it. See
+  [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
 
 See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 

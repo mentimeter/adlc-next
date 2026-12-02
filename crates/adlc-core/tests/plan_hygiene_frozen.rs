@@ -36,13 +36,13 @@ fn active_frozen_approval_revision_allows_only_scoped_git_commands() {
     for (command, expected, kind) in [
         (format!("git add -- {spec}"), "allow", "scoped"),
         (
-            format!("git commit -m \"Plan files\" -- {spec}"),
+            format!("git commit -m \"chore(plan): update plan files\" -- {spec}"),
             "allow",
             "scoped",
         ),
         (format!("git add -- {folder}"), "deny", "folder"),
         (
-            format!("git commit -m \"Plan files\" -- {folder}"),
+            format!("git commit -m \"chore(plan): update plan files\" -- {folder}"),
             "deny",
             "folder",
         ),
@@ -115,16 +115,21 @@ fn frozen_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec() {
     let next = refusal["refusal"]["next"].as_str().unwrap();
     assert!(next.contains(&format!("git add -- {spec}")), "{next}");
     assert!(
-        next.contains(&format!("git commit -m \"Plan files\" -- {spec}")),
+        next.contains(&format!(
+            "git commit -m \"chore(plan): update plan files\" -- {spec}"
+        )),
         "{next}"
     );
     assert!(next.contains("owner"), "{next}");
     for (command, kind) in [
         (format!("git add -- {spec}"), "scoped"),
-        (format!("git commit -m \"Plan files\" -- {spec}"), "scoped"),
+        (
+            format!("git commit -m \"chore(plan): update plan files\" -- {spec}"),
+            "scoped",
+        ),
         (format!("git add -- {folder}"), "folder"),
         (
-            format!("git commit -m \"Plan files\" -- {folder}"),
+            format!("git commit -m \"chore(plan): update plan files\" -- {folder}"),
             "folder",
         ),
     ] {

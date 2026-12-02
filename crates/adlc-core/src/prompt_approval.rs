@@ -1,0 +1,517 @@
+//! Plan approval through the harness's native question prompt (contract §8, "Plan
+//! approval through the prompt"). It is off unless the run's trusted base sets
+//! `humanGates.promptApproval` to `allowed`.
+//!
+//! The core binds one prompt to one plan through a one-time code in a core-owned
+//! file. The agent can read the code, so the code is not a secret. It makes a prompt
+//! hold for one plan, one use and a short time. The `PreToolUse` hook records the
+//! exact prompt that the guard let through, and the `PostToolUse` hook signs only for
+//! that prompt, with the person's `Approve plan` from the tool's result.
+use crate::git::Repo;
+use crate::native_question as ask;
+use crate::refusal::Refusal;
+use crate::state::{self, RunState, RunStatus};
+use adlc_ticket::approval::Covered;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The core-owned file next to `state.json`.
+pub const FILE: &str = "prompt-approval.json";
+/// The header of the approval prompt. It fits the tool's 12 characters.
+pub const HEADER: &str = "Approve plan";
+pub const APPROVE: &str = "Approve plan";
+pub const CHANGE: &str = "Change the plan";
+pub const STOP: &str = "Stop the run";
+/// How long a code holds after the core draws it.
+pub const LIFETIME_MS: u64 = 30 * 60 * 1000;
+
+/// The prompt that the `PreToolUse` hook let through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Allowed {
+    /// The harness's id of the tool call.
+    pub call: String,
+    pub session: String,
+    /// The SHA-256 of the prompt's questions, as JSON.
+    pub prompt: String,
+}
+
+/// One code: for one approval question, one plan digest and one use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Code {
+    pub code: String,
+    pub question: String,
+    pub digest: String,
+    /// The run's trusted base when the core drew the code. A move onto a newer base
+    /// (`rebase`) voids it.
+    #[serde(default)]
+    pub base: String,
+    pub issued: u64,
+    pub used: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<Allowed>,
+    /// Why the last prompt signed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+impl Code {
+    /// Whether the code still holds for `question` and `digest` at `now`.
+    pub fn holds(&self, question: &str, digest: &str, base: &str, now: u64) -> bool {
+        !self.used
+            && self.question == question
+            && self.digest == digest
+            && !base.is_empty()
+            && self.base == base
+            && now < self.issued.saturating_add(LIFETIME_MS)
+    }
+}
+
+pub fn read(dir: &Path) -> Option<Code> {
+    serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()
+}
+
+pub fn write(dir: &Path, code: &Code) -> std::io::Result<()> {
+    state::save_json_atomic(dir, FILE, code)
+}
+
+/// The run's trusted base commit, or an empty string when it cannot be read.
+pub fn run_base(repo: &Repo, st: &RunState) -> String {
+    crate::signals::trusted_run_base(repo, st)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Whether the run's trusted base allows prompt approvals. Never the working tree.
+pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
+    if st.eval {
+        return false;
+    }
+    crate::signals::trusted_run_base(repo, st)
+        .ok()
+        .flatten()
+        .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
+        .and_then(|policy| policy.human_gates)
+        // A base that requires remote approvals accepts no prompt approval at the gate.
+        .is_some_and(|table| table.prompt_approval_allowed && !table.remote_approval_required)
+}
+
+/// The open approval of the current covered plan: the plan and its question id.
+pub fn open(repo: &Repo, st: &RunState) -> Option<(Covered, String)> {
+    if st.status != RunStatus::Open {
+        return None;
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
+        return None;
+    }
+    let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
+    let id = format!("approval-{}", &covered.hash()[7..19]);
+    st.questions
+        .iter()
+        .any(|q| q.id == id)
+        .then_some((covered, id))
+}
+
+/// The prompt's one entry for `covered` with `code`. The text is the chat approval
+/// question's text, so the person reads the same plan, then the plan's short digest and
+/// the code.
+pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<Value> {
+    let body = crate::approve::required_question_body(covered, repo, st).ok()?;
+    let digest = covered.hash();
+    Some(json!({
+        "question": format!("{body}\n\nPlan {digest} · code {code}. Approve this plan?"),
+        "header": HEADER,
+        // The first option is the one that signs nothing: a prompt that picks the first
+        // option by itself, such as on a timeout, never approves.
+        "options": [
+            {"label": CHANGE, "description": "Signs nothing. Tell the agent what to change."},
+            {"label": STOP, "description": "Stops the run as you, from this prompt. Its work stays."},
+            {"label": APPROVE, "description": "Signs the plan approval as you, from this prompt."},
+        ],
+        "multiSelect": false,
+    }))
+}
+
+/// The SHA-256 of a prompt's questions, as JSON.
+pub fn prompt_digest(questions: &Value) -> String {
+    adlc_evidence::sha256(questions.to_string().as_bytes())
+}
+
+/// The code that holds now for the open approval, drawn again when the last one is
+/// used, old or for another plan. `None` when no random bytes can be read or the file
+/// cannot be written: then the packet offers no approval prompt.
+fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Option<Code> {
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(code) = read(dir).filter(|code| code.holds(id, digest, base, now)) {
+        return Some(code);
+    }
+    let random = crate::forward::random().ok()?;
+    let code = Code {
+        code: random[..6].iter().map(|b| format!("{b:02x}")).collect(),
+        question: id.to_string(),
+        digest: digest.to_string(),
+        base: base.to_string(),
+        issued: now,
+        used: false,
+        allowed: None,
+        // A refusal of the last prompt stays readable for the next packet.
+        refused: read(dir).and_then(|old| old.refused),
+    };
+    write(dir, &code).ok()?;
+    Some(code)
+}
+
+/// The `nativeQuestion` field at plan approval when the trusted base allows prompt
+/// approvals, or `None`.
+pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
+    if !ask::reported(st) || !allowed_by_base(repo, st) {
+        return None;
+    }
+    let (covered, id) = open(repo, st)?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let code = current_code(
+        &dir,
+        &id,
+        &covered.hash(),
+        &run_base(repo, st),
+        crate::engine::now_millis(),
+    )?;
+    let entry = entry(repo, st, &covered, &code.code)?;
+    let mut field = json!({
+        "tool": ask::TOOL,
+        "args": {"questions": [entry]},
+        "questionIds": [id],
+        "answeredBy": "hook",
+        "approval": true,
+        "chat": [],
+    });
+    if let Some(reason) = code.refused {
+        field["refused"] = json!(reason);
+    }
+    Some(field)
+}
+
+/// The instruction for [`packet`].
+pub fn instruction(field: &Value) -> String {
+    let mut text = String::new();
+    if let Some(reason) = field["refused"].as_str() {
+        text.push_str(&format!(
+            "The last approval prompt signed nothing: {reason} "
+        ));
+    }
+    text.push_str("The trusted base allows plan approval through the prompt. Show the approval request in chat, then call the tool in nativeQuestion.tool with nativeQuestion.args exactly, with no change and no answers field. The adlc-next hook signs the approval only when the owner picks `Approve plan` in that prompt; never answer it yourself and never call approve or answer for it. On `Change the plan` or other words, use the change flow. Then call next. Tell the owner once: the approval moves the run forward, and where the run's signer is outside signing.emailDomain, as in a cloud container, the gate records it as evidence-only, like the run's other statements.");
+    text
+}
+
+/// Records the prompt that the guard let through, when it is the current approval prompt.
+/// Called only from the `PreToolUse` hook, after the guard allowed the call.
+pub fn record_allowed(repo: &Repo, session: &str, call: &str, questions: &Value) {
+    let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
+        return;
+    };
+    if call.is_empty()
+        || !ask::reported(&st)
+        || !state::is_self_or_ancestor(&repo.common_dir, &st.session, session)
+        || !allowed_by_base(repo, &st)
+    {
+        return;
+    }
+    let Some((covered, id)) = open(repo, &st) else {
+        return;
+    };
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Ok(_lock) = state::lock(&dir) else {
+        return;
+    };
+    let now = crate::engine::now_millis();
+    let base = run_base(repo, &st);
+    let Some(mut code) = read(&dir).filter(|code| code.holds(&id, &covered.hash(), &base, now))
+    else {
+        return;
+    };
+    if entry(repo, &st, &covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone())
+    {
+        return;
+    }
+    code.allowed = Some(Allowed {
+        call: call.to_string(),
+        session: session.to_string(),
+        prompt: prompt_digest(questions),
+    });
+    let _ = write(&dir, &code);
+}
+
+/// Whether a completed prompt is shaped as an approval prompt: exactly one entry, with
+/// [`HEADER`]. A prompt that mixes it with other questions goes to the answer binding,
+/// which refuses it.
+pub fn is_approval_prompt(questions: &Value) -> bool {
+    questions
+        .as_array()
+        .is_some_and(|entries| entries.len() == 1 && entries[0]["header"] == HEADER)
+}
+
+/// Checks a completed approval prompt against the code file under the run lock. The
+/// same checks run before and after the lock is taken.
+fn check(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    completed: &Value,
+    covered: &Covered,
+    id: &str,
+) -> Result<(), String> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if !allowed_by_base(repo, st) {
+        return Err("The trusted base does not allow plan approval through the prompt (humanGates.promptApproval).".into());
+    }
+    if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+        return Err("This session does not hold the run.".into());
+    }
+    let questions = &completed["questions"];
+    if completed["shown"] != *questions {
+        return Err("The tool response does not hold the prompt that was asked.".into());
+    }
+    let now = crate::engine::now_millis();
+    let Some(code) = read(&dir) else {
+        return Err("The core has no approval code for this run.".into());
+    };
+    if code.used {
+        return Err("The approval code was already used.".into());
+    }
+    if code.question != id || code.digest != covered.hash() {
+        return Err("The prompt is for another plan than the open one.".into());
+    }
+    let base = run_base(repo, st);
+    if base.is_empty() || code.base != base {
+        return Err("The approval code is for another run base: the run moved onto a newer base after the core drew it.".into());
+    }
+    if now >= code.issued.saturating_add(LIFETIME_MS) {
+        return Err("The approval code is older than 30 minutes.".into());
+    }
+    if entry(repo, st, covered, &code.code).map(|entry| json!([entry])) != Some(questions.clone()) {
+        return Err("The prompt is not the core's approval prompt for the open plan.".into());
+    }
+    let allowed = code.allowed.as_ref().ok_or(
+        "The adlc-next PreToolUse hook did not record this prompt, so the core cannot tell that Claude Code showed it.",
+    )?;
+    if completed["id"].as_str() != Some(allowed.call.as_str())
+        || allowed.session != session
+        || allowed.prompt != prompt_digest(questions)
+    {
+        return Err(
+            "The prompt is not the one that the adlc-next PreToolUse hook let through.".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Keeps the reason for the next packet.
+fn remember_refusal(repo: &Repo, st: &RunState, reason: &str) {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if let Ok(_lock) = state::lock(&dir)
+        && let Some(mut code) = read(&dir)
+    {
+        code.refused = Some(reason.to_string());
+        let _ = write(&dir, &code);
+    }
+}
+
+struct PromptConfirm<'a> {
+    repo: &'a Repo,
+    session: &'a str,
+    completed: &'a Value,
+}
+
+impl crate::approve::Confirm for PromptConfirm<'_> {
+    fn confirm(&mut self, _text: &str, _digest: &str) -> bool {
+        // The prompt's text was checked against the core's rendering before signing.
+        true
+    }
+
+    fn recheck(&self, st: &RunState, covered: &Covered) -> Result<(), Refusal> {
+        let id = format!("approval-{}", &covered.hash()[7..19]);
+        check(self.repo, st, self.session, self.completed, covered, &id)
+            .map_err(|reason| Refusal::new("prompt-approval", reason, AGAIN))
+    }
+
+    fn before_sign(&self, st: &RunState, _question: &str) -> Result<(), Refusal> {
+        // Use the code up before the statement is written, so it never signs twice.
+        let dir = state::run_dir(&self.repo.common_dir, &st.run);
+        let mut code = read(&dir)
+            .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
+        code.used = true;
+        code.refused = None;
+        write(&dir, &code).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "Cannot use up the approval code, so nothing was signed.",
+                "Make the run folder writable, then call next.",
+            )
+        })
+    }
+}
+
+/// Stops the run for the owner's `Stop the run`, under the same binding as an approval.
+fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let code = read(&dir).map(|code| code.code).unwrap_or_default();
+    let mut bound = |current: &RunState| -> Result<(), Refusal> {
+        let Some((covered, id)) = open(repo, current) else {
+            return Err(Refusal::new(
+                "prompt-approval",
+                "The run has no open plan approval.",
+                AGAIN,
+            ));
+        };
+        check(repo, current, session, completed, &covered, &id)
+            .map_err(|reason| Refusal::new("prompt-approval", reason, AGAIN))?;
+        // Use the code up before the stop is saved, so it never acts twice.
+        let mut used = read(&dir)
+            .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
+        used.used = true;
+        used.refused = None;
+        write(&dir, &used).map_err(|_| {
+            Refusal::new(
+                "state-io",
+                "Cannot use up the approval code, so the run was not stopped.",
+                "Make the run folder writable, then call next.",
+            )
+        })
+    };
+    match crate::stop::stop_confirmed(
+        repo,
+        &dir,
+        &st.run,
+        None,
+        crate::stop::StopSource::Prompt {
+            session,
+            code: &code,
+            check: &mut bound,
+        },
+    ) {
+        Ok(_) => "adlc-next stopped the run for the owner from this prompt. Its work stays on the branch. Tell the owner that the run is stopped, and do nothing more for it.".into(),
+        Err(refusal) => {
+            remember_refusal(repo, st, &refusal.message);
+            format!(
+                "adlc-next did not stop the run from this prompt: {} {}",
+                refusal.message, refusal.next
+            )
+        }
+    }
+}
+
+const AGAIN: &str = "Call next, show the approval request, and call the tool with the packet's nativeQuestion.args exactly.";
+
+/// Handles one completed approval prompt of `session`: signs the plan approval for the
+/// person's `Approve plan`, or says why it signed nothing. Returns the text for the agent.
+pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
+    let Some((covered, id)) = open(repo, st) else {
+        return format!(
+            "adlc-next signed nothing from this prompt: the run has no open plan approval. {AGAIN}"
+        );
+    };
+    if let Err(reason) = check(repo, st, session, completed, &covered, &id) {
+        remember_refusal(repo, st, &reason);
+        return format!("adlc-next signed nothing from this prompt: {reason} {AGAIN}");
+    }
+    let text = completed["questions"][0]["question"]
+        .as_str()
+        .unwrap_or_default();
+    match completed["answers"][text].as_str() {
+        Some(APPROVE) => {}
+        Some(STOP) => return stop(repo, st, session, completed),
+        Some(CHANGE) => {
+            return "adlc-next signed nothing: the owner asked to change the plan. Ask what to change and use the change flow.".into();
+        }
+        Some(other) if !other.trim().is_empty() => {
+            return format!(
+                "adlc-next signed nothing: only the options `{APPROVE}` and `{STOP}` act. The owner wrote: {}. Reply to what they wrote; if they asked for a change, use the change flow. {AGAIN}",
+                crate::approve::relay_words(other)
+            );
+        }
+        _ => {
+            return format!("adlc-next signed nothing: the prompt holds no answer. {AGAIN}");
+        }
+    }
+    let mut confirm = PromptConfirm {
+        repo,
+        session,
+        completed,
+    };
+    let code = read(&state::run_dir(&repo.common_dir, &st.run))
+        .map(|code| code.code)
+        .unwrap_or_default();
+    match crate::approve::approve_from(
+        repo,
+        &st.run,
+        crate::approve::Source::Prompt { code: &code },
+        &mut confirm,
+    ) {
+        Ok(commit) => format!(
+            "adlc-next signed the owner's plan approval from this prompt in {}. Do not call approve. Call done.",
+            &commit[..commit.len().min(12)]
+        ),
+        Err(refusal) => {
+            remember_refusal(repo, st, &refusal.message);
+            format!(
+                "adlc-next signed nothing from this prompt: {} {}",
+                refusal.message, refusal.next
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_code_holds_for_one_plan_one_use_and_thirty_minutes() {
+        let code = Code {
+            code: "0123456789ab".into(),
+            question: "approval-aaaaaaaaaaaa".into(),
+            digest: "sha256:x".into(),
+            base: "b1".into(),
+            issued: 1_000,
+            used: false,
+            allowed: None,
+            refused: None,
+        };
+        assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
+        assert!(code.holds(
+            "approval-aaaaaaaaaaaa",
+            "sha256:x",
+            "b1",
+            1_000 + LIFETIME_MS - 1
+        ));
+        assert!(!code.holds(
+            "approval-aaaaaaaaaaaa",
+            "sha256:x",
+            "b1",
+            1_000 + LIFETIME_MS
+        ));
+        assert!(!code.holds("approval-bbbbbbbbbbbb", "sha256:x", "b1", 1_000));
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:y", "b1", 1_000));
+        // A move onto a newer base voids the code.
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b2", 1_000));
+        assert!(!code.holds("approval-aaaaaaaaaaaa", "sha256:x", "", 1_000));
+        let used = Code { used: true, ..code };
+        assert!(!used.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
+    }
+
+    #[test]
+    fn only_an_entry_with_the_approval_header_is_an_approval_prompt() {
+        assert!(is_approval_prompt(&json!([{"header": HEADER}])));
+        assert!(!is_approval_prompt(
+            &json!([{"header": HEADER}, {"header": "D1"}])
+        ));
+        assert!(!is_approval_prompt(&json!([{"header": "D1"}])));
+        assert!(!is_approval_prompt(&json!({})));
+        assert!(HEADER.chars().count() <= ask::MAX_HEADER);
+        assert_ne!(HEADER, crate::approve::PROMPT_HEADER);
+    }
+}
