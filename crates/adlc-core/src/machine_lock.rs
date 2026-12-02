@@ -141,7 +141,7 @@ pub(crate) fn acquire(
     loop {
         match file.try_lock() {
             Ok(()) => {
-                write_note(&holder_path, holder);
+                write_note(&holder_path, &note_text(holder));
                 return Ok(Some(Guard {
                     _file: file,
                     holder: holder_path,
@@ -276,7 +276,28 @@ pub(crate) fn waiting(run_dir: &Path, now: u64) -> Option<(u64, String)> {
     Some((since, holder))
 }
 
+/// The holder note: the holder text on the first line, then the process id and
+/// start time of the holding core on the second. A waiter names the holder
+/// only while that process still runs.
+fn note_text(holder: &str) -> String {
+    let pid = std::process::id();
+    let start = adlc_packs::command::process_start(pid).map_or("-".into(), |t| t.to_string());
+    format!("{holder}\n{pid} {start}")
+}
+
+/// Whether the process that the note's second line names still runs. A note
+/// without that line has no process to check, so it does not name a holder.
+fn holder_lives(line: Option<&str>) -> bool {
+    let mut words = line.unwrap_or_default().split_whitespace();
+    let Some(pid) = words.next().and_then(|pid| pid.parse::<u32>().ok()) else {
+        return false;
+    };
+    let start = words.next().and_then(|start| start.parse::<u64>().ok());
+    adlc_packs::command::process_lives(pid, start)
+}
+
 /// The holder note is free text from another process: keep one short line.
+/// A note whose process is gone names no holder: a core that was killed left it.
 fn read_holder(path: &Path) -> String {
     use std::io::Read;
     let mut text = String::new();
@@ -294,8 +315,8 @@ fn read_holder(path: &Path) -> String {
     if let Ok(mut file) = opened {
         let _ = file.by_ref().take(4096).read_to_string(&mut text);
     }
-    let line: String = text
-        .lines()
+    let mut lines = text.lines();
+    let line: String = lines
         .next()
         .unwrap_or_default()
         .chars()
@@ -303,7 +324,7 @@ fn read_holder(path: &Path) -> String {
         .take(HOLDER_LIMIT)
         .collect();
     let line = line.trim();
-    if line.is_empty() {
+    if line.is_empty() || !holder_lives(lines.next()) {
         "Another run".into()
     } else {
         format!("Run {line}")
@@ -346,9 +367,11 @@ mod tests {
     fn a_free_lock_is_taken_without_a_wait() {
         let dir = dir("free");
         let guard = take(&dir, "T-1");
+        let note = std::fs::read_to_string(dir.join(holder_file())).unwrap();
+        assert_eq!(note.lines().next(), Some("T-1 at build"));
         assert_eq!(
-            std::fs::read_to_string(dir.join(holder_file())).unwrap(),
-            "T-1 at build"
+            note.lines().nth(1).and_then(|l| l.split(' ').next()),
+            Some(std::process::id().to_string().as_str())
         );
         drop(guard);
         assert_eq!(
@@ -381,7 +404,10 @@ mod tests {
         assert!(text.contains("Run T-1 at build holds it"), "{text}");
         // The release marker: the first run's step ends.
         drop(first);
-        assert_eq!(waiter.join().unwrap(), "T-2 at mutation");
+        assert_eq!(
+            waiter.join().unwrap().lines().next(),
+            Some("T-2 at mutation")
+        );
     }
 
     #[test]
@@ -413,14 +439,58 @@ mod tests {
         let dir = dir("holder");
         let path = dir.join(holder_file());
         assert_eq!(read_holder(&path), "Another run");
+        let me = format!("{}", std::process::id());
         std::fs::write(
             &path,
-            format!("T-9\u{1b}[2J at build\nsecond line{}", "x".repeat(500)),
+            format!("T-9\u{1b}[2J at build\n{me} -\n{}", "x".repeat(500)),
         )
         .unwrap();
         assert_eq!(read_holder(&path), "Run T-9[2J at build");
-        std::fs::write(&path, "y".repeat(500)).unwrap();
+        std::fs::write(&path, format!("{}\n{me} -", "y".repeat(500))).unwrap();
         assert_eq!(read_holder(&path).len(), "Run ".len() + HOLDER_LIMIT);
+    }
+
+    /// A process id that no process uses: a child that has ended and been reaped.
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) {
+                vec!["/C", "exit"]
+            } else {
+                vec![]
+            })
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn a_note_of_a_dead_or_unrecorded_process_names_no_holder() {
+        let dir = dir("dead-holder");
+        let path = dir.join(holder_file());
+        std::fs::write(&path, format!("T-3 at build\n{} -", dead_pid())).unwrap();
+        assert_eq!(read_holder(&path), "Another run");
+        // No process line: the note cannot be checked, so it names nobody.
+        std::fs::write(&path, "T-3 at build").unwrap();
+        assert_eq!(read_holder(&path), "Another run");
+        // The id of a live process with another start time is a reused id.
+        #[cfg(target_os = "linux")]
+        {
+            let start = adlc_packs::command::process_start(std::process::id()).unwrap();
+            std::fs::write(
+                &path,
+                format!("T-3 at build\n{} {}", std::process::id(), start + 1),
+            )
+            .unwrap();
+            assert_eq!(read_holder(&path), "Another run");
+            std::fs::write(
+                &path,
+                format!("T-3 at build\n{} {start}", std::process::id()),
+            )
+            .unwrap();
+            assert_eq!(read_holder(&path), "Run T-3 at build");
+        }
     }
 
     #[cfg(unix)]

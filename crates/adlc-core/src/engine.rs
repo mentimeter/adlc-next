@@ -3693,6 +3693,9 @@ impl Engine {
             .find(|q| q.id.starts_with(HANDOVER_PREFIX))
             .map(|q| q.text.clone());
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A core that does not know the check groups can end a run and leave
+        // their records: clear those whose core is dead (§13).
+        adlc_packs::command::end_recorded_groups(&dir);
         let log = std::fs::read_to_string(dir.join("log.jsonl"))
             .ok()
             .map(|log| {
@@ -5304,6 +5307,36 @@ mod tests {
         st.status = RunStatus::Stopped;
         state::save_atomic(&dir, &st).unwrap();
         assert!(ended(group), "stop left the recorded group");
+        assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn status_clears_a_check_group_record_of_a_dead_core() {
+        let top = temp_repo("status-left-check-group");
+        let engine = Engine::new(
+            top.to_path_buf(),
+            StepTable::new(vec![Step {
+                id: "build",
+                instruction: "Call done.",
+                may_write: &[],
+                why: "Test hooks",
+                check: passes,
+                dispatch: None,
+            }])
+            .unwrap(),
+        )
+        .with_machine_lock_dir(top.join(".git/machine-lock"));
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        let groups = dir.join(adlc_packs::command::GROUPS_DIR);
+
+        let group = left_group(&dir, "left-by-status");
+        let reply = ask(&engine, "status", json!({}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(ended(group), "status left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
     }
 

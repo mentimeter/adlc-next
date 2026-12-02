@@ -11016,7 +11016,10 @@ config (§7.5). No repository strength or effort override applies to it.
     start. The second run gets a full step budget, so the wait does not count against it.
   - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
-    holder recorded them.
+    holder recorded them and the holder's process still runs.
+  - The holder note has the holder text on its first line. Its second line holds the process id and start time of the
+    holding core. A note whose process has ended, or that has no second line, names no holder: a killed core left it.
+    The wait text then says "Another run".
   - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
     and the dashboard shows it while it lasts (§7.1).
   - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
@@ -11047,6 +11050,8 @@ request can end it.
   ends.
 - A `done` of an open run, and the save of a stopped run, end each recorded group that is still alive. Then the core
   removes the record. The `done` does this before its check.
+- A `status` does the same for the run it reads, whatever the run's state. An older core does not know the records, so
+  a killed newer core can leave one after the older core ends the run.
 - The core ends a group only when it can show that the group is the recorded one. Otherwise it removes the record
   and ends no process.
   - On Linux and other Unix systems, a living member of the group must have the recorded token.
@@ -11054,7 +11059,9 @@ request can end it.
     then ends its process tree.
   - A record whose core still runs stays. That core ends its own groups.
 - These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/process_groups.rs) and
-  `done_and_stop_end_a_check_group_that_a_killed_core_left` in [`engine.rs`](../crates/adlc-core/src/engine.rs).
+  `done_and_stop_end_a_check_group_that_a_killed_core_left` and `status_clears_a_check_group_record_of_a_dead_core` in
+  [`engine.rs`](../crates/adlc-core/src/engine.rs). `a_note_of_a_dead_or_unrecorded_process_names_no_holder` in
+  [`machine_lock.rs`](../crates/adlc-core/src/machine_lock.rs) pins the holder note.
 
 #### Step table
 
