@@ -1,7 +1,7 @@
 # Claude Code adapter
 
-This folder connects Claude Code to the `adlc-next` core through Claude Code hooks. The files hold no workflow
-logic. Each hook runs `adlc-next hook <event>`, and the core decides. The exact rules are in
+This folder connects Claude Code to the `adlc-next` core through Claude Code hooks and an MCP server. The files hold
+no workflow logic. Each hook runs `adlc-next hook <event>`, the server is `adlc-next mcp`, and the core decides. The exact rules are in
 [the contract](../../docs/contract.md#the-claude-code-adapter).
 
 ## Install
@@ -18,11 +18,13 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
+| The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
 - `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository.
-- `adlc-next disable` and `adlc-next uninstall` remove only these files and hook entries. Your own hooks stay.
+- `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
+  hooks and servers stay. A server named `adlc-next` that you changed stays too.
 - Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
-- With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`.
+- With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 
 The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then restart Claude Code and run
 `adlc-next doctor`. Its `claude-code-hooks` line says whether all three hooks are in place and can run. It reports
@@ -62,9 +64,21 @@ See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact ru
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. |
 
-The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` in the shell. The core treats a plain
-`adlc-next <verb>` command, with plain or single-quoted words only, as the agent's tool call. Other shell forms stay
-under the shell guard.
+## The `adlc_next` tool
+
+The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` through the `adlc_next` MCP tool.
+
+- Each call names the caller's session id in `session`. The session context gives the id. A subagent uses its own id,
+  which a denial names.
+- The `PreToolUse` hook judges every call. It denies an owner action, such as `approve`, `confirm`, `stop`, `grant` or
+  `update`, and a call that names another session.
+- The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
+- An agent command that starts `adlc-next mcp` itself is denied.
+
+Without the tool, the agent runs the same verbs in the shell. The core treats a plain `adlc-next <verb>` command, with
+plain or single-quoted words only, as the agent's tool call. Other shell forms stay under the shell guard.
+
+See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) for the exact rules.
 
 ## Limits
 

@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "adlc-next": { "type": "stdio", "command": "adlc-next", "args": ["mcp"] }
+  }
+}

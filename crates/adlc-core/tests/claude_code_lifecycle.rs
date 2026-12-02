@@ -144,6 +144,39 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
 }
 
 #[test]
+fn enable_adds_the_mcp_server_and_disable_removes_only_it() {
+    let bed = Bed::new("claude-code-mcp");
+    let config = bed.home.join(".claude.json");
+    let mine = json!({"numStartups": 4, "mcpServers": {"mine": {"command": "my-server"}}});
+    fs::write(&config, serde_json::to_string_pretty(&mine).unwrap()).unwrap();
+
+    let output = bed.ok(&["enable"]);
+    assert!(output.contains("claude-code-mcp: changed"), "{output}");
+    let merged = Bed::read(&config);
+    assert_eq!(merged["numStartups"], 4);
+    assert_eq!(merged["mcpServers"]["mine"], mine["mcpServers"]["mine"]);
+    assert_eq!(
+        merged["mcpServers"]["adlc-next"],
+        json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"]})
+    );
+    let backup = bed.home.join(".claude.json.adlc-next.bak");
+    assert_eq!(Bed::read(&backup), mine);
+
+    let output = bed.ok(&["enable"]);
+    assert!(output.contains("claude-code-mcp: up to date"), "{output}");
+    bed.ok(&["disable"]);
+    assert_eq!(Bed::read(&config), mine);
+
+    // A server named adlc-next that the user changed is theirs: enable and disable keep it.
+    let own = json!({"mcpServers": {"adlc-next": {"command": "/opt/adlc-next", "args": ["mcp"]}}});
+    fs::write(&config, own.to_string()).unwrap();
+    bed.ok(&["enable"]);
+    assert_eq!(Bed::read(&config), own);
+    bed.ok(&["disable"]);
+    assert_eq!(Bed::read(&config), own);
+}
+
+#[test]
 fn enable_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
     let bed = Bed::new("claude-code-uninstall");
     let other = bed.home.join(".claude/commands/mine.md");

@@ -3158,9 +3158,9 @@ These commands also handle the [Claude Code adapter](#the-claude-code-adapter). 
 
 | Command | Claude Code adapter |
 |---|---|
-| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`. Skips Claude Code when its folder does not exist. |
+| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
 | `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository. Creates the folder for the adapter files when needed. |
-| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Then removes the adapter files. |
+| `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
 [settings.json](../adapters/claude-code/settings.json). With `CLAUDE_CONFIG_DIR`, the command names that folder in
@@ -3175,6 +3175,16 @@ place of `$HOME/.claude`. The rules for a settings file:
   stays a link, and its target changes. A symlinked repository file or `.claude` folder is refused.
 - Before a change, the old text goes to `<file>.adlc-next.bak` next to the file, with the same permissions.
 - When the file changes while the command runs, the command refuses and the file keeps the newer text.
+
+The user's Claude Code config file is `.claude.json` in `CLAUDE_CONFIG_DIR`, or in the home folder. The adapter's
+MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json). The rules for the config file:
+
+- Enable adds the entry under `mcpServers` only when no server has the name `adlc-next`. A server of that name that
+  differs is the user's, and stays.
+- Removal removes the entry only when it is exactly the adapter's entry. It also removes `mcpServers` when that
+  becomes empty.
+- The other rules for a user settings file apply: refusals, the atomic write, the followed symlink, the backup and
+  the check for a newer change.
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
@@ -6384,6 +6394,7 @@ after the check (§11.1, "Check outputs").
 |---|---|
 | `adlc-next serve` | Long-lived, JSON Lines on stdin and stdout, for harnesses with in-process plugins (OpenCode) |
 | `adlc-next hook <event>` | One shot, JSON on stdin, for harnesses that run hooks as shell commands (Claude Code, §8) |
+| `adlc-next mcp` | Long-lived MCP server on stdin and stdout, which Claude Code starts. It offers the `adlc_next` tool (§8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
@@ -7681,15 +7692,17 @@ The Claude Code capabilities are `toolHook`, `subagents` and `turnEnded`. All ot
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
 with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
 
-The agent has no `adlc_next` tool in Claude Code. It runs the agent verbs in the shell, and the context says so.
-The core sends such a `Bash` call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when:
+The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
+**agent verbs** are `start`, `next`, `done`, `answer`, `status` and `why`. As a fallback, the agent runs them in the
+shell, and the context says so. The core sends such a `Bash` call to the guard as the `adlc_next` tool, with
+`{"action": <verb>}`, only when:
 
 - the command is one simple command whose first word is `adlc-next`;
 - every word is plain text or single-quoted text, with no `$`, double quote, backslash, redirect, pipe, `;`, `&`,
   glob, `~`, `#` or line break outside single quotes;
 - optional `--session` and `--run` values come before the verb, and a `--session` value names the calling session;
 - a call with `agent_id` names its child session `<session_id>:<agent_id>` with `--session`;
-- the verb is `start`, `next`, `done`, `answer`, `status` or `why`.
+- the verb is an agent verb.
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
@@ -7702,6 +7715,50 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 
 The next action names the command with the child session. The command line then runs the verb as the child session. The `tool-before` call of the hook records its parent. Run-bound actions then require the holder
 or an ancestor, as for any child session.
+
+#### The `adlc_next` MCP tool
+
+`adlc-next enable` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`. The
+server speaks JSON-RPC over stdio and offers one tool, `adlc_next`. Claude Code names the tool
+`mcp__adlc-next__adlc_next`.
+
+The tool takes these text fields, and no others:
+
+| Field | Use |
+|---|---|
+| `session` | Required. The Claude Code session id of the caller. |
+| `action` | Required. An agent verb. |
+| `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
+
+- The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
+- `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object, without
+  `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
+- The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`. It has no `grant`
+  field, so `start --grant` stays a shell command.
+- The tool result holds the core's reply as JSON text.
+
+An MCP call carries no session id, so the input names its session. The `pre-tool-use` hook judges every call to the
+tool:
+
+- It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
+  fields above, all as text, the action is an agent verb, and `session` names the calling session.
+- A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
+- It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
+- It denies any other tool of the `adlc-next` server. An MCP tool of another server stays an unmapped tool.
+- The `session-start` context names the session id for the tool.
+
+The server checks the arguments again. An input that the hook would deny gets a `bad-request` refusal as an error
+result, and no core request.
+
+The server runs in Claude Code's environment, and an agent can add an `env` entry to the server's config. So for each
+call, the server applies the check of "The launch environment under Claude Code" to the session that the call names,
+before it reads a grant or an eval config. A failed check replies with the `launch-environment` refusal, and no verb
+runs.
+
+The guard denies an agent command that runs `adlc-next mcp`, in the shell or in inline code. From a tool call, its
+requests could name any session. The denial says "`adlc-next mcp` is the MCP server that Claude Code starts, not an
+agent command." The `claude-code.mcp-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
+`tool-before.mcp-server-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 

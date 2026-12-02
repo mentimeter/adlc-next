@@ -1,5 +1,6 @@
 //! Drive the Claude Code adapter: each hook step runs `node adapters/claude-code/hook.mjs`,
 //! which runs `adlc-next hook`, as Claude Code would. Command line steps run the binary; git steps set up the repository.
+//! MCP steps start `adlc-next mcp` and call its `adlc_next` tool, as Claude Code would.
 use crate::core;
 use serde_json::Value;
 use std::io::Write;
@@ -55,6 +56,8 @@ pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> b
             let at = format!("{} step {index}", case.at());
             let problem = if let Some(event) = step["hook"].as_str() {
                 hook_step(&shim, &core_bin, cwd, &env_file, event, step)
+            } else if step.get("mcp").is_some() {
+                mcp_step(bin, cwd, step)
             } else if let Some(args) = step["git"].as_array() {
                 let args: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
                 git(cwd, &args);
@@ -215,4 +218,58 @@ fn cli_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
         return Err(format!("ok should be {}: {reply}", expect["ok"]));
     }
     includes(&stdout, expect, "includes")
+}
+
+/// Starts `adlc-next mcp`, initializes it, and calls its `adlc_next` tool with the step's
+/// `mcp` arguments. The tool result's text is the core's reply.
+fn mcp_step(bin: &Path, cwd: &Path, step: &Value) -> Result<(), String> {
+    let mut child = core::isolated_command(bin)
+        .arg("mcp")
+        .current_dir(cwd)
+        .env("CLAUDE_PROJECT_DIR", cwd)
+        // What Claude Code itself was started with, or what an `env` entry of the server adds.
+        .envs(step_env(step, cwd))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {} mcp: {e}", bin.display()))?;
+    let messages = [
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"conformance","version":"0"}}}),
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"adlc_next","arguments":step["mcp"]}}),
+    ];
+    let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
+    let mut stdin = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = writer.join();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let call = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .ok_or_else(|| {
+            format!(
+                "no tools/call reply in {stdout:?}; stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })?;
+    let text = call["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("the tools/call reply has no text: {call}"))?;
+    let reply: Value = serde_json::from_str(text)
+        .map_err(|e| format!("the tool text is not JSON ({e}): {text:?}"))?;
+    let expect = &step["expect"];
+    if reply["ok"] != expect["ok"] {
+        return Err(format!("ok should be {}: {reply}", expect["ok"]));
+    }
+    if let Some(is_error) = expect.get("isError")
+        && call["result"]["isError"] != *is_error
+    {
+        return Err(format!("isError should be {is_error}: {call}"));
+    }
+    includes(text, expect, "includes")
 }

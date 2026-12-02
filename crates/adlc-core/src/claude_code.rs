@@ -118,8 +118,74 @@ pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
     (name.to_string(), args)
 }
 
-/// The verbs that the agent runs in the shell, because Claude Code has no `adlc_next` tool.
+/// The agent verbs. They are the actions of the `adlc_next` MCP tool, and the verbs that the
+/// agent may run in the shell as its tool call. Owner actions, such as `approve`, `confirm`,
+/// `stop`, `grant` and `update`, are not among them.
 pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why"];
+
+/// The name of the MCP server that `adlc-next enable` adds to Claude Code.
+pub const MCP_SERVER: &str = "adlc-next";
+/// The one tool of the MCP server.
+pub const MCP_TOOL: &str = "adlc_next";
+/// The fields of the `adlc_next` MCP tool. Each is text.
+pub const MCP_FIELDS: &[&str] = &[
+    "session", "action", "run", "request", "step", "question", "text",
+];
+
+/// The name that Claude Code gives the `adlc_next` tool of the `adlc-next` MCP server.
+pub fn mcp_tool_name() -> String {
+    format!("mcp__{MCP_SERVER}__{MCP_TOOL}")
+}
+
+/// The agent verb of an `adlc_next` MCP tool input, or the reason and next action of a
+/// denial. MCP calls carry no session id, so the input names its session. It must be the
+/// calling session; a subagent names its child session `<session_id>:<agent_id>`.
+pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, String)> {
+    let fields = MCP_FIELDS.join(", ");
+    let Some(object) = input.as_object() else {
+        return Err((
+            "The adlc_next tool input is not a JSON object.".into(),
+            format!("Call adlc_next with the fields {fields}."),
+        ));
+    };
+    if let Some(key) = object
+        .keys()
+        .find(|key| !MCP_FIELDS.contains(&key.as_str()))
+    {
+        return Err((
+            format!("The adlc_next tool has no field `{key}`."),
+            format!("Call adlc_next with only the fields {fields}."),
+        ));
+    }
+    if let Some(key) = MCP_FIELDS
+        .iter()
+        .find(|key| object.get(**key).is_some_and(|value| !value.is_string()))
+    {
+        return Err((
+            format!("The adlc_next field `{key}` is not text."),
+            format!("Pass `{key}` as a string."),
+        ));
+    }
+    let action = object.get("action").and_then(Value::as_str).unwrap_or("");
+    let Some(verb) = AGENT_VERBS.iter().copied().find(|verb| *verb == action) else {
+        return Err((
+            format!(
+                "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
+            ),
+            format!(
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal.",
+                AGENT_VERBS.join(", ")
+            ),
+        ));
+    };
+    if object.get("session").and_then(Value::as_str) != Some(session) {
+        return Err((
+            format!("The adlc_next tool call must name its own session `{session}` in `session`."),
+            format!("Call adlc_next again with session `{session}` and action `{verb}`."),
+        ));
+    }
+    Ok(verb)
+}
 
 /// The words of `command` when it is one simple command made of plain words and
 /// single-quoted text only. Anything the shell could expand, redirect or chain is `None`.
@@ -406,6 +472,18 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
     // The shell form of an agent verb is the agent's tool call, as `adlc_next` is in OpenCode.
     let (session, parent) = sessions(input).unwrap_or_default();
     let subagent = parent.is_some();
+    // Every call to the core's MCP server is judged here. A call that does not map to an
+    // agent verb is denied, so it never reaches the reading of unmapped tools.
+    if tool == mcp_tool_name() {
+        let verb = mcp_call(tool_input, &session)?;
+        return Ok(("adlc_next".to_string(), json!({"action": verb})));
+    }
+    if tool.starts_with(&format!("mcp__{MCP_SERVER}__")) {
+        return Err((
+            format!("The {MCP_SERVER} MCP server has no tool `{tool}`."),
+            format!("Call the {MCP_TOOL} tool."),
+        ));
+    }
     if tool == "Bash"
         && let Some(command) = tool_input["command"].as_str()
     {
@@ -546,16 +624,17 @@ fn session_start(input: &Value, session: &str, env_file: Option<&mut dyn EnvFile
     }
     let saved = env_file.is_some_and(|file| file.append(&lines).is_ok());
     let how = if saved {
-        "Run its verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`."
+        "Without the tool, run the verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`."
             .to_string()
     } else {
         format!(
-            "Run its verbs in the shell with this session id, as `adlc-next --session {} <verb>`.",
+            "Without the tool, run the verbs in the shell with this session id, as `adlc-next --session {} <verb>`.",
             shell_quote(session)
         )
     };
     let context = format!(
-        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. {how} Where a packet or reply says to call adlc_next with action X, run the verb X instead. Relay owner questions and refusals word for word."
+        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. Call the adlc_next tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. {how} Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word.",
+        session.replace('`', "'")
     );
     HookOutput::print(json!({"hookSpecificOutput":{
         "hookEventName":"SessionStart",
@@ -1706,5 +1785,146 @@ mod tests {
             json!({"ok":true,"decision":"allow"}),
         );
         assert_eq!(sent[0]["tool"], "bash");
+    }
+
+    #[test]
+    fn the_mcp_tool_reaches_the_guard_as_the_agent_tool() {
+        let tool = mcp_tool_name();
+        assert_eq!(tool, "mcp__adlc-next__adlc_next");
+        for verb in AGENT_VERBS {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":verb,"request":"Add a note"}}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert_eq!(output, HookOutput::silent(), "{verb}");
+            assert_eq!(sent[0]["tool"], "adlc_next");
+            assert_eq!(sent[0]["args"], json!({"action": verb}));
+            assert_eq!(sent[0]["session"], "s-1");
+            assert_eq!(sent[0]["parentSession"], Value::Null);
+        }
+        // A guard denial of the tool call is the hook's denial.
+        let (output, _) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"done"}}),
+            json!({"ok":true,"decision":"deny","reason":"Synthetic reason.","next":"Synthetic next."}),
+        );
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
+    }
+
+    #[test]
+    fn a_subagent_mcp_call_must_name_its_own_child_session() {
+        let tool = mcp_tool_name();
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","agent_id":"a-1","tool_name":tool,"tool_input":{"session":"s-1:a-1","action":"done"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "adlc_next");
+        assert_eq!(sent[0]["session"], "s-1:a-1");
+        assert_eq!(sent[0]["parentSession"], "s-1");
+        for input in [
+            json!({"session":"s-1","action":"done"}),
+            json!({"action":"done"}),
+            json!({"session":"s-1:a-2","action":"done"}),
+        ] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","agent_id":"a-1","tool_name":tool,"tool_input":input}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{input}");
+            let out = stdout(&output);
+            assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(
+                out["hookSpecificOutput"]["permissionDecisionReason"]
+                    .as_str()
+                    .unwrap()
+                    .contains("session `s-1:a-1`"),
+                "{out}"
+            );
+        }
+        // The main session cannot call as another session either.
+        let (output, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-2","action":"next"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert!(sent.is_empty());
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
+    }
+
+    #[test]
+    fn owner_actions_and_other_mcp_inputs_are_denied_before_the_core() {
+        let tool = mcp_tool_name();
+        for (name, input) in [
+            (
+                tool.as_str(),
+                json!({"session":"s-1","action":"approve","question":"P1","text":"yes"}),
+            ),
+            (tool.as_str(), json!({"session":"s-1","action":"confirm"})),
+            (tool.as_str(), json!({"session":"s-1","action":"stop"})),
+            (tool.as_str(), json!({"session":"s-1","action":"grant"})),
+            (tool.as_str(), json!({"session":"s-1","action":"update"})),
+            (tool.as_str(), json!({"session":"s-1"})),
+            (
+                tool.as_str(),
+                json!({"session":"s-1","action":"next","reply":"yes"}),
+            ),
+            (
+                tool.as_str(),
+                json!({"session":"s-1","action":"start","grant":"g-1"}),
+            ),
+            (
+                tool.as_str(),
+                json!({"session":"s-1","action":"next","run":7}),
+            ),
+            (tool.as_str(), json!("next")),
+            ("mcp__adlc-next__approve", json!({"session":"s-1"})),
+        ] {
+            let (output, sent) = run(
+                "pre-tool-use",
+                json!({"session_id":"s-1","tool_name":name,"tool_input":input}),
+                json!({"ok":true,"decision":"allow"}),
+            );
+            assert!(sent.is_empty(), "{name} {input}");
+            assert_eq!(
+                stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+                "deny",
+                "{name} {input}"
+            );
+        }
+        // An MCP tool of another server stays an unmapped tool for the guard.
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":"mcp__other__adlc_next","tool_input":{"session":"s-1","action":"approve"}}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert_eq!(sent[0]["tool"], "mcp__other__adlc_next");
+    }
+
+    #[test]
+    fn session_start_names_the_session_for_the_mcp_tool() {
+        let output = hook(
+            "session-start",
+            &json!({"session_id":"s-9","hook_event_name":"SessionStart","source":"startup"})
+                .to_string(),
+            &mut |_| panic!("session-start sends no request"),
+            None,
+        );
+        let context = stdout(&output)["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            context.contains("adlc_next tool with `session` set to `s-9`"),
+            "{context}"
+        );
     }
 }
